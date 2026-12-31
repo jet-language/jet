@@ -88,10 +88,8 @@ RT_MOVE_STRING_FROM: I64{1024}
 
 #Export(c) priv jet_rt_mem_move: fn(target: I64, source: I64, count: I64) {
     #Raw("native lowering owns both live ranges of count bytes; each leaf loads all its bytes before it stores any, and the steps run in the order the overlap requires") {
-        if (count <= I64{32}) {
-            if (count >= I64{16}) {
-                os_move_16_32_i64(target, source, count)
-            } else if (count >= I64{8}) {
+        if (count <= I64{16}) {
+            if (count >= I64{8}) {
                 os_move_8_16_i64(target, source, count)
             } else if (count >= I64{4}) {
                 os_move_4_7_i64(target, source, count)
@@ -100,12 +98,16 @@ RT_MOVE_STRING_FROM: I64{1024}
             }
             return
         }
-        if (count <= I64{128}) {
-            if (count <= I64{64}) {
-                os_move_32_64_i64(target, source, count)
+        if (count <= I64{64}) {
+            if (count <= I64{32}) {
+                os_move_16_32_i64(target, source, count)
             } else {
-                os_move_64_128_i64(target, source, count)
+                os_move_32_64_i64(target, source, count)
             }
+            return
+        }
+        if (count <= I64{128}) {
+            os_move_64_128_i64(target, source, count)
             return
         }
         ^to: target
@@ -148,23 +150,30 @@ RT_MOVE_STRING_FROM: I64{1024}
                 os_move_64_i64(wrapping(to + left), wrapping(from + left))
             }
         } else {
-            loop left >= (I64{64}) {
+            loop left >= (I64{128}) {
+                os_move_64_i64(to, from)
+                os_move_64_i64(wrapping(to + I64{64}), wrapping(from + I64{64}))
+                to = wrapping(to + I64{128})
+                from = wrapping(from + I64{128})
+                left = wrapping(left - I64{128})
+            }
+            if (left >= I64{64}) {
                 os_move_64_i64(to, from)
                 to = wrapping(to + I64{64})
                 from = wrapping(from + I64{64})
                 left = wrapping(left - I64{64})
             }
         }
-        if (left <= I64{32}) {
-            if (left >= I64{16}) {
-                os_move_16_32_i64(to, from, left)
-            } else if (left >= I64{8}) {
+        if (left <= I64{16}) {
+            if (left >= I64{8}) {
                 os_move_8_16_i64(to, from, left)
             } else if (left >= I64{4}) {
                 os_move_4_7_i64(to, from, left)
             } else if (left > I64{0}) {
                 os_move_1_3_i64(to, from, left)
             }
+        } else if (left <= I64{32}) {
+            os_move_16_32_i64(to, from, left)
         } else {
             os_move_32_64_i64(to, from, left)
         }

@@ -155,11 +155,17 @@ SourceBlock: struct {
     ranks: [SourceRank]{[SourceRank]{}},
 }
 
-priv source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int) -> SourceBlock {
+priv source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int, skip_id: [Bool]) -> SourceBlock {
     ^block: SourceBlock{bytes: [[U8]]{}, lines: [[Int]]{}}
     block.bytes.try_reserve(end - start) !! ()
     block.lines.try_reserve(end - start) !! ()
     loop id in start..<end {
+        if id < skip_id.len() && skip_id[id] {
+            block.lines.push([Int]{})
+            block.ranks.push(SourceRank{})
+            block.bytes.push([U8]{})
+            skip
+        }
         bytes: sources.texts[id].bytes()
         ^rank: SourceRank{}
         block.lines.push(source_line_starts(bytes, ^rank))
@@ -169,16 +175,16 @@ priv source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int) -> Sou
     block
 }
 
-priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, index: ^SourceIndex) {
+priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, index: ^SourceIndex, skip_id: [Bool]) {
     start: 1 + bounds[part]
     end: 1 + bounds[part + 1]
     ^block: SourceBlock{bytes: [[U8]]{}, lines: [[Int]]{}}
     if part == 0 {
-        block = source_block(sources, start, end)
+        block = source_block(sources, start, end, skip_id)
     } else {
         ir_source_tasks: #Task(.Group) {
-            last: #Task source_block(sources, start, end)
-            source_blocks(sources, bounds, part - 1, ^index)
+            last: #Task source_block(sources, start, end, skip_id)
+            source_blocks(sources, bounds, part - 1, ^index, skip_id)
             block = threads_mod.compiler_threads_joined(last)
         }
     }
@@ -187,19 +193,27 @@ priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, i
     foundation.compiler_transfer_rows<SourceRank>(^index.ranks, ^block.ranks)
 }
 
-source_index2: fn(sources: shared3.SourceTexts, workers: Int{1}) -> SourceIndex {
+source_index2: fn(sources: shared3.SourceTexts, workers: Int{1}, skip_id: [Bool]{[Bool]{}}) -> SourceIndex {
     count: sources.texts.len()
     ^index: SourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: sources.keys.copy(), rows: names_mod.name_column(count), moved: sources.moved.copy()}
+    ^active: 0
     // Source text ids already are path ids. Only id zero has no file.
-    loop id in 1..<count { index.rows.push(id - 1) }
-    if count > 1 {
+    loop id in 1..<count {
+        if id < skip_id.len() && skip_id[id] {
+            index.rows.push(-1)
+        } else {
+            index.rows.push(id - 1)
+            active += 1
+        }
+    }
+    if active > 0 && count > 1 {
         // Scanning costs bytes, not files. Keep contiguous ids for the join.
         ^bounds: [Int]{0, count - 1}
         if workers > 1 {
-            weights: [loop id in 1..<count { 1 + sources.texts[id].count_bytes() }]
+            weights: [loop id in 1..<count { if id < skip_id.len() && skip_id[id] { 0 } else { 1 + sources.texts[id].count_bytes() } }]
             bounds = threads_mod.compiler_threads_partition(weights, workers)
         }
-        source_blocks(sources, bounds, bounds.len() - 2, ^index)
+        source_blocks(sources, bounds, bounds.len() - 2, ^index, skip_id)
     }
     index
 }
@@ -1317,6 +1331,7 @@ body_scan_range: fn(functions: [foundation.FnBody], interner: foundation.Interne
     ^print_value: shared3.PrintStyle?{None}
     ^installs: [shared3.EffectInstall]{}
     loop row in start..<end {
+        if functions[row].stand_in || (functions[row].tree.nodes.len() == 0 && functions[row].tree.stmts.len() == 0) { skip }
         shared3.scan_function_nodes(row, functions[row], functions[row].generic_params.len() == 0, interner, ^spawns, ^boxed, ^print_value, ^installs)
         loop boxed_rows.len() < boxed.len() { boxed_rows.push(row) }
     }
@@ -1343,12 +1358,21 @@ body_scan_collect: fn(functions: [foundation.FnBody], interner: foundation.Inter
     ^weights: [Int]{}
     weights.try_reserve(count) !! ()
     ^total: 0
+    ^non_empty: 0
     loop index in 0..<count {
+        if functions[index].stand_in || (functions[index].tree.nodes.len() == 0 && functions[index].tree.stmts.len() == 0) {
+            weights.push(0)
+            skip
+        }
         nodes: 1 + functions[index].tree.nodes.len()
         weights.push(nodes)
         total += nodes
+        non_empty += 1
     }
-    workers: threads_mod.compiler_threads_admit(threads, count, total, shared3.BODY_SCAN_MIN_NODES_PER_THREAD, 0, 0)
+    if non_empty == 0 {
+        return BodyScanPart{spawns: [shared3.BodyScanSpawn]{}, boxed: [shared3.BodyScanBoxed]{}, boxed_rows: [Int]{}}
+    }
+    workers: threads_mod.compiler_threads_admit(threads, non_empty, total, shared3.BODY_SCAN_MIN_NODES_PER_THREAD, 0, 0)
     if workers <= 1 { return body_scan_range(functions, interner, 0, count) }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
     ^parts: body_scan_parts(functions, interner, bounds, 0)
@@ -1633,8 +1657,8 @@ apply_extra_held_symbols: fn(p: ^shared3.Program) {
 // Constructs the shared read-only IRProgram (declarations + foreign index)
 // once so incremental sealed dependency package builds and the final program
 // build share the checked ASTs without copying them.
-program_for_packages: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], threads: threads_mod.CompilerThreads) -> shared3.Program {
-    ^p: shared3.program_new(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impls, ^^sources, ^^constants, threads)
+program_for_packages: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], threads: threads_mod.CompilerThreads, skip_source: [Bool]{[Bool]{}}) -> shared3.Program {
+    ^p: shared3.program_new(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impls, ^^sources, ^^constants, threads, skip_source)
     shared3.foreign_index(^p, foreign, decls)
     p
 }
@@ -1694,41 +1718,73 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     if !p.pools.known || pins.len() > 0 {
         if trace_sink == .Val(sink) { sink.begin("ir.build.lineage", "", -1, -1) }
         ways: threads_mod.compiler_threads_admit(threads, p.functions.len(), p.functions.len(), 1024, 0, 0)
-        ^scan: shared3.lineage_scan(p, threads, ways > 1)
-        p.lineage_transparent = shared3.lineage_transparent(p, scan)
-        if trace_sink == .Val(sink) {
-            sink.end("ir.build.lineage", p.functions.len())
-            sink.begin("ir.build.pool_plan", "", -1, -1)
-        }
-        // With no carriers, removes or reactive roots there are no facts
-        // to tally or pin. In particular don't union all generic names.
-        ^needed: scan.stores
-        loop part in scan.parts {
-            if part.sites.len() > 0 || part.reactive.len() > 0 { needed = true }
-        }
-        if ways > 1 {
-            runs: shared3.wave_edges_take(^scan)
-            stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
-            if needed {
-                // Neither task captures the mutable program.
-                ^reach: shared3.WaveReach{}
-                tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
-                p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach, trace_sink)
-                p.wave = ^^reach
-            } else {
-                p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
+        ^all_stand_in: p.core_kept.len() > 0 && pins.len() == 0
+        if all_stand_in {
+            loop function in p.functions {
+                if !function.stand_in {
+                    all_stand_in = false
+                    break
+                }
             }
-            if p.core_kept.len() > 0 {
-                ^reach: replace(^p.wave, shared3.WaveReach{slots: [Int]{}, count: 0})
-                shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
+        }
+        if all_stand_in {
+            p.lineage_transparent = [Bool]{}
+            if trace_sink == .Val(sink) {
+                sink.end("ir.build.lineage", 0)
+                sink.begin("ir.build.pool_plan", "", -1, -1)
+            }
+            if ways > 1 {
+                stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
+                ^reach: shared3.WaveReach{slots: [loop _ in 0..<stand_in.len() { -1 }], count: 0}
+                loop root in roots {
+                    if root >= 0 && root < reach.slots.len() && reach.slots[root] < 0 && !stand_in[root] {
+                        reach.slots[root] = reach.count
+                        reach.count += 1
+                    }
+                }
+                shared3.wave_reach_kept_expand(^reach, p, stand_in, [shared3.WaveEdges]{})
                 p.wave = ^^reach
             }
-        } else if needed { p.pools = shared3.lineage_facts(p, ^^pins, scan) }
-        if !needed {
             p.pools = shared3.lineage_facts_none()
             p.pools.known = true
+            if trace_sink == .Val(sink) { sink.end("ir.build.pool_plan", 0) }
+        } else {
+            ^scan: shared3.lineage_scan(p, threads, ways > 1)
+            p.lineage_transparent = shared3.lineage_transparent(p, scan)
+            if trace_sink == .Val(sink) {
+                sink.end("ir.build.lineage", p.functions.len())
+                sink.begin("ir.build.pool_plan", "", -1, -1)
+            }
+            // With no carriers, removes or reactive roots there are no facts
+            // to tally or pin. In particular don't union all generic names.
+            ^needed: scan.stores
+            loop part in scan.parts {
+                if part.sites.len() > 0 || part.reactive.len() > 0 { needed = true }
+            }
+            if ways > 1 {
+                runs: shared3.wave_edges_take(^scan)
+                stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
+                if needed {
+                    // Neither task captures the mutable program.
+                    ^reach: shared3.WaveReach{}
+                    tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
+                    p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach, trace_sink)
+                    p.wave = ^^reach
+                } else {
+                    p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
+                }
+                if p.core_kept.len() > 0 {
+                    ^reach: replace(^p.wave, shared3.WaveReach{slots: [Int]{}, count: 0})
+                    shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
+                    p.wave = ^^reach
+                }
+            } else if needed { p.pools = shared3.lineage_facts(p, ^^pins, scan) }
+            if !needed {
+                p.pools = shared3.lineage_facts_none()
+                p.pools.known = true
+            }
+            if trace_sink == .Val(sink) { sink.end("ir.build.pool_plan", p.pools.facts.len()) }
         }
-        if trace_sink == .Val(sink) { sink.end("ir.build.pool_plan", p.pools.facts.len()) }
     }
     // Pre-extract kept and DebugView function keys before the final wave so
     // `ir_build_checked_waves` can release checked ASTs in parallel even when
@@ -1752,16 +1808,6 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     loop key in kept_keys {
         at: shared3.keyed_function(built.program, key) ?? skip
         built.program.kept.push(at)
-    }
-    if core_kept_out.len() > 0 && built.program.interner.len() > 0 {
-        ^by_id: [U32:Int]{}
-        ^map_by_kv: [Int:Int]{}
-        shared3.join_fill_by_id(built.program, ^by_id, ^map_by_kv)
-        ^seen_fn: [Int:Bool]{}
-        loop r in built.program.kept { seen_fn[r] = true }
-        ^kept_rows: replace(^built.program.kept, [Int]{})
-        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, map_by_kv, [Int]{}, ^kept_rows, ^seen_fn)
-        built.program.kept = kept_rows
     }
     loop hook in ^^waves.program.checks.hooks {
         at: shared3.keyed_function(built.program, hook.key) ?? skip
@@ -1794,7 +1840,33 @@ program2: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbo
 program2_kept: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, core_kept: ^[shared3_mod.CoreKept]) -> shared3.Result2 {
     if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
     if trace_sink == .Val(sink) { sink.begin("ir.build.tables", "", -1, -1) }
-    ^p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads)
+    ^skip_source: [Bool]{}
+    if core_kept.len() > 0 && sources.texts.len() > 1 {
+        skip_source = [loop _ in 0..<sources.texts.len() { true }]
+        ^any_template: false
+        loop function in functions {
+            if function.stand_in { skip }
+            if function.tree.templates.len() > 0 {
+                any_template = true
+                break
+            }
+            if names_mod.name_find(sources.keys, function.source_file) == .Val(sid) {
+                idx: names_mod.name_index(sid)
+                if idx > 0 && idx < skip_source.len() { skip_source[idx] = false }
+            }
+        }
+        if any_template {
+            skip_source.clear()
+        } else {
+            loop fg in foreign {
+                if names_mod.name_find(sources.keys, fg.source_file) == .Val(sid) {
+                    idx: names_mod.name_index(sid)
+                    if idx > 0 && idx < skip_source.len() { skip_source[idx] = false }
+                }
+            }
+        }
+    }
+    ^p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads, skip_source)
     if core_kept.len() > 0 {
         p.core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^core_kept)
     }
@@ -5858,24 +5930,29 @@ program_standalone: fn() -> Program {
     program_declared([foundation.TTypeDef]{}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types_mod.symbol_table(), type_i_ds.interner_empty())
 }
 
-program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], sources: ^^SourceTexts, constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> Program {
+program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], sources: ^^SourceTexts, constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, skip_source: [Bool]{[Bool]{}}) -> Program {
     owned_sources: ^^sources
     ^programs: [Program]{}
     // Share the admission budget across source indexing, function probes
     // and declaration indexing rather than launching three full teams.
     ^total: 0
-    loop text in owned_sources.texts { total += text.count_bytes() }
+    ^active_files: 0
+    loop id in 1..<owned_sources.texts.len() {
+        if id < skip_source.len() && skip_source[id] { skip }
+        total += owned_sources.texts[id].count_bytes()
+        active_files += 1
+    }
     limit: threads_mod.compiler_threads_limit(threads)
     if total < SOURCE_INDEX_MIN_BYTES || limit == 1 {
-        index: source_index2(owned_sources)
+        index: source_index2(owned_sources, skip_id: skip_source)
         ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads)
         program_take_sources(^p, ^^index)
         return p
     }
     ir_program_sources: #Task(.Group) {
         source_threads: threads_mod.compiler_threads_capped(threads, limit /% 3)
-        workers: threads_mod.compiler_threads_admit(source_threads, owned_sources.texts.len() - 1, total, SOURCE_INDEX_MIN_BYTES, 0, 0)
-        indexing: #Task ^^owned_sources { source_index2(owned_sources, workers) }
+        workers: threads_mod.compiler_threads_admit(source_threads, active_files, total, SOURCE_INDEX_MIN_BYTES, 0, 0)
+        indexing: #Task ^^owned_sources { source_index2(owned_sources, workers, skip_source) }
         ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads_mod.compiler_threads_capped(threads, limit - workers))
         index: threads_mod.compiler_threads_joined(indexing)
         program_take_sources(^p, ^^index)
@@ -6837,6 +6914,13 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
             loop pidx in Int{program.payload_start[v]}..<Int{program.payload_start[v + 1]} {
                 kept_register_type(^m, p, ^b, kept, program, Int{program.payload_type[pidx]}, ^seen)
             }
+        }
+    } else if tkind == walk_mod.KIND_CORE {
+        crow: Int{program.type_row[ty]}
+        if program.core_head[crow] == program.heads.map {
+            cstart: Int{program.core_start[crow]}
+            kept_register_type(^m, p, ^b, kept, program, Int{program.core_part[cstart]}, ^seen)
+            kept_register_type(^m, p, ^b, kept, program, Int{program.core_part[cstart + 1]}, ^seen)
         }
     }
     tid: kept_type_id(^m, p, kept, program, ty)

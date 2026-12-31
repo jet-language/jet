@@ -39,6 +39,8 @@ Layouts: struct {
     drop: [Int]{[Int]{}},
     // how many exact Ints it holds when they are all it owns, else -1
     ints: [Int]{[Int]{}},
+    // whether storing a value into a far/param place needs allocator settling
+    needs_settle: [Bool]{[Bool]{}},
     // a record's field, by its row in Program, to its place
     offset: [Int]{[Int]{}},
     // an enum variant's payload field, by its row in Program, to its byte offset
@@ -96,6 +98,7 @@ lay_ensure: fn(l: ^Layouts, at: Int) {
         l.enum_payloads_known.push(false)
         l.drop.push(machine.DROP_NONE)
         l.ints.push(0)
+        l.needs_settle.push(false)
     }
 }
 
@@ -106,6 +109,7 @@ lay_set: fn(l: ^Layouts, ty: U32, size: Int, align: Int, drop: Int, ints: Int) -
     l.align[at] = align
     l.drop[at] = drop
     l.ints[at] = ints
+    l.needs_settle[at] = ints < 0
     true
 }
 
@@ -123,6 +127,7 @@ lay_seed_external: fn(l: ^Layouts, program: check.Program, ty: U32, size: Int, a
     drop: if has_drop { glue(l, ty, GLUE_FREE) } else { machine.DROP_NONE }
     ints: if !has_drop { 0 } else if placed && !has_copy { 0 } else { -1 }
     ^_: lay_set(^l, ty, size, align, drop, ints)
+    l.needs_settle[at] = has_drop
 }
 
 lay_set_field_offset: fn(l: ^Layouts, field: Int, off: Int) {
@@ -185,6 +190,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     loop l.variant_size.len() < end { l.variant_size.push(0) }
     ^widest: 8
     ^has_drop: false
+    ^settle_needed: false
     ^wrapped: false
     loop v in first..<end {
         p_start: Int{program.payload_start[v]}
@@ -196,6 +202,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
             psize: l.size[Int{part}]
             if psize > 48 { wrapped = true }
             if l.drop[Int{part}] != machine.DROP_NONE { has_drop = true }
+            if l.needs_settle[Int{part}] { settle_needed = true }
             palign: if l.placed[Int{part}] { 8 } else { l.align[Int{part}] }
             if psize > 0 { cursor = (cursor + palign - 1) /% palign * palign }
             l.payload_offset[p] = cursor
@@ -215,7 +222,9 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
         l.placed[at] = true
         l.enum_inline[at] = true
         l.enum_payloads_known[at] = true
-        return lay_set(^l, ty, widest, 8, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
+        ok: lay_set(^l, ty, widest, 8, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
+        l.needs_settle[at] = settle_needed
+        return ok
     }
     l.enum_boxed[at] = true
     l.enum_payloads_known[at] = true
@@ -228,11 +237,13 @@ lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     end: Int{program.struct_start[row + 1]}
     loop l.offset.len() < end { l.offset.push(-1) }
     ^ints: 0
+    ^settle_needed: false
     loop field in first..<end {
         part: program.field_type[field]
         if part == check.TYPE_NONE || !lay(^l, program, part) { return false }
         held: l.ints[Int{part}]
         ints = if ints < 0 || held < 0 { -1 } else { ints + held }
+        if l.needs_settle[Int{part}] { settle_needed = true }
     }
     ^at: 0
     ^align: 8
@@ -247,7 +258,9 @@ lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     }
     l.placed[Int{ty}] = true
     free: glue(l, ty, GLUE_FREE)
-    lay_set(^l, ty, if at < 8 { 8 } else { (at + 7) /% 8 * 8 }, 8, if ints == 0 { machine.DROP_NONE } else { free }, ints)
+    ok: lay_set(^l, ty, if at < 8 { 8 } else { (at + 7) /% 8 * 8 }, 8, if ints == 0 { machine.DROP_NONE } else { free }, ints)
+    l.needs_settle[Int{ty}] = settle_needed
+    ok
 }
 }
 

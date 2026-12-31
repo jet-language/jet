@@ -188,8 +188,17 @@ branch_gap_is_connector: fn(state: shared.State, start: Int, end: Int) -> Bool {
         }
         word_start: index
         loop index < end && !shared.is_space_byte(shared.source_byte(state, index)) { index += 1 }
-        word: shared.source_slice(state, word_start, index)
-        if word != "if" && word != "else" && word != "->" { return false }
+        len: index - word_start
+        ok: if len == 2 {
+            b0: shared.source_byte(state, word_start)
+            b1: shared.source_byte(state, word_start + 1)
+            (b0 == 105 && b1 == 102) || (b0 == 45 && b1 == 62)
+        } else if len == 4 {
+            shared.source_byte(state, word_start) == 101 && shared.source_byte(state, word_start + 1) == 108 && shared.source_byte(state, word_start + 2) == 115 && shared.source_byte(state, word_start + 3) == 101
+        } else {
+            false
+        }
+        if !ok { return false }
     }
     true
 }
@@ -225,33 +234,45 @@ arm_body_piece: fn(state: shared.State, body: foundation.Span, bare: Bool) -> fo
     if start == stop { whole } else { foundation.Span{start: start, end: stop} }
 }
 
-// Re-indent every line after the first by one level, so a body moved from
-// statement level into a table arm keeps its relative layout.
-indent_following_lines: fn(state: shared.State, piece: foundation.Span, unit: String) -> String {
-    ^out: ""
+priv append_source_bytes: fn(state: shared.State, start: Int, end: Int, out: ^[U8]) {
+    if state.sources.len() == 0 { return }
+    lo: start - state.source_offset
+    hi: end - state.source_offset
+    if lo < 0 || hi < lo || hi > state.sources[0].len() { return }
+    loop idx in lo..<hi { out.push(state.sources[0][idx]) }
+}
+
+// Re-indent every line after the first by one level (4 spaces) directly into
+// `out`, avoiding O(N^2) intermediate String allocations.
+priv indent_following_lines_into: fn(state: shared.State, piece: foundation.Span, out: ^[U8]) {
     ^line_start: piece.start
     ^first: true
     loop {
         ^line_end: line_start
         loop line_end < piece.end && shared.source_byte(state, line_end) != 10 { line_end += 1 }
-        line: shared.source_slice(state, line_start, line_end)
-        if {
-            first -> {
-                out = line
-                first = false
-            }
-            else -> {
-                ^blank: true
-                loop index in line_start..<line_end {
-                    if !shared.is_space_byte(shared.source_byte(state, index)) { blank = false }
+        if first {
+            append_source_bytes(state, line_start, line_end, ^out)
+            first = false
+        } else {
+            ^blank: true
+            loop index in line_start..<line_end {
+                if !shared.is_space_byte(shared.source_byte(state, index)) {
+                    blank = false
+                    break
                 }
-                out = if blank { "{out}\n" } else { "{out}\n{unit}{line}" }
+            }
+            out.push(U8{10})
+            if !blank {
+                out.push(U8{32})
+                out.push(U8{32})
+                out.push(U8{32})
+                out.push(U8{32})
+                append_source_bytes(state, line_start, line_end, ^out)
             }
         }
         if line_end >= piece.end { break }
         line_start = line_end + 1
     }
-    out
 }
 
 // Rebuild a classic chain as `if { cond -> body … else -> body }` from its
@@ -261,7 +282,8 @@ indent_following_lines: fn(state: shared.State, piece: foundation.Span, unit: St
 arm_table_edit: fn(state: shared.State, if_span: foundation.Span, parts: [shared.BranchPart], diag_mark: Int) -> foundation.TextEdit? {
     start: if_span.start
     end: if state.position > 0 { state.tokens[state.position - 1].span.end } else { 0 }
-    if start < state.source_offset || start >= end || end > shared.source_end_offset(state) || shared.source_slice(state, start, start + 2) != "if" {
+    source_end: shared.source_end_offset(state)
+    if start < state.source_offset || start >= end || end > source_end || start + 2 > source_end || shared.source_byte(state, start) != 105 || shared.source_byte(state, start + 1) != 102 {
         return None
     }
     if shared.error_since(state, diag_mark) { return None }
@@ -275,10 +297,14 @@ arm_table_edit: fn(state: shared.State, if_span: foundation.Span, parts: [shared
         if b != 32 && b != 9 { break }
         indent_end += 1
     }
-    indent: shared.source_slice(state, line_start, indent_end)
-    unit: "    "
-    ^arms: ""
-    ^else_line: ""
+    ^out: [U8]{}
+    out.try_reserve(end - start + parts.len() * 16 + 16) !! ()
+    // "if {\n"
+    out.push(U8{105})
+    out.push(U8{102})
+    out.push(U8{32})
+    out.push(U8{123})
+    out.push(U8{10})
     ^else_seen: false
     ^arm_count: 0
     ^cursor: start + 2
@@ -296,22 +322,54 @@ arm_table_edit: fn(state: shared.State, if_span: foundation.Span, parts: [shared
             loop word_end < cond.end && is_identifier_byte(shared.source_byte(state, word_end)) {
                 word_end += 1
             }
-            if shared.source_slice(state, cond.start, word_end) == "after" { return None }
-            arms = "{arms}{indent}{unit}{indent_following_lines(state, cond, unit)} -> {indent_following_lines(state, arm_body_piece(state, body, part.bare), unit)}\n"
+            if word_end - cond.start == 5 && shared.source_byte(state, cond.start) == 97 && shared.source_byte(state, cond.start + 1) == 102 && shared.source_byte(state, cond.start + 2) == 116 && shared.source_byte(state, cond.start + 3) == 101 && shared.source_byte(state, cond.start + 4) == 114 {
+                return None
+            }
+            append_source_bytes(state, line_start, indent_end, ^out)
+            out.push(U8{32})
+            out.push(U8{32})
+            out.push(U8{32})
+            out.push(U8{32})
+            indent_following_lines_into(state, cond, ^out)
+            // " -> "
+            out.push(U8{32})
+            out.push(U8{45})
+            out.push(U8{62})
+            out.push(U8{32})
+            indent_following_lines_into(state, arm_body_piece(state, body, part.bare), ^out)
+            out.push(U8{10})
             arm_count += 1
             skip
         }
         body: take_branch_piece(state, part.body, cursor, end) ?? return None
         cursor = part.body.end
         if body.start == body.end { return None }
-        else_line = "{indent}{unit}else -> {indent_following_lines(state, arm_body_piece(state, body, part.bare), unit)}\n"
+        append_source_bytes(state, line_start, indent_end, ^out)
+        out.push(U8{32})
+        out.push(U8{32})
+        out.push(U8{32})
+        out.push(U8{32})
+        // "else -> "
+        out.push(U8{101})
+        out.push(U8{108})
+        out.push(U8{115})
+        out.push(U8{101})
+        out.push(U8{32})
+        out.push(U8{45})
+        out.push(U8{62})
+        out.push(U8{32})
+        indent_following_lines_into(state, arm_body_piece(state, body, part.bare), ^out)
+        out.push(U8{10})
         else_seen = true
     }
     if arm_count == 0 || cursor > end { return None }
     loop index in cursor..<end {
         if !shared.is_space_byte(shared.source_byte(state, index)) { return None }
     }
-    Val(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: "if {{\n{arms}{else_line}{indent}}}"})
+    append_source_bytes(state, line_start, indent_end, ^out)
+    out.push(U8{125})
+    new_text: String.from_bytes(out) !! panic("arm_table_edit: a span of UTF-8 source is UTF-8")
+    Val(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: ^^new_text})
 }
 
 // ASCII letters, digits and `_`; the readiness `after` check splits on others.
@@ -809,7 +867,7 @@ skip_trivia: fn(state: ^State) {
     }
 }
 
-current2: fn(state: ^State) -> lexer.Token {
+priv current2_slow: fn(state: ^State) -> lexer.Token {
     if state.pending_type_gt {
         return synthetic_token(lexer.TOKEN_GT, foundation.Span{start: state.pending_type_gt_span.start + 1, end: state.pending_type_gt_span.end})
     }
@@ -818,20 +876,31 @@ current2: fn(state: ^State) -> lexer.Token {
     if pos < 0 || pos >= len {
         return synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
     }
-    ^kind: state.tokens[pos].kind
-    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT { return state.tokens[pos] }
     loop {
         pos += 1
         if pos >= len {
             state.position = pos
             return synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
         }
-        kind = state.tokens[pos].kind
+        kind: state.tokens[pos].kind
         if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
             state.position = pos
             return state.tokens[pos]
         }
     }
+}
+
+current2: fn(state: ^State) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            kind: state.tokens[pos].kind
+            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                return state.tokens[pos]
+            }
+        }
+    }
+    current2_slow(^state)
 }
 
 lookahead_forward: fn(state: State, start: Int, skip: Int) -> lexer.Token {
@@ -889,21 +958,18 @@ lookahead_kind_forward: fn(state: State, start: Int, skip: Int) -> Int {
     lexer.TOKEN_EOF
 }
 
-current_kind: fn(state: ^State) -> Int {
-    // Keep parser_current's split-token, trivia, and EOF cursor rules.
+priv current_kind_slow: fn(state: ^State) -> Int {
     if state.pending_type_gt { return lexer.TOKEN_GT }
     ^pos: state.position
     len: state.tokens.len()
     if pos < 0 || pos >= len { return lexer.TOKEN_EOF }
-    ^kind: state.tokens[pos].kind
-    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT { return kind }
     loop {
         pos += 1
         if pos >= len {
             state.position = pos
             return lexer.TOKEN_EOF
         }
-        kind = state.tokens[pos].kind
+        kind: state.tokens[pos].kind
         if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
             state.position = pos
             return kind
@@ -911,8 +977,21 @@ current_kind: fn(state: ^State) -> Int {
     }
 }
 
-kind_at: fn(state: ^State, offset: Int) -> Int {
-    if offset == 0 { return current_kind(^state) }
+current_kind: fn(state: ^State) -> Int {
+    // Keep parser_current's split-token, trivia, and EOF cursor rules.
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            kind: state.tokens[pos].kind
+            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                return kind
+            }
+        }
+    }
+    current_kind_slow(^state)
+}
+
+priv kind_at_slow: fn(state: ^State, offset: Int) -> Int {
     if offset == 1 && !state.pending_type_gt {
         len: state.tokens.len()
         ^pos: state.position
@@ -949,7 +1028,23 @@ kind_at: fn(state: ^State, offset: Int) -> Int {
     lexer.TOKEN_EOF
 }
 
-bump: fn(state: ^State) -> lexer.Token {
+kind_at: fn(state: ^State, offset: Int) -> Int {
+    if offset == 0 { return current_kind(^state) }
+    if offset == 1 && !state.pending_type_gt {
+        pos: state.position
+        len: state.tokens.len()
+        if pos >= 0 && pos + 1 < len {
+            k0: state.tokens[pos].kind
+            k1: state.tokens[pos + 1].kind
+            if k0 != lexer.TOKEN_LINE_COMMENT && k0 != lexer.TOKEN_BLOCK_COMMENT && k1 != lexer.TOKEN_LINE_COMMENT && k1 != lexer.TOKEN_BLOCK_COMMENT {
+                return k1
+            }
+        }
+    }
+    kind_at_slow(^state, offset)
+}
+
+priv bump_slow: fn(state: ^State) -> lexer.Token {
     if state.pending_type_gt {
         token: current2(^state)
         state.pending_type_gt = false
@@ -969,6 +1064,21 @@ bump: fn(state: ^State) -> lexer.Token {
     }
     if token.kind != lexer.TOKEN_EOF && state.position < state.tokens.len() { state.position += 1 }
     token
+}
+
+bump: fn(state: ^State) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            token: state.tokens[pos]
+            kind: token.kind
+            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT && kind != lexer.TOKEN_EOF && (kind != lexer.TOKEN_SEMI || token.span.start >= token.span.end) && (kind != lexer.TOKEN_IDENT || state.tables.len() == 0 || !state.tables[0].has_paste) {
+                state.position = pos + 1
+                return token
+            }
+        }
+    }
+    bump_slow(^state)
 }
 
 // E0373: a `;` only separates statements and items, so one that stands
@@ -1370,15 +1480,33 @@ authored_line_break: fn(state: State, start: Int, end: Int) -> Bool {
 
 // L0507: a multi-line or chained classic branch prefers one ordered arm
 // table. When the recorded parts cover the whole construct, the arm-table
-// rewrite rides along as a safe fix.
+// rewrite rides along as a safe fix. Pre-normalized static ASCII strings match
+// `diagnostic_from_registry("L0507", ...)` / `with_edit(...)` identically
+// without re-running identity/sentence-case/UTF-8 scans per branch.
 prefer_arm_table: fn(state: ^State, span: foundation.Span, parts: [BranchPart], diag_mark: Int) {
-    diagnostic: diagnostics_mod.diagnostic_from_registry("L0507", Val(span), "prefer an ordered arm table for this branch", "one ordered arm table is Jet's normal form for multi-line and chained choices", "write `if {{ condition -> body else -> body }}`")
     edit: arm_table_edit(state, span, parts, diag_mark)
     if edit == .Val(value) {
-        state.diagnostics.push(diagnostic_mod.with_edit(diagnostic, value))
+        state.diagnostics.push(foundation.Diagnostic{
+            severity: foundation.LINT,
+            code: "L0507",
+            span: Val(span),
+            what: "Prefer an ordered arm table for this branch",
+            why: "One ordered arm table is Jet's normal form for multi-line and chained choices",
+            fix: "Write `if {{ condition -> body else -> body }}`",
+            edit: Val(value),
+            applicability: Val(foundation.FixApplicability.Safe),
+            safety: Val(DiagnosticFixSafety.Formatting),
+        })
         return
     }
-    state.diagnostics.push(diagnostic)
+    state.diagnostics.push(foundation.Diagnostic{
+        severity: foundation.LINT,
+        code: "L0507",
+        span: Val(span),
+        what: "Prefer an ordered arm table for this branch",
+        why: "One ordered arm table is Jet's normal form for multi-line and chained choices",
+        fix: "Write `if {{ condition -> body else -> body }}`",
+    })
 }
 
 is_space_byte: fn(byte: Int) -> Bool {

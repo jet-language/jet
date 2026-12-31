@@ -31,9 +31,11 @@
 use threads_mod: jet_foundation.threads
 use codec: jet_codec.shared
 use {
+    body_codec: jet_codec.body_codec
     body_codec_rows: jet_codec.body_codec_rows
     foundation: jet_foundation.common
     names: jet_foundation.names
+    type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
 }
 
@@ -261,9 +263,9 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
     ^encoded_modules: [CoreJCIEncodedModule]{}
     ^seen_names: [String:Bool]{}
     loop idx in 0..<graph.modules.len() {
-        row: graph.modules[idx]
-        if names.module_is_core(row.module_identity) && row.module_identity != graph.canonical_effect_module_identity && row.package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
-            mod_key: names.module_text(graph.module_table, row.module_identity)
+        mod_id: graph.modules[idx].module_identity
+        if names.module_is_core(mod_id) && mod_id != graph.canonical_effect_module_identity && graph.modules[idx].package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
+            mod_key: names.module_text(graph.module_table, mod_id)
             if mod_key != "" && !seen_names.has_key(mod_key) {
                 seen_names[mod_key] = true
                 encoded_modules.push(core_jci_encode_one_module(graph, idx, ^shared_names))
@@ -455,6 +457,16 @@ priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> founda
     row: table.ranges[open].keys.texts.len()
     if row >= table.ranges[open].bound { return None }
     id: checked(U32{base + row}) ?? return None
+    if (row + 1) * 2 > mask {
+        core_jci_reserve_keys(^table.ranges[open].keys, 1)
+        new_mask: table.ranges[open].keys.mask
+        ^new_slot: hash & new_mask
+        loop table.ranges[open].keys.slots[new_slot] != 0 { new_slot = (new_slot + 1) & new_mask }
+        table.ranges[open].keys.texts.push(^^key)
+        table.ranges[open].keys.hashes.push(hash)
+        table.ranges[open].keys.slots[new_slot] = (hash << 32) | (row + 1)
+        return Val(foundation.SymbolID{id: id})
+    }
     table.ranges[open].keys.texts.push(^^key)
     table.ranges[open].keys.hashes.push(hash)
     table.ranges[open].keys.slots[slot] = (hash << 32) | (row + 1)
@@ -462,47 +474,205 @@ priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> founda
 }
 
 priv core_jci_key: fn(bytes: [U8], pool: ^codec.BodyCodecIn, graph: ^shared3.RegistrationGraph) -> foundation.SymbolID? {
-    raw: core_jci_text(bytes, ^pool) ?? return None
-    if raw.contains(shared3.BUILTIN_MODULE) {
+    span: core_jci_spelling(bytes, ^pool) ?? return None
+    if span.start == span.end { return Val(foundation.symbol_none()) }
+    raw: String.from_bytes(bytes[span.start..<span.end]) !! return None
+    if names.name_count(graph.compiler_builtin_names) > 1 && raw.contains(shared3.BUILTIN_MODULE) {
         key: shared3.core_body_builtin_key(graph, raw) ?? raw
         return core_jci_symbol(^graph.symbols, ^^key)
     }
     core_jci_symbol(^graph.symbols, ^^raw)
 }
 
-// Read common syntax nodes straight into the interner. Children precede
-// the parent's name just as in type_intern_syntax. Leave all other variants
-// (including non-minimal tag encodings) to the generated reader.
+// Read syntax nodes straight into the interner without allocating temporary
+// `foundation.Type` trees. Children precede the parent's name just as in
+// type_intern_syntax. Leave rare/non-minimal tag encodings to the generated reader.
 priv core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation.Interner) -> foundation.TypeID? {
     if pool.at >= pool.end { return None }
     tag: Int{bytes[pool.at]}
     zero: U32{0}
-    if tag == 11 {
-        pool.at += 1
-        span: core_jci_spelling(bytes, ^pool) ?? return None
-        name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
-        if name.id == names.NAME_UNIT.id { return Val(foundation.TYPE_ID_UNIT) }
-        return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Named, name.id, zero, zero))
-    }
-    if tag == 12 {
-        pool.at += 1
-        span: core_jci_spelling(bytes, ^pool) ?? return None
-        count: codec.body_codec_get_count(bytes, ^pool, 1)
-        if pool.failed { return None }
-        ^args: [U32]{}
-        args.try_reserve(count) !! ()
-        loop _ in 0..<count {
-            arg: core_jci_type(bytes, ^pool, ^table) ?? return None
-            args.push(arg.id)
+    if tag == {
+        0 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_INT)
         }
-        name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
-        return Val(foundation.type_intern(^table, foundation.TypeKind.Apply, name.id, zero, zero, args))
-    }
-    if tag == 5 || tag == 8 {
-        pool.at += 1
-        child: core_jci_type(bytes, ^pool, ^table) ?? return None
-        kind: if tag == 5 { foundation.TypeKind.List } else { foundation.TypeKind.Option }
-        return Val(foundation.type_intern_scalar(^table, kind, child.id, zero, zero))
+        1 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_FLOAT)
+        }
+        2 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_BOOL)
+        }
+        3 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_STRING)
+        }
+        4 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_CHAR)
+        }
+        5 -> {
+            pool.at += 1
+            child: core_jci_type(bytes, ^pool, ^table) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.List, child.id, zero, zero))
+        }
+        6 -> {
+            pool.at += 1
+            key: core_jci_type(bytes, ^pool, ^table) ?? return None
+            has_span: codec.body_codec_get_bool(bytes, ^pool)
+            if pool.failed { return None }
+            if !has_span {
+                val_ty: core_jci_type(bytes, ^pool, ^table) ?? return None
+                return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Map, key.id, val_ty.id, zero))
+            }
+            span: codec.get_span(bytes, ^pool)
+            if pool.failed { return None }
+            val_ty: core_jci_type(bytes, ^pool, ^table) ?? return None
+            return Val(type_views.type_make(^table, foundation.TypeView.Map{key: key, key_span: Val(span), value: val_ty}))
+        }
+        7 -> {
+            pool.at += 1
+            child: core_jci_type(bytes, ^pool, ^table) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Shared, child.id, zero, zero))
+        }
+        8 -> {
+            pool.at += 1
+            child: core_jci_type(bytes, ^pool, ^table) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Option, child.id, zero, zero))
+        }
+        9 -> {
+            pool.at += 1
+            ok: core_jci_type(bytes, ^pool, ^table) ?? return None
+            err: core_jci_type(bytes, ^pool, ^table) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Result, ok.id, err.id, zero))
+        }
+        10 -> {
+            pool.at += 1
+            pcount: codec.body_codec_get_count(bytes, ^pool, 1)
+            if pool.failed { return None }
+            ^params: [foundation.TypeID]{}
+            if pcount > 0 { params.try_reserve(pcount) !! () }
+            loop _ in 0..<pcount {
+                param: core_jci_type(bytes, ^pool, ^table) ?? return None
+                params.push(param)
+            }
+            has_ret: codec.body_codec_get_bool(bytes, ^pool)
+            if pool.failed { return None }
+            ret_id: if has_ret { core_jci_type(bytes, ^pool, ^table) ?? return None } else { foundation.type_none() }
+            if pool.at + 4 <= pool.end && bytes[pool.at] == U8{0} && bytes[pool.at + 1] == U8{0} && bytes[pool.at + 2] == U8{0} && bytes[pool.at + 3] == U8{0} {
+                pool.at += 4
+                return Val(foundation.type_intern(^table, foundation.TypeKind.Fn, ret_id.id, zero, zero, [U32]{}, params))
+            }
+            eb: codec.get_opt_list_effectrowentry(bytes, ^pool)
+            pc: body_codec.get_opt_list_callcontractrow(bytes, ^pool)
+            cm: body_codec.get_opt_functioncallmetadata(bytes, ^pool)
+            rvp: codec.get_opt_viewprovenancemap(bytes, ^pool)
+            if pool.failed { return None }
+            return Val(type_views.type_make(^table, foundation.TypeView.Fn{params: ^^params, ret: ret_id, effect_bound: ^^eb, param_contract: ^^pc, call_metadata: ^^cm, return_view_provenance: ^^rvp}))
+        }
+        11 -> {
+            pool.at += 1
+            span: core_jci_spelling(bytes, ^pool) ?? return None
+            name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
+            if name.id == names.NAME_UNIT.id { return Val(foundation.TYPE_ID_UNIT) }
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Named, name.id, zero, zero))
+        }
+        12 -> {
+            pool.at += 1
+            span: core_jci_spelling(bytes, ^pool) ?? return None
+            count: codec.body_codec_get_count(bytes, ^pool, 1)
+            if pool.failed { return None }
+            ^args: [U32]{}
+            if count > 0 { args.try_reserve(count) !! () }
+            loop _ in 0..<count {
+                arg: core_jci_type(bytes, ^pool, ^table) ?? return None
+                args.push(arg.id)
+            }
+            name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
+            return Val(foundation.type_intern(^table, foundation.TypeKind.Apply, name.id, zero, zero, args))
+        }
+        13 -> {
+            pool.at += 1
+            count: codec.body_codec_get_count(bytes, ^pool, 1)
+            if pool.failed { return None }
+            ^bounds: [U32]{}
+            if count > 0 { bounds.try_reserve(count) !! () }
+            loop _ in 0..<count {
+                span: core_jci_spelling(bytes, ^pool) ?? return None
+                name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
+                bounds.push(name.id)
+            }
+            return Val(foundation.type_intern(^table, foundation.TypeKind.TraitObject, zero, zero, zero, bounds))
+        }
+        14 -> {
+            pool.at += 1
+            count: codec.body_codec_get_count(bytes, ^pool, 1)
+            if pool.failed { return None }
+            ^children: [U32]{}
+            if count > 0 { children.try_reserve(count * 2) !! () }
+            loop _ in 0..<count {
+                span: core_jci_spelling(bytes, ^pool) ?? return None
+                name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
+                field_ty: core_jci_type(bytes, ^pool, ^table) ?? return None
+                children.push(name.id)
+                children.push(field_ty.id)
+            }
+            return Val(foundation.type_intern(^table, foundation.TypeKind.Tuple, zero, zero, zero, children))
+        }
+        16 -> {
+            pool.at += 1
+            signed: codec.body_codec_get_bool(bytes, ^pool)
+            bits: codec.body_codec_get_int(bytes, ^pool)
+            if pool.failed { return None }
+            if signed {
+                if bits == {
+                    8 -> return Val(foundation.TYPE_ID_I8)
+                    16 -> return Val(foundation.TYPE_ID_I16)
+                    32 -> return Val(foundation.TYPE_ID_I32)
+                    64 -> return Val(foundation.TYPE_ID_I64)
+                    else -> {}
+                }
+            } else {
+                if bits == {
+                    8 -> return Val(foundation.TYPE_ID_U8)
+                    16 -> return Val(foundation.TYPE_ID_U16)
+                    32 -> return Val(foundation.TYPE_ID_U32)
+                    64 -> return Val(foundation.TYPE_ID_U64)
+                    else -> {}
+                }
+            }
+            bits_u32: checked(U32{bits}) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.IntN, if signed { U32{1} } else { zero }, bits_u32, zero))
+        }
+        18 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_FLOAT32)
+        }
+        20 -> {
+            pool.at += 1
+            count: codec.body_codec_get_count(bytes, ^pool, 1)
+            if pool.failed { return None }
+            ^members: [U32]{}
+            if count > 0 { members.try_reserve(count) !! () }
+            loop _ in 0..<count {
+                member: core_jci_type(bytes, ^pool, ^table) ?? return None
+                members.push(member.id)
+            }
+            return Val(foundation.type_intern(^table, foundation.TypeKind.Union, zero, zero, zero, members))
+        }
+        21 -> {
+            pool.at += 1
+            span: core_jci_spelling(bytes, ^pool) ?? return None
+            payload: core_jci_type(bytes, ^pool, ^table) ?? return None
+            name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
+            return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Case, name.id, payload.id, zero))
+        }
+        24 -> {
+            pool.at += 1
+            return Val(foundation.TYPE_ID_NEVER)
+        }
+        else -> {}
     }
     syntax: codec.get_type(bytes, ^pool)
     if pool.failed { return None }
@@ -514,7 +684,7 @@ priv core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation
 // Resolve shared strings before dispatch for both registration and standalone jobs.
 priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3.RegistrationGraph, share_strings: Bool{false}) -> codec.BodyCodecIn? {
     if start < 0 || end > bytes.len() || start >= end { return None }
-    ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
+    ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, name_table: names.name_table_sized(2)}
     open: graph.symbols.ranges.len() - 1
     sym_count: codec.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed { return None }
@@ -531,7 +701,7 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     // writer publishes each new first occurrence directly, so duplicates in
     // this or later dictionaries reuse it without a per-record index pass.
     if decl_count > 0 && graph.decls.pending.len() > 0 { types_mod.decl_table_index(^graph.decls) }
-    core_jci_reserve_keys(^graph.symbols.ranges[open].keys, decl_count)
+    if decl_count > 0 { graph.decls.ids.try_reserve(decl_count) !! () }
     pool.decls.try_reserve(decl_count) !! ()
     loop _ in 0..<decl_count {
         sym_id: core_jci_key(bytes, ^pool, ^graph) ?? return None
@@ -579,10 +749,7 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     // 6. Payload length & exact bounds.
     payload_len: codec.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed || pool.at + payload_len != end { return None }
-    // Reuse the pool reader. Indexed payloads use the resolved IDs rather
-    // than the local name table used while reading inline type syntax.
     pool.indexed = true
-    pool.name_table = names.name_table_sized(2)
     Val(^^pool)
 }
 
@@ -888,7 +1055,7 @@ core_jci_problem: fn(bytes: [U8]) -> String? {
 // Verifies that one self-contained record's 5 pools and payload framing decode
 // cleanly to exact end-of-record.
 priv core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int) -> String? {
-    ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
+    ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, name_table: names.name_table_sized(2)}
     sym_count: codec.body_codec_get_count(bytes, ^pool, 1)
     loop _ in 0..<sym_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
     decl_count: codec.body_codec_get_count(bytes, ^pool, 1)

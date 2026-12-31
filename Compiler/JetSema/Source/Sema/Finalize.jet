@@ -948,6 +948,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     side_checked: side_checks(^type_delta, ^^final_graph, modules, plan, ^^side_index, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules, stage.package_policies, trace_sink)!
     final_graph = ^^side_checked.graph
     if side_checked.incomplete { complete = false }
+    has_ui_caps: side_checked.has_ui_caps
     liveness: ^^side_checked.liveness
     lifecycle: ^^side_checked.lifecycle
     field_caps: ^^side_checked.type_caps
@@ -1152,10 +1153,12 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     }
     // A UI host service needs its capability in the package's
     // `authority.needs` (E2937).
-    ui_index: shared3.core_ui_index(final_graph, core_usage.modules)
-    if ui_index.capabilities.len() > 0 {
-        if !finalize_check_ui_capabilities(final_graph, modules, stage.package_policies, core_usage, ui_index, ^diagnostics) {
-            complete = false
+    if has_ui_caps {
+        ui_index: shared3.core_ui_index(final_graph, core_usage.modules)
+        if ui_index.capabilities.len() > 0 {
+            if !finalize_check_ui_capabilities(final_graph, modules, stage.package_policies, core_usage, ui_index, ^diagnostics) {
+                complete = false
+            }
         }
     }
 
@@ -1891,6 +1894,8 @@ SideInputs: struct {
     effect_bounds: [Int],
     indexed: [Bool],
     policies: [shared3.RegistrationPackagePolicy],
+    has_ceiling: Bool{false},
+    has_ui_caps: Bool{false},
 }
 
 // Express checked-tree work in equivalent source bytes. Jobs retain their
@@ -1976,6 +1981,7 @@ SideChecksResult: struct {
     liveness: shared3.Result3,
     lifecycle: edition.LifecycleResult,
     type_caps: [U32:shared3.EffectTypeCap],
+    has_ui_caps: Bool{false},
 }
 
 SideJoined: struct {
@@ -2045,6 +2051,14 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     // Side workers only need the availability bits. The lead keeps sole
     // ownership of the indexes until every input has its final position.
     indexed: [loop row in 0..<modules.len() { effect_prepared.body_calls.has_key(row) }]
+    ^has_ceiling: false
+    loop policy in policies {
+        if policy.runtime_ceiling != None {
+            has_ceiling = true
+            break
+        }
+    }
+    has_ui_caps: shared3.core_graph_has_ui_capabilities(owned)
     if workers <= 1 {
         // One effect part: every module.
         whole: [Int]{0, modules.len()}
@@ -2052,17 +2066,21 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         ^sides: [loop job in 0..<side_jobs2(1) { side_run(^type_delta, job, owned, modules, type_caps, library, leaves, index, sources, whole, indexed, policies)! }]
         lifecycle: threads_mod.compiler_threads_taken(^sides[side_lifecycle(1)].lifecycle)
         joined: side_join(^type_delta, owned, modules, ^index, source_weights, verdict_bounds, ^^sides, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
-        loop module_row in modules {
-            if module_row.functions.len() == 0 { skip }
-            typestate_found.extend(shared3.check_module4(^type_delta, owned, table, module_row))
+        if !shared3.state_table_empty(table) {
+            loop module_row in modules {
+                if module_row.functions.len() == 0 { skip }
+                typestate_found.extend(shared3.check_module4(^type_delta, owned, table, module_row))
+            }
         }
         loop mod_idx in 0..<owned.modules.len() {
-            context: shared3.core_module_context(owned, owned.modules[mod_idx], modules[mod_idx].call_facts)
+            context: shared3.core_module_context(owned, owned.modules[mod_idx], modules[mod_idx].call_facts, has_ceiling: has_ceiling, ui_caps_known: true, has_ui_caps: has_ui_caps)
             ^collected: shared3.core_collected_empty()
-            shared3.core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx].program.items, 0, owned.modules[mod_idx].program.items.len(), context, ^collected)
+            if !context.skip_bodies {
+                shared3.core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx].program.items, 0, owned.modules[mod_idx].program.items.len(), context, ^collected)
+            }
             cores.push(shared3.core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.module_table, owned.modules[mod_idx].program.tables, owned.modules[mod_idx], context, modules[mod_idx].exact_int_reachable, collected))
         }
-        return SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^type_caps}
+        return SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^type_caps, has_ui_caps: has_ui_caps}
     }
     ^count: workers * CORE_JOBS_PER_THREAD
     if count > weights.len() { count = weights.len() }
@@ -2079,9 +2097,9 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     ^contexts: [loop _ in owned.modules { shared3.CoreModuleContext?{None} }]
     if split.len() > 0 {
         width: if workers < split.len() { workers } else { split.len() }
-        finalize_core_contexts(owned, modules, split, 0, width, ^contexts)!
+        finalize_core_contexts(owned, modules, split, 0, width, has_ceiling, has_ui_caps, ^contexts)!
     }
-    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: ^^index, effect_bounds: effect_bounds, indexed: indexed, policies: policies.copy()}
+    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: ^^index, effect_bounds: effect_bounds, indexed: indexed, policies: policies.copy(), has_ceiling: has_ceiling, has_ui_caps: has_ui_caps}
     ^sides: [loop job in 0..<side_jobs2(parts) { side_new(job) }]
     ^found: [loop _ in modules { [foundation.Diagnostic]{} }]
     ^core_rows: [loop job in 0..<inputs.jobs.len() { CoreCollected2{job: job, collected: shared3.core_collected_empty(), assembled: None} }]
@@ -2119,17 +2137,17 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     starts.push(job)
     if pending.len() > 0 {
         width: if pending.len() < workers { pending.len() } else { workers }
-        finalize_core_assemble_parts(owned, modules, inputs.split_contexts, core_rows, starts, pending, 0, width, ^ready)
+        finalize_core_assemble_parts(owned, modules, inputs.split_contexts, core_rows, starts, pending, 0, width, has_ceiling, has_ui_caps, ^ready)
     }
     cores.try_reserve(ready.len()) !! ()
     loop result in ^^ready {
         cores.push(^^result ?? panic("missing Core module usage"))
     }
     if trace_sink == .Val(sink) { sink.end("sema.side.core", pending.len()) }
-    SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^out_type_caps}
+    SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^out_type_caps, has_ui_caps: has_ui_caps}
 }
 
-priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int) -> [shared3.CoreModuleUsageResult] {
+priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int, has_ceiling: Bool, has_ui_caps: Bool) -> [shared3.CoreModuleUsageResult] {
     ^scratch: [foundation.InternerDelta]{}
     ^results: [shared3.CoreModuleUsageResult]{}
     loop at in first..<last {
@@ -2141,23 +2159,23 @@ priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules:
         if contexts[row] == .Val(context) {
             results.push(shared3.core_module_usage_assemble(graph.interner, ^scratch, graph.interner.names, graph.module_table, graph.modules[row].program.tables, graph.modules[row], context, modules[row].exact_int_reachable, collected))
         } else {
-            context: shared3.core_module_context(graph, graph.modules[row], modules[row].call_facts)
+            context: shared3.core_module_context(graph, graph.modules[row], modules[row].call_facts, has_ceiling: has_ceiling, ui_caps_known: true, has_ui_caps: has_ui_caps)
             results.push(shared3.core_module_usage_assemble(graph.interner, ^scratch, graph.interner.names, graph.module_table, graph.modules[row].program.tables, graph.modules[row], context, modules[row].exact_int_reachable, collected))
         }
     }
     results
 }
 
-priv finalize_core_assemble_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], part: Int, width: Int, ready: ^[shared3.CoreModuleUsageResult?]) {
+priv finalize_core_assemble_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], part: Int, width: Int, has_ceiling: Bool, has_ui_caps: Bool, ready: ^[shared3.CoreModuleUsageResult?]) {
     first: part * pending.len() /% width
     last: (part + 1) * pending.len() /% width
     ^results: [shared3.CoreModuleUsageResult]{}
     if part + 1 == width {
-        results = finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
+        results = finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last, has_ceiling, has_ui_caps)
     } else {
         sema_core_assembly_threads: #Task(.Group) {
-            head: #Task finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
-            finalize_core_assemble_parts(graph, modules, contexts, rows, starts, pending, part + 1, width, ^ready)
+            head: #Task finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last, has_ceiling, has_ui_caps)
+            finalize_core_assemble_parts(graph, modules, contexts, rows, starts, pending, part + 1, width, has_ceiling, has_ui_caps, ^ready)
             results = threads_mod.compiler_threads_joined(head)
         }
     }
@@ -2210,9 +2228,9 @@ side_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.R
                 position: base + side.effect_inputs.len()
                 if mod_idx < indexed.len() && indexed[mod_idx] {
                     // Reserve the slot; the lead owns its complete caller index.
-                    shared3.effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[mod_idx].functions, [shared3.CallSiteFact]{}, input, position, graph.decls, graph.symbols)
+                    shared3.effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[mod_idx].functions, [shared3.CallSiteFact]{}, input, position, graph.decls, graph.symbols, reg_functions: graph.modules[source_index].functions)
                 } else {
-                    shared3.effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[mod_idx].functions, modules[mod_idx].call_facts, input, position, graph.decls, graph.symbols)
+                    shared3.effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[mod_idx].functions, modules[mod_idx].call_facts, input, position, graph.decls, graph.symbols, reg_functions: graph.modules[source_index].functions)
                 }
                 side.effect_inputs.push(^^input)
             }
@@ -2221,24 +2239,24 @@ side_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.R
     side
 }
 
-priv finalize_core_context_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], from: Int, to: Int) -> [shared3.CoreModuleContext] {
-    [loop i in from..<to { shared3.core_module_context(graph, graph.modules[split[i]], modules[split[i]].call_facts) }]
+priv finalize_core_context_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], from: Int, to: Int, has_ceiling: Bool, has_ui_caps: Bool) -> [shared3.CoreModuleContext] {
+    [loop i in from..<to { shared3.core_module_context(graph, graph.modules[split[i]], modules[split[i]].call_facts, has_ceiling: has_ceiling, ui_caps_known: true, has_ui_caps: has_ui_caps) }]
 }
 
 // Only the joining thread writes the dense slots. No worker ever waits
 // on another range's context lock while walking a large module.
-priv finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], part: Int, width: Int, contexts: ^[shared3.CoreModuleContext?]) Err! {
+priv finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], part: Int, width: Int, has_ceiling: Bool, has_ui_caps: Bool, contexts: ^[shared3.CoreModuleContext?]) Err! {
     from: part * split.len() /% width
     to: (part + 1) * split.len() /% width
     if part + 1 == width {
         loop i in from..<to {
-            contexts[split[i]] = Val(shared3.core_module_context(graph, graph.modules[split[i]], modules[split[i]].call_facts))
+            contexts[split[i]] = Val(shared3.core_module_context(graph, graph.modules[split[i]], modules[split[i]].call_facts, has_ceiling: has_ceiling, ui_caps_known: true, has_ui_caps: has_ui_caps))
         }
         return
     }
     sema_core_context_threads: #Task(.Group) {
-        head: #Task finalize_core_context_range(graph, modules, split, from, to)
-        finalize_core_contexts(graph, modules, split, part + 1, width, ^contexts)!
+        head: #Task finalize_core_context_range(graph, modules, split, from, to, has_ceiling, has_ui_caps)
+        finalize_core_contexts(graph, modules, split, part + 1, width, has_ceiling, has_ui_caps, ^contexts)!
         ^rows: threads_mod.compiler_threads_joined(head)
         loop rows.len() > 0 {
             index: split[from + rows.len() - 1]
@@ -2247,15 +2265,19 @@ priv finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: [shar
     }
 }
 
-core_job: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], jobs: [CoreJob], contexts: [shared3.CoreModuleContext?], job: Int) -> CoreCollected2 {
+core_job: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], jobs: [CoreJob], contexts: [shared3.CoreModuleContext?], job: Int, has_ceiling: Bool, has_ui_caps: Bool) -> CoreCollected2 {
     module_index_value: jobs[job].module_index
     ^collected: shared3.core_collected_empty()
     if contexts[module_index_value] == .Val(shared_context) {
-        shared3.core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, shared_context, ^collected)
+        if !shared_context.skip_bodies {
+            shared3.core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, shared_context, ^collected)
+        }
         return CoreCollected2{job: job, collected: collected, assembled: None}
     }
-    context: shared3.core_module_context(graph, graph.modules[module_index_value], modules[module_index_value].call_facts)
-    shared3.core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
+    context: shared3.core_module_context(graph, graph.modules[module_index_value], modules[module_index_value].call_facts, has_ceiling: has_ceiling, ui_caps_known: true, has_ui_caps: has_ui_caps)
+    if !context.skip_bodies {
+        shared3.core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
+    }
     CoreCollected2{job: job, collected: shared3.core_collected_empty(), assembled: Val(shared3.core_module_usage_assemble(graph.interner, ^type_delta, graph.interner.names, graph.module_table, graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected))}
 }
 
@@ -2441,7 +2463,7 @@ side_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModule
                     claimed.typestate.push(Typestate{module_index: mod_idx, found: shared3.check_module4(^type_delta, graph, inputs.table, modules[mod_idx])})
                 }
             } else {
-                claimed.core.push(core_job(^type_delta, graph, modules, inputs.jobs, inputs.split_contexts, mod_idx - modules.len()))
+                claimed.core.push(core_job(^type_delta, graph, modules, inputs.jobs, inputs.split_contexts, mod_idx - modules.len(), inputs.has_ceiling, inputs.has_ui_caps))
             }
         }
         if trace_sink == .Val(sink) { sink.end("sema.side.job", slot) }

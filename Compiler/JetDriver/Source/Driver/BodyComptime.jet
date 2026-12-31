@@ -525,7 +525,7 @@ comptime_body_pass: fn(
             body_types += checked.declarations.type_defs.len()
             body_impls += checked.declarations.impls.len()
         }
-        reuse_staging: shared4.comptime_reuse_layouts(^carried_staging, current_graph.modules.len(), body_types, body_impls, values.len())
+        reuse_staging: shared4.comptime_reuse_layouts(^carried_staging, current_graph.modules.len(), body_types, body_impls, values.len(), Val(registration))
         lent_declared: if reuse_staging { [shared3.GraphModuleResult]{} } else { replace(^current_graph.modules, [shared3.GraphModuleResult]{}) }
         returned: shared4.run_comptime_carried(registration, lent_declared, None, ^^run_sources, foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values), ^functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache, prior_failed: shared4.has_errors2(diagnostics))!
         ^evaluated: ^^returned.run
@@ -1399,6 +1399,55 @@ priv from_literal_aliases_land: fn(aliases: [FromLiteralAlias], values: ^[shared
     landed
 }
 
+// Exact payload key for a pure, non-lowering, non-paired `#Rule` check that
+// was already evaluated and accepted (`Absent`, zero comptime input reads).
+AcceptedRuleEntry: struct {
+    module_identity: names_mod.ModuleID,
+    marker: String,
+    value: foundation.TComptimeValue,
+    words: [Int],
+    texts: [String],
+    types: [foundation.TComptimeValue],
+    values: [foundation.TComptimeValue],
+    written: [foundation.TComptimeValue],
+    exprs: [foundation.TComptimeValue],
+    primary: FromLiteralPrimary,
+}
+
+priv rule_check_bucket_key: fn(site: shared3.ComptimeRuleSite) -> String {
+    callee: if site.call.texts.len() >= 2 { site.call.texts[1].copy() } else { "" }
+    "{site.module_identity.id}\t{site.marker}\t{site.call.words.len()}\t{site.call.texts.len()}\t{callee}"
+}
+
+priv rule_check_cacheable: fn(source: shared3.ComptimeBodySource, site: shared3.ComptimeRuleSite) -> Bool {
+    !source.impure &&
+        !site.lowers &&
+        site.call.words.len() > check_rules.CALL_RULE_PAIRED_WORD &&
+        site.call.words[check_rules.CALL_RULE_PAIRED_WORD] == 0 &&
+        site.call.function_sources.len() == 0 &&
+        site.call.functions.len() == 0
+}
+
+priv rule_check_entry_matches: fn(entry: AcceptedRuleEntry, site: shared3.ComptimeRuleSite) -> Bool {
+    entry.module_identity == site.module_identity &&
+        entry.marker == site.marker &&
+        entry.words == site.call.words &&
+        entry.texts == site.call.texts &&
+        entry.value == site.value &&
+        entry.types == site.call.types &&
+        entry.values == site.call.values &&
+        entry.written == site.call.written &&
+        entry.exprs == site.call.exprs
+}
+
+priv rule_check_entry_find: fn(cache: [String:[AcceptedRuleEntry]], bucket_key: String, site: shared3.ComptimeRuleSite) -> FromLiteralPrimary? {
+    bucket: cache.get(bucket_key) ?? return None
+    loop entry in bucket {
+        if rule_check_entry_matches(entry, site) { return Val(entry.primary.copy()) }
+    }
+    None
+}
+
 // The same publication frontier spans user bodies, generated bodies and
 // Core demand. Batch keys must stay distinct across those boundaries.
 Landing: struct {
@@ -1406,6 +1455,8 @@ Landing: struct {
     passes: Int{0},
     defaults: param_defaults.RunDefaultCache{param_defaults.RunDefaultCache{}},
     from_literals: [String:FromLiteralPrimary]{[String:FromLiteralPrimary]{}},
+    accepted_rules: [String:[AcceptedRuleEntry]]{[String:[AcceptedRuleEntry]]{}},
+    accepted_rules_decls: Int{-1},
     staging: [ComptimeStaging]{[ComptimeStaging]{}},
     // Only committed answers survive generated/demand waves. Site and
     // module ordinals belong to the current splice index, never this cache.
@@ -1484,11 +1535,59 @@ land_body_comptime: fn(
         ^default_aliases: [param_defaults.RunDefaultAlias]{}
         ^batch_from_literals: [String:FromLiteralPrimary]{}
         ^from_literal_aliases: [FromLiteralAlias]{}
+        ^batch_rule_candidates: [{bucket: String, entry: AcceptedRuleEntry}]{}
+        if landing.accepted_rules_decls != registration.decls.rows.len() {
+            landing.accepted_rules = [String:[AcceptedRuleEntry]]{}
+            landing.accepted_rules_decls = registration.decls.rows.len()
+        }
         // Coalesce all independent `local_value`, `local_binding`, `from_literal`,
         // `default`, and rule sites into one combined evaluation wave, deduplicating
-        // pure `from_literal` and `#run` default sites across modules.
+        // pure `from_literal`, `#run` default, and already-accepted `#Rule` sites.
         loop pi in 0..<pending.len() {
-            if pending[pi].rule != None { skip }
+            ^matched_rule: FromLiteralPrimary?{None}
+            ^is_rule: false
+            if pending[pi].rule == .Val(site) {
+                is_rule = true
+                if rule_check_cacheable(pending[pi], site) {
+                    bucket_key: rule_check_bucket_key(site)
+                    if rule_check_entry_find(landing.accepted_rules, bucket_key, site) == .Val(primary) {
+                        matched_rule = Val(primary)
+                    } else {
+                        batch_rule_candidates.push({
+                            bucket: ^^bucket_key,
+                            entry: AcceptedRuleEntry{
+                                module_identity: site.module_identity,
+                                marker: site.marker.copy(),
+                                value: site.value.copy(),
+                                words: site.call.words.copy(),
+                                texts: site.call.texts.copy(),
+                                types: site.call.types.copy(),
+                                values: site.call.values.copy(),
+                                written: site.call.written.copy(),
+                                exprs: site.call.exprs.copy(),
+                                primary: FromLiteralPrimary{
+                                    module_identity: pending[pi].module_identity,
+                                    key: "{pending[pi].key}",
+                                },
+                            },
+                        })
+                    }
+                }
+            }
+            if is_rule {
+                if matched_rule == .Val(primary) {
+                    pending[pi].rule = None
+                    from_literal_aliases.push(FromLiteralAlias{
+                        primary_module: primary.module_identity,
+                        primary_key: primary.key.copy(),
+                        module_identity: pending[pi].module_identity,
+                        key: "{pending[pi].key}",
+                        destination_key: "{pending[pi].destination_key}",
+                        place: shared3.comptime_body_source_place(pending[pi]),
+                    })
+                }
+                skip
+            }
             if pending[pi].local_value || pending[pi].local_binding || ahead.covered[pi] {
                 // Ahead answers need no second copy of their expression tables.
                 if shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) && !ahead.covered[pi] {
@@ -1580,7 +1679,7 @@ land_body_comptime: fn(
         ^lent: carried_lend(^bodies.carried)
         graph_facts: ^^lent.graph_facts
         lent.graph_facts = None
-        reuse_staging: comptime_reuse_layouts(^landing.staging, bodies.modules.len(), body_types, body_impls, values.len())
+        reuse_staging: comptime_reuse_layouts(^landing.staging, bodies.modules.len(), body_types, body_impls, values.len(), Val(registration))
         lent_declared: if reuse_staging { [shared3.GraphModuleResult]{} } else { replace(^bodies.modules, [shared3.GraphModuleResult]{}) }
         trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
         run_source_count: run_sources.len()
@@ -1630,6 +1729,32 @@ land_body_comptime: fn(
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
         ^_: from_literal_aliases_land(from_literal_aliases, ^next_values)
         ^_: land_rules(^registration, batches, ^next_values, old_values_len)
+        if batch_rule_candidates.len() > 0 {
+            ^landed_rule_idx: [String:Int]{}
+            loop vi in old_values_len..<next_values.len() {
+                v_key: "{names_mod.module_index(next_values[vi].module_identity)}:{next_values[vi].key}"
+                if !landed_rule_idx.has_key(v_key) { landed_rule_idx[v_key] = vi }
+            }
+            loop cand in ^^batch_rule_candidates {
+                bucket: ^^cand.bucket
+                entry: ^^cand.entry
+                lookup: "{names_mod.module_index(entry.primary.module_identity)}:{entry.primary.key}"
+                if landed_rule_idx.get(lookup) == .Val(vi) && next_values[vi].value == .Unit && !next_values[vi].reads {
+                    if landing.accepted_rules.has_key(bucket) {
+                        ^exists: false
+                        loop existing in landing.accepted_rules[bucket] {
+                            if existing.words == entry.words && existing.texts == entry.texts && existing.value == entry.value && existing.types == entry.types && existing.values == entry.values && existing.written == entry.written && existing.exprs == entry.exprs {
+                                exists = true
+                                break
+                            }
+                        }
+                        if !exists { landing.accepted_rules[bucket].push(^^entry) }
+                    } else {
+                        landing.accepted_rules[bucket] = [AcceptedRuleEntry]{^^entry}
+                    }
+                }
+            }
+        }
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
         loop (fl_key, fl_primary) in batch_from_literals {
             if !landing.from_literals.has_key(fl_key) {

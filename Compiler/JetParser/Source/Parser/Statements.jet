@@ -813,23 +813,48 @@ parse_if_statement: fn(state: ^shared.State) -> foundation.StmtNode {
         }
         state.position = open_position
     }
-    ^parts: [shared.BranchPart]{}
-    body: parse_if_body(^state, ^parts, cond_span)
+    first: parse_if_body_first(^state, cond_span)
+    first_part: first.part
     then_end: state.position
-    ^arms: [foundation.SwitchArm]{foundation.SwitchArm{cond: condition.expr.copy(), body: ^^body, span: foundation.ast_expr_span(state.ast[0], condition.expr)}}
+    ^arms: [foundation.SwitchArm]{foundation.SwitchArm{cond: condition.expr.copy(), body: ^^first.statements, span: foundation.ast_expr_span(state.ast[0], condition.expr)}}
     ^else_body: [foundation.StmtNode]?{None}
-    chained: shared.current_kind(^state) == lexer.TOKEN_KW_ELSE && shared.kind_at(^state, 1) == lexer.TOKEN_KW_IF
-    else_body = parse_if_else_chain(^state, ^arms, ^parts)
-    // L0507: a chained branch, or a braced one whose first body runs over
-    // several lines and has an `else`, prefers one ordered arm table. A
-    // first body closed on the `if` line (`if c { return x } else {`)
-    // stays a classic branch.
-    if chained || (braced && else_body != None && shared.authored_line_break(state, branch_start, then_end)) {
-        shared.prefer_arm_table(^state, start.span, parts, saved_diagnostics)
+    if shared.current_kind(^state) == lexer.TOKEN_KW_ELSE {
+        chained: shared.kind_at(^state, 1) == lexer.TOKEN_KW_IF
+        ^parts: [shared.BranchPart]{first_part}
+        else_body = parse_if_else_chain(^state, ^arms, ^parts)
+        // L0507: a chained branch, or a braced one whose first body runs over
+        // several lines and has an `else`, prefers one ordered arm table. A
+        // first body closed on the `if` line (`if c { return x } else {`)
+        // stays a classic branch.
+        if chained || (braced && else_body != None && shared.authored_line_break(state, branch_start, then_end)) {
+            shared.prefer_arm_table(^state, start.span, parts, saved_diagnostics)
+        }
     }
     bool_id: shared.node_id(^state)
     switch_subject: views.ast_add_expr_bool(^state.ast[0], true, start.span, bool_id)
     views.ast_add_stmt_switch(^state.ast[0], switch_subject, arms, else_body, start.span)
+}
+
+priv FirstIfBody: struct {
+    statements: [foundation.StmtNode],
+    part: shared.BranchPart,
+}
+
+priv parse_if_body_first: fn(state: ^shared.State, cond: foundation.Span) -> FirstIfBody {
+    token: shared.current2(^state)
+    if token.kind == lexer.TOKEN_LBRACE {
+        may_stand_bare: shared.branch_body_may_stand_bare(^state)
+        block: shared.parse_block(^state)
+        one_stmt: block.statements.len() == 1
+        return FirstIfBody{
+            statements: ^^block.statements,
+            part: shared.BranchPart{is_else: false, cond: cond, body: foundation.Span{start: token.span.start, end: shared.prev_token_end(state)}, bare: may_stand_bare && one_stmt},
+        }
+    }
+    ^parts: [shared.BranchPart]{}
+    stmts: parse_if_body(^state, ^parts, cond)
+    part: if parts.len() > 0 { parts[0] } else { shared.BranchPart{is_else: false, cond: cond, body: token.span.copy(), bare: false} }
+    FirstIfBody{statements: ^^stmts, part: part}
 }
 
 // The `else if` links and final `else` of a classic `if`. Each link takes the
@@ -878,8 +903,9 @@ parse_if_body: fn(state: ^shared.State, parts: ^[shared.BranchPart], cond: found
     }
     may_stand_bare: shared.branch_body_may_stand_bare(^state)
     block: shared.parse_block(^state)
-    parts.push(shared.BranchPart{is_else: false, cond: cond, body: foundation.Span{start: token.span.start, end: shared.prev_token_end(state)}, bare: may_stand_bare && block.statements.len() == 1})
-    block.statements.copy()
+    one_stmt: block.statements.len() == 1
+    parts.push(shared.BranchPart{is_else: false, cond: cond, body: foundation.Span{start: token.span.start, end: shared.prev_token_end(state)}, bare: may_stand_bare && one_stmt})
+    ^^block.statements
 }
 
 parse_else_body: fn(state: ^shared.State, parts: ^[shared.BranchPart]) -> [foundation.StmtNode] {
@@ -887,8 +913,9 @@ parse_else_body: fn(state: ^shared.State, parts: ^[shared.BranchPart]) -> [found
     if token.kind == lexer.TOKEN_LBRACE {
         may_stand_bare: shared.branch_body_may_stand_bare(^state)
         block: shared.parse_block(^state)
-        parts.push(shared.BranchPart{is_else: true, cond: foundation.Span{start: token.span.start, end: token.span.start}, body: foundation.Span{start: token.span.start, end: shared.prev_token_end(state)}, bare: may_stand_bare && block.statements.len() == 1})
-        return block.statements.copy()
+        one_stmt: block.statements.len() == 1
+        parts.push(shared.BranchPart{is_else: true, cond: foundation.Span{start: token.span.start, end: token.span.start}, body: foundation.Span{start: token.span.start, end: shared.prev_token_end(state)}, bare: may_stand_bare && one_stmt})
+        return ^^block.statements
     }
     if token.kind == lexer.TOKEN_UNIFIED_ARROW {
         shared.bump(^state)

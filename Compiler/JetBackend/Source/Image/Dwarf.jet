@@ -142,15 +142,16 @@ eh_frame: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [I
     eh_frame_threads(debug_value, offsets, sizes, symbols, threads_mod.compiler_threads_single())
 }
 
-// Bytes `from..<to` of `src` onto `dst`; most pieces are short.
+// Bytes `from..<to` of `src` onto `dst` without allocating a temporary slice.
 append: fn(dst: ^[U8], src: [U8], from: Int, to: Int) {
-    if to - from > 16 { return dst.extend(src[from..<to]) }
+    if to <= from { return }
+    dst.try_reserve(to - from) !! ()
     loop k in from..<to { dst.push(src[k]) }
 }
 
 // The function's call frame instructions.
 frame_rows: fn(eh: ^[U8], row: emission.X64FunctionDebug) {
-    if row.finished.frame > 0 { append(^eh, row.finished.rows, 0, row.finished.frame) } else { eh.extend(row.cfi.copy()) }
+    if row.finished.frame > 0 { append(^eh, row.finished.rows, 0, row.finished.frame) } else { append(^eh, row.cfi, 0, row.cfi.len()) }
 }
 
 // About how many line rows the function has.
@@ -242,7 +243,7 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
     ^bounds: [Int]{}
     loop p in 0..<workers { bounds.push((count * p) /% workers) }
     bounds.push(count)
-    chunks: eh_chunks(debug_value, offsets, sizes, symbols, bounds, 0)
+    ^chunks: eh_chunks(debug_value, offsets, sizes, symbols, bounds, 0)
     ^total_bytes: eh.len()
     ^total_relas: 0
     loop c in chunks {
@@ -252,9 +253,11 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
     eh.try_reserve(total_bytes) !! ()
     ^relas: [common.X64ObjectRela]{}
     relas.try_reserve(total_relas) !! ()
-    loop chunk in ^^chunks {
+    chunks.reverse()
+    loop chunks.len() > 0 {
+        ^chunk: chunks.pop() ?? break
         base: eh.len()
-        eh.extend(chunk.bytes.copy())
+        eh.extend(replace(^chunk.bytes, [U8]{}))
         loop p in chunk.patches {
             at: base + p
             common.patch_u32(^eh, at, at)
@@ -1615,15 +1618,15 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
     weights.try_reserve(count) !! ()
     ^total_rows: 0
     loop row in debug_value {
-        w: 1 + row.lines.len()
+        w: 1 + line_weight(row)
         weights.push(w)
         total_rows += w
     }
     workers: threads_mod.compiler_threads_admit(threads, count, total_rows, LINE_MIN_ROWS_PER_THREAD, 0, 0)
     if workers <= 1 {
-        body: line_range(program, functions, debug_value, offsets, sizes, symbols, 0, count)
+        ^body: line_range(program, functions, debug_value, offsets, sizes, symbols, 0, count)
         base: line.len()
-        line.extend(body.bytes.copy())
+        line.extend(replace(^body.bytes, [U8]{}))
         loop r in body.relas {
             relas.push(common.X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
@@ -1631,7 +1634,7 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
         return SectionRows{bytes: ^^line, relas: ^^relas}
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    chunks: line_chunks(program, functions, debug_value, offsets, sizes, symbols, bounds, 0)
+    ^chunks: line_chunks(program, functions, debug_value, offsets, sizes, symbols, bounds, 0)
     ^total_bytes: line.len()
     ^total_relas: 0
     loop c in chunks {
@@ -1640,9 +1643,11 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
     }
     line.try_reserve(total_bytes) !! ()
     relas.try_reserve(total_relas) !! ()
-    loop chunk in ^^chunks {
+    chunks.reverse()
+    loop chunks.len() > 0 {
+        ^chunk: chunks.pop() ?? break
         base: line.len()
-        line.extend(chunk.bytes.copy())
+        line.extend(replace(^chunk.bytes, [U8]{}))
         loop r in chunk.relas {
             relas.push(common.X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }

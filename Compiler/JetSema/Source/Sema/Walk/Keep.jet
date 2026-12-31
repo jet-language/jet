@@ -275,7 +275,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         ^_: core_left(^worker, func, sig_why)
         return None
     }
-    if !core_ast_eligible(tables, program.core[0].names.texts, func.body) {
+    if !core_ast_eligible_in(^worker[0].mc_size, ^worker[0].mc_inline, program.core[0].program, program.core[0], program.core[0].files[at_module], tables, func.body) {
         ^_: core_left(^worker, func, 1109)
         return None
     }
@@ -732,8 +732,8 @@ core_machine_has_drop: fn(program: shared5.Program, facts: CoreFacts, ty: U32, d
     core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, ty, depth)
 }
 
-// Mirrors `f.lay.ints[ty] < 0` in `Machine/FromTypes.jet`.
-core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Bool {
+// Mirrors `f.lay.needs_settle[ty]` in `Machine/FromTypes.jet`.
+core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Bool {
     if depth <= 0 {
         hit_depth = true
         return true
@@ -760,7 +760,7 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
         } else {
             res = false
             loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-                if core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
+                if core_machine_needs_settle_rec(^mc_size, ^mc_settle, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
                     res = true
                     break
                 }
@@ -772,7 +772,15 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
         } else if !core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) {
             res = true
         } else {
-            res = core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, ty, depth - 1, ^sub_hit)
+            res = false
+            first: Int{program.enum_start[row]}
+            end: Int{program.enum_start[row + 1]}
+            loop p in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
+                if core_machine_needs_settle_rec(^mc_size, ^mc_settle, ^mc_inline, program, facts, program.payload_type[p], depth - 1, ^sub_hit) {
+                    res = true
+                    break
+                }
+            }
         }
     }
     if sub_hit {
@@ -784,17 +792,16 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
     res
 }
 
-core_machine_needs_settle_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+core_machine_needs_settle_c: fn(mc_size: ^[Int], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
     ^hit: false
-    core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, depth, ^hit)
+    core_machine_needs_settle_rec(^mc_size, ^mc_settle, ^mc_inline, program, facts, ty, depth, ^hit)
 }
 
 core_machine_needs_settle: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
     ^mc_size: [Int]{}
-    ^mc_drop: [U8]{}
     ^mc_settle: [U8]{}
     ^mc_inline: [U8]{}
-    core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, depth)
+    core_machine_needs_settle_c(^mc_size, ^mc_settle, ^mc_inline, program, facts, ty, depth)
 }
 
 core_machine_far: fn(body: shared5.Body, node: Int) -> Bool {
@@ -898,6 +905,7 @@ core_machine_type_reject_kind: fn(program: shared5.Program, facts: CoreFacts, ty
 
 core_machine_sig_reject_code: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, function: Int) -> Int {
     if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return 1120 }
+    if function >= facts.func_symbol.len() || types.symbol_is_none(facts.func_symbol[function]) { return 1120 }
     res: program.func_result[function]
     if res == shared5.TYPE_NONE { return 1122 }
     if program.type_kind[Int{res}] == shared5.KIND_RESULT { return 1121 }
@@ -909,6 +917,25 @@ core_machine_sig_reject_code: fn(mc_size: ^[Int], mc_inline: ^[U8], program: sha
         if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return 1127 }
     }
     0
+}
+
+// Fast O(params) callee pre-filter for direct `.Call` sites during AST scan
+// (mirrors `core_machine_eligible_c`'s `NODE_CALL` signature checks).
+priv core_machine_callee_ok_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, callee: Int, arg_count: Int) -> Bool {
+    if callee < 0 || callee >= facts.func_symbol.len() || types.symbol_is_none(facts.func_symbol[callee]) { return false }
+    if program.func_marks[callee] & ~(shared5.MARK_ROW | shared5.MARK_INLINE) != shared5.MARK_KNOWN { return false }
+    first: Int{program.func_start[callee]}
+    end: Int{program.func_start[callee + 1]}
+    if arg_count != end - first { return false }
+    res: program.func_result[callee]
+    if res == shared5.TYPE_NONE || (res != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, res, 16)) { return false }
+    loop at in first..<end {
+        pt: program.param_type[at]
+        pty: pt & shared5.PARAM_TYPE
+        if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return false }
+        if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return false }
+    }
+    true
 }
 
 // Fast O(params) signature pre-filter before resetting or walking a body.
@@ -926,13 +953,278 @@ core_machine_sig_eligible: fn(program: shared5.Program, facts: CoreFacts, functi
 // constructs guaranteed unsupported by `FromRows`/`Machine` pay near-zero cost
 // before falling back to legacy `pass3`.
 core_ast_eligible: fn(tables: foundation.ASTTables, names: [String], stmts: [foundation.StmtNode]) -> Bool {
-    core_ast_stmts_ok(tables, names, stmts, 0, stmts.len(), 64)
+    core_ast_stmts_ok(tables, names, [U8]{}, stmts, 0, stmts.len(), 64)
 }
 
-core_ast_stmts_ok: fn(tables: foundation.ASTTables, names: [String], stmts: [foundation.StmtNode], start: Int, count: Int, depth: Int) -> Bool {
+// Program- and source-aware AST pre-filter used by `core_take_kept` to catch
+// triple-quoted interpolated strings, unsupported builtins (`print`, `assert`,
+// `assert_eq`, `checked`, `saturating`), default-arg calls, and calls to
+// ineligible callees BEFORE paying for `shared5.check_one`.
+priv core_ast_eligible_in: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, file: shared5.File, tables: foundation.ASTTables, stmts: [foundation.StmtNode]) -> Bool {
+    core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, stmts, 0, stmts.len(), 64)
+}
+
+priv core_ast_stmts_in: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, file: shared5.File, tables: foundation.ASTTables, stmts: [foundation.StmtNode], start: Int, count: Int, depth: Int) -> Bool {
     if depth <= 0 { return true }
     loop idx in start..<(start + count) {
-        if !core_ast_stmt_ok(tables, names, stmts[idx].id, depth - 1) { return false }
+        if !core_ast_stmt_in(^mc_size, ^mc_inline, program, facts, file, tables, stmts[idx].id, depth - 1) { return false }
+    }
+    true
+}
+
+priv core_ast_stmt_in: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, file: shared5.File, tables: foundation.ASTTables, stmt_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || stmt_id < tables.stmt_base { return true }
+    row: Int{stmt_id - tables.stmt_base}
+    if row < 0 || row >= tables.stmt_tag.len() { return true }
+    if tables.stmt_tag[row] == {
+        .Expr -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.stmt_a[row], depth - 1)
+        .Val -> {
+            binding: tables.bindings[Int{tables.stmt_a[row]}]
+            if binding.markers.len() > 0 || binding.reactive_upgrade || binding.meta != None || binding.is_comptime || binding.ct != None || binding.uninit || binding.pattern != None || binding.arena_view || binding.string_view { return false }
+            core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, binding.init.id, depth - 1)
+        }
+        .Assign -> {
+            base: Int{tables.stmt_a[row]}
+            op_w: tables.extra[base + 1]
+            if op_w != U32{0} {
+                op: Int{op_w - U32{1}}
+                if op == 3 || op == 7 || op == 19 { return false }
+            }
+            lhs_id: tables.extra[base + 0]
+            if lhs_id >= tables.expr_base {
+                lhs_row: Int{lhs_id - tables.expr_base}
+                if lhs_row >= 0 && lhs_row < tables.expr_tag.len() {
+                    ltag: tables.expr_tag[lhs_row]
+                    if ltag != .Ident && ltag != .Field && ltag != .Index { return false }
+                }
+            }
+            core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, lhs_id, depth - 1) && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 4], depth - 1)
+        }
+        .Return -> {
+            val_id: tables.extra[Int{tables.stmt_a[row]}]
+            if val_id == U32{0} { true } else { core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, val_id, depth - 1) }
+        }
+        .Switch -> {
+            base: Int{tables.stmt_a[row]}
+            if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 0], depth - 1) { return false }
+            arms_start: Int{tables.extra[base + 1]}
+            arms_len: Int{tables.extra[base + 2]}
+            loop ai in arms_start..<(arms_start + arms_len) {
+                if tables.list_switch_arm[ai].through != None { return false }
+                if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_switch_arm[ai].cond.id, depth - 1) { return false }
+                if !core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1) { return false }
+            }
+            else_start: tables.extra[base + 3]
+            if else_start != foundation.AST_NO_RANGE {
+                if !core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_stmt, Int{else_start}, Int{tables.extra[base + 4]}, depth - 1) { return false }
+            }
+            true
+        }
+        .Jump -> {
+            base: Int{tables.stmt_a[row]}
+            tables.extra[base + 1] == U32{0} && tables.extra[base + 2] == U32{0}
+        }
+        .Loop -> {
+            base: Int{tables.stmt_a[row]}
+            if tables.extra[base + 6] != U32{0} { return false }
+            head_ok: if tables.loop_heads[Int{tables.extra[base + 0]}] == {
+                .Forever -> true
+                .While(cond) -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, cond.id, depth - 1)
+                .For(_, _, second, kind, _) -> if kind == {
+                    .Range(start, end, step, _) -> step == None && second == None && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, start.id, depth - 1) && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, end.id, depth - 1)
+                    .In(collection, step, failure_mark) -> step == None && failure_mark == None && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, collection.id, depth - 1)
+                    .InMut(_, _, _) -> false
+                }
+                .Counted(_, _, _) -> false
+            }
+            head_ok && core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1)
+        }
+        .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> false
+    }
+}
+
+priv core_ast_if_val_in: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, file: shared5.File, tables: foundation.ASTTables, expr_id: U32, depth: Int) -> Bool {
+    if expr_id >= tables.expr_base {
+        row: Int{expr_id - tables.expr_base}
+        if row >= 0 && row < tables.expr_tag.len() && tables.expr_tag[row] == .NoElse { return true }
+    }
+    core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, expr_id, depth)
+}
+
+priv core_ast_expr_in: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, file: shared5.File, tables: foundation.ASTTables, expr_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || expr_id < tables.expr_base { return true }
+    row: Int{expr_id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return true }
+    names: facts.names.texts
+    if tables.expr_tag[row] == {
+        .Bool | .Char | .Ident | .Absent -> true
+        .Int -> tables.extra[Int{tables.expr_a[row]} + 1] == U32{0}
+        .Paren | .Field | .Present -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.expr_a[row], depth - 1)
+        .Unary -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.expr_b[row], depth - 1)
+        .Binary -> {
+            base: Int{tables.expr_a[row]}
+            op: Int{tables.extra[base]}
+            if op == 7 || op == 19 { return false }
+            core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 1], depth - 1) && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 2], depth - 1)
+        }
+        .Index -> {
+            base: Int{tables.expr_a[row]}
+            core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 0], depth - 1) && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 1], depth - 1)
+        }
+        .ListLit -> {
+            first: Int{tables.expr_a[row]}
+            count: Int{tables.expr_b[row]}
+            loop idx in first..<(first + count) {
+                if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_expr[idx].id, depth - 1) { return false }
+            }
+            true
+        }
+        .Str -> {
+            pstart: Int{tables.expr_a[row]}
+            pcount: Int{tables.expr_b[row]}
+            if pcount == 0 { return true }
+            if pcount == 1 && tables.list_str_part[pstart] == .Lit(nid) {
+                id: Int{nid.id}
+                return id >= 0 && id < names.len()
+            }
+            ^interp_count: 0
+            loop pi in pstart..<(pstart + pcount) {
+                if tables.list_str_part[pi] == {
+                    .Lit(nid) -> {
+                        id: Int{nid.id}
+                        if id < 0 || id >= names.len() { return false }
+                    }
+                    .Interp(e, fmt) -> {
+                        if fmt != None || !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, e.id, depth - 1) { return false }
+                        interp_count += 1
+                    }
+                    .Byte(_) -> { return false }
+                }
+            }
+            if interp_count == 0 { return false }
+            src: file.source
+            s0: Int{tables.expr_span_start[row]}
+            s1: Int{tables.expr_span_end[row]}
+            if s0 >= 0 && s1 - s0 >= 6 && s1 <= src.len() && src[s0] == U8{34} && src[s0 + 1] == U8{34} && src[s0 + 2] == U8{34} { return false }
+            true
+        }
+        .Call -> {
+            c: tables.calls[Int{tables.expr_a[row]}]
+            if c.type_args.len() > 0 { return false }
+            decl: shared5.file_decl(program, file, c.name.id)
+            if decl & U32{7} == shared5.DECL_FUNC {
+                if !core_machine_callee_ok_c(^mc_size, ^mc_inline, program, facts, Int{decl >> 3}, c.args.len()) { return false }
+            } else if decl != U32{0} || shared5.file_alias(file, c.name.id) != U32{0} {
+                return false
+            } else {
+                nid: Int{c.name.id}
+                if nid < 0 || nid >= names.len() { return false }
+                cname: names[nid]
+                ac: c.args.len()
+                if cname == "Val" || cname == "panic" {
+                    if ac != 1 { return false }
+                } else if cname == "swap" || cname == "replace" {
+                    if ac != 2 { return false }
+                } else if cname == "wrapping" {
+                    if ac != 1 { return false }
+                    arow: core_unwrap_paren_expr(tables, c.args[0].expr.id)
+                    if arow < 0 || tables.expr_tag[arow] != .Binary || tables.extra[Int{tables.expr_a[arow]}] > U32{2} { return false }
+                } else {
+                    return false
+                }
+            }
+            loop arg in c.args {
+                if arg.spread || !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, arg.expr.id, depth - 1) { return false }
+            }
+            true
+        }
+        .MethodCall -> {
+            base: Int{tables.expr_a[row]}
+            if tables.extra[base + 3] != U32{0} || tables.extra[base + 5] != U32{0} { return false }
+            rec_id: tables.extra[base + 0]
+            mnid_u: tables.extra[base + 1]
+            astart: Int{tables.extra[base + 6]}
+            alen: Int{tables.extra[base + 7]}
+            ^rec_is_alias: false
+            if rec_id >= tables.expr_base {
+                rec_row: Int{rec_id - tables.expr_base}
+                if rec_row >= 0 && rec_row < tables.expr_tag.len() && tables.expr_tag[rec_row] == .Ident {
+                    if tables.expr_a[rec_row] == names_mod.NAME_TASK_FORM_RECEIVER.id { return false }
+                    if shared5.file_alias(file, tables.expr_a[rec_row]) != U32{0} { rec_is_alias = true }
+                }
+            }
+            if !rec_is_alias && program.root_names.get(mnid_u) != None { return false }
+            mnid: Int{mnid_u}
+            if alen == 0 && mnid >= 0 && mnid < names.len() && names[mnid] == "move" { return false }
+            if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, rec_id, depth - 1) { return false }
+            loop ai in astart..<(astart + alen) {
+                if tables.list_call_arg[ai].spread || !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
+            }
+            true
+        }
+        .TypedLit -> {
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
+                .Empty -> true
+                .Value(v) -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, v.id, depth - 1)
+                .Elements(elems) -> {
+                    loop el in elems {
+                        if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, el.id, depth - 1) { return false }
+                    }
+                    true
+                }
+                .Fields(fields) -> {
+                    loop fld in fields {
+                        if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, fld.value.id, depth - 1) { return false }
+                    }
+                    true
+                }
+                .Entries(_) | .ByteText(_) -> false
+            }
+        }
+        .EnumLit -> {
+            base: Int{tables.expr_a[row]}
+            astart: Int{tables.extra[base + 4]}
+            alen: Int{tables.extra[base + 5]}
+            loop ai in astart..<(astart + alen) {
+                ok: if tables.list_enum_lit_arg[ai] == {
+                    .Positional(v) -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, v.id, depth - 1)
+                    .Named(_, e) -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, e.id, depth - 1)
+                }
+                if !ok { return false }
+            }
+            true
+        }
+        .PatternTest -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.expr_a[row], depth - 1) && core_ast_pattern_ok(tables, tables.expr_b[row], depth - 1)
+        .OrFallback -> {
+            base: Int{tables.expr_a[row]}
+            if tables.extra[base + 2] == U32{0} { return false }
+            if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 0], depth - 1) { return false }
+            if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
+                .Value(fb) -> core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, fb.id, depth - 1)
+                .Return(ret_val, _) -> if ret_val == .Val(rv) { core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, rv.id, depth - 1) } else { true }
+                .Break(_) | .Continue(_) -> true
+                .Panic(_, args) -> args.len() == 1 && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, args[0].expr.id, depth - 1)
+                .Block(_, _, _) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
+            }
+        }
+        .If -> {
+            base: Int{tables.expr_a[row]}
+            if !core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 0], depth - 1) { return false }
+            if !core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1) { return false }
+            if !core_ast_if_val_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 3], depth - 1) { return false }
+            if !core_ast_stmts_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, depth - 1) { return false }
+            core_ast_if_val_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.extra[base + 6], depth - 1)
+        }
+        .Float -> tables.extra[Int{tables.expr_a[row]} + 1] == U32{0}
+        .Place -> foundation.ast_dec_place_access(tables.expr_b[row]) == foundation.PlaceAccess.Take && core_ast_expr_in(^mc_size, ^mc_inline, program, facts, file, tables, tables.expr_a[row], depth - 1)
+        .CompareChain | .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
+    }
+}
+
+core_ast_stmts_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8], stmts: [foundation.StmtNode], start: Int, count: Int, depth: Int) -> Bool {
+    if depth <= 0 { return true }
+    loop idx in start..<(start + count) {
+        if !core_ast_stmt_ok(tables, names, source, stmts[idx].id, depth - 1) { return false }
     }
     true
 }
@@ -968,16 +1260,16 @@ core_ast_pattern_ok: fn(tables: foundation.ASTTables, pat_id: U32, depth: Int) -
     }
 }
 
-core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], stmt_id: U32, depth: Int) -> Bool {
+core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8], stmt_id: U32, depth: Int) -> Bool {
     if depth <= 0 || stmt_id < tables.stmt_base { return true }
     row: Int{stmt_id - tables.stmt_base}
     if row < 0 || row >= tables.stmt_tag.len() { return true }
     if tables.stmt_tag[row] == {
-        .Expr -> core_ast_expr_ok(tables, names, tables.stmt_a[row], depth - 1)
+        .Expr -> core_ast_expr_ok(tables, names, source, tables.stmt_a[row], depth - 1)
         .Val -> {
             binding: tables.bindings[Int{tables.stmt_a[row]}]
-            if binding.markers.len() > 0 || binding.is_comptime || binding.uninit || binding.pattern != None { return false }
-            core_ast_expr_ok(tables, names, binding.init.id, depth - 1)
+            if binding.markers.len() > 0 || binding.reactive_upgrade || binding.meta != None || binding.is_comptime || binding.ct != None || binding.uninit || binding.pattern != None || binding.arena_view || binding.string_view { return false }
+            core_ast_expr_ok(tables, names, source, binding.init.id, depth - 1)
         }
         .Assign -> {
             base: Int{tables.stmt_a[row]}
@@ -994,25 +1286,25 @@ core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], stmt_id: U32
                     if ltag != .Ident && ltag != .Field && ltag != .Index { return false }
                 }
             }
-            core_ast_expr_ok(tables, names, lhs_id, depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 4], depth - 1)
+            core_ast_expr_ok(tables, names, source, lhs_id, depth - 1) && core_ast_expr_ok(tables, names, source, tables.extra[base + 4], depth - 1)
         }
         .Return -> {
             val_id: tables.extra[Int{tables.stmt_a[row]}]
-            if val_id == U32{0} { true } else { core_ast_expr_ok(tables, names, val_id, depth - 1) }
+            if val_id == U32{0} { true } else { core_ast_expr_ok(tables, names, source, val_id, depth - 1) }
         }
         .Switch -> {
             base: Int{tables.stmt_a[row]}
-            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            if !core_ast_expr_ok(tables, names, source, tables.extra[base + 0], depth - 1) { return false }
             arms_start: Int{tables.extra[base + 1]}
             arms_len: Int{tables.extra[base + 2]}
             loop ai in arms_start..<(arms_start + arms_len) {
                 if tables.list_switch_arm[ai].through != None { return false }
-                if !core_ast_expr_ok(tables, names, tables.list_switch_arm[ai].cond.id, depth - 1) { return false }
-                if !core_ast_stmts_ok(tables, names, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1) { return false }
+                if !core_ast_expr_ok(tables, names, source, tables.list_switch_arm[ai].cond.id, depth - 1) { return false }
+                if !core_ast_stmts_ok(tables, names, source, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1) { return false }
             }
             else_start: tables.extra[base + 3]
             if else_start != foundation.AST_NO_RANGE {
-                if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{else_start}, Int{tables.extra[base + 4]}, depth - 1) { return false }
+                if !core_ast_stmts_ok(tables, names, source, tables.list_stmt, Int{else_start}, Int{tables.extra[base + 4]}, depth - 1) { return false }
             }
             true
         }
@@ -1025,61 +1317,74 @@ core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], stmt_id: U32
             if tables.extra[base + 6] != U32{0} { return false }
             head_ok: if tables.loop_heads[Int{tables.extra[base + 0]}] == {
                 .Forever -> true
-                .While(cond) -> core_ast_expr_ok(tables, names, cond.id, depth - 1)
+                .While(cond) -> core_ast_expr_ok(tables, names, source, cond.id, depth - 1)
                 .For(_, _, second, kind, _) -> if kind == {
-                    .Range(start, end, step, _) -> step == None && second == None && core_ast_expr_ok(tables, names, start.id, depth - 1) && core_ast_expr_ok(tables, names, end.id, depth - 1)
-                    .In(collection, step, failure_mark) -> step == None && failure_mark == None && core_ast_expr_ok(tables, names, collection.id, depth - 1)
+                    .Range(start, end, step, _) -> step == None && second == None && core_ast_expr_ok(tables, names, source, start.id, depth - 1) && core_ast_expr_ok(tables, names, source, end.id, depth - 1)
+                    .In(collection, step, failure_mark) -> step == None && failure_mark == None && core_ast_expr_ok(tables, names, source, collection.id, depth - 1)
                     .InMut(_, _, _) -> false
                 }
                 .Counted(_, _, _) -> false
             }
-            head_ok && core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1)
+            head_ok && core_ast_stmts_ok(tables, names, source, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1)
         }
         .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> false
     }
 }
 
-core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32, depth: Int) -> Bool {
+core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8], expr_id: U32, depth: Int) -> Bool {
     if depth <= 0 || expr_id < tables.expr_base { return true }
     row: Int{expr_id - tables.expr_base}
     if row < 0 || row >= tables.expr_tag.len() { return true }
     if tables.expr_tag[row] == {
-        .Int | .Bool | .Char | .Ident | .Absent | .CompareChain -> true
-        .Paren | .Field | .Present -> core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1)
-        .Unary -> core_ast_expr_ok(tables, names, tables.expr_b[row], depth - 1)
+        .Bool | .Char | .Ident | .Absent -> true
+        .Int -> tables.extra[Int{tables.expr_a[row]} + 1] == U32{0}
+        .Paren | .Field | .Present -> core_ast_expr_ok(tables, names, source, tables.expr_a[row], depth - 1)
+        .Unary -> core_ast_expr_ok(tables, names, source, tables.expr_b[row], depth - 1)
         .Binary -> {
             base: Int{tables.expr_a[row]}
             op: Int{tables.extra[base]}
             if op == 7 || op == 19 { return false }
-            core_ast_expr_ok(tables, names, tables.extra[base + 1], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 2], depth - 1)
+            core_ast_expr_ok(tables, names, source, tables.extra[base + 1], depth - 1) && core_ast_expr_ok(tables, names, source, tables.extra[base + 2], depth - 1)
         }
         .Index -> {
             base: Int{tables.expr_a[row]}
-            core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 1], depth - 1)
+            core_ast_expr_ok(tables, names, source, tables.extra[base + 0], depth - 1) && core_ast_expr_ok(tables, names, source, tables.extra[base + 1], depth - 1)
         }
         .ListLit -> {
             first: Int{tables.expr_a[row]}
             count: Int{tables.expr_b[row]}
             loop idx in first..<(first + count) {
-                if !core_ast_expr_ok(tables, names, tables.list_expr[idx].id, depth - 1) { return false }
+                if !core_ast_expr_ok(tables, names, source, tables.list_expr[idx].id, depth - 1) { return false }
             }
             true
         }
         .Str -> {
             pstart: Int{tables.expr_a[row]}
             pcount: Int{tables.expr_b[row]}
+            if pcount == 0 { return true }
             if pcount == 1 && tables.list_str_part[pstart] == .Lit(nid) {
                 id: Int{nid.id}
                 return id >= 0 && id < names.len()
             }
+            ^interp_count: 0
             loop pi in pstart..<(pstart + pcount) {
                 if tables.list_str_part[pi] == {
-                    .Lit(_) -> {}
+                    .Lit(nid) -> {
+                        id: Int{nid.id}
+                        if id < 0 || id >= names.len() { return false }
+                    }
                     .Interp(e, fmt) -> {
-                        if fmt != None || !core_ast_expr_ok(tables, names, e.id, depth - 1) { return false }
+                        if fmt != None || !core_ast_expr_ok(tables, names, source, e.id, depth - 1) { return false }
+                        interp_count += 1
                     }
                     .Byte(_) -> { return false }
                 }
+            }
+            if interp_count == 0 { return false }
+            if source.len() > 0 {
+                s0: Int{tables.expr_span_start[row]}
+                s1: Int{tables.expr_span_end[row]}
+                if s0 >= 0 && s1 - s0 >= 6 && s1 <= source.len() && source[s0] == U8{34} && source[s0 + 1] == U8{34} && source[s0 + 2] == U8{34} { return false }
             }
             true
         }
@@ -1087,7 +1392,7 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
             c: tables.calls[Int{tables.expr_a[row]}]
             if c.type_args.len() > 0 { return false }
             loop arg in c.args {
-                if arg.spread || !core_ast_expr_ok(tables, names, arg.expr.id, depth - 1) { return false }
+                if arg.spread || !core_ast_expr_ok(tables, names, source, arg.expr.id, depth - 1) { return false }
             }
             true
         }
@@ -1101,27 +1406,27 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
                     return false
                 }
             }
-            if !core_ast_expr_ok(tables, names, rec_id, depth - 1) { return false }
+            if !core_ast_expr_ok(tables, names, source, rec_id, depth - 1) { return false }
             astart: Int{tables.extra[base + 6]}
             alen: Int{tables.extra[base + 7]}
             loop ai in astart..<(astart + alen) {
-                if tables.list_call_arg[ai].spread || !core_ast_expr_ok(tables, names, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
+                if tables.list_call_arg[ai].spread || !core_ast_expr_ok(tables, names, source, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
             }
             true
         }
         .TypedLit -> {
             if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
                 .Empty -> true
-                .Value(v) -> core_ast_expr_ok(tables, names, v.id, depth - 1)
+                .Value(v) -> core_ast_expr_ok(tables, names, source, v.id, depth - 1)
                 .Elements(elems) -> {
                     loop el in elems {
-                        if !core_ast_expr_ok(tables, names, el.id, depth - 1) { return false }
+                        if !core_ast_expr_ok(tables, names, source, el.id, depth - 1) { return false }
                     }
                     true
                 }
                 .Fields(fields) -> {
                     loop fld in fields {
-                        if !core_ast_expr_ok(tables, names, fld.value.id, depth - 1) { return false }
+                        if !core_ast_expr_ok(tables, names, source, fld.value.id, depth - 1) { return false }
                     }
                     true
                 }
@@ -1134,46 +1439,46 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
             alen: Int{tables.extra[base + 5]}
             loop ai in astart..<(astart + alen) {
                 ok: if tables.list_enum_lit_arg[ai] == {
-                    .Positional(v) -> core_ast_expr_ok(tables, names, v.id, depth - 1)
-                    .Named(_, e) -> core_ast_expr_ok(tables, names, e.id, depth - 1)
+                    .Positional(v) -> core_ast_expr_ok(tables, names, source, v.id, depth - 1)
+                    .Named(_, e) -> core_ast_expr_ok(tables, names, source, e.id, depth - 1)
                 }
                 if !ok { return false }
             }
             true
         }
-        .PatternTest -> core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1) && core_ast_pattern_ok(tables, tables.expr_b[row], depth - 1)
+        .PatternTest -> core_ast_expr_ok(tables, names, source, tables.expr_a[row], depth - 1) && core_ast_pattern_ok(tables, tables.expr_b[row], depth - 1)
         .OrFallback -> {
             base: Int{tables.expr_a[row]}
             if tables.extra[base + 2] == U32{0} { return false }
-            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            if !core_ast_expr_ok(tables, names, source, tables.extra[base + 0], depth - 1) { return false }
             if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
-                .Value(fb) -> core_ast_expr_ok(tables, names, fb.id, depth - 1)
-                .Return(ret_val, _) -> if ret_val == .Val(rv) { core_ast_expr_ok(tables, names, rv.id, depth - 1) } else { true }
+                .Value(fb) -> core_ast_expr_ok(tables, names, source, fb.id, depth - 1)
+                .Return(ret_val, _) -> if ret_val == .Val(rv) { core_ast_expr_ok(tables, names, source, rv.id, depth - 1) } else { true }
                 .Break(_) | .Continue(_) -> true
-                .Panic(_, args) -> args.len() == 1 && core_ast_expr_ok(tables, names, args[0].expr.id, depth - 1)
+                .Panic(_, args) -> args.len() == 1 && core_ast_expr_ok(tables, names, source, args[0].expr.id, depth - 1)
                 .Block(_, _, _) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
             }
         }
         .If -> {
             base: Int{tables.expr_a[row]}
-            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
-            if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1) { return false }
-            if !core_ast_if_val_ok(tables, names, tables.extra[base + 3], depth - 1) { return false }
-            if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, depth - 1) { return false }
-            core_ast_if_val_ok(tables, names, tables.extra[base + 6], depth - 1)
+            if !core_ast_expr_ok(tables, names, source, tables.extra[base + 0], depth - 1) { return false }
+            if !core_ast_stmts_ok(tables, names, source, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1) { return false }
+            if !core_ast_if_val_ok(tables, names, source, tables.extra[base + 3], depth - 1) { return false }
+            if !core_ast_stmts_ok(tables, names, source, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, depth - 1) { return false }
+            core_ast_if_val_ok(tables, names, source, tables.extra[base + 6], depth - 1)
         }
         .Float -> tables.extra[Int{tables.expr_a[row]} + 1] == U32{0}
-        .Place -> foundation.ast_dec_place_access(tables.expr_b[row]) == foundation.PlaceAccess.Take && core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1)
-        .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
+        .Place -> foundation.ast_dec_place_access(tables.expr_b[row]) == foundation.PlaceAccess.Take && core_ast_expr_ok(tables, names, source, tables.expr_a[row], depth - 1)
+        .CompareChain | .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
     }
 }
 
-core_ast_if_val_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32, depth: Int) -> Bool {
+core_ast_if_val_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8], expr_id: U32, depth: Int) -> Bool {
     if expr_id >= tables.expr_base {
         row: Int{expr_id - tables.expr_base}
         if row >= 0 && row < tables.expr_tag.len() && tables.expr_tag[row] == .NoElse { return true }
     }
-    core_ast_expr_ok(tables, names, expr_id, depth)
+    core_ast_expr_ok(tables, names, source, expr_id, depth)
 }
 
 core_machine_unsafe_rhs_pattern_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
@@ -1231,12 +1536,12 @@ core_machine_is_float_unary: fn(tables: foundation.ASTTables, expr: U32) -> Bool
     erow >= 0 && tables.expr_tag[erow] == .Unary
 }
 
-core_machine_write_arg_ok_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], arg_node: Int, pty: U32) -> Bool {
+core_machine_write_arg_ok_c: fn(body: shared5.Body, indirect_param: [Bool], arg_node: Int) -> Bool {
     akind: body.node_kind[arg_node]
     if akind == shared5.NODE_LOCAL {
         aslot: Int{body.node_a[arg_node]}
         if aslot < indirect_param.len() && indirect_param[aslot] { return true }
-        return body.node_type[arg_node] == body.local_type[aslot] && !core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, pty, 16) && !core_machine_is_range_bound(body, aslot)
+        return body.node_type[arg_node] == body.local_type[aslot] && !core_machine_is_range_bound(body, aslot)
     }
     akind == shared5.NODE_FIELD || akind == shared5.NODE_INDEX
 }
@@ -1254,7 +1559,7 @@ priv core_shape_has_param: fn(methods: shared5.MethodTable, shape: U32, depth: I
     false
 }
 
-core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool) -> Bool {
+core_machine_method_c: fn(mc_size: ^[Int], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool) -> Bool {
     method_row: Int{body.node_a[n]}
     ty: body.node_type[n]
     if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16)) { return false }
@@ -1303,7 +1608,7 @@ core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], bod
             wild = true
             if core_machine_is_external_enum_c(^mc_size, program, facts, part) { return false }
             if !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, part) {
-                if !core_machine_write_arg_ok_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, child, part) { return false }
+                if !core_machine_write_arg_ok_c(body, indirect_param, child) { return false }
             }
         }
     }
@@ -1313,9 +1618,8 @@ core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], bod
 
 core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
     ^mc_size: [Int]{}
-    ^mc_drop: [U8]{}
     ^mc_inline: [U8]{}
-    core_machine_method_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, [Bool]{}, n, ^wild)
+    core_machine_method_c(^mc_size, ^mc_inline, body, program, facts, [Bool]{}, n, ^wild)
 }
 
 core_machine_test_row: fn(body: shared5.Body, from: Int, node: U32) -> Int {
@@ -1666,9 +1970,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] {
                 if ty != shared5.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
                 elem: program.type_row[Int{body.node_type[a]}]
-                if b == 0 {
-                    if core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, elem, 16) { return false }
-                } else if core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, elem, 16) && core_machine_far_or_param(body, params, a) {
+                if b > 0 && core_machine_needs_settle_c(^mc_size, ^mc_settle, ^mc_inline, program, facts, elem, 16) && core_machine_far_or_param(body, params, a) {
                     return false
                 }
                 is_list_op[n] = true
@@ -1688,7 +1990,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, into) { return false }
                 if (into & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) {
                     arg_raw: body.list[a + at - first]
-                    if arg_raw == shared5.FIELD_OPEN || !core_machine_write_arg_ok_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, Int{arg_raw}, pty) { return false }
+                    if arg_raw == shared5.FIELD_OPEN || !core_machine_write_arg_ok_c(body, indirect_param, Int{arg_raw}) { return false }
                 }
                 if (into & shared5.PARAM_WRITE) != U32{0} && ty != shared5.TYPE_UNIT { wild = true }
             }
@@ -1696,7 +1998,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             skip
         }
         if kind == shared5.NODE_METHOD {
-            if !core_machine_method_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild) { return false }
+            if !core_machine_method_c(^mc_size, ^mc_inline, body, program, facts, indirect_param, n, ^wild) { return false }
             skip
         }
         if kind == shared5.NODE_EXCHANGE {
@@ -1713,7 +2015,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 if pkind != shared5.NODE_LOCAL && pkind != shared5.NODE_FIELD && pkind != shared5.NODE_INDEX { return false }
                 if wild && !core_machine_steady(body, p_row) && core_machine_changes(body, program, p_row + 1, v_row) { return false }
                 lplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, ty)
-                if lplaced && core_machine_far(body, p_row) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, 16) { return false }
+                if lplaced && core_machine_far(body, p_row) && core_machine_needs_settle_c(^mc_size, ^mc_settle, ^mc_inline, program, facts, ty, 16) { return false }
                 if !lplaced && pkind == shared5.NODE_LOCAL {
                     slot: Int{body.node_a[p_row]}
                     if (slot >= indirect_param.len() || !indirect_param[slot]) && core_machine_is_range_bound(body, slot) { return false }
@@ -1732,7 +2034,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 if (k1 != shared5.NODE_LOCAL && k1 != shared5.NODE_FIELD && k1 != shared5.NODE_INDEX) || (k2 != shared5.NODE_LOCAL && k2 != shared5.NODE_FIELD && k2 != shared5.NODE_INDEX) { return false }
                 if wild && !core_machine_steady(body, p1) && core_machine_changes(body, program, p1 + 1, p2) { return false }
                 eplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, ety)
-                if eplaced && (core_machine_far(body, p1) || core_machine_far(body, p2)) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ety, 16) { return false }
+                if eplaced && (core_machine_far(body, p1) || core_machine_far(body, p2)) && core_machine_needs_settle_c(^mc_size, ^mc_settle, ^mc_inline, program, facts, ety, 16) { return false }
                 if !eplaced {
                     if k1 == shared5.NODE_LOCAL {
                         s1: Int{body.node_a[p1]}
@@ -1825,12 +2127,14 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         }
         if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
         if kind == shared5.NODE_FIELD {
-            if b >= program.field_name.len() || !core_machine_rooted(body, n) || !core_machine_stands(body, a) { return false }
+            if b >= program.field_name.len() { return false }
             if program.type_kind[Int{body.node_type[a]}] != shared5.KIND_STRUCT || core_machine_field_boxed(program, facts, boxed_edges, body.node_type[a], b) { return false }
+            if !core_machine_rooted(body, n) && core_machine_type_size_c(^mc_size, program, facts, ty, 16) == CORE_SIZE_EXTERNAL_STRUCT { return false }
             skip
         }
         if kind == shared5.NODE_INDEX {
-            if !core_machine_rooted(body, n) || !core_machine_stands(body, a) || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
+            if program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
+            if !core_machine_rooted(body, n) && core_machine_type_size_c(^mc_size, program, facts, ty, 16) == CORE_SIZE_EXTERNAL_STRUCT { return false }
             skip
         }
         if kind == shared5.NODE_COPY {
@@ -1906,11 +2210,10 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         if kind == shared5.NODE_CONVERT {
             from: body.node_type[a]
             if from == shared5.TYPE_CHAR && ty == shared5.TYPE_SIZED {
+            } else if ty == shared5.TYPE_FLOAT && shared5.type_sized(from) && Int{from - shared5.TYPE_SIZED} < 6 {
             } else if !shared5.type_number(from) || !shared5.type_number(ty) {
                 return false
-            } else if ty == shared5.TYPE_INT {
-                if from == shared5.TYPE_SIZED + U32{6} { return false }
-            } else if from != shared5.TYPE_INT && shared5.number_join(from, ty) != ty {
+            } else if from == shared5.TYPE_SIZED + U32{6} {
                 return false
             }
             skip
@@ -1935,8 +2238,6 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                     if mnid < 0 || mnid >= facts.names.texts.len() { return false }
                     mname: facts.names.texts[mnid]
                     if !(ty == shared5.TYPE_BOOL && mname == "is_empty") && !(ty == shared5.TYPE_INT && (mname == "count_bytes" || mname == "len")) { return false }
-                } else if !core_machine_rooted(body, a) {
-                    return false
                 }
                 skip
             }
@@ -2015,7 +2316,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                     if core_machine_far(body, local) { return false }
                     if body.node_kind[local] == shared5.NODE_LOCAL && core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
                 }
-                if lplaced && core_machine_far(body, local) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, lty, 16) { return false }
+                if lplaced && core_machine_far(body, local) && core_machine_needs_settle_c(^mc_size, ^mc_settle, ^mc_inline, program, facts, lty, 16) { return false }
             }
             shared5.STMT_VALUE -> {
                 if chosen == 0 { return false }

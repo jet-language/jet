@@ -863,11 +863,50 @@ IRX64StopTail: struct {
     target: Int,
 }
 
-x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, exit: Int, lines: ^[emission.X64LineRow]) {
+// Resolves the source file of a located cold stop: if `cold.at` came from an
+// inline site (IRFunction.inline_sites), returns that inlined function's
+// source file, falling back to `f.source_file` when site == 0.
+priv x64_cold_source_file: fn(m: shared3.Module, f: shared3.Function, cold: IRX64Cold) -> names_mod.Name {
+    if cold.at >= 0 && cold.at < f.code_line.len() {
+        site: shared3.code_line_site(f.code_line[cold.at])
+        if site > 0 {
+            word: shared3.INLINE_SITE_WORDS * (site - 1)
+            if word >= 0 && word < f.inline_sites.len() {
+                inlined_fn: f.inline_sites[word]
+                if inlined_fn >= 0 && inlined_fn < m.functions.len() && m.functions[inlined_fn].source_file != names_mod.name_empty() {
+                    return m.functions[inlined_fn].source_file
+                }
+            }
+        }
+    }
+    f.source_file
+}
+
+// Line number matching `src_file`: when a cross-file inlined body took the
+// caller's call line in `f.code_line`, report the inlined function's own
+// declaration line (matching Fault.jet trace_inline_frames) rather than a
+// line number from `f.source_file`.
+priv x64_cold_stop_line: fn(m: shared3.Module, f: shared3.Function, cold: IRX64Cold, src_file: names_mod.Name) -> Int {
+    if src_file != f.source_file && cold.at >= 0 && cold.at < f.code_line.len() {
+        site: shared3.code_line_site(f.code_line[cold.at])
+        if site > 0 {
+            word: shared3.INLINE_SITE_WORDS * (site - 1)
+            if word >= 0 && word < f.inline_sites.len() {
+                inlined_fn: f.inline_sites[word]
+                if inlined_fn >= 0 && inlined_fn < m.functions.len() && m.functions[inlined_fn].line > 0 {
+                    return m.functions[inlined_fn].line
+                }
+            }
+        }
+    }
+    cold.line
+}
+
+x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: ^shared3.IRX64FunctionTables, exit: Int, lines: ^[emission.X64LineRow]) {
     // The shared calls of the numeric stops (.Stop): offset, path, text
     // and edge of each, stored columnarly.
     ^stop_tails: Rows<IRX64StopTail>{}
-    // The text row of the function's source path, which every stop passes.
+    // The text row of the function's source path, which every non-inlined stop passes.
     file_path: shared3.x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
     colds: replace(^e.colds, [])
     loop cold in colds {
@@ -892,12 +931,14 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                 if !cold.falls { x64_jump_to(^e, cold.resume) }
             }
             .LocatedRoute -> {
-                path: file_path
+                src_file: x64_cold_source_file(m, f, cold)
+                path: if src_file == f.source_file { file_path } else { shared3.x64_use_text(^tables, m.names.texts[Int{src_file.id}]) }
+                stop_line: x64_cold_stop_line(m, f, cold, src_file)
                 x64_operand(^e, m, f, al, cold.left, cold.left_imm, encoder.X64_RDI)
                 x64_operand(^e, m, f, al, cold.right, cold.right_imm, encoder.X64_RSI)
                 x64_lea_data(^e, encoder.X64_RDX, path)
                 encoder.x64_mov_ri(^e.code, encoder.X64_RCX, shared3.x64_use_length(tables, path))
-                encoder.x64_mov_ri(^e.code, encoder.X64_R8, cold.line)
+                encoder.x64_mov_ri(^e.code, encoder.X64_R8, stop_line)
                 x64_call_out(^e, m, f, al, emission.x64_reloc_runtime(0, cold.symbol), false)
                 if m.stop_points && x64_located_stops(f, al, cold) {
                     // A division by zero or a negative shift count publishes
@@ -921,18 +962,25 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
             .Compare -> {
                 x64_operand(^e, m, f, al, cold.left, cold.left_imm, encoder.X64_RDI)
                 x64_operand(^e, m, f, al, cold.right, cold.right_imm, encoder.X64_RSI)
-                x64_call_out(^e, m, f, al, emission.x64_reloc_runtime(0, "jet_int_compare"), false)
-                if !cold.drops.is_empty() {
-                    // Two pushes keep the result (and the stack aligned)
-                    // across the drops.
-                    x64_below(^e, 16)
-                    encoder.x64_push(^e.code, encoder.X64_RAX)
-                    encoder.x64_push(^e.code, encoder.X64_RAX)
-                    x64_cold_drops(^e, m, f, al, cold.drops)
-                    encoder.x64_pop(^e.code, encoder.X64_RAX)
-                    encoder.x64_pop(^e.code, encoder.X64_RAX)
+                if cold.symbol == "jet_rt_string_eq" {
+                    x64_call_out(^e, m, f, al, emission.x64_reloc_runtime(0, "jet_rt_string_eq"), false)
+                    encoder.x64_movzx_r8(^e.code, encoder.X64_RAX, encoder.X64_RAX)
+                    // ZF=1 when equal (rax==1), matching the inline fast path's `or` flags.
+                    encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, encoder.X64_RAX, 1)
+                } else {
+                    x64_call_out(^e, m, f, al, emission.x64_reloc_runtime(0, "jet_int_compare"), false)
+                    if !cold.drops.is_empty() {
+                        // Two pushes keep the result (and the stack aligned)
+                        // across the drops.
+                        x64_below(^e, 16)
+                        encoder.x64_push(^e.code, encoder.X64_RAX)
+                        encoder.x64_push(^e.code, encoder.X64_RAX)
+                        x64_cold_drops(^e, m, f, al, cold.drops)
+                        encoder.x64_pop(^e.code, encoder.X64_RAX)
+                        encoder.x64_pop(^e.code, encoder.X64_RAX)
+                    }
+                    encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, encoder.X64_RAX, 0)
                 }
-                encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, encoder.X64_RAX, 0)
                 // A fused comparison resumes at its branch with these flags.
                 if cold.dst >= 0 {
                     encoder.x64_setcc(^e.code, cold.cond, encoder.X64_RAX)
@@ -959,9 +1007,11 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                 // no xmm register, only the first lays out the call: the
                 // later ones load their line, the one argument that differs,
                 // and jump in after the first's.
-                path: file_path
+                src_file: x64_cold_source_file(m, f, cold)
+                path: if src_file == f.source_file { file_path } else { shared3.x64_use_text(^tables, m.names.texts[Int{src_file.id}]) }
+                stop_line: x64_cold_stop_line(m, f, cold, src_file)
                 target: x64_stop_target(e, cold, exit)
-                encoder.x64_mov_ri(^e.code, encoder.X64_RDX, cold.line)
+                encoder.x64_mov_ri(^e.code, encoder.X64_RDX, stop_line)
                 ^shared: -1
                 keeps: x64_keeps_xmms(e, f, al)
                 if !keeps {
@@ -987,7 +1037,9 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                 }
             }
             .ShiftStop -> {
-                path: file_path
+                src_file: x64_cold_source_file(m, f, cold)
+                path: if src_file == f.source_file { file_path } else { shared3.x64_use_text(^tables, m.names.texts[Int{src_file.id}]) }
+                stop_line: x64_cold_stop_line(m, f, cold, src_file)
                 encoder.x64_mov_ri(^e.code, encoder.X64_RDI, cold.direction)
                 x64_operand(^e, m, f, al, cold.right, cold.right_imm, encoder.X64_RSI)
                 encoder.x64_mov_ri(^e.code, encoder.X64_RDX, cold.unsigned)
@@ -997,7 +1049,7 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                 // The seventh argument goes on the stack, padded to 16 bytes.
                 x64_below(^e, 16)
                 encoder.x64_alu_ri(^e.code, encoder.X64Alu.Sub, encoder.X64_RSP, 8)
-                encoder.x64_mov_ri(^e.code, encoder.X64_R11, cold.line)
+                encoder.x64_mov_ri(^e.code, encoder.X64_R11, stop_line)
                 encoder.x64_push(^e.code, encoder.X64_R11)
                 x64_call_out(^e, m, f, al, emission.x64_reloc_runtime(0, "jet_rt_fixed_shift_stop"), false)
                 // The edge runs code of the body's frame: the argument
@@ -2901,13 +2953,61 @@ x64_float_binary: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, a
 
 x64_string_binary: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) {
     op: f.op[at]
-    args: [IRX64Arg]{IRX64Arg{kind: IRX64ArgKind.Slot, value: f.a[at]}, IRX64Arg{kind: IRX64ArgKind.Slot, value: f.b[at]}}
     if op == .Eq || op == .Ne {
-        x64_helper(^e, m, f, al, "jet_rt_string_eq", args, -1)
-        encoder.x64_movzx_r8(^e.code, encoder.X64_RAX, encoder.X64_RAX)
-        if op == .Ne { encoder.x64_alu_ri(^e.code, encoder.X64Alu.Xor, encoder.X64_RAX, 1) }
-        return x64_store2(^e, m, f, al, f.dst[at], encoder.X64_RAX)
+        // Inline <= 23B string fast path: byte +23 in [0xC0, 0xD7] marks an
+        // inline string with trailing unused bytes guaranteed zero, so
+        // comparing all 3 qwords is exact. Non-inline operands fall back to
+        // `jet_rt_string_eq` in a cold stub.
+        left: f.a[at]
+        right: f.b[at]
+        lp: x64_address(^e, m, f, al, left, 0, encoder.X64_R10)
+        rp: x64_address(^e, m, f, al, right, 0, if lp.base == encoder.X64_R11 { encoder.X64_R10 } else { encoder.X64_R11 })
+        // Pick three scratch registers disjoint from lp.base and rp.base so
+        // operand registers stay intact when branching to the cold stub.
+        ^t1: -1
+        ^t2: -1
+        ^t3: -1
+        loop reg in ([Int]{encoder.X64_RAX, encoder.X64_RCX, encoder.X64_RDX, encoder.X64_R8, encoder.X64_R9, encoder.X64_RSI, encoder.X64_RDI}) {
+            if reg == lp.base || reg == rp.base { skip }
+            if t1 < 0 { t1 = reg } else if t2 < 0 { t2 = reg } else if t3 < 0 {
+                t3 = reg
+                break
+            }
+        }
+        ^sites: [Int]{}
+        encoder.x64_load_u8(^e.code, t1, lp.base, lp.disp + 23)
+        encoder.x64_alu_ri(^e.code, encoder.X64Alu.Sub, t1, 0xc0)
+        encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, t1, 24)
+        sites.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.AE))
+        encoder.x64_load_u8(^e.code, t2, rp.base, rp.disp + 23)
+        encoder.x64_alu_ri(^e.code, encoder.X64Alu.Sub, t2, 0xc0)
+        encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, t2, 24)
+        sites.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.AE))
+        encoder.x64_load(^e.code, t1, lp.base, lp.disp)
+        encoder.x64_load(^e.code, t2, rp.base, rp.disp)
+        encoder.x64_alu_rr(^e.code, encoder.X64Alu.Xor, t1, t2)
+        encoder.x64_load(^e.code, t2, lp.base, lp.disp + 8)
+        encoder.x64_load(^e.code, t3, rp.base, rp.disp + 8)
+        encoder.x64_alu_rr(^e.code, encoder.X64Alu.Xor, t2, t3)
+        encoder.x64_alu_rr(^e.code, encoder.X64Alu.Or, t1, t2)
+        encoder.x64_load(^e.code, t2, lp.base, lp.disp + 16)
+        encoder.x64_load(^e.code, t3, rp.base, rp.disp + 16)
+        encoder.x64_alu_rr(^e.code, encoder.X64Alu.Xor, t2, t3)
+        encoder.x64_alu_rr(^e.code, encoder.X64Alu.Or, t1, t2)
+        cond: if op == .Eq { encoder.X64Cond.E } else { encoder.X64Cond.NE }
+        fused: x64_fusable(e, f, al, at)
+        x64_compare_result(^e, m, f, al, at, cond)
+        ^cold: x64_cold(shared3.IRX64ColdKind.Compare, sites)
+        cold.resume = e.code.bytes.len()
+        cold.symbol = "jet_rt_string_eq"
+        cold.left = left
+        cold.right = right
+        cold.dst = if fused { -1 } else { f.dst[at] }
+        cold.cond = cond
+        e.colds.push(cold)
+        return
     }
+    args: [IRX64Arg]{IRX64Arg{kind: IRX64ArgKind.Slot, value: f.a[at]}, IRX64Arg{kind: IRX64ArgKind.Slot, value: f.b[at]}}
     // Ordering is the sign of the runtime's three-way order.
     x64_helper(^e, m, f, al, "jet_rt_string_compare", args, -1)
     encoder.x64_alu_ri(^e.code, encoder.X64Alu.Cmp, encoder.X64_RAX, 0)
@@ -4167,17 +4267,18 @@ x64_stop_point: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
             // A unique helper tested in place (ir_x64_unique_call): only its
             // slow path calls it, tests edx and takes the edge.
             e.colds[traps].pad = branch
-            if f.a[at] == turn { x64_armed_poll(^e, at, branch, true, counted: m.step_count) }
+            if f.a[at] == turn { x64_armed_poll(^e, at, branch, true, counted: m.step_count, tcb_poll: !m.step_count) }
         } else if reports {
             // test edx, edx
             e.code.bytes.push(0x85)
             e.code.bytes.push(0xd2)
             site = encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.NE)
-            if f.a[at] == turn { x64_armed_poll(^e, at, branch, true, counted: m.step_count) }
+            if f.a[at] == turn { x64_armed_poll(^e, at, branch, true, counted: m.step_count, tcb_poll: !m.step_count) }
         } else if f.a[at] != trap && (routed || !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at)) {
             // A poll that checks no call can observe only what another task
-            // asked for, which arms the runtime's word first: the hot path
-            // is its load, test and branch, and the poll's call, its test
+            // asked for, which arms the per-TCB poll word first: the hot path
+            // is a single `cmp qword ptr gs:[1200], 0; jne cold_poll` (zero
+            // rax clobber, zero global RIP load), and the poll's call, its test
             // and the branch to the edge are a slow path (IRX64ColdKind.Poll).
             // Right after a runtime route the selector calls only on a slow
             // path (IRX64Emitter.routed), only that path can publish a stop:
@@ -4185,13 +4286,15 @@ x64_stop_point: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
             // stop poll keeps no hot code; a turn keeps its armed word.
             falls: routed && e.colds.len() > traps
             if falls { e.colds[traps].falls = true }
-            x64_armed_poll(^e, at, branch, !falls || f.a[at] == turn, counted: m.step_count && f.a[at] == turn)
+            x64_armed_poll(^e, at, branch, !falls || f.a[at] == turn, counted: m.step_count && f.a[at] == turn, tcb_poll: !m.step_count)
+        } else if !m.step_count {
+            // Ordinary native builds: check the per-TCB 1-word poll flag
+            // (`cmp qword ptr gs:[1200], 0; jne cold_poll`) and outline the
+            // poll call to IRX64ColdKind.Poll.
+            x64_armed_poll(^e, at, branch, true, counted: false, tcb_poll: true)
         } else {
-            // In a loop or a body on a call cycle, any other poll's own tests
-            // of the task control run inline first, so while no stop is asked
-            // for the hot path calls nothing and outlines the call to a cold
-            // IRX64ColdKind.Poll block. A turn that counts steps spends one
-            // first; once the word is below zero it enters that cold block.
+            // Step-counted comptime builds stay unchanged: spend one step and
+            // run inline task-control tests or direct poll call.
             counted: m.step_count && f.a[at] == turn
             if counted {
                 word: encoder.x64_dec_rip(^e.code)
@@ -4281,7 +4384,16 @@ x64_cold_if: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sh
 // step word and branches to the slow path once the word is below zero: the
 // turn's routine then stops the call (JetRuntime Scheduler.jet
 // jet_rt_session_turn).
-x64_armed_poll: fn(e: ^IRX64Emitter, at: Int, branch: Int, armed: Bool, counted: Bool{false}) {
+// cmp qword ptr gs:[1200], 0 (X64_TCB_POLL_ARMED = 0x04b0): zero-guaranteed on
+// an unattached thread's alloc_root + 1200, non-zero whenever turn/cancel/pause/
+// deadline/stop attention fires on this thread/fiber's TCB. Clobbers only flags.
+priv x64_cmp_tcb_poll_armed: fn(code: ^encoder.X64Code) {
+    encoder.x64_log(^code, encoder.X64EmitKind.Memory, -1, -1, -1)
+    poll_armed: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xb0, 0x04, 0, 0, 0}
+    loop byte in poll_armed { code.bytes.push(byte) }
+}
+
+x64_armed_poll: fn(e: ^IRX64Emitter, at: Int, branch: Int, armed: Bool, counted: Bool{false}, tcb_poll: Bool{true}) {
     ^cold: x64_cold(shared3.IRX64ColdKind.Poll, [Int]{})
     if counted {
         word: encoder.x64_dec_rip(^e.code)
@@ -4289,9 +4401,13 @@ x64_armed_poll: fn(e: ^IRX64Emitter, at: Int, branch: Int, armed: Bool, counted:
         cold.sites.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.S))
     }
     if armed {
-        flag: encoder.x64_load_rip(^e.code, encoder.X64_RAX)
-        e.relocs.push(emission.x64_reloc_runtime_data(flag, shared3.X64_CHECKS_ARMED_SYMBOL))
-        encoder.x64_test_rr(^e.code, encoder.X64_RAX, encoder.X64_RAX)
+        if tcb_poll {
+            x64_cmp_tcb_poll_armed(^e.code)
+        } else {
+            flag: encoder.x64_load_rip(^e.code, encoder.X64_RAX)
+            e.relocs.push(emission.x64_reloc_runtime_data(flag, shared3.X64_CHECKS_ARMED_SYMBOL))
+            encoder.x64_test_rr(^e.code, encoder.X64_RAX, encoder.X64_RAX)
+        }
         cold.sites.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.NE))
     }
     cold.resume = e.code.bytes.len()
@@ -5428,7 +5544,7 @@ function8: fn(m: shared3.Module, row: Int, names: [String], poll: Int{-2}, trap:
 }
 
 // A stop poll, an `#FFI(asm)` leaf or a body.
-row3: fn(m: shared3.Module, tables: shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
+row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
     key: m.names.texts[Int{m.functions[row].key.id}]
     if shared3.stop_key(key) {
         return x64_stop_poll(m, m.functions[row], row, counted: m.step_count && key == shared3.STOP_TURN_KEY)
@@ -5436,7 +5552,7 @@ row3: fn(m: shared3.Module, tables: shared3.IRX64FunctionTables, row: Int, poll:
     if m.functions[row].asm {
         return x64_asm_function(m, m.functions[row], row, tables)
     }
-    x64_compile_body(m, m.functions[row], tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    x64_compile_body(m, m.functions[row], ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
 }
 
 // The emission log of a function JET_X64_EMIT_LOG names (X64Code): `x64`
@@ -5892,7 +6008,7 @@ x64_stack_saved_xmm: fn(xmm: Int) -> Int {
 // Function row `row` (`f`, borrowed from `m`). A function with a fixed slot
 // keeps its encoder's emission log for the fixed-timing check (Timing.jet
 // ir_timing_check_selected).
-x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
+x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
     checked: shared3.marked2(f)
     logged: tables.logged
     fast_o0: m.fast_o0 && f.frame_bound < 0 && !checked && !logged
@@ -6162,7 +6278,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
         site: e.returns[nth]
         x64_patch(^e, site, if nth < body_returns { epilogue } else { exit })
     }
-    x64_emit_colds(^e, m, f, al, tables, exit, ^lines)
+    x64_emit_colds(^e, m, f, al, ^tables, exit, ^lines)
     ^grow: shared3.IRX64Grow{start: -1, pushed: -1, based: -1, returned: -1, resumed: -1, left: -1}
     if grow_site >= 0 {
         grow = x64_stack_grow(^e, row, entered, 16 + 8 * al.saved.len() + al.frame_bytes + e.below, stacked)
@@ -8007,15 +8123,21 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), m.functions.len() - 1).function
         ^route_at: -1
         ^poll_at: -1
-        ^armed: 0
         loop reloc in compiled.relocs {
             if reloc.kind == emission.X64_RELOC_RUNTIME && reloc.symbol == "jet_int_owned_to_i64" {
                 route_at = reloc.at
             } else if reloc.kind == emission.X64_RELOC_FUNCTION && reloc.target == poll {
                 poll_at = reloc.at
-            } else if reloc.kind == emission.X64_RELOC_RUNTIME_DATA && reloc.symbol == shared3.X64_CHECKS_ARMED_SYMBOL {
-                armed += 1
             }
+        }
+        tcb_poll: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xb0, 0x04, 0, 0, 0}
+        ^armed: 0
+        loop at in 0..<(compiled.code.len() - tcb_poll.len() + 1) {
+            ^same: true
+            loop k in 0..<tcb_poll.len() {
+                if compiled.code[at + k] != tcb_poll[k] { same = false }
+            }
+            if same { armed += 1 }
         }
         assert(route_at >= 0 && poll_at > route_at)
         assert_eq(armed, if key == shared3.STOP_TURN_KEY { 1 } else { 0 })
@@ -8122,13 +8244,10 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
             compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), m.functions.len() - 1).function
             ^call_at: -1
             ^poll_at: -1
-            ^armed_at: -1
             loop reloc in compiled.relocs {
                 if reloc.kind == emission.X64_RELOC_FUNCTION {
                     if reloc.target == poll + 1 { call_at = reloc.at }
                     if reloc.target == poll { poll_at = reloc.at }
-                } else if reloc.kind == emission.X64_RELOC_RUNTIME_DATA && reloc.symbol == shared3.X64_CHECKS_ARMED_SYMBOL {
-                    armed_at = reloc.at
                 }
             }
             // A function value's call has no reloc; its code is a register's.
@@ -8140,6 +8259,15 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
                 if tested < 0 && at > call_at && pair == 0x85d2 { tested = at }
             }
             assert(tested > call_at)
+            tcb_poll: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xb0, 0x04, 0, 0, 0}
+            ^armed_at: -1
+            loop at in 0..<(compiled.code.len() - tcb_poll.len() + 1) {
+                ^same: true
+                loop k in 0..<tcb_poll.len() {
+                    if compiled.code[at + k] != tcb_poll[k] { same = false }
+                }
+                if armed_at < 0 && same { armed_at = at }
+            }
             turned: key == shared3.STOP_TURN_KEY
             assert(if turned { armed_at > tested && poll_at > armed_at } else { armed_at < 0 && poll_at < 0 })
         }
@@ -8190,16 +8318,16 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
             }
         }
         assert(call_at >= 0 && poll_at > call_at)
-        turn: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xc0, 0x01, 0, 0, 0}
+        tcb_poll: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xb0, 0x04, 0, 0, 0}
         ^tested: -1
-        loop at in call_at..<(compiled.code.len() - turn.len()) {
+        loop at in call_at..<(compiled.code.len() - tcb_poll.len() + 1) {
             ^same: true
-            loop k in 0..<turn.len() {
-                if compiled.code[at + k] != turn[k] { same = false }
+            loop k in 0..<tcb_poll.len() {
+                if compiled.code[at + k] != tcb_poll[k] { same = false }
             }
             if tested < 0 && same { tested = at }
         }
-        assert(if cycle { tested > call_at && tested < poll_at } else { tested < 0 })
+        assert(tested > call_at && tested < poll_at)
     }
 }
 
@@ -9252,8 +9380,8 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
             if plan.slots.len() > 0 {
                 ^fc: f.copy()
                 drop_apply(^fc, plan)
-                tables: x64_function_tables_in(m, fc, names)
-                ^compiled: x64_compile_body(m, fc, tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+                ^tables: x64_function_tables_in(m, fc, names)
+                ^compiled: x64_compile_body(m, fc, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
                 compiled.uses = ^^tables.uses
                 compiled.hot = ^^tables.hot
                 compiled.cold = ^^tables.cold
@@ -9270,8 +9398,8 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
             }
         }
     }
-    tables: x64_function_tables(m, row, names)
-    ^compiled: row3(m, tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    ^tables: x64_function_tables(m, row, names)
+    ^compiled: row3(m, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
     compiled.uses = ^^tables.uses
     compiled.hot = ^^tables.hot
     compiled.cold = ^^tables.cold
@@ -9334,6 +9462,9 @@ x64_debug_line: fn(lines: ^[emission.X64LineRow], at: Int, line: Int) {
 // STACK_TCB_LIMIT) and the word below a stack segment's bridge frame
 // (STACK_SEGMENT_BRIDGE).
 X64_STACK_LIMIT: 1024
+
+// The thread block's 1-word poll flag (JetRuntime Thread.jet TCB_POLL_ARMED).
+X64_TCB_POLL_ARMED: 1200
 
 X64_STACK_BRIDGE: 7666661893975862049
 

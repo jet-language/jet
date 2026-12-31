@@ -90,14 +90,17 @@ JoinInputs: struct {
     log_rows: Bool{false},
 }
 
-// Pre-resolved module rows shared between `join_prep` (root discovery) and
-// `join_inputs` so `m.types` and `m.function_rows` are scanned once.
+// Pre-resolved module rows shared between `join_prep`, demand-driven
+// liveness (`join_walk_body_live`), and `join_inputs` so `m.types` and kept
+// body mappings are scanned once.
 JoinPrep: struct {
     roots: [Int]{[Int]{}},
     by_id: [U32:Int]{[U32:Int]{}},
     map_by_kv: [Int:Int]{[Int:Int]{}},
     fn_raw: [Int]{[Int]{}},
     method_raw: [Int]{[Int]{}},
+    part_of: [Int]{[Int]{}},
+    body_of: [Int]{[Int]{}},
 }
 
 // Drop `JoinInputs` (which holds `CoreKept`, its `ASTTables`, source buffers,
@@ -143,161 +146,178 @@ join_names: fn(m: ^Module, kept: [shared3_mod.CoreKept]) -> [Int:Int] {
     text_data
 }
 
-priv join_push_type_one_helper: fn(m: Module, kept: shared3_mod.CoreKept, prog: walk.Program, base_n: Int, by_id: [U32:Int], map_by_kv: [Int:Int], ty: Int, seen_base: ^[Int:Bool], seen_part: ^[Int:Bool], out: ^[Int], seen_fn: ^[Int:Bool]) {
+// Interns `JOIN_ROUTINES` and only the >23B string literals referenced by
+// reachable kept bodies, sorted by text for deterministic `T1 == T20` data IDs.
+join_names_live: fn(m: ^Module, kept: [shared3_mod.CoreKept], live: [Bool], part_of: [Int], body_of: [Int]) -> [Int:Int] {
+    ^text_data: [Int:Int]{}
+    if kept.len() == 0 { return text_data }
+    loop name in JOIN_ROUTINES { ^_: intern_name(^m, name) }
+    ^seen_lit: [Int:Bool]{}
+    ^items: [{text: String, nid: Int}]{}
+    one: kept[0]
+    has_live: live.len() > 0
+    loop row in 0..<part_of.len() {
+        part: part_of[row]
+        if part < 0 || (has_live && !live[row]) { skip }
+        given: one.parts[part].bodies[body_of[row]]
+        tree_i: one.module_tree[given.at_module]
+        if tree_i < 0 { skip }
+        loop n in 0..<given.body.node_kind.len() {
+            if given.body.node_kind[n] != walk.NODE_TEXT || given.body.node_b[n] != U32{0} { skip }
+            nid: feed.text_literal_name_id(one.trees[tree_i], given.body.node_expr[n])
+            if nid < 0 || nid >= one.names.len() || seen_lit.has_key(nid) { skip }
+            seen_lit[nid] = true
+            if one.names[nid].bytes().len() > 23 {
+                items.push({text: one.names[nid].copy(), nid: nid})
+            }
+        }
+    }
+    if items.len() > 1 {
+        items.sort_by(fn(left: {text: String, nid: Int}, right: {text: String, nid: Int}) {
+            if left.text != right.text { left.text <=> right.text } else { left.nid <=> right.nid }
+        })
+    }
+    loop item in items {
+        text_data[item.nid] = intern_text(^m, item.text)
+    }
+    text_data
+}
+
+priv join_enqueue: fn(live: ^[Bool], work: ^[Int], row: Int) {
+    if row < 0 || row >= live.len() || live[row] { return }
+    live[row] = true
+    work.push(row)
+}
+
+priv join_push_type_one_live: fn(m: Module, kept: shared3_mod.CoreKept, prog: walk.Program, part: Int, base_n: Int, by_id: [U32:Int], map_by_kv: [Int:Int], ty: Int, seen_base: ^[Bool], seen_part: ^[Int:Bool], live: ^[Bool], work: ^[Int]) {
     if ty < 0 || ty >= prog.type_kind.len() { return }
     if ty < base_n {
-        if seen_base.has_key(ty) { return }
+        if seen_base[ty] { return }
         seen_base[ty] = true
     } else {
-        if seen_part.has_key(ty) { return }
-        seen_part[ty] = true
+        pkey: (part << 32) | ty
+        if seen_part.has_key(pkey) { return }
+        seen_part[pkey] = true
     }
     tkind: prog.type_kind[ty]
     if tkind == walk.KIND_LIST || tkind == walk.KIND_OPTION {
-        join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, Int{prog.type_row[ty]}, ^seen_base, ^seen_part, ^out, ^seen_fn)
+        join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.type_row[ty]}, ^seen_base, ^seen_part, ^live, ^work)
     } else if tkind == walk.KIND_STRUCT {
         srow: Int{prog.type_row[ty]}
         loop fidx in Int{prog.struct_start[srow]}..<Int{prog.struct_start[srow + 1]} {
-            join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, Int{prog.field_type[fidx]}, ^seen_base, ^seen_part, ^out, ^seen_fn)
+            join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.field_type[fidx]}, ^seen_base, ^seen_part, ^live, ^work)
         }
     } else if tkind == walk.KIND_ENUM {
         erow: Int{prog.type_row[ty]}
         loop v in Int{prog.enum_start[erow]}..<Int{prog.enum_start[erow + 1]} {
             loop pidx in Int{prog.payload_start[v]}..<Int{prog.payload_start[v + 1]} {
-                join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, Int{prog.payload_type[pidx]}, ^seen_base, ^seen_part, ^out, ^seen_fn)
+                join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.payload_type[pidx]}, ^seen_base, ^seen_part, ^live, ^work)
             }
         }
     }
     ty_row: join_lookup_type_row(m, by_id, map_by_kv, kept, prog, ty)
     if ty_row < 0 { return }
     if m.types[ty_row].drop.id == U32{0} { return }
-    if named_function(m, m.types[ty_row].drop) == .Val(df) && !seen_fn.has_key(df) {
-        seen_fn[df] = true
-        out.push(df)
+    if named_function(m, m.types[ty_row].drop) == .Val(df) {
+        join_enqueue(^live, ^work, df)
     }
     rk: row_key2(m, ty_row)
     drop_key: name2(m, m.types[ty_row].drop)
     shape_name: if drop_key.starts_with("#drop<shape:") && drop_key.len() > 7 { drop_key.slice(6, drop_key.len() - 1) } else { "" }
     if tkind == walk.KIND_LIST {
-        if shape_name != "" && keyed_function(m, "#unique<{shape_name}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if keyed_function(m, "#unique<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if keyed_function(m, "#copy<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if keyed_function(m, "#settle<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
+        if shape_name != "" && keyed_function(m, "#unique<{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if keyed_function(m, "#unique<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if keyed_function(m, "#copy<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if keyed_function(m, "#settle<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
     } else if m.types[ty_row].kind == .Aggregate {
-        if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if keyed_function(m, "#copy<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
-        if keyed_function(m, "#settle<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
-        }
+        if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if keyed_function(m, "#copy<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+        if keyed_function(m, "#settle<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
     } else if m.types[ty_row].kind == .Pointer && (tkind == walk.KIND_OPTION || tkind == walk.KIND_ENUM) {
-        if keyed_function(m, "#clone<box|{rk}>") == .Val(h) && !seen_fn.has_key(h) {
-            seen_fn[h] = true
-            out.push(h)
+        if keyed_function(m, "#clone<box|{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
+    }
+}
+
+// Demand-driven liveness step for one reachable `retained_walk` kept body:
+// enqueues only THAT body's callees (`FACT_CALLS`), core methods (`FACT_ROW`),
+// and ownership/clone type helpers into `work`, caching resolved module rows
+// in `prep.fn_raw` and `prep.method_raw` for `join_inputs`.
+join_walk_body_live: fn(m: Module, kept: shared3_mod.CoreKept, prep: ^JoinPrep, part: Int, body_idx: Int, seen_base: ^[Bool], seen_part: ^[Int:Bool], live: ^[Bool], work: ^[Int]) {
+    part_obj: kept.parts[part]
+    given: part_obj.bodies[body_idx]
+    loop at in 0..<given.body.fact_kind.len() {
+        fk: given.body.fact_kind[at]
+        target: Int{given.body.fact_a[at]}
+        if fk == walk.FACT_CALLS && target >= 0 && target < prep.fn_raw.len() {
+            row: if prep.fn_raw[target] != -2 {
+                prep.fn_raw[target]
+            } else {
+                r: if kept.key[target] != "" { keyed_function(m, kept.key[target]) ?? -1 } else { -1 }
+                prep.fn_raw[target] = r
+                r
+            }
+            if row >= 0 { join_enqueue(^live, ^work, row) }
+        } else if fk == walk.FACT_ROW && target >= 0 && target < prep.method_raw.len() {
+            row: if prep.method_raw[target] != -2 {
+                prep.method_raw[target]
+            } else {
+                r: if kept.method[target] != "" { keyed_function(m, kept.method[target]) ?? -1 } else { -1 }
+                prep.method_raw[target] = r
+                r
+            }
+            if row >= 0 { join_enqueue(^live, ^work, row) }
         }
     }
-}
-
-join_push_type_list_helpers: fn(m: Module, kept: shared3_mod.CoreKept, prog: walk.Program, base_n: Int, by_id: [U32:Int], map_by_kv: [Int:Int], tys: [U32], seen_base: ^[Int:Bool], seen_part: ^[Int:Bool], out: ^[Int], seen_fn: ^[Int:Bool]) {
-    loop raw_ty in tys {
-        join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, Int{raw_ty}, ^seen_base, ^seen_part, ^out, ^seen_fn)
-    }
-}
-
-// Appends only the ownership/clone helpers actually referenced by `kept`'s
-// types into `out`, avoiding rooting hundreds of unreferenced helpers.
-join_push_type_helpers: fn(m: Module, kept: shared3_mod.CoreKept, by_id: [U32:Int], map_by_kv: [Int:Int], fn_raw: [Int], out: ^[Int], seen_fn: ^[Int:Bool]) {
+    if m.interner.len() == 0 || part_obj.program.len() == 0 { return }
+    prog: part_obj.program[0]
     base_n: kept.type_id.len()
-    ^seen_base: [Int:Bool]{}
-    loop part in kept.parts {
-        if part.program.len() == 0 { skip }
-        prog: part.program[0]
-        ^seen_part: [Int:Bool]{}
-        loop body in part.bodies {
-            if body.function < 0 || body.function >= fn_raw.len() || fn_raw[body.function] < 0 { skip }
-            if body.body.returns != walk.TYPE_UNIT && body.body.returns != walk.TYPE_NONE {
-                join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, Int{body.body.returns}, ^seen_base, ^seen_part, ^out, ^seen_fn)
-            }
-            loop at in Int{prog.func_start[body.function]}..<Int{prog.func_start[body.function + 1]} {
-                pty: Int{prog.param_type[at] & walk.PARAM_TYPE}
-                join_push_type_one_helper(m, kept, prog, base_n, by_id, map_by_kv, pty, ^seen_base, ^seen_part, ^out, ^seen_fn)
-            }
-            join_push_type_list_helpers(m, kept, prog, base_n, by_id, map_by_kv, body.body.local_type, ^seen_base, ^seen_part, ^out, ^seen_fn)
-            join_push_type_list_helpers(m, kept, prog, base_n, by_id, map_by_kv, body.body.node_type, ^seen_base, ^seen_part, ^out, ^seen_fn)
+    if given.body.returns != walk.TYPE_UNIT && given.body.returns != walk.TYPE_NONE {
+        join_push_type_one_live(m, kept, prog, part, base_n, prep.by_id, prep.map_by_kv, Int{given.body.returns}, ^seen_base, ^seen_part, ^live, ^work)
+    }
+    if given.function >= 0 && given.function + 1 < prog.func_start.len() {
+        loop at in Int{prog.func_start[given.function]}..<Int{prog.func_start[given.function + 1]} {
+            pty: Int{prog.param_type[at] & walk.PARAM_TYPE}
+            join_push_type_one_live(m, kept, prog, part, base_n, prep.by_id, prep.map_by_kv, pty, ^seen_base, ^seen_part, ^live, ^work)
         }
+    }
+    loop raw_ty in given.body.local_type {
+        join_push_type_one_live(m, kept, prog, part, base_n, prep.by_id, prep.map_by_kv, Int{raw_ty}, ^seen_base, ^seen_part, ^live, ^work)
+    }
+    loop raw_ty in given.body.node_type {
+        join_push_type_one_live(m, kept, prog, part, base_n, prep.by_id, prep.map_by_kv, Int{raw_ty}, ^seen_base, ^seen_part, ^live, ^work)
     }
 }
 
-// Resolves `by_id`, callee/method module rows, and liveness roots in one pass
-// so `join_inputs` reuses every table without repeating `m.types` or
-// `keyed_function` scans.
+// Builds `part_of`/`body_of`, `by_id`/`map_by_kv`, and raw callee/method
+// caches in one pass without flooding `prep.roots` with unreachable bodies.
 join_prep: fn(m: Module, kept: [shared3_mod.CoreKept]) -> JoinPrep {
     ^prep: JoinPrep{}
     if kept.len() == 0 { return prep }
     one: kept[0]
+    prep.part_of = [loop _ in m.functions { -1 }]
+    prep.body_of = [loop _ in m.functions { -1 }]
     prep.fn_raw = [loop _ in 0..<one.key.len() { -2 }]
     prep.method_raw = [loop _ in 0..<one.method.len() { -2 }]
-    ^seen_root: [Int:Bool]{}
-    loop part in one.parts {
-        loop body in part.bodies {
-            if body.function >= 0 && body.function < prep.fn_raw.len() && prep.fn_raw[body.function] == -2 {
-                prep.fn_raw[body.function] = if one.key[body.function] != "" { keyed_function(m, one.key[body.function]) ?? -1 } else { -1 }
+    loop (part, given) in one.parts {
+        if given.program.len() == 0 { skip }
+        loop (at, body) in given.bodies {
+            if body.function < 0 || body.function >= prep.fn_raw.len() { skip }
+            row: if prep.fn_raw[body.function] != -2 {
+                prep.fn_raw[body.function]
+            } else {
+                r: if one.key[body.function] != "" { keyed_function(m, one.key[body.function]) ?? -1 } else { -1 }
+                prep.fn_raw[body.function] = r
+                r
             }
-            loop at in 0..<body.body.fact_kind.len() {
-                fk: body.body.fact_kind[at]
-                target: Int{body.body.fact_a[at]}
-                if fk == walk.FACT_CALLS && target < prep.fn_raw.len() {
-                    if prep.fn_raw[target] == -2 {
-                        row: if one.key[target] != "" { keyed_function(m, one.key[target]) ?? -1 } else { -1 }
-                        prep.fn_raw[target] = row
-                        if row >= 0 && !seen_root.has_key(row) {
-                            seen_root[row] = true
-                            prep.roots.push(row)
-                        }
-                    } else if prep.fn_raw[target] >= 0 && !seen_root.has_key(prep.fn_raw[target]) {
-                        seen_root[prep.fn_raw[target]] = true
-                        prep.roots.push(prep.fn_raw[target])
-                    }
-                } else if fk == walk.FACT_ROW && target < prep.method_raw.len() {
-                    if prep.method_raw[target] == -2 {
-                        row: if one.method[target] != "" { keyed_function(m, one.method[target]) ?? -1 } else { -1 }
-                        prep.method_raw[target] = row
-                        if row >= 0 && !seen_root.has_key(row) {
-                            seen_root[row] = true
-                            prep.roots.push(row)
-                        }
-                    }
-                }
-            }
+            if row < 0 || prep.part_of[row] >= 0 { skip }
+            prep.part_of[row] = part
+            prep.body_of[row] = at
         }
     }
     if m.interner.len() > 0 {
         join_fill_by_id(m, ^prep.by_id, ^prep.map_by_kv)
-        join_push_type_helpers(m, one, prep.by_id, prep.map_by_kv, prep.fn_raw, ^prep.roots, ^seen_root)
     }
-    prep.roots.sort()
     prep
 }
 
@@ -414,10 +434,26 @@ priv join_seed_lay: fn(lay: ^feed.Layouts, m: Module, by_id: [U32:Int], map_by_k
                 if mcount != count {
                     matches = false
                 } else {
+                    ^by_name: [String:Int]{}
+                    ^has_map: false
                     loop k in 0..<count {
                         name: kept.names[Int{program.field_name[first + k]}]
                         ^found: -1
-                        loop j in mstart..<(mstart + mcount) { if name2(m, m.members[j].name) == name { found = j } }
+                        if m.names.texts[Int{m.members[mstart + k].name.id}] == name {
+                            found = mstart + k
+                        } else if mcount > 8 {
+                            if !has_map {
+                                has_map = true
+                                loop j in mstart..<(mstart + mcount) {
+                                    by_name[m.names.texts[Int{m.members[j].name.id}].copy()] = j
+                                }
+                            }
+                            found = by_name.get(name) ?? -1
+                        } else {
+                            loop j in mstart..<(mstart + mcount) {
+                                if m.names.texts[Int{m.members[j].name.id}] == name { found = j }
+                            }
+                        }
                         if found < 0 || m.members[found].boxed || m.members[found].offset != lay.offset[first + k] {
                             matches = false
                             break
@@ -444,10 +480,26 @@ priv join_seed_lay: fn(lay: ^feed.Layouts, m: Module, by_id: [U32:Int], map_by_k
         if m.debug_members.get(row) == .Val(list) {
             mstart: m.member_start[list]
             mcount: m.member_count[list]
+            ^by_name: [String:Int]{}
+            ^has_map: false
             loop k in 0..<(end - first) {
                 name: kept.names[Int{program.field_name[first + k]}]
                 ^found: -1
-                loop j in mstart..<(mstart + mcount) { if name2(m, m.members[j].name) == name { found = j } }
+                if k < mcount && m.names.texts[Int{m.members[mstart + k].name.id}] == name {
+                    found = mstart + k
+                } else if mcount > 8 {
+                    if !has_map {
+                        has_map = true
+                        loop j in mstart..<(mstart + mcount) {
+                            by_name[m.names.texts[Int{m.members[j].name.id}].copy()] = j
+                        }
+                    }
+                    found = by_name.get(name) ?? -1
+                } else {
+                    loop j in mstart..<(mstart + mcount) {
+                        if m.names.texts[Int{m.members[j].name.id}] == name { found = j }
+                    }
+                }
                 if found >= 0 && !m.members[found].boxed {
                     feed.lay_set_field_offset(^lay, first + k, m.members[found].offset)
                 }
@@ -572,8 +624,27 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
     ^owned_kept: ^^kept
     if owned_kept.len() == 0 || m.interner.len() == 0 { return out }
     owned_prep: ^^prep
-    out.part_of = [loop _ in m.functions { -1 }]
-    out.body_of = [loop _ in m.functions { -1 }]
+    if owned_prep.part_of.len() == m.functions.len() {
+        out.part_of = ^^owned_prep.part_of
+        out.body_of = ^^owned_prep.body_of
+    } else {
+        out.part_of = [loop _ in m.functions { -1 }]
+        out.body_of = [loop _ in m.functions { -1 }]
+        loop (part, given) in owned_kept[0].parts {
+            if given.program.len() == 0 { skip }
+            loop (at, body) in given.bodies {
+                if body.function < 0 || body.function >= owned_kept[0].key.len() { skip }
+                row: if body.function < owned_prep.fn_raw.len() && owned_prep.fn_raw[body.function] != -2 {
+                    owned_prep.fn_raw[body.function]
+                } else {
+                    keyed_function(m, owned_kept[0].key[body.function]) ?? -1
+                }
+                if row < 0 || out.part_of[row] >= 0 { skip }
+                out.part_of[row] = part
+                out.body_of[row] = at
+            }
+        }
+    }
     if owned_prep.by_id.len() > 0 {
         out.by_id = ^^owned_prep.by_id
         out.map_by_kv = ^^owned_prep.map_by_kv
@@ -589,54 +660,51 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
     }
     out.base_types = [loop _ in owned_kept[0].type_id { -2 }]
     out.fn_row = [loop _ in owned_kept[0].key { -2 }]
-    out.method_row = [loop _ in owned_kept[0].method { -1 }]
+    out.method_row = [loop _ in owned_kept[0].method { -2 }]
     ^live_mod: [loop _ in owned_kept[0].source { false }]
     ^base_lay: feed.Layouts{}
     base_lay.base = JOIN_GLUES
-    loop (part, given) in owned_kept[0].parts {
-        if given.program.len() == 0 { skip }
+    if base_part >= 0 {
         prog: owned_kept[0].parts[base_part].program[0]
-        loop (at, body) in given.bodies {
-            if body.function < 0 || body.function >= owned_kept[0].key.len() { skip }
-            row: if body.function < owned_prep.fn_raw.len() && owned_prep.fn_raw[body.function] != -2 {
-                owned_prep.fn_raw[body.function]
-            } else {
-                keyed_function(m, owned_kept[0].key[body.function]) ?? -1
-            }
-            if row < 0 || out.part_of[row] >= 0 { skip }
-            out.part_of[row] = part
-            out.body_of[row] = at
-            if live.len() > 0 && !live[row] { skip }
+        has_live: live.len() > 0
+        loop row in 0..<out.part_of.len() {
+            part: out.part_of[row]
+            if part < 0 || (has_live && !live[row]) { skip }
+            body: owned_kept[0].parts[part].bodies[out.body_of[row]]
             if body.at_module >= 0 && body.at_module < live_mod.len() { live_mod[body.at_module] = true }
             if out.fn_row[body.function] == -2 {
                 join_function_pre_row(^base_lay, ^out.base_types, ^out.fn_row, m, out.by_id, out.map_by_kv, live, owned_kept[0], prog, body.function, row)
             }
             loop fi in 0..<body.body.fact_kind.len() {
-                if body.body.fact_kind[fi] != walk.FACT_CALLS { skip }
+                fk: body.body.fact_kind[fi]
                 target: Int{body.body.fact_a[fi]}
-                if target < 0 || target >= out.fn_row.len() || out.fn_row[target] != -2 { skip }
-                if owned_kept[0].key[target] == "" {
-                    out.fn_row[target] = -1
-                    skip
+                if fk == walk.FACT_CALLS {
+                    if target < 0 || target >= out.fn_row.len() || out.fn_row[target] != -2 { skip }
+                    if owned_kept[0].key[target] == "" {
+                        out.fn_row[target] = -1
+                        skip
+                    }
+                    trow: if target < owned_prep.fn_raw.len() && owned_prep.fn_raw[target] != -2 {
+                        owned_prep.fn_raw[target]
+                    } else {
+                        keyed_function(m, owned_kept[0].key[target]) ?? -1
+                    }
+                    join_function_pre_row(^base_lay, ^out.base_types, ^out.fn_row, m, out.by_id, out.map_by_kv, live, owned_kept[0], prog, target, trow)
+                } else if fk == walk.FACT_ROW {
+                    if target < 0 || target >= out.method_row.len() || out.method_row[target] != -2 { skip }
+                    if owned_kept[0].method[target] == "" {
+                        out.method_row[target] = -1
+                        skip
+                    }
+                    mrow: if target < owned_prep.method_raw.len() && owned_prep.method_raw[target] != -2 {
+                        owned_prep.method_raw[target]
+                    } else {
+                        keyed_function(m, owned_kept[0].method[target]) ?? -1
+                    }
+                    out.method_row[target] = if mrow >= 0 && (!has_live || live[mrow]) && !m.functions[mrow].asm { mrow } else { -1 }
                 }
-                trow: if target < owned_prep.fn_raw.len() && owned_prep.fn_raw[target] != -2 {
-                    owned_prep.fn_raw[target]
-                } else {
-                    keyed_function(m, owned_kept[0].key[target]) ?? -1
-                }
-                join_function_pre_row(^base_lay, ^out.base_types, ^out.fn_row, m, out.by_id, out.map_by_kv, live, owned_kept[0], prog, target, trow)
             }
         }
-    }
-    loop mid in 0..<owned_kept[0].method.len() {
-        if owned_kept[0].method[mid] == "" { skip }
-        row: if mid < owned_prep.method_raw.len() && owned_prep.method_raw[mid] != -2 {
-            owned_prep.method_raw[mid]
-        } else {
-            keyed_function(m, owned_kept[0].method[mid]) ?? -1
-        }
-        if row < 0 || (live.len() > 0 && !live[row]) || m.functions[row].asm { skip }
-        out.method_row[mid] = row
     }
     out.module_lines = [loop _ in owned_kept[0].source { [Int]{} }]
     ^wanted_mods: [Int]{}
@@ -1098,7 +1166,9 @@ join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int,
         machine.finish_variable(^patch.flat_made, patch.flat, slot, local_line[slot], ty, slot < Int{patch.flat.params}, indirect, 0)
     }
     named_in: flat_symbols(patch.flat.rel, 0, patch.flat.rel.len(), patch.flat.data, 0, patch.flat.data.len(), patch.flat.marks[4], m, f)
-    code: patch.flat.code.copy()
+    code: replace(^patch.flat.code, [U8]{})
+    made_rows: replace(^patch.flat_made.rows, [U8]{})
+    made_steps: replace(^patch.flat_made.steps, [U8]{})
     if do_log {
         t3: tasks.cpu_ns()
         log.push("rows taken {lines} {code.len()} {given.check_ns} {t1 - t0} {t2 - t1} {t3 - t2} {key}")
@@ -1113,7 +1183,7 @@ join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int,
             stack: 32 + patch.flat.total,
             dynamic: patch.flat.indirect,
             inlines: [emission.X64InlineRange]{},
-            finished: emission.X64Finished{rows: patch.flat_made.rows.copy(), steps: patch.flat_made.steps.copy(), frame: patch.flat_made.frame, lines: patch.flat_made.lines, named: patch.flat_made.named},
+            finished: emission.X64Finished{rows: ^^made_rows, steps: ^^made_steps, frame: patch.flat_made.frame, lines: patch.flat_made.lines, named: patch.flat_made.named},
         },
         variables: [emission.X64DebugVariable]{},
         errors: [String]{},

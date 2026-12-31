@@ -1003,13 +1003,13 @@ core_collect_method_call: fn(type_table: foundation.Interner, type_delta: ^[foun
         ty_id2: foundation.types_intern_syntax(type_table, ^type_delta, ty)
         core_collect_type(type_table, type_delta, ty_id2, registered, ^used, ^spans, Val(method_span))
     }
-    if names.ast_name_text(ast_names, method) == {
+    if method_text == {
         "trim_start" | "trim_end" | "pad_start" | "pad_end" | "is_alphabetic" | "is_numeric" | "is_whitespace" | "is_ascii" | "to_title" | "is_lower" | "is_upper" | "capitalize" | "swapcase" | "normalize" | "last_index_of" | "remove_prefix" | "remove_suffix" -> {
             core_note_usage(^used, ^spans, "core.text.__string_surface__", Val(method_span))
         }
         else -> {}
     }
-    if names.ast_name_is(ast_names, method, "cmd") && (recv_name == "" || recv_name == "UIShortcut") {
+    if method_text == "cmd" && (recv_name == "" || recv_name == "UIShortcut") {
         core_note_usage(^used, ^spans, "core.ui.host.shortcut", Val(method_span))
     }
     if recv_name != "" {
@@ -1022,16 +1022,16 @@ core_collect_method_call: fn(type_table: foundation.Interner, type_delta: ^[foun
         // `input.csv<Row>()` and its kin call the Core function
         // filling their role (sema_call_try_ambient_input_method).
         if recv_name == "input" {
-            if core_modules.core_input_method_module(names.ast_name_text(ast_names, method)) == .Val(owner) {
-                core_note_usage(^used, ^spans, "{owner}.input.{names.ast_name_text(ast_names, method)}", Val(method_span))
+            if core_modules.core_input_method_module(method_text) == .Val(owner) {
+                core_note_usage(^used, ^spans, "{owner}.input.{method_text}", Val(method_span))
             }
         }
         if imports.len() > 0 {
-            dotted_len: recv_name.count_bytes() + 1 + names.ast_name_text(ast_names, method).count_bytes()
+            dotted_len: recv_name.count_bytes() + 1 + method_text.count_bytes()
             ^dotted_row: shared3.CoreImport?{None}
             ^plain_row: shared3.CoreImport?{None}
             loop candidate in imports {
-                if dotted_row == None && candidate.alias.count_bytes() == dotted_len && candidate.alias.starts_with(recv_name) && candidate.alias.ends_with(names.ast_name_text(ast_names, method)) && candidate.alias == ("{recv_name}.{names.ast_name_text(ast_names, method)}") {
+                if dotted_row == None && candidate.alias.count_bytes() == dotted_len && candidate.alias.starts_with(recv_name) && candidate.alias.ends_with(method_text) && candidate.alias == ("{recv_name}.{method_text}") {
                     dotted_row = Val(candidate.copy())
                     break
                 }
@@ -1041,8 +1041,8 @@ core_collect_method_call: fn(type_table: foundation.Interner, type_delta: ^[foun
             }
             matched_row: if dotted_row != None { dotted_row } else { plain_row }
             if matched_row == .Val(imported) {
-                if shared3.core_import_is_core(imported.module_name) && core_import_usage_is_known(imported, names.ast_name_text(ast_names, method)) {
-                    core_note_usage(^used, ^spans, core_import_usage(imported, names.ast_name_text(ast_names, method)), Val(method_span))
+                if shared3.core_import_is_core(imported.module_name) && core_import_usage_is_known(imported, method_text) {
+                    core_note_usage(^used, ^spans, core_import_usage(imported, method_text), Val(method_span))
                 }
             }
         }
@@ -1059,12 +1059,13 @@ core_collect_method_call: fn(type_table: foundation.Interner, type_delta: ^[foun
                     row: core_import_find(imports, names.ast_name_text(ast_names, alias))
                     if row != None {
                         imported: row
-                        submodule: "{imported.module_name}.{names.ast_name_text(ast_names, leaf)}"
-                        if shared3.core_import_is_core(imported.module_name) && core_generated_module_member(submodule, names.ast_name_text(ast_names, method)) {
-                            core_note_usage(^used, ^spans, "{submodule}.{names.ast_name_text(ast_names, method)}", Val(method_span))
+                        leaf_text: names.ast_name_text(ast_names, leaf)
+                        submodule: "{imported.module_name}.{leaf_text}"
+                        if shared3.core_import_is_core(imported.module_name) && core_generated_module_member(submodule, method_text) {
+                            core_note_usage(^used, ^spans, "{submodule}.{method_text}", Val(method_span))
                         }
-                        if shared3.core_import_is_core(imported.module_name) && core_generated_type(imported.module_name, names.ast_name_text(ast_names, leaf)) {
-                            core_note_usage(^used, ^spans, "{imported.module_name}.{names.ast_name_text(ast_names, leaf)}.{names.ast_name_text(ast_names, method)}", Val(method_span))
+                        if shared3.core_import_is_core(imported.module_name) && core_generated_type(imported.module_name, leaf_text) {
+                            core_note_usage(^used, ^spans, "{imported.module_name}.{leaf_text}.{method_text}", Val(method_span))
                         }
                     }
                 }
@@ -1343,8 +1344,10 @@ core_collect_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.
             fields: tuple_lit_view.fields
             span: tuple_lit_view.span
             ty: tuple_lit_view.ty
-            ty_id4: if ty == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-            if !foundation.type_is_none(if ty == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }) { core_collect_type(type_table, type_delta, ty_id4, registered, ^used, ^spans, Val(span)) }
+            if ty == .Val(each_type) {
+                ty_id4: foundation.types_intern_syntax(type_table, ^type_delta, each_type)
+                if !foundation.type_is_none(ty_id4) { core_collect_type(type_table, type_delta, ty_id4, registered, ^used, ^spans, Val(span)) }
+            }
             loop field in fields {
                 core_collect_expr(type_table, ^type_delta, ast_names, field.value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
@@ -1369,15 +1372,15 @@ core_collect_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.
             head: typed_lit_view.head
             body: typed_lit_view.body
             span: typed_lit_view.span
-            if !foundation.type_is_none(if head == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }) {
-                ty: head.copy()
-                ty_id5: if ty == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-                core_collect_type(type_table, type_delta, ty_id5, registered, ^used, ^spans, Val(span))
-                interned_ty: if ty == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-                if foundation.types_view(type_table, type_delta, interned_ty) == {
-                    .Never -> { core_note_typed_head(^used, ^spans, "Never", Val(span)) }
-                    .Named(name) -> { core_note_typed_head(^used, ^spans, name, Val(span)) }
-                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            if head == .Val(each_type) {
+                ty_id5: foundation.types_intern_syntax(type_table, ^type_delta, each_type)
+                if !foundation.type_is_none(ty_id5) {
+                    core_collect_type(type_table, type_delta, ty_id5, registered, ^used, ^spans, Val(span))
+                    if foundation.types_view(type_table, type_delta, ty_id5) == {
+                        .Never -> { core_note_typed_head(^used, ^spans, "Never", Val(span)) }
+                        .Named(name) -> { core_note_typed_head(^used, ^spans, name, Val(span)) }
+                        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                    }
                 }
             }
             core_collect_typed_literal_body(type_table, ^type_delta, ast_names, body, tables, imports, registered, ^used, ^spans, ^callbacks)
@@ -1768,6 +1771,32 @@ priv core_union_parts: fn(modules: [shared3.CoreModuleUsageResult], bounds: [Int
     }
 }
 
+priv core_symbol_is_core: fn(symbols: types_mod.SymbolTable, id: foundation.SymbolID, cached_range: ^Int) -> Bool {
+    if types_mod.symbol_is_local(id) || types_mod.symbol_is_none(id) { return false }
+    value: Int{id.id}
+    count: symbols.ranges.len()
+    if count == 0 { return false }
+    ^r: cached_range
+    if r < 0 || r >= count || value < symbols.ranges[r].base || (r + 1 < count && value >= symbols.ranges[r + 1].base) {
+        r = 0
+        if count > 1 && value >= symbols.ranges[1].base {
+            ^low: I64{1}
+            ^high: I64{count - 1}
+            loop low < high {
+                middle: wrapping(low + high + I64{1}) >> I64{1}
+                if symbols.ranges[Int{middle}].base <= value { low = middle } else {
+                    high = wrapping(middle - I64{1})
+                }
+            }
+            r = Int{low}
+        }
+        cached_range = r
+    }
+    row: value - symbols.ranges[r].base
+    if row < 0 || row >= symbols.ranges[r].keys.texts.len() { return false }
+    symbols.ranges[r].keys.texts[row].contains("<corelib>/")
+}
+
 shared3: module {
 CoreImport: struct {
     alias: String,
@@ -1922,7 +1951,25 @@ core_is_math_type: fn(name: String) -> Bool {
 // Items `first..<last` of `items`, each read in place, in item order: a
 // module's items split into consecutive ranges note the same usages as one
 // walk of all of them (sema_core_collected_append joins the ranges).
+core_target_hosted_native: fn(graph: RegistrationGraph) -> Bool {
+    !graph.target_machine.no_os && graph.target_machine.name != "wasm.browser" && graph.target_machine.triple != "wasm32-wasip2"
+}
+
+core_graph_has_ui_capabilities: fn(graph: RegistrationGraph) -> Bool {
+    loop graph_module in graph.modules {
+        if !names.module_is_core(graph_module.module_identity) { skip }
+        loop function in graph_module.functions {
+            if function.symbol.owner != None || function.declaration.markers.len() == 0 { skip }
+            if core_needs(graph_module.program.tables, function.declaration.markers, graph, graph_module.module_identity).len() > 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
 core_collect_item_range: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, items: [foundation.Item], first: Int, last: Int, context: CoreModuleContext, collected: ^CoreCollected) {
+    if context.skip_bodies { return }
     loop index in first..<last {
         core_collect_item(type_table, ^type_delta, ast_names, items[index], context.owner, context.unshared, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
     }
@@ -1940,11 +1987,10 @@ CoreModuleContext: struct {
     unshared: [String],
     imports: [CoreImport],
     registered: names.NameTable,
+    skip_bodies: Bool{false},
 }
 
-core_module_context: fn(graph: RegistrationGraph, registration_module: RegistrationModule, call_facts: [CallSiteFact]) -> CoreModuleContext {
-    ^registered: core_registration_type_names(registration_module)
-    core_generated_context_markers(graph, registration_module, ^registered)
+core_module_context: fn(graph: RegistrationGraph, registration_module: RegistrationModule, call_facts: [CallSiteFact], has_ceiling: Bool{false}, ui_caps_known: Bool{false}, has_ui_caps: Bool{false}) -> CoreModuleContext {
     owner: if names.module_is_core(registration_module.module_identity) { registration_module.module_name.copy() } else { "" }
     // An import row names its target by module identity (a Core module's is
     // `<corelib>/…`, as `use sys: core.sys` or `use core.sys.[get]` registers
@@ -1967,11 +2013,31 @@ core_module_context: fn(graph: RegistrationGraph, registration_module: Registrat
             filtered.push(imports[index].copy())
         }
     }
+    ui_caps: if ui_caps_known { has_ui_caps } else { core_graph_has_ui_capabilities(graph) }
+    ^skip_bodies: owner == "" && !has_code_module && filtered.len() == 0 && core_target_hosted_native(graph) && !has_ceiling && !ui_caps
+    if skip_bodies {
+        ^cached_range: 0
+        loop fact in call_facts {
+            callee: fact.callee ?? skip
+            if core_symbol_is_core(graph.symbols, callee, ^cached_range) {
+                skip_bodies = false
+                break
+            }
+        }
+    }
+    registered: if skip_bodies && registration_module.program.script_body.len() == 0 {
+        names.name_table_sized(4)
+    } else {
+        ^built: core_registration_type_names(registration_module)
+        core_generated_context_markers(graph, registration_module, ^built)
+        ^^built
+    }
     CoreModuleContext{
         owner: owner,
         unshared: core_source_unshared_functions(graph.interner.names, registration_module, graph.symbols, names.module_text(graph.module_table, registration_module.module_identity), call_facts),
         imports: ^^filtered,
         registered: ^^registered,
+        skip_bodies: skip_bodies,
     }
 }
 
@@ -2008,7 +2074,19 @@ core_module_usage_assemble: fn(type_table: foundation.Interner, type_delta: ^[fo
     }
     core_generated_direct_item_roots(ast_names, modules, registration_module.program.items, ^collected.used, ^collected.spans)
     core_collected_append(^collected, items)
-    core_collect_stmts(type_table, ^type_delta, ast_names, registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
+    if registration_module.program.script_body.len() > 0 {
+        core_collect_stmts(type_table, ^type_delta, ast_names, registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
+    }
+    if collected.used.len() == 0 {
+        return CoreModuleUsageResult{
+            module_identity: registration_module.module_identity,
+            used_core: [String]{},
+            usage_spans: ^^collected.spans,
+            ffi_callback_keys: ^^collected.callbacks,
+            closure: [String]{},
+            inferred_layer: target_facts.RuntimeLayer.Core,
+        }
+    }
     expanded: expand_core_reachable_closure(collected.used)
     CoreModuleUsageResult{
         module_identity: registration_module.module_identity,

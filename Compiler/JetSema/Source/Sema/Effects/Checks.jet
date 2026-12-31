@@ -10352,19 +10352,34 @@ KeyPathScanFnUpdate: struct {
     trait_dispatches: [EffectViewTraitDispatch],
 }
 
+DeferredTraitBox: struct {
+    input_index: Int,
+    fn_node: Int,
+    inner_ty: foundation.TypeID,
+    target_ty: foundation.TypeID,
+    span: foundation.Span,
+}
+
 KeyPathScanPart: struct {
     diagnostics: [foundation.Diagnostic],
     updates: [KeyPathScanFnUpdate],
+    deferred_trait_boxes: [DeferredTraitBox],
     any_generic_kp: Bool,
     any_generic_trait_box: Bool,
     any_generic_lambda_capture: Bool,
     any_trait_dispatch: Bool,
 }
 
+priv KeyPathScanOut: struct {
+    parts: [KeyPathScanPart],
+    any_check_rules: Bool,
+}
+
 effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, any_check_rules: Bool, from: Int, to: Int) -> KeyPathScanPart {
     ^local_delta: type_delta.copy()
     ^diagnostics: [foundation.Diagnostic]{}
     ^updates: [KeyPathScanFnUpdate]{}
+    ^deferred_trait_boxes: [DeferredTraitBox]{}
     ^any_generic_kp: false
     ^any_generic_trait_box: false
     ^any_generic_lambda_capture: false
@@ -10483,16 +10498,20 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                 } else if node.kind == .TraitBox(boxed_val, target_ty) {
                     inner_ty: body_mod.type(type_table, function.tree, boxed_val)
                     if !foundation.type_is_none(inner_ty) && foundation.types_kind(type_table, local_delta, inner_ty) != foundation.TypeKind.TraitObject {
-                        ^view_seen: [U32:Bool]{}
-                        if effect_type_holds_view_in(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, inner_ty, ^view_seen, ^view_memo) {
-                            batch.push(shared3.expr_trait_box_view_diagnostic(type_table, local_delta, inner_ty, target_ty, node.span))
-                        } else if fn_node >= 0 {
-                            ^tb_params: [String]{}
-                            if effect_collect_node_type_params(type_table, local_delta, nodes[fn_node], inner_ty, ^tb_params) {
-                                loop param_name in tb_params {
-                                    if !effect_trait_box_params_has(fn_trait_box, param_name) {
-                                        fn_trait_box.push(EffectTraitBoxParam{param: param_name.copy(), target_ty: target_ty})
-                                        any_generic_trait_box = true
+                        if !nominals.built {
+                            deferred_trait_boxes.push(DeferredTraitBox{input_index: input_index, fn_node: fn_node, inner_ty: inner_ty, target_ty: target_ty, span: node.span})
+                        } else {
+                            ^view_seen: [U32:Bool]{}
+                            if effect_type_holds_view_in(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, inner_ty, ^view_seen, ^view_memo) {
+                                batch.push(shared3.expr_trait_box_view_diagnostic(type_table, local_delta, inner_ty, target_ty, node.span))
+                            } else if fn_node >= 0 {
+                                ^tb_params: [String]{}
+                                if effect_collect_node_type_params(type_table, local_delta, nodes[fn_node], inner_ty, ^tb_params) {
+                                    loop param_name in tb_params {
+                                        if !effect_trait_box_params_has(fn_trait_box, param_name) {
+                                            fn_trait_box.push(EffectTraitBoxParam{param: param_name.copy(), target_ty: target_ty})
+                                            any_generic_trait_box = true
+                                        }
                                     }
                                 }
                             }
@@ -10508,7 +10527,7 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
             shared3.effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
         }
     }
-    KeyPathScanPart{diagnostics: ^^diagnostics, updates: ^^updates, any_generic_kp: any_generic_kp, any_generic_trait_box: any_generic_trait_box, any_generic_lambda_capture: any_generic_lambda_capture, any_trait_dispatch: any_trait_dispatch}
+    KeyPathScanPart{diagnostics: ^^diagnostics, updates: ^^updates, deferred_trait_boxes: ^^deferred_trait_boxes, any_generic_kp: any_generic_kp, any_generic_trait_box: any_generic_trait_box, any_generic_lambda_capture: any_generic_lambda_capture, any_trait_dispatch: any_trait_dispatch}
 }
 
 priv effect_key_path_scan_parts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, any_check_rules: Bool, bounds: [Int], part: Int, workers: Int, out: ^[KeyPathScanPart?]) {
@@ -10529,10 +10548,11 @@ priv effect_key_path_scan_parts: fn(type_table: foundation.Interner, type_delta:
 effect_check_key_path_writes_and_trait_boxes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     ^nominals: shared3.effect_nominal_index_unbuilt()
     effect_nominal_index_ensure(^nominals, modules, registration_modules, calls.symbols)
-    effect_check_key_path_writes_and_trait_boxes_with(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, ^diagnostics, threads)
+    scan_out: effect_kp_scan_only(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, threads)
+    effect_kp_finish(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, ^nominals, ^^scan_out, ^diagnostics, threads)
 }
 
-priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
+priv effect_kp_scan_only: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> KeyPathScanOut {
     ^any_check_rules: false
     loop reg_mod in registration_modules {
         if reg_mod.check_rules.len() > 0 {
@@ -10569,21 +10589,65 @@ priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundatio
             if replace(^slots[i], KeyPathScanPart?{None}) == .Val(done) { parts.push(^^done) }
         }
     }
+    KeyPathScanOut{parts: ^^parts, any_check_rules: any_check_rules}
+}
+
+priv effect_kp_finish: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: ^shared3.EffectNominalIndex, owned_scan: ^^KeyPathScanOut, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
+    scan_out: ^^owned_scan
+    ^parts: ^^scan_out.parts
+    any_check_rules: scan_out.any_check_rules
     ^any_generic_kp: false
     ^any_generic_trait_box: false
     ^any_generic_lambda_capture: false
     ^any_trait_dispatch: false
+    ^any_deferred_tb: false
     loop part_idx in 0..<parts.len() {
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^parts[part_idx].diagnostics)
         if parts[part_idx].any_generic_kp { any_generic_kp = true }
         if parts[part_idx].any_generic_trait_box { any_generic_trait_box = true }
         if parts[part_idx].any_generic_lambda_capture { any_generic_lambda_capture = true }
         if parts[part_idx].any_trait_dispatch { any_trait_dispatch = true }
+        if parts[part_idx].deferred_trait_boxes.len() > 0 { any_deferred_tb = true }
+    }
+    if !any_deferred_tb && !((any_generic_kp && any_check_rules) || any_generic_trait_box || any_generic_lambda_capture) {
+        return
+    }
+    effect_nominal_index_ensure(^nominals, modules, registration_modules, calls.symbols, threads: threads)
+    ^local_delta: type_delta.copy()
+    if any_deferred_tb {
+        ^view_memo: [U32:Bool]{}
+        ^deferred_updates: [KeyPathScanFnUpdate]{}
+        loop part_idx in 0..<parts.len() {
+            loop tb in parts[part_idx].deferred_trait_boxes {
+                graph_module: inputs[tb.input_index].module_index
+                ^view_seen: [U32:Bool]{}
+                if effect_type_holds_view_in(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, tb.inner_ty, ^view_seen, ^view_memo) {
+                    batch: [foundation.Diagnostic]{shared3.expr_trait_box_view_diagnostic(type_table, local_delta, tb.inner_ty, tb.target_ty, tb.span)}
+                    shared3.effect_publish_diagnostics(^diagnostics, inputs[tb.input_index].source_segments, batch)
+                } else if tb.fn_node >= 0 {
+                    ^tb_params: [String]{}
+                    if effect_collect_node_type_params(type_table, local_delta, nodes[tb.fn_node], tb.inner_ty, ^tb_params) {
+                        ^fn_tb: [EffectTraitBoxParam]{}
+                        loop param_name in tb_params {
+                            if !effect_trait_box_params_has(fn_tb, param_name) {
+                                fn_tb.push(EffectTraitBoxParam{param: param_name.copy(), target_ty: tb.target_ty})
+                                any_generic_trait_box = true
+                            }
+                        }
+                        if fn_tb.len() > 0 {
+                            deferred_updates.push(KeyPathScanFnUpdate{fn_node: tb.fn_node, mutating_params: [String]{}, trait_box_params: ^^fn_tb, lambda_capture_params: [String]{}, trait_dispatches: [EffectViewTraitDispatch]{}})
+                        }
+                    }
+                }
+            }
+        }
+        if deferred_updates.len() > 0 {
+            parts.push(KeyPathScanPart{diagnostics: [foundation.Diagnostic]{}, updates: ^^deferred_updates, deferred_trait_boxes: [DeferredTraitBox]{}, any_generic_kp: false, any_generic_trait_box: true, any_generic_lambda_capture: false, any_trait_dispatch: false})
+        }
     }
     if !((any_generic_kp && any_check_rules) || any_generic_trait_box || any_generic_lambda_capture) {
         return
     }
-    ^local_delta: type_delta.copy()
     ^mutating_params: [[String]]{[loop _ in nodes { [String]{} }]}
     ^trait_box_params: [[EffectTraitBoxParam]]{[loop _ in nodes { [EffectTraitBoxParam]{} }]}
     ^lambda_capture_params: [[String]]{[loop _ in nodes { [String]{} }]}
@@ -14765,6 +14829,20 @@ priv effect_stack_edges_parts: fn(nodes: [shared3.EffectNode], bounds: [Int], pa
     done
 }
 
+priv effect_stack_frames_empty: fn() -> StackFrames {
+    StackFrames{
+        own: [Int]{},
+        why: [String]{},
+        depth: [Int]{},
+        edges: [[Int]]{},
+        carried: [Int]{},
+        carrier: [Int]{},
+        sealed: [String]{},
+        dynamic_calls: [[foundation.Span]]{},
+        open: [String]{},
+    }
+}
+
 effect_stack_frames: fn(nodes: [shared3.EffectNode], bodies: StackBodies, closed: Bool{false}, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> StackFrames {
     n: nodes.len()
     workers: if n >= 35000 { threads_mod.compiler_threads_admit(threads, n, n, 512, 0, 0) } else { 1 }
@@ -16963,9 +17041,14 @@ priv effect_run_pass_restrictions_task: fn(nodes: [shared3.EffectNode], inputs: 
     out
 }
 
-priv effect_run_node_aux_checks: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeAuxDiags {
+priv effect_run_module_constant_rows_task: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, any_fn_constant: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> [foundation.Diagnostic] {
+    if !any_fn_constant { return [foundation.Diagnostic]{} }
+    effect_check_module_constant_rows_parallel(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, threads)
+}
+
+priv effect_run_node_aux_checks: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, any_fn_constant: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeAuxDiags {
     if threads_mod.compiler_threads_limit(threads) <= 1 {
-        ^const_state: effect_check_module_constant_rows_parallel(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, threads)
+        ^const_state: if any_fn_constant { effect_check_module_constant_rows_parallel(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, threads) } else { [foundation.Diagnostic]{} }
         ^state_diags: effect_check_state_arguments_parallel(type_table, type_delta, modules, inputs, threads)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^const_state, ^state_diags)
         ^pass_cap: [foundation.Diagnostic]{}
@@ -16976,7 +17059,7 @@ priv effect_run_node_aux_checks: fn(type_table: foundation.Interner, type_delta:
     ^const_state: [foundation.Diagnostic]{}
     ^pass_cap: [foundation.Diagnostic]{}
     sema_effect_aux_group: #Task(.Group) {
-        mod_const_task: #Task effect_check_module_constant_rows_parallel(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, threads)
+        mod_const_task: #Task effect_run_module_constant_rows_task(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, any_fn_constant, library_reach, nominals, threads)
         state_args_task: #Task effect_check_state_arguments_parallel(type_table, type_delta, modules, inputs, threads)
         pass_rest_task: #Task effect_run_pass_restrictions_task(nodes, inputs, calls.node_by_key, legacy_solved, any_pass)
         ^cap_stores: [foundation.Diagnostic]{}
@@ -16995,16 +17078,16 @@ priv effect_run_node_aux_checks: fn(type_table: foundation.Interner, type_delta:
 // Writer checks borrow the frozen inputs and call index, not the auxiliary
 // checks' delta. Keep task classification and escape diagnostics together;
 // only their joint result is independent of the other node checks.
-priv effect_node_side: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeAuxDiags {
+priv effect_node_side: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, any_fn_constant: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeAuxDiags {
     if threads_mod.compiler_threads_limit(threads) <= 1 {
-        ^aux: effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, legacy_solved, any_pass, library_reach, nominals, threads)
+        ^aux: effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, legacy_solved, any_pass, any_fn_constant, library_reach, nominals, threads)
         aux.writer = effect_run_writer_checks(modules, inputs, function_nodes, nodes.len(), calls, threads)
         return aux
     }
     ^box: [EffectNodeAuxDiags]{}
     sema_effect_node_side_group: #Task(.Group) {
         writer_task: #Task effect_run_writer_checks(modules, inputs, function_nodes, nodes.len(), calls, threads)
-        ^aux: effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, legacy_solved, any_pass, library_reach, nominals, threads)
+        ^aux: effect_run_node_aux_checks(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, legacy_solved, any_pass, any_fn_constant, library_reach, nominals, threads)
         aux.writer = threads_mod.compiler_threads_joined(writer_task)
         box.push(aux)
     }
@@ -17028,32 +17111,65 @@ priv effect_check_nodes_task: fn(nodes: [shared3.EffectNode], inputs: [shared3.E
 
 priv EffectNodeWaveOut: struct {
     aux: EffectNodeAuxDiags,
-    kp_diags: [foundation.Diagnostic],
+    kp_scan: KeyPathScanOut,
 }
 
-priv effect_node_wave_run: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeWaveOut {
-    ^kp_diags: [foundation.Diagnostic]{}
+priv effect_node_wave_run: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, any_fn_constant: Bool, library_reach: shared3.EffectReach, nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads) -> EffectNodeWaveOut {
+    ^kp_scan_box: [KeyPathScanOut]{}
     ^aux_box: [EffectNodeAuxDiags]{}
     sema_effect_nodes_wave: #Task(.Group) {
-        aux_task: #Task effect_node_side(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, library_reach, nominals, threads)
-        effect_check_key_path_writes_and_trait_boxes_with(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, ^kp_diags, threads)
+        aux_task: #Task effect_node_side(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, any_fn_constant, library_reach, nominals, threads)
+        kp_scan_box.push(effect_kp_scan_only(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, threads))
         aux_box.push(threads_mod.compiler_threads_joined(aux_task))
     }
     aux: threads_mod.compiler_threads_taken(^aux_box)
-    EffectNodeWaveOut{aux: aux, kp_diags: kp_diags}
+    kp_scan: threads_mod.compiler_threads_taken(^kp_scan_box)
+    EffectNodeWaveOut{aux: aux, kp_scan: kp_scan}
 }
 
-priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], nominals: shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads, closed: Bool, diagnostics: ^[foundation.Diagnostic], pure_nodes: ^[Int], pure_rows: ^[[String]]) -> StackBodies? Err! {
+priv effect_has_any_fn_constant: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput]) -> Bool {
+    loop input in inputs {
+        graph_module: input.module_index
+        if modules[graph_module].declarations.constants.len() == 0 { skip }
+        loop constant in modules[graph_module].declarations.constants {
+            ^expected_ty: constant.ty
+            if constant.shared_holder && !foundation.type_is_none(expected_ty) {
+                if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Shared {
+                    expected_ty = type_i_ds.types_a_type(type_table, type_delta, expected_ty)
+                }
+            }
+            if foundation.type_is_none(expected_ty) || !shared3.effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
+            if effect_constant_holds_function(constant.value) { return true }
+        }
+    }
+    false
+}
+
+priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, legacy_solved: [[String]], any_pass: Bool, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], nominals: ^shared3.EffectNominalIndex, threads: threads_mod.CompilerThreads, closed: Bool, need_stack_bounds: Bool, diagnostics: ^[foundation.Diagnostic], pure_nodes: ^[Int], pure_rows: ^[[String]]) -> StackBodies? Err! {
+    ^any_check_rules: false
+    loop reg_mod in registration_modules {
+        if reg_mod.check_rules.len() > 0 {
+            any_check_rules = true
+            break
+        }
+    }
+    any_fn_constant: effect_has_any_fn_constant(type_table, type_delta, modules, inputs)
+    if any_check_rules || any_fn_constant {
+        effect_nominal_index_ensure(^nominals, modules, registration_modules, calls.symbols, threads: threads)
+    }
     limit: threads_mod.compiler_threads_limit(threads)
     if limit <= 1 || nodes.len() < 256 {
         routes: effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, threads, ^diagnostics, ^pure_nodes, ^pure_rows)!
         shared_with_tasks: shared3.effect_check_writer_tasks(modules, inputs, function_nodes, nodes.len(), calls, ^diagnostics, threads: threads)
         shared3.effect_check_writer_escapes(modules, inputs, function_nodes, nodes.len(), calls, shared_with_tasks, ^diagnostics, threads: threads)
         diagnostics.extend(^^routes)
-        ^mc_diags: effect_check_module_constant_rows_range(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, 0, inputs.len())
-        foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^mc_diags)
+        if any_fn_constant {
+            ^mc_diags: effect_check_module_constant_rows_range(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, solved, library_reach, nominals, 0, inputs.len())
+            foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^mc_diags)
+        }
         effect_check_state_arguments(type_table, type_delta, modules, inputs, ^diagnostics)
-        effect_check_key_path_writes_and_trait_boxes_with(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, ^diagnostics, threads)
+        kp_scan: effect_kp_scan_only(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, threads)
+        effect_kp_finish(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, ^nominals, ^^kp_scan, ^diagnostics, threads)
         if any_pass { shared3.effect_check_pass_restrictions(nodes, inputs, calls.node_by_key, legacy_solved, ^diagnostics) }
         if calls.type_caps.len() > 0 { shared3.effect_check_constant_struct_cap_stores(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, legacy_solved, ^diagnostics) }
         return None
@@ -17065,10 +17181,10 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
     ^early: StackBodies?{None}
     ^node_out_box: [EffectCheckNodesOut]{}
     ^wave_out_box: [EffectNodeWaveOut]{}
-    if limit < 8 || nodes.len() < 4096 {
+    if !need_stack_bounds || limit < 8 || nodes.len() < 4096 {
         sema_effect_nodes_pair: #Task(.Group) {
             check_task: #Task effect_check_nodes_task(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, threads)!
-            wave: effect_node_wave_run(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, library_reach, nominals, threads)
+            wave: effect_node_wave_run(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, any_fn_constant, library_reach, nominals, threads)
             node_out_box.push(threads_mod.compiler_threads_joined(check_task))
             wave_out_box.push(^^wave)
         }
@@ -17076,7 +17192,7 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
         sema_effect_stack_wave: #Task(.Group) {
             frames: #Task effect_stack_rows(type_table, type_delta, modules, inputs, function_nodes, nodes, calls, threads, closed)!
             check_task: #Task effect_check_nodes_task(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, calls.node_by_key, threads)!
-            wave: effect_node_wave_run(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, library_reach, nominals, threads)
+            wave: effect_node_wave_run(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass, any_fn_constant, library_reach, nominals, threads)
             node_out_box.push(threads_mod.compiler_threads_joined(check_task))
             wave_out_box.push(^^wave)
             early = Val(threads_mod.compiler_threads_joined(frames))
@@ -17084,13 +17200,16 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
     }
     ^node_out: threads_mod.compiler_threads_taken(^node_out_box)
     ^wave_out: threads_mod.compiler_threads_taken(^wave_out_box)
+    ^kp_diags: [foundation.Diagnostic]{}
+    kp_scan_taken: replace(^wave_out.kp_scan, KeyPathScanOut{parts: [KeyPathScanPart]{}, any_check_rules: false})
+    effect_kp_finish(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, ^nominals, ^^kp_scan_taken, ^kp_diags, threads)
     diagnostics.extend(replace(^node_out.diagnostics, [foundation.Diagnostic]{}))
     pure_nodes.extend(replace(^node_out.pure_nodes, [Int]{}))
     pure_rows.extend(replace(^node_out.pure_rows, [[String]]{}))
     diagnostics.extend(replace(^wave_out.aux.writer, [foundation.Diagnostic]{}))
     diagnostics.extend(replace(^node_out.routes, [foundation.Diagnostic]{}))
     diagnostics.extend(replace(^wave_out.aux.const_state, [foundation.Diagnostic]{}))
-    diagnostics.extend(replace(^wave_out.kp_diags, [foundation.Diagnostic]{}))
+    diagnostics.extend(^^kp_diags)
     diagnostics.extend(replace(^wave_out.aux.pass_cap, [foundation.Diagnostic]{}))
     early
 }
@@ -17333,10 +17452,11 @@ effect_prepare_modules: fn(type_table: foundation.Interner, type_delta: ^[founda
 // One graph node per function of the input module `module_index`, in order,
 // and its key in `node_keys` (node order).
 effect_add_module_nodes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, functions: [foundation.FnBody], module_row: shared3.EffectModuleInput, module_index: Int, source_index: EffectSourceIndex, symbols: types_mod.SymbolTable, nodes: ^[shared3.EffectNode], node_keys: ^[String], diagnostics: ^[foundation.Diagnostic]) {
-    loop function in functions {
+    loop (fi, function) in functions {
         ^function_diagnostics: [foundation.Diagnostic]{}
         node_keys.push(function.key.copy())
-        nodes.push(effect_node_from_source(type_table, ^type_delta, ast_names, function, module_row.sources, effect_source_position(function, source_index), module_index, module_row.library_effects, symbols, ^function_diagnostics))
+        source_pos: if fi < module_row.sources.len() && module_row.sources[fi].key == function.key { Val(fi) } else { effect_source_position(function, source_index) }
+        nodes.push(effect_node_from_source(type_table, ^type_delta, ast_names, function, module_row.sources, source_pos, module_index, module_row.library_effects, symbols, ^function_diagnostics))
         shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, function_diagnostics)
     }
 }
@@ -23616,9 +23736,9 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         effect_prepare_dispatch_diagnostics(type_table, ^type_delta, modules, inputs, ^nodes, calls, legacy_solved)
     }
     effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes.parallel")
+    need_stack_bounds: effect_has_any_stack_bound(nodes, file_caps, calls.trait_caps, package_denials, organization_denials, package_policies, main_package, co_root_packages)
     ^shared_nominals: effect_nominal_index_unbuilt()
-    effect_nominal_index_ensure(^shared_nominals, modules, registration_modules, calls.symbols, threads: threads)
-    early_bodies: effect_run_node_checks_parallel(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass_restrictions, secret_reach, library_reach, dispatch_reach, shared_nominals, threads, closed, ^diagnostics, ^pure_nodes, ^pure_rows)!
+    early_bodies: effect_run_node_checks_parallel(type_table, type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, legacy_solved, any_pass_restrictions, secret_reach, library_reach, dispatch_reach, ^shared_nominals, threads, closed, need_stack_bounds, ^diagnostics, ^pure_nodes, ^pure_rows)!
     effect_trace_step(trace_sink, "sema.effects.nodes.parallel", "sema.effects.nodes.judge")
     ^any_storage_globals: false
     ^any_erased_state: false
@@ -23650,6 +23770,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // state too, so it opens the same checks: they fail closed.
     ^input_paths: [[[[Int]]]]{}
     if any_storage_globals || any_erased_state {
+        effect_nominal_index_ensure(^shared_nominals, modules, registration_modules, calls.symbols, threads: threads)
         effect_trace_step(trace_sink, "sema.effects.nodes.storage", "sema.effects.nodes.implicit")
         effect_collect_implicit_calls_with(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls, shared_nominals, threads)
         effect_trace_step(trace_sink, "sema.effects.nodes.implicit", "sema.effects.nodes.storage_touches")
@@ -23701,9 +23822,13 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // Every call path's stack, by the frame model; FnBody keeps each frame
     // bound and each entry's path bound.
     effect_trace_step(trace_sink, "sema.effects.nodes.trait_bounds", "sema.effects.stack")
-    bodies: early_bodies ?? effect_stack_rows(type_table, type_delta, modules, inputs, function_nodes, nodes, calls, threads, closed)!
-    frames: effect_stack_frames(nodes, bodies, closed: closed, threads: threads)
-    ^stack: effect_stack_walk(nodes)
+    frames: if need_stack_bounds {
+        bodies: early_bodies ?? effect_stack_rows(type_table, type_delta, modules, inputs, function_nodes, nodes, calls, threads, closed)!
+        effect_stack_frames(nodes, bodies, closed: closed, threads: threads)
+    } else {
+        effect_stack_frames_empty()
+    }
+    ^stack: if need_stack_bounds { effect_stack_walk(nodes) } else { effect_stack_walk([EffectNode]{}) }
     // Whether a check walks the call graph past a body for what its reach
     // does: a memory or stack denial, a kernel's obligations, a cap over a
     // program function. A Core stand-in has no call edges, so such a walk
@@ -23875,7 +24000,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
             function_index: stamp.function_index
             node_index: stamp.node_index
             capped: node_index < cap_frames.len() && cap_frames[node_index] != "" && !modules[target].functions[function_index].effect_scope.starts_with(cap_frames[node_index])
-            frame_bound: if stack.guarded[node_index] { frames.own[node_index] } else { -1 }
+            frame_bound: if node_index < stack.guarded.len() && stack.guarded[node_index] { frames.own[node_index] } else { -1 }
             modules[target].functions[function_index].effects = replace(^stamp.effects, foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}})
             if capped {
                 modules[target].functions[function_index].effect_scope = effect_capped_scope(cap_frames[node_index], modules[target].functions[function_index].effect_scope)
@@ -23922,6 +24047,53 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     effect_trace_step(trace_sink, "sema.effects.pure", "")
     complete: !has_error_since(diagnostics, 0)
     EffectGraphResult{diagnostics: diagnostics, complete: complete, memory_declarations: replace(^memory_facts.declarations, [MemoryFactDeclaration]{}), memory_projections: replace(^memory_facts.projections, [Row4]{}), core_seal: core_seal, walks: walks, exact_errors: exact_errors, type_reflections: type_reflections, provider_effects: provider_effects, symbols: out_symbols}
+}
+
+priv effect_cap_has_stack_bound: fn(cap: foundation.ModuleCap) -> Bool {
+    loop entry in cap.entries {
+        if !entry.name.starts_with("!") { skip }
+        effect_name: effect_parse_name(entry.name.slice(1, entry.name.len())) ?? skip
+        if effect_stack_bound(effect_name) != None { return true }
+    }
+    false
+}
+
+priv effect_has_any_stack_bound: fn(nodes: [EffectNode], file_caps: [[EffectModuleCap]], trait_caps: [U32:EffectTypeCap], package_denials: [String], organization_denials: [String], package_policies: [RegistrationPackagePolicy], main_package: String, co_root_packages: [String]) -> Bool {
+    loop name in package_denials {
+        if effect_stack_bound(name) != None { return true }
+    }
+    loop name in organization_denials {
+        if effect_stack_bound(name) != None { return true }
+    }
+    loop policy in package_policies {
+        names: policy.authority_deny ?? skip
+        if names.len() == 0 || policy.package_identity == main_package || co_root_packages.contains(policy.package_identity) { skip }
+        loop name in names {
+            if effect_stack_bound(name) != None { return true }
+        }
+    }
+    loop caps in file_caps {
+        loop cap in caps {
+            if effect_cap_has_stack_bound(cap.cap) { return true }
+        }
+    }
+    loop node in nodes {
+        if node.type_cap == .Val(cap) && effect_cap_has_stack_bound(cap.cap) { return true }
+        if node.trait_symbol == .Val(trait_id) && trait_caps.len() > 0 {
+            if trait_caps.get(trait_id.id) == .Val(found) && effect_cap_has_stack_bound(found.cap.cap) {
+                return true
+            }
+        }
+        if node.rare == .Val(rare) {
+            loop denial in rare.memory_denials {
+                if effect_stack_bound(denial.name) != None { return true }
+            }
+            loop cap in rare.module_caps {
+                if effect_cap_has_stack_bound(cap) { return true }
+            }
+        }
+    }
+    false
 }
 
 effect_uniform_bounds: fn(count: Int, workers: Int) -> [Int] {
@@ -24159,20 +24331,84 @@ effect_prepared_empty: fn() -> EffectPrepared {
     EffectPrepared{nodes: [EffectNode]{}, node_keys: [String]{}, node_symbols: [U32]{}, node_key_hashes: [Int]{}, node_decls: [Int]{}, diagnostics: [foundation.Diagnostic]{}, source_indices: [EffectSourceIndex]{}, calls: [EffectModuleCalls]{}}
 }
 
+priv EffectSymbolSlot: struct {
+    range: Int,
+    row: Int,
+}
+
+priv effect_symbol_slot: fn(symbols: types_mod.SymbolTable, sid: foundation.SymbolID, cached_range: ^Int) -> EffectSymbolSlot? {
+    if types_mod.symbol_is_local(sid) || types_mod.symbol_is_none(sid) { return None }
+    value: Int{sid.id}
+    count: symbols.ranges.len()
+    if count == 0 { return None }
+    ^r: cached_range
+    if r < 0 || r >= count || value < symbols.ranges[r].base || (r + 1 < count && value >= symbols.ranges[r + 1].base) {
+        r = 0
+        if count > 1 && value >= symbols.ranges[1].base {
+            ^low: I64{1}
+            ^high: I64{count - 1}
+            loop low < high {
+                middle: wrapping(low + high + I64{1}) >> I64{1}
+                if symbols.ranges[Int{middle}].base <= value { low = middle } else {
+                    high = wrapping(middle - I64{1})
+                }
+            }
+            r = Int{low}
+        }
+        cached_range = r
+    }
+    row: value - symbols.ranges[r].base
+    if row < 0 || row >= symbols.ranges[r].keys.texts.len() { return None }
+    Val(EffectSymbolSlot{range: r, row: row})
+}
+
 // Appends the rows of the input module at `input_position`.
-effect_prepare_module: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, prepared: ^EffectPrepared, functions: [foundation.FnBody], call_facts: [CallSiteFact], module_row: EffectModuleInput, input_position: Int, decls: types_mod.DeclTable, symbols: types_mod.SymbolTable) {
+effect_prepare_module: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, prepared: ^EffectPrepared, functions: [foundation.FnBody], call_facts: [CallSiteFact], module_row: EffectModuleInput, input_position: Int, decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, reg_functions: [RegistrationFunction]{[RegistrationFunction]{}}) {
     source_index: effect_source_index(module_row.sources)
     effect_add_module_nodes(type_table, ^type_delta, ast_names, functions, module_row, input_position, source_index, symbols, ^prepared.nodes, ^prepared.node_keys, ^prepared.diagnostics)
+    ^reg_cursor: 0
+    ^cached_range: 0
     loop function in functions {
-        sym: types_mod.symbol_find(symbols, function.key)
+        ^sym: foundation.SymbolID?{None}
         ^sym_id: U32{0}
+        ^key_hash: 0
+        ^hash_ready: false
+        if function.kind == .TopLevel && !function.synthetic && reg_cursor < reg_functions.len() {
+            if reg_functions[reg_cursor].symbol.name != function.name && reg_cursor + 1 < reg_functions.len() && reg_functions[reg_cursor + 1].symbol.name == function.name {
+                reg_cursor += 1
+            }
+            if reg_functions[reg_cursor].symbol.name == function.name {
+                cand: reg_functions[reg_cursor].symbol.id
+                if effect_symbol_slot(symbols, cand, ^cached_range) == .Val(slot) {
+                    if symbols.ranges[slot.range].keys.texts[slot.row] == function.key {
+                        sym = Val(cand)
+                        sym_id = cand.id
+                        key_hash = symbols.ranges[slot.range].keys.hashes[slot.row]
+                        hash_ready = true
+                        reg_cursor += 1
+                    }
+                }
+            }
+        }
+        if sym == None {
+            sym = types_mod.symbol_find(symbols, function.key)
+            if sym == .Val(sid) && !types_mod.symbol_is_local(sid) {
+                sym_id = sid.id
+                if effect_symbol_slot(symbols, sid, ^cached_range) == .Val(slot) {
+                    key_hash = symbols.ranges[slot.range].keys.hashes[slot.row]
+                    hash_ready = true
+                }
+            }
+        }
+        if !hash_ready {
+            key_hash = names_mod.name_text_hash(function.key)
+        }
         ^row: -1
         if sym == .Val(sid) {
-            if !types_mod.symbol_is_local(sid) { sym_id = sid.id }
             if types_mod.decl_table_find_symbol(decls, sid) == .Val(id) { row = id.row.index() }
         }
         prepared.node_symbols.push(sym_id)
-        prepared.node_key_hashes.push(names_mod.name_text_hash(function.key))
+        prepared.node_key_hashes.push(key_hash)
         prepared.node_decls.push(row)
     }
     prepared.source_indices.push(source_index)

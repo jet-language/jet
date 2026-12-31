@@ -332,8 +332,9 @@ write_arg_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, arg_node: Int, 
     if akind == check.NODE_LOCAL {
         aslot: Int{body.node_a[arg_node]}
         if !is_indirect_param(f, aslot) {
-            if body.node_type[arg_node] != body.local_type[aslot] || f.lay.drop[Int{pty}] != machine.DROP_NONE || is_range_bound(body, aslot) { return false }
+            if body.node_type[arg_node] != body.local_type[aslot] || is_range_bound(body, aslot) { return false }
             machine.w_made(^w, aslot)
+            if f.lay.drop[Int{pty}] != machine.DROP_NONE { machine.w_made(^w, aslot) }
         }
     } else if akind != check.NODE_FIELD && akind != check.NODE_INDEX {
         return false
@@ -545,10 +546,9 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] {
                 if ty != check.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_CALL }
                 elem: program.type_row[Int{body.node_type[a]}]
-                if b == 0 && f.lay.drop[Int{elem}] != machine.DROP_NONE { return ROW_CALL }
                 f.value.push(-1)
                 f.more[n] = w.vals.len()
-                if b > 0 { push_room(^f, ^w, elem) } else { ^_: word_of(^f, ^w, 0) }
+                if b > 0 { push_room(^f, ^w, elem) } else { clear_room(^f, ^w, elem) }
                 skip
             }
             fact += 1
@@ -593,7 +593,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 pkind: body.node_kind[p_row]
                 if pkind != check.NODE_LOCAL && pkind != check.NODE_FIELD && pkind != check.NODE_INDEX { return ROW_PLACE }
                 if f.wild && !steady(body, p_row) && changes(body, program, p_row + 1, v_row) { return ROW_ORDER }
-                if placed_type(f, ty) && far(body, p_row) && f.lay.ints[Int{ty}] < 0 { return ROW_PLACE }
+                if placed_type(f, ty) && far(body, p_row) && f.lay.needs_settle[Int{ty}] { return ROW_PLACE }
                 f.wild = true
                 f.value.push(made_of(f, ^w, ty))
                 if !placed_type(f, ty) {
@@ -617,7 +617,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 k2: body.node_kind[p2]
                 if (k1 != check.NODE_LOCAL && k1 != check.NODE_FIELD && k1 != check.NODE_INDEX) || (k2 != check.NODE_LOCAL && k2 != check.NODE_FIELD && k2 != check.NODE_INDEX) { return ROW_PLACE }
                 if f.wild && !steady(body, p1) && changes(body, program, p1 + 1, p2) { return ROW_ORDER }
-                if placed_type(f, ety) && (far(body, p1) || far(body, p2)) && f.lay.ints[Int{ety}] < 0 { return ROW_PLACE }
+                if placed_type(f, ety) && (far(body, p1) || far(body, p2)) && f.lay.needs_settle[Int{ety}] { return ROW_PLACE }
                 f.value.push(-1)
                 if placed_type(f, ety) {
                     machine.w_value(^w, machine.KIND_AGGREGATE, f.lay.size[Int{ety}], 64, 0, machine.DROP_NONE)
@@ -682,20 +682,47 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             skip
         }
         if kind == check.NODE_FIELD {
-            // a part of a value just made would need a home for the rest of it
-            if !rooted(body, n) || !stands(body, a) { return ROW_PLACE }
             if b >= f.lay.offset.len() || f.lay.offset[b] < 0 { return ROW_LAYOUT }
-            f.value.push(made_of(f, ^w, ty))
-            if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+            if rooted(body, n) {
+                f.value.push(made_of(f, ^w, ty))
+                if placed_type(f, ty) || boxed_type(f, ty) {
+                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                }
+            } else {
+                if placed_type(f, ty) {
+                    if ty == check.TYPE_STRING && f.str_clone == 0 { return ROW_CALL }
+                    if f.lay.drop[Int{ty}] != machine.DROP_NONE && f.lay.ints[Int{ty}] == 0 { return ROW_PLACE }
+                    if f.lay.ints[Int{ty}] > 0 { f.parts = true }
+                    f.value.push(made_of(f, ^w, ty))
+                    f.more[n] = pointer_made(^w)
+                } else if drops_int(f, ty) || boxed_type(f, ty) {
+                    f.value.push(made_of(f, ^w, ty))
+                    f.more[n] = made_of(f, ^w, ty)
+                } else {
+                    f.value.push(made_of(f, ^w, ty))
+                }
             }
             skip
         }
         if kind == check.NODE_INDEX {
-            if !rooted(body, n) || !stands(body, a) || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_PLACE }
-            f.value.push(made_of(f, ^w, ty))
-            if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+            if program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_PLACE }
+            if rooted(body, n) {
+                f.value.push(made_of(f, ^w, ty))
+                if placed_type(f, ty) || boxed_type(f, ty) {
+                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                }
+            } else {
+                if placed_type(f, ty) {
+                    if ty == check.TYPE_STRING && f.str_clone == 0 { return ROW_CALL }
+                    if f.lay.drop[Int{ty}] != machine.DROP_NONE && f.lay.ints[Int{ty}] == 0 { return ROW_PLACE }
+                    if f.lay.ints[Int{ty}] > 0 { f.parts = true }
+                    f.value.push(made_of(f, ^w, ty))
+                } else if drops_int(f, ty) || boxed_type(f, ty) {
+                    f.value.push(made_of(f, ^w, ty))
+                    f.more[n] = made_of(f, ^w, ty)
+                } else {
+                    f.value.push(made_of(f, ^w, ty))
+                }
             }
             index_room(^f, ^w, n, ty)
             skip
@@ -842,6 +869,9 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             from: body.node_type[a]
             if from == check.TYPE_CHAR && ty == check.TYPE_SIZED {
                 // ASCII Char -> U8 (Walk/Numbers.jet:241)
+            } else if ty == check.TYPE_FLOAT && check.type_sized(from) && Int{from - check.TYPE_SIZED} < 6 {
+                f.value.push(made_of(f, ^w, check.TYPE_FLOAT))
+                skip
             } else if !check.type_number(from) || !check.type_number(ty) { return ROW_NARROW } else if ty == check.TYPE_INT {
                 if from == check.TYPE_SIZED + U32{6} { return ROW_NARROW }
             } else if from == check.TYPE_INT {
@@ -852,7 +882,16 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 ^_: value_made(^w, WORD)
                 f.value.push(v)
                 skip
-            } else if check.number_join(from, ty) != ty { return ROW_NARROW }
+            } else if check.number_join(from, ty) != ty {
+                if from == check.TYPE_SIZED + U32{6} { return ROW_NARROW }
+                f.fixed = true
+                v: value_made(^w, ty)
+                ^_: value_made(^w, WORD)
+                ^_: value_made(^w, WORD)
+                ^_: value_made(^w, check.TYPE_INT)
+                f.value.push(v)
+                skip
+            }
         } else if kind == check.NODE_CHOICE {
             chosen += 1
             f.value.push(value_of(f, ^w, ty))
@@ -861,7 +900,6 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             // `true`, unary `!`/`-`/`~`, `xs.len()`/`xs.is_empty()`, `s.len()`/`s.count_bytes()`/`s.is_empty()`.
             if ty == check.TYPE_BOOL && b == 0 && a < 2 {} else if b == 3 && program.type_kind[Int{body.node_type[a]}] == check.KIND_LIST && is_zero_arg_method(tables, body.node_expr[n]) {
                 // `xs.len()` and `xs.is_empty()`
-                if !rooted(body, a) { return ROW_PLACE }
                 f.value.push(value_made(^w, ty))
                 if ty == check.TYPE_BOOL {
                     f.more[n] = value_made(^w, INDEX)
@@ -1072,6 +1110,26 @@ push_room: fn(f: ^Feed, w: ^machine.Work, item: U32) {
     if growth.step > 0 { ^_: word_of(^f, ^w, growth.step) }
     ^_: word_of(^f, ^w, 1)
     ^_: word_of(^f, ^w, wide)
+}
+
+// Inline drop loop workspace for `list.clear()` on `has_drop` element types:
+// len, data, at (written twice), test, scaled, addr, and loaded value (when !placed).
+clear_room: fn(f: ^Feed, w: ^machine.Work, item: U32) {
+    if f.lay.drop[Int{item}] == machine.DROP_NONE {
+        ^_: word_of(^f, ^w, 0)
+        return
+    }
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    at: value_made(^w, INDEX)
+    machine.w_made(^w, at)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    if !placed_type(f, item) { ^_: made_of(f, ^w, item) }
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, 1)
+    ^_: word_of(^f, ^w, stride(f.lay, item))
 }
 
 // A list or a record written out: its value, then for a list the data and the

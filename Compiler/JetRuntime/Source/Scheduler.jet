@@ -134,6 +134,84 @@ SCHEDULER_ATTEND_DEADLINE: I64{4}
 // work (scheduler_turn_give), so busy tasks take turns at their checks.
 SCHEDULER_TCB_TURN: I64{448}
 
+// Whether `tcb` currently has any condition that jet_rt_session_propagate or
+// jet_rt_session_turn must observe: a pending turn request (@448), or an
+// active control with nonzero attention (+24: pause/cancel/deadline) or
+// published stop status (+32).
+scheduler_tcb_poll_wanted: fn(tcb: I64) -> I64 {
+    if (sync_load(wrapping(tcb + SCHEDULER_TCB_TURN)) != I64{0}) { return I64{1} }
+    control: sync_load(wrapping(tcb + I64{16}))
+    if (control != I64{0}) {
+        if (sync_load(wrapping(control + I64{24})) != I64{0} || sync_load(wrapping(control + I64{32})) != I64{0}) {
+            return I64{1}
+        }
+    }
+    I64{0}
+}
+
+// Reconciles `tcb`'s per-TCB poll-armed word (TCB_POLL_ARMED) with its turn
+// and control state. Clearing 1 -> 0 uses an atomic swap (full fence) before
+// re-reading the condition words so a concurrent arm is never lost.
+scheduler_tcb_poll_sync: fn(tcb: I64) {
+    if (tcb == I64{0}) {
+        return
+    }
+    if (scheduler_tcb_poll_wanted(tcb) != I64{0}) {
+        sync_store(wrapping(tcb + TCB_POLL_ARMED), I64{1})
+        return
+    }
+    if (sync_load(wrapping(tcb + TCB_POLL_ARMED)) == I64{0}) {
+        return
+    }
+    ^_: sync_swap(wrapping(tcb + TCB_POLL_ARMED), I64{0})
+    if (scheduler_tcb_poll_wanted(tcb) != I64{0}) {
+        sync_store(wrapping(tcb + TCB_POLL_ARMED), I64{1})
+    }
+}
+
+// Reconciles `tcb`'s per-TCB poll-armed word right after installing a control
+// at `tcb + 16`: the unconditional atomic swap orders the TCB+16 store before
+// reading the control's attention/status words (Dekker pair with
+// scheduler_tcb_poll_arm_control).
+scheduler_tcb_poll_sync_enter: fn(tcb: I64) {
+    if (tcb == I64{0}) {
+        return
+    }
+    ^_: sync_swap(wrapping(tcb + TCB_POLL_ARMED), I64{0})
+    if (scheduler_tcb_poll_wanted(tcb) != I64{0}) {
+        sync_store(wrapping(tcb + TCB_POLL_ARMED), I64{1})
+    }
+}
+
+// Arms TCB_POLL_ARMED on every live TCB currently running `control`. Fast-paths
+// the common same-thread case without locking thread_tls_registry.
+scheduler_tcb_poll_arm_control: fn(control: I64) {
+    if (control == I64{0}) {
+        return
+    }
+    base: thread_base()
+    if (base != I64{0} && sync_load(wrapping(base + I64{16})) == control) {
+        ^_: sync_swap(wrapping(base + TCB_POLL_ARMED), I64{1})
+        return
+    }
+    if (thread_tls_registry == I64{0}) {
+        return
+    }
+    sync_thread_lock(thread_tls_registry)
+    live: wrapping(thread_tls_registry + I64{64})
+    count: sync_load(live)
+    data_value: sync_load(wrapping(live + I64{16}))
+    ^at: I64{0}
+    loop at < count {
+        tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
+        if (tcb != I64{0} && sync_load(wrapping(tcb + I64{16})) == control) {
+            ^_: sync_swap(wrapping(tcb + TCB_POLL_ARMED), I64{1})
+        }
+        at += I64{2}
+    }
+    sync_thread_unlock(thread_tls_registry)
+}
+
 // Gives up the carrier once the monitor asked for this fiber's turn: the
 // fiber joins the back of the ready queue and continues when a carrier takes
 // it again. The word is cleared first, so one request yields once; when the
@@ -152,6 +230,7 @@ scheduler_turn_give: fn() {
     if (epoch == I64{0}) {
         return
     }
+    scheduler_tcb_poll_sync(base)
     root: scheduler_root
     if (root != I64{0}) {
         state_addr: wrapping(root + SCHEDULER_TURN_STATE)
@@ -179,6 +258,7 @@ scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
     address: wrapping(control + I64{24})
     if on {
         if (sync_load(address) & bits == bits) {
+            scheduler_tcb_poll_arm_control(control)
             return
         }
         root: scheduler_root
@@ -197,6 +277,7 @@ scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
                         scheduler_checks_settle(root)
                     }
                 }
+                scheduler_tcb_poll_arm_control(control)
                 return
             }
         }
@@ -209,6 +290,10 @@ scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
                 root: scheduler_root
                 if (root != I64{0} && sync_add(wrapping(root + SCHEDULER_ATTEND_ACTIVE), I64{-1}) == I64{1}) {
                     scheduler_checks_settle(root)
+                }
+                base: thread_base()
+                if (base != I64{0} && sync_load(wrapping(base + I64{16})) == control) {
+                    scheduler_tcb_poll_sync(base)
                 }
             }
             return
@@ -498,6 +583,7 @@ scheduler_control_enter: fn(control: I64, save: I64) {
     sync_store(wrapping(base + I64{16}), control)
     if parent != control { sync_store(wrapping(base + I64{24}), I64{0}) }
     sync_store(wrapping(base + I64{32}), sync_load(wrapping(base + I64{32})) + I64{1})
+    scheduler_tcb_poll_sync_enter(base)
 }
 
 scheduler_control_leave: fn(save: I64) {
@@ -506,6 +592,7 @@ scheduler_control_leave: fn(save: I64) {
     sync_store(wrapping(base + I64{24}), sync_load(wrapping(save + I64{8})))
     sync_store(wrapping(base + I64{32}), sync_load(wrapping(save + I64{16})))
     sync_store(wrapping(base + I64{64}), sync_load(wrapping(save + I64{24})))
+    scheduler_tcb_poll_sync_enter(base)
 }
 
 // A process/test/doc root is not a Task frame. Keep the parent's control,
@@ -702,6 +789,10 @@ scheduler_control_take_stop: fn(control: I64) -> I64 {
     record: sync_swap(wrapping(control + I64{40}), I64{0})
     sync_store(wrapping(control + I64{32}), I64{0})
     sync_mutex_unlock(wrapping(control + I64{72}))
+    base: thread_base()
+    if (base != I64{0} && sync_load(wrapping(base + I64{16})) == control) {
+        scheduler_tcb_poll_sync(base)
+    }
     record
 }
 
@@ -766,7 +857,10 @@ scheduler_control_publish: fn(control: I64, record: I64) -> Bool {
         if (control != scheduler_control_current()) { scheduler_checks_arm() }
     }
     sync_mutex_unlock(wrapping(control + I64{72}))
-    if accepted { scheduler_stop_drop(previous) } else { scheduler_stop_drop(record) }
+    if accepted {
+        scheduler_tcb_poll_arm_control(control)
+        scheduler_stop_drop(previous)
+    } else { scheduler_stop_drop(record) }
     // jet_rt_main's root takes every stop it accepts and ends the process,
     // so the frames unwinding to it leave their heap to the kernel,
     // and a debugger pauses before they unwind (main_root_stop).
@@ -901,7 +995,9 @@ scheduler_delivered_status: fn() -> I64 {
 // succeeded.
 #Export(c) jet_rt_session_propagate: fn() -> I64 {
     scheduler_turn_give()
-    scheduler_delivered_status()
+    status: scheduler_delivered_status()
+    if (status == I64{0}) { scheduler_tcb_poll_sync(thread_base()) }
+    status
 }
 
 // Whether a stop is delivered to the running task, the word
@@ -922,7 +1018,10 @@ scheduler_stop_pending: fn() -> I64 { scheduler_delivered_status() }
 // to another task does; one already pending before the hook ran is not its.
 scheduler_hook_checks_arm: fn(before: I64) {
     status: scheduler_control_status(scheduler_control_current())
-    if (status != I64{0} && status != before) { scheduler_checks_arm() }
+    if (status != I64{0} && status != before) {
+        scheduler_checks_arm()
+        scheduler_tcb_poll_sync(thread_base())
+    }
 }
 
 // The turn poll's routine (JetIR IR.jet IR_STOP_TURN_KEY): at a loop's
@@ -937,7 +1036,9 @@ scheduler_hook_checks_arm: fn(before: I64) {
         scheduler_check_loops(control)
         scheduler_check_loop_deadline(control)
     }
-    scheduler_delivered_status()
+    status: scheduler_delivered_status()
+    if (status == I64{0}) { scheduler_tcb_poll_sync(thread_base()) }
+    status
 }
 
 #Export(c) jet_scheduler_shield_enter: fn() {
@@ -992,10 +1093,17 @@ scheduler_body_enter: fn() -> I64 {
             task_panic_code = rt_task_panic_publish_address()
         }
     }
-    sync_swap(wrapping(thread_base() + I64{64}), I64{1})
+    base: thread_base()
+    saved: sync_swap(wrapping(base + I64{64}), I64{1})
+    scheduler_tcb_poll_sync_enter(base)
+    saved
 }
 
-scheduler_body_leave: fn(saved: I64) { sync_store(wrapping(thread_base() + I64{64}), saved) }
+scheduler_body_leave: fn(saved: I64) {
+    base: thread_base()
+    sync_store(wrapping(base + I64{64}), saved)
+    scheduler_tcb_poll_sync_enter(base)
+}
 
 // Whether any task, parallel or realtime body has entered: stop domain 2
 // exists only inside one (rt_task_panic_publish_recorded). A program that
@@ -2098,7 +2206,9 @@ scheduler_monitor_scan: fn(root: I64, buffer: I64, turns: Bool) -> I64 {
                     scheduler_checks_arm_turns()
                 }
                 ^_: sync_add(state_addr, I64{1})
-                sync_store(wrapping(sync_load(wrapping(fiber + I64{24})) + SCHEDULER_TCB_TURN), epoch)
+                fiber_tcb: sync_load(wrapping(fiber + I64{24}))
+                sync_store(wrapping(fiber_tcb + SCHEDULER_TCB_TURN), epoch)
+                ^_: sync_swap(wrapping(fiber_tcb + TCB_POLL_ARMED), I64{1})
             }
         }
         sync_store(wrapping(record + I64{48}), runs)
@@ -2679,7 +2789,10 @@ scheduler_run_job: fn(job: I64) {
 // The running job has run to its end (settled280): called by the job itself,
 // before anything a waiter on it can see, so a waiter that returns finds it
 // settled. Its carrier takes it off settled and live together.
-scheduler_job_settled: fn() { ^_: sync_add(wrapping(scheduler_root + I64{280}), I64{1}) }
+scheduler_job_settled: fn() {
+    scheduler_tcb_poll_sync_enter(thread_base())
+    ^_: sync_add(wrapping(scheduler_root + I64{280}), I64{1})
+}
 
 // The stack size a job's fiber takes (Fiber.jet fiber_stack_class): a
 // parallel worker's stack136, a task state's stack96.

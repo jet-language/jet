@@ -88,6 +88,10 @@ TINY_SIZE: 48
 
 TINY_BONUS_MAX: 48
 
+// Loose raw instruction cap (including cold arms) for multi-site inlines so
+// `.text.cold` stays bounded while hot_size drives bloat and budget checks.
+RAW_SIZE_CAP: 256
+
 // The size limit of a marked callee: none.
 MARKED: 1000000000
 
@@ -129,6 +133,7 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
             weighed: opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { shared3.ONCE_O2 } else { limit }, false, caller_entry_wrapper)
             cost: if opens_block && weighed.cost >= 0 && opt_inline_reserves(bodies, callee_id) { -1 } else { weighed.cost }
             size: weighed.size
+            hot_size: weighed.hot_size
             name = weighed.name
             if cost >= 0 && once && cost > limit {
                 selected = grown + size <= ONCE_CALLER_O2
@@ -137,14 +142,14 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
                 }
             } else if cost >= 0 {
                 // Curb multi-site .text bloat at O2 without starving tiny hot accessors.
-                bloats: !once && ((site_count >= 16 && (cost > 24 || size > 48)) || (site_count >= 6 && cost > 36 && size > 64) || (site_count >= 3 && cost > 24 && opt_inline_has_loop(bodies, callee_id)))
+                bloats: !once && (size > RAW_SIZE_CAP || (site_count >= 16 && (cost > 24 || hot_size > 48)) || (site_count >= 6 && cost > 36 && hot_size > 64) || (site_count >= 3 && cost > 24 && opt_inline_has_loop(bodies, callee_id)))
                 if !bloats {
-                    if cost <= budget && size <= growth {
+                    if cost <= budget && hot_size <= growth && (once || size <= RAW_SIZE_CAP) {
                         selected = true
                         reason = "cost {cost} within the O{level} limit {limit}, the caller's remaining budget {budget} and its growth {growth}"
                         budget -= cost
-                        growth -= size
-                    } else if cost <= TINY_COST && size <= TINY_SIZE && tiny_bonus > 0 && !opt_inline_has_loop(bodies, callee_id) {
+                        growth -= hot_size
+                    } else if cost <= TINY_COST && hot_size <= TINY_SIZE && size <= RAW_SIZE_CAP && tiny_bonus > 0 && !opt_inline_has_loop(bodies, callee_id) {
                         selected = true
                         reason = "tiny accessor cost {cost} within the O{level} limit {limit}"
                         tiny_bonus -= 1
@@ -249,6 +254,7 @@ priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: share
 Weighed: struct {
     cost: Int,
     size: Int,
+    hot_size: Int{0},
     name: names_mod.Name,
 }
 
@@ -300,41 +306,43 @@ weigh2: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, a
 priv opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool, caller_entry_wrapper: Bool) -> Weighed {
     callee_id: caller.a[at]
     if caller.op[at] != .Call || callee_id < 0 || callee_id >= bodies.slot.len() || recursive[callee_id] || bodies.slot[callee_id] < 0 {
-        return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
+        return Weighed{cost: -1, size: 0, hot_size: 0, name: names_mod.name_empty()}
     }
     idx: bodies.slot[callee_id]
     if bodies.flat.len() > 0 {
         if marked && !bodies.flat[idx].inline_always {
-            return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
+            return Weighed{cost: -1, size: 0, hot_size: 0, name: names_mod.name_empty()}
         }
         if idx < bodies.summaries.len() {
-            cost: opt_inline_size_summary(m, bodies.flat[idx], bodies.summaries[idx], caller, at, limit, caller_entry_wrapper)
-            return Weighed{cost: cost, size: if cost >= 0 { bodies.summaries[idx].size } else { 0 }, name: bodies.flat[idx].name}
+            summary: bodies.summaries[idx]
+            cost: opt_inline_size_summary(m, bodies.flat[idx], summary, caller, at, limit, caller_entry_wrapper)
+            hot_size: if cost >= 0 { if summary.hot_size >= 0 { summary.hot_size } else { cost } } else { 0 }
+            return Weighed{cost: cost, size: if cost >= 0 { summary.size } else { 0 }, hot_size: hot_size, name: bodies.flat[idx].name}
         }
         cost: size2(m, bodies.flat[idx], caller, at, limit)
-        return Weighed{cost: cost, size: if cost >= 0 { shared3.size3(bodies.flat[idx]) } else { 0 }, name: bodies.flat[idx].name}
+        return Weighed{cost: cost, size: if cost >= 0 { shared3.size3(bodies.flat[idx]) } else { 0 }, hot_size: if cost >= 0 { cost } else { 0 }, name: bodies.flat[idx].name}
     }
     if bodies.published.len() > 0 {
         ready: bodies.published[idx].guard_read()
         if ready.value.summary.forbidden || ready.value.body.len() == 0 || (marked && !ready.value.body[0].inline_always) {
-            return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
+            return Weighed{cost: -1, size: 0, hot_size: 0, name: names_mod.name_empty()}
         }
         cost: opt_inline_size_summary(m, ready.value.body[0], ready.value.summary, caller, at, limit, caller_entry_wrapper)
-        return Weighed{cost: cost, size: if cost >= 0 { ready.value.summary.size } else { 0 }, name: ready.value.body[0].name}
+        hot_size: if cost >= 0 { if ready.value.summary.hot_size >= 0 { ready.value.summary.hot_size } else { cost } } else { 0 }
+        return Weighed{cost: cost, size: if cost >= 0 { ready.value.summary.size } else { 0 }, hot_size: hot_size, name: ready.value.body[0].name}
     }
     permit: bodies.cells[idx].guard_read()
     if permit.value.len() == 0 || (marked && !permit.value[0].inline_always) {
-        return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
+        return Weighed{cost: -1, size: 0, hot_size: 0, name: names_mod.name_empty()}
     }
     cost: size2(m, permit.value[0], caller, at, limit)
-    Weighed{cost: cost, size: if cost >= 0 { shared3.size3(permit.value[0]) } else { 0 }, name: permit.value[0].name}
+    Weighed{cost: cost, size: if cost >= 0 { shared3.size3(permit.value[0]) } else { 0 }, hot_size: if cost >= 0 { cost } else { 0 }, name: permit.value[0].name}
 }
 
 priv opt_inline_size_summary: fn(m: shared3.Module, callee: shared3.Function, summary: shared3.OptCalleeSummary, caller: shared3.Function, at: Int, limit: Int, caller_entry_wrapper: Bool) -> Int {
     if summary.forbidden || summary.cost > limit { return -1 }
     if !callee.inline_always {
         if caller_entry_wrapper || summary.writes_param { return -1 }
-        if summary.has_located && callee.source_file != caller.source_file { return -1 }
     }
     if caller.c[at] != callee.param_count { return -1 }
     if caller.dst[at] >= 0 && (callee.result < 0 || !rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
@@ -409,14 +417,9 @@ size2: fn(m: shared3.Module, callee: shared3.Function, caller: shared3.Function,
     cost: opt_inline_cost_capped(m, callee, limit)
     if cost > limit { return -1 }
     trace_name: shared3.interned_name(m, "jet_rt_context_trace_into") ?? -2
-    cross_file: callee.source_file != caller.source_file && !callee.inline_always
-    ^writes: [Int]{}
     loop k in 0..<callee.op.len() {
         written: shared3.x64_write(callee, k)
-        if written >= 0 && written < callee.param_count && !callee.inline_always { return -1 }
-        if cross_file && opt_located(m, callee, k, ^writes) {
-            return -1
-        }
+        if !callee.inline_always && shared3.opt_param_write_unsafe(m, callee, written) { return -1 }
         if callee.op[k] == .CallRuntime && callee.a[k] == trace_name { return -1 }
     }
     cost
@@ -1110,16 +1113,16 @@ test_module: fn(file: String, body: shared3.Op2, write_param: Bool, param: found
     assert_eq(splice.param_writes, 0)
 }
 
-#Test("A marked callee is inlined though it can stop in another file") {
+#Test("A cross-file callee is inlined though it can stop in another file") {
     // g of other.jet divides its parameter by itself, a stop located there.
     ^m: test_module("other.jet", shared3.Op2.FloorDiv, false, foundation.TYPE_ID_INT, foundation.TYPE_ID_INT) ?? panic("no type rows")
     splice: test_splice(^m) ?? panic("g was not inlined")
-    // Unmarked, the stop in another file refuses it.
-    assert_eq(splice.unmarked, -1)
+    // Both unmarked and marked cross-file callees are now allowed because
+    // x64_emit_colds resolves inlined stop source files from inline_sites.
+    assert(splice.unmarked >= 0)
     assert(splice.marked >= 0)
     assert_eq(splice.calls, 0)
-    // The body's lines of other.jet become the call's line in marked.jet,
-    // where its stop reports.
+    // The body's lines of other.jet become the call's line in marked.jet.
     loop line in splice.lines { assert(line != 2 && line != 3) }
 }
 
@@ -1626,6 +1629,17 @@ OptCalleeSummary: struct {
     has_located: Bool,
     timing_marked: Bool,
     quiet: Bool,
+    hot_size: Int{-1},
+}
+
+// Whether writing parameter slot `written` in `callee` is unsafe for auto
+// inlining via `opt_splice`. Copyable/drop-free parameters (`Copy`) and
+// callee-consumed parameters (`param_moved[written]`, `Move`) splice cleanly;
+// borrowed owned parameters (`drop != empty` and not `param_moved`) stay out.
+opt_param_write_unsafe: fn(m: Module, callee: Function, written: Int) -> Bool {
+    if written < 0 || written >= callee.param_count { return false }
+    if m.types[callee.slot_type[written]].drop == names_mod.name_empty() { return false }
+    !(callee.param_moved.len() == callee.param_count && callee.param_moved[written])
 }
 
 // Whether a routine the build made itself stays one shared copy: a last-owner
@@ -1641,7 +1655,7 @@ opt_stays_shared: fn(m: Module, callee: Function) -> Bool {
 }
 
 opt_callee_summary_none: fn() -> OptCalleeSummary {
-    OptCalleeSummary{cost: 0, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
+    OptCalleeSummary{cost: 0, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false, hot_size: 0}
 }
 
 opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: Int, trace_name: Int, cap: Int{ONCE_O2}) -> OptCalleeSummary {
@@ -1657,7 +1671,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         if op != .Nop && op != .End {
             cost += 1
             if cost > cost_cap {
-                return OptCalleeSummary{cost: cost, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
+                return OptCalleeSummary{cost: cost, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false, hot_size: cost}
             }
         }
         if op == .If && callee.b[at] < 0 && callee.c[at] > at + 1 && (callee.op[callee.c[at] - 1] == .Unreachable || (at > 0 && callee.op[at - 1] == .Call && (callee.a[at - 1] == poll || callee.a[at - 1] == trap || callee.a[at - 1] == turn) && callee.dst[at - 1] >= 0 && callee.a[at] == callee.dst[at - 1])) {
@@ -1674,6 +1688,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         }
         at += 1
     }
+    hot_size: cost
     ^size: 0
     ^writes_param: false
     ^has_located: false
@@ -1690,7 +1705,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         }
         if !writes_param {
             written: x64_write(callee, k)
-            if written >= 0 && written < callee.param_count { writes_param = true }
+            if opt_param_write_unsafe(m, callee, written) { writes_param = true }
         }
         if !has_located && opt_located(m, callee, k, ^writes) {
             has_located = true
@@ -1704,6 +1719,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         has_located: has_located,
         timing_marked: marked2(callee),
         quiet: is_quiet,
+        hot_size: hot_size,
     }
 }
 

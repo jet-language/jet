@@ -131,6 +131,7 @@ registration_builtin_unit_facts: fn() -> [shared3.RegistrationUnitFact] {
 registration_unit_facts: fn(graph: shared3.RegistrationGraph, has_families: ^Bool) -> [shared3.RegistrationUnitFact] {
     ^facts: registration_builtin_unit_facts()
     loop module_row in graph.modules {
+        if module_row.nominals.len() == 0 { skip }
         loop item in module_row.program.items {
             if item == .UnitFamily(definition) {
                 has_families = true
@@ -1264,7 +1265,14 @@ priv DeclsCallables: struct {
 
 priv registration_build_decls_callables: fn(graph: shared3.RegistrationGraph) -> DeclsCallables {
     ^decls: types.DeclTable{}
+    ^total_callables: 0
+    loop module_row in graph.modules {
+        total_callables += module_row.functions.len() + module_row.foreign_functions.len()
+        loop nominal in module_row.nominals { total_callables += nominal.methods.len() }
+        loop implementation in module_row.impls { total_callables += implementation.methods.len() }
+    }
     ^callables: [shared3.RegistrationCallableRow]{}
+    if total_callables > 0 { callables.try_reserve(total_callables) !! () }
     loop (module_index_value, module_row) in graph.modules {
         loop (index, function) in module_row.functions {
             _: types.decl_table_add(^decls, function.symbol)
@@ -1371,7 +1379,14 @@ priv registration_index_callables_parallel: fn(graph: ^shared3.RegistrationGraph
 // tables (JetSema ScriptHelpers.jet sema_script_probe_append).
 registration_index_callables: fn(graph: ^shared3.RegistrationGraph) {
     ^decls: types.DeclTable{}
+    ^total_callables: 0
+    loop module_row in graph.modules {
+        total_callables += module_row.functions.len() + module_row.foreign_functions.len()
+        loop nominal in module_row.nominals { total_callables += nominal.methods.len() }
+        loop implementation in module_row.impls { total_callables += implementation.methods.len() }
+    }
     ^callables: [shared3.RegistrationCallableRow]{}
+    if total_callables > 0 { callables.try_reserve(total_callables) !! () }
     loop (module_index_value, module_row) in graph.modules {
         loop (index, function) in module_row.functions {
             _: types.decl_table_add(^decls, function.symbol)
@@ -1407,6 +1422,13 @@ registration_index_callables: fn(graph: ^shared3.RegistrationGraph) {
     if graph.impl_identity_buckets.len() > 0 { return }
     ^impl_count: 0
     loop module_row in graph.modules { impl_count += module_row.impls.len() }
+    if impl_count == 0 {
+        graph.impl_row_names = names_mod.name_table_sized(2)
+        graph.impl_row_buckets = [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}
+        graph.impl_identity_names = names_mod.name_table_sized(2)
+        graph.impl_identity_buckets = [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}
+        return
+    }
     ^targets: names_mod.name_table_sized(impl_count * 2 + 2)
     ^target_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}
     ^identities: names_mod.name_table_sized(impl_count * 2 + 2)
@@ -1506,10 +1528,34 @@ registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], grap
     ^weights: [Int]{}
     weights.try_reserve(graph.modules.len()) !! ()
     ^total_impls: 0
+    ^has_inline_trait_blocks: false
     loop module_index_value in 0..<graph.modules.len() {
         count: graph.modules[module_index_value].impls.len()
         weights.push(1 + count * 4 + graph.modules[module_index_value].nominals.len())
         total_impls += count
+        if !has_inline_trait_blocks && count == 0 {
+            loop nominal in graph.modules[module_index_value].nominals {
+                if nominal.source == .SourceAST(item) {
+                    if item == .Struct(v) && v.trait_impls.len() > 0 {
+                        has_inline_trait_blocks = true
+                        break
+                    } else if item == .Enum(v) && v.trait_impls.len() > 0 {
+                        has_inline_trait_blocks = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    if total_impls == 0 && !has_inline_trait_blocks {
+        graph.impl_trait_slots = [U32:Int]{}
+        graph.impl_trait_buckets = [[shared3.RegistrationRowRef]]{}
+        graph.impl_trait_bindings = [Int:foundation.SymbolID]{}
+        graph.impl_target_slots = [U32:Int]{}
+        graph.impl_target_buckets = [[shared3.RegistrationRowRef]]{}
+        graph.dsl_impl_rows = [shared3.RegistrationRowRef]{}
+        graph.impl_traits_indexed = true
+        return
     }
     workers: threads_mod.compiler_threads_admit(threads, graph.modules.len(), total_impls, 32, 0, 0)
     ^resolved: [[RegistrationImplResolved]]{}
@@ -2688,68 +2734,111 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
     if owned.derive_memo.capture == .Val(_) { shared3.core_expand_capture(owned.expanded_items, ^module_row.expand_captures) }
     expanded_vals: replace(^owned.expanded_items, [foundation.NamedCtValue]{})
     shared3.apply3(type_table, ^type_delta, ^ast_names, ^module_row.program, ^^expanded_vals, ^diagnostics)
+    // Single-pass item-kind presence summary so function-only modules skip
+    // nominal/impl/enum/check/alias/unit-family sweeps completely.
+    ^has_struct: false
+    ^has_enum: false
+    ^has_distinct: false
+    ^has_alias: false
+    ^has_impl: false
+    ^has_unit_family: false
+    loop item in module_row.program.items {
+        if item == {
+            .Struct(_) -> has_struct = true
+            .Enum(_) -> has_enum = true
+            .Distinct(_) -> has_distinct = true
+            .TypeAlias(_) -> has_alias = true
+            .Impl(_) -> has_impl = true
+            .UnitFamily(_) -> has_unit_family = true
+            .Func(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
     // A number family's impl becomes one impl per standard size, after the
     // root `#loop`s so a family impl one generates expands too.
-    items_in_family: replace(^module_row.program.items, [foundation.Item]{})
-    module_row.program.items = shared3.derive_expand_family_impls(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^^items_in_family, module_row.program.imports, ^diagnostics)
+    if has_impl {
+        items_in_family: replace(^module_row.program.items, [foundation.Item]{})
+        module_row.program.items = shared3.derive_expand_family_impls(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^^items_in_family, module_row.program.imports, ^diagnostics)
+    }
     // External `Type.method: fn` headers become one-method impls
     // Normalize module declarations before registration.
     // Reject reserved type declarations before automatic capability expansion:
     // an invalid nominal must not produce methods that cascade from E0106.
-    ^item_index: 0
     ^removed_reserved: false
-    loop item_index < module_row.program.items.len() {
-        if !registration_reserved_type_rule(module_text_value, module_row.program.items[item_index], shared3.registration_root_name(ast_names, module_row.program.items[item_index]), ^diagnostics) {
-            ^_: module_row.program.items.remove(item_index, .Slot)
-            removed_reserved = true
-        } else { item_index += 1 }
+    if has_struct || has_enum || has_distinct || has_alias {
+        ^item_index: 0
+        loop item_index < module_row.program.items.len() {
+            if !registration_reserved_type_rule(module_text_value, module_row.program.items[item_index], shared3.registration_root_name(ast_names, module_row.program.items[item_index]), ^diagnostics) {
+                ^_: module_row.program.items.remove(item_index, .Slot)
+                removed_reserved = true
+            } else { item_index += 1 }
+        }
     }
     // A `#Layout(U8)` enum gains its `to_int` and `from_int` methods
-    // (EnumNumbers.jet).
-    shared3.expand2(^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
-    // Each struct with `#Check` rules gains its generated `impl T.Validate`
+    // (EnumNumbers.jet), and `#Specified` on a struct is rejected there.
+    if has_struct || has_enum {
+        shared3.expand2(^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
+    }
+    // Each struct/distinct with `#Check` rules gains its generated `impl T.Validate`
     // (Checks.jet) before the codecs expand, so the generated decode
     // validates every value it decodes.
-    module_row.check_rules = shared3.expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
+    if has_struct || has_distinct {
+        module_row.check_rules = shared3.expand(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, module_row.source, ^diagnostics)
+    }
     // `#As` sits on one stored field of a struct (E1129, E1131), read
     // before the computed fields become getters.
-    registration_as_fields(ast_names, module_row.program.items, ^diagnostics)
-    // Each computed field becomes its generated getter method, which a
-    // read of the field calls.
-    shared3.derive_computed_getters(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items)
+    if has_struct {
+        registration_as_fields(ast_names, module_row.program.items, ^diagnostics)
+        // Each computed field becomes its generated getter method, which a
+        // read of the field calls.
+        shared3.derive_computed_getters(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items)
+    }
     // Declared conversions register once per module and become
     // their checked conversion routines before any declaration is resolved.
-    shared3.error_conversion_items(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^module_row.program.rule_facts, owned.imported_package_types, ^diagnostics)
+    if has_struct || has_enum || has_impl {
+        shared3.error_conversion_items(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^module_row.program.rule_facts, owned.imported_package_types, ^diagnostics)
+    }
     // Selected built-in capabilities expand from the Prelude
     // derive templates into compiler-generated trait blocks before any
     // declaration, impl, or known-time value is registered. The Core
     // library's check keeps a Core module's template expansions; a compile
     // bound to that Core takes them in place of expanding.
     ^derive_memo: replace(^owned.derive_memo, shared3.DeriveMemo{})
-    reuse_facts: if pre_loop_empty && !had_module_item && !removed_reserved && module_row.check_rules.len() == 0 && module_row.program.items.len() == pre_items_len && initial_items == pre_items_len {
-        pre_derive_index
-    } else {
-        shared3.DeriveItemIndex?{None}
+    if has_struct || has_enum || has_distinct {
+        reuse_facts: if pre_loop_empty && !had_module_item && !removed_reserved && module_row.check_rules.len() == 0 && module_row.program.items.len() == pre_items_len && initial_items == pre_items_len {
+            pre_derive_index
+        } else {
+            shared3.DeriveItemIndex?{None}
+        }
+        shared3.derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports, known_facts: reuse_facts, headers_only: false)
+        if has_struct { shared3.schema_mark_published(ast_names, module_row.program.tables, ^module_row.program.items) }
+        // Explicit and structurally selected lazy-derive providers
+        // enter as header-only generated impl items.
+        if lazy_providers.loaded {
+            shared3.lazy_derive_register_module_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, lazy_providers, known_facts: reuse_facts, schema_marked: true)
+        }
     }
-    shared3.derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports, known_facts: reuse_facts, headers_only: false)
     module_row.derive_unread = derive_memo.unread
     shared3.derive_memo_capture(^^derive_memo, ^module_row.derive_captures)
-    shared3.schema_mark_published(ast_names, module_row.program.tables, ^module_row.program.items)
-    // Explicit and structurally selected lazy-derive providers
-    // enter as header-only generated impl items.
-    shared3.lazy_derive_register_module_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs, lazy_providers, known_facts: reuse_facts, schema_marked: true)
     // S62 delegation and default bodies become written impl methods
     // before registration (TraitImpls.jet).
-    shared3.synthesize(^ast_names, ^module_row.program.tables, ^module_row.program.items, ^module_row.trait_defaults_unread)
+    if has_struct || has_enum || has_distinct || has_impl {
+        shared3.synthesize(^ast_names, ^module_row.program.tables, ^module_row.program.items, ^module_row.trait_defaults_unread)
+    }
     // A return type naming a fallible alias is written as its expansion.
-    registration_expand_fallible_aliases(type_table, ^type_delta, ast_names, ^module_row.program.items)
+    if has_alias {
+        registration_expand_fallible_aliases(type_table, ^type_delta, ast_names, ^module_row.program.items)
+    }
     // A `Self` written in an impl method's signature names the impl's type.
-    shared3.registration_expand_impl_self(type_table, ^type_delta, ast_names, ^module_row.program.items)
+    if has_struct || has_enum || has_distinct || has_impl {
+        shared3.registration_expand_impl_self(type_table, ^type_delta, ast_names, ^module_row.program.items)
+    }
     // Pre-compute unit-family distinct definitions while `ast_names` is writable.
     ^unit_distincts: [RegistrationUnitDistinct]{}
-    loop index in 0..<module_row.program.items.len() {
-        if module_row.program.items[index] == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
-            unit_distincts.push(RegistrationUnitDistinct{item_index: index, defs: items_mod.unit_family_distinct_defs(^ast_names, family)})
+    if has_unit_family {
+        loop index in 0..<module_row.program.items.len() {
+            if module_row.program.items[index] == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
+                unit_distincts.push(RegistrationUnitDistinct{item_index: index, defs: items_mod.unit_family_distinct_defs(^ast_names, family)})
+            }
         }
     }
     RegistrationPhase1{
@@ -2802,7 +2891,8 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     ^fn_count: 0
     ^nom_count: 0
     ^impl_count: 0
-    loop item in module_row.program.items {
+    loop (item_idx, item) in module_row.program.items {
+        if shared3.sema_marker_module_lookup_row(item) { module_row.marker_rows.push(item_idx) }
         if item == {
             .Func(_) -> fn_count += 1
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .UnitFamily(_) -> nom_count += 1
@@ -2891,16 +2981,17 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     // place instead of copied while sema_registration_add_impl writes the
     // row. The nominal rows are indexed once: impls add methods to nominals,
     // never nominals.
-    impl_rows: shared3.registration_impl_rows(module_row)
-    items = ^^module_row.program.items
-    module_row.program.items = [foundation.Item]{}
-    loop index in 0..<items.len() {
-        if items[index] == .Impl(_) {
-            shared3.registration_add_impl(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
+    if impl_count > 0 {
+        impl_rows: shared3.registration_impl_rows(module_row)
+        items = ^^module_row.program.items
+        module_row.program.items = [foundation.Item]{}
+        loop index in 0..<items.len() {
+            if items[index] == .Impl(_) {
+                shared3.registration_add_impl(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
+            }
         }
+        module_row.program.items = ^^items
     }
-    module_row.program.items = ^^items
-    module_row.marker_rows = shared3.marker_module_rows(module_row.program.items)
     // Root exports are retained separately so private declarations never become
     // cross-module candidates merely because their name is known.
     ^export_count: 0
@@ -2930,12 +3021,311 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     }
 
     shared3.attach_diagnostic_source_locations(^diagnostics, 0, module_row.source_segments)
-    if !names_mod.module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
+    if (module_row.nominals.len() > 0 || module_row.impls.len() > 0) && !names_mod.module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
         shared3.populate_module(type_table, ^job_delta, ast_names, ^module_row)
     }
     keys: symbols.ranges.pop() ?? types.symbol_keys(0, 0)
     delta_out: if job_delta.len() > 0 { job_delta.pop() } else { None }
     RegistrationPreparedRow{module_row: ^^module_row, symbols: ^^keys, diagnostics: ^^diagnostics, type_delta: delta_out}
+}
+
+// Single-thread (T1) direct function registration: interns parameter, return,
+// and signature types directly into `interner` without staging through a
+// throwaway `InternerDelta` or re-interning parameters a second time.
+priv registration_function_direct: fn(interner: ^foundation.Interner, tables: foundation.ASTTables, func: foundation.Func, module_id: names_mod.ModuleID, module_identity: String, symbols: ^types.SymbolTable, fallback_source_file: String, fallback_source_origin: shared3.SourceOrigin, source_segments: [shared3.SourceSegment], diagnostics: ^[foundation.Diagnostic], keep_body: Bool, item_index: Int) -> shared3.RegistrationFunction {
+    fn_name: names_mod.ast_name_text(interner.names, func.name)
+    symbol_kind: types.SymbolKind.Function
+    symbol_id_value: types.symbol_mint(^symbols, symbol_kind, module_identity, "", fn_name)
+    key: types.symbol_table_key(symbols, symbol_id_value)
+    pcount: func.params.len()
+    ^param_types: [foundation.TypeID]{}
+    ^param_names: [String]{}
+    ^defaults: [foundation.FunctionDefaultRef?]{}
+    ^variadic: [Bool]{}
+    ^conventions: [foundation.AccessConvention]{}
+    ^contract: [foundation.CallContractRow]{}
+    ^has_contract: false
+    if pcount > 0 {
+        param_types.try_reserve(pcount) !! ()
+        param_names.try_reserve(pcount) !! ()
+        defaults.try_reserve(pcount) !! ()
+        variadic.try_reserve(pcount) !! ()
+        conventions.try_reserve(pcount) !! ()
+        contract.try_reserve(pcount) !! ()
+    }
+    loop (index, parameter) in func.params {
+        ty: types.type_with_effective_parameter_fn_return(parameter.ty)
+        ty_id: foundation.type_intern_syntax(^interner, ty)
+        param_ty: if parameter.variadic { type_views.type_make(^interner, foundation.TypeView.List{element: ty_id}) } else { ty_id }
+        param_types.push(param_ty)
+        ^label: parameter.name
+        implicit_local_label: parameter.zone == foundation.ParamZone.Either && parameter.public_label == None
+        if parameter.public_label == .Val(pub_label) { label = pub_label.name }
+        if parameter.zone == foundation.ParamZone.PositionalOnly || implicit_local_label { label = names_mod.name_empty() }
+        contract.push(foundation.CallContractRow{label: names_mod.ast_name_text(interner.names, label), zone: parameter.zone})
+        if label != names_mod.name_empty() || parameter.zone != foundation.ParamZone.Either { has_contract = true }
+        param_names.push(foundation.ast_over_name_text(interner.names, tables, parameter.name))
+        variadic.push(parameter.variadic)
+        conventions.push(parameter.convention)
+        if parameter.default == {
+            .Val(default_expr) -> {
+                span: foundation.ast_expr_span(tables, default_expr)
+                source_file: shared3.source_file_at(source_segments, fallback_source_file, fallback_source_origin, span)
+                defaults.push(Val(foundation.FunctionDefaultRef{source_file: source_file, owner_key: key.copy(), parameter_index: index, span: span}))
+            }
+            .None -> defaults.push(None)
+        }
+    }
+    ret_raw_id: if func.return_type == .Val(each_type) { foundation.type_intern_syntax(^interner, each_type) } else { foundation.type_none() }
+    raw_ret: func.inline_foreign != None
+    ret_checked_id: if raw_ret {
+        if foundation.type_is_none(ret_raw_id) {
+            foundation.TYPE_ID_UNIT
+        } else if func.return_type == .Val(.Result(_, err)) && foundation.type_is_failure_inferred_mark(err) {
+            foundation.type_intern_syntax(^interner, comptime.failure_contract_effective_type(comptime.failure_contract_from_return_type(func.return_type)))
+        } else {
+            ret_raw_id
+        }
+    } else if func.return_type == {
+        .None -> foundation.type_intern_scalar(^interner, foundation.TypeKind.Result, foundation.TYPE_ID_UNIT.id, foundation.TYPE_ID_NEVER.id, U32{0})
+        .Val(.Never) -> foundation.TYPE_ID_NEVER
+        .Val(.Option(_)) -> ret_raw_id
+        .Val(.Result(_, err)) -> if foundation.type_is_failure_inferred_mark(err) {
+            foundation.type_intern_syntax(^interner, comptime.failure_contract_effective_type(comptime.failure_contract_from_return_type(func.return_type)))
+        } else {
+            ret_raw_id
+        }
+        .Val(_) -> foundation.type_intern_scalar(^interner, foundation.TypeKind.Result, ret_raw_id.id, foundation.TYPE_ID_NEVER.id, U32{0})
+    }
+    effect_bound: if func.is_pure { Val([foundation.EffectRowEntry]{}) } else { None }
+    param_contract: if has_contract { Val(^^contract) } else { None }
+    ret_prov: func.return_view_provenance.copy()
+    call_metadata: foundation.FunctionCallMetadata{
+        names: ^^param_names,
+        defaults: defaults.copy(),
+        variadic: ^^variadic,
+        conventions: ^^conventions,
+    }
+    signature: type_views.type_make(^interner, foundation.TypeView.Fn{params: param_types.copy(), ret: ret_checked_id, effect_bound: ^^effect_bound, param_contract: ^^param_contract, call_metadata: Val(^^call_metadata), return_view_provenance: ^^ret_prov})
+    visibility: registration_item_visibility(module_id, fn_name, func.is_pub, func.is_package_pub)
+    symbol: types.Symbol{
+        id: symbol_id_value,
+        kind: symbol_kind,
+        name: fn_name,
+        module_identity: module_id,
+        owner: None,
+        span: func.name_span,
+        visibility: visibility,
+    }
+    generic_params: registration_generic_params(interner.names, func.type_params, key, module_id, ^diagnostics)
+    abi: shared3.registration_callable_abi_for_func(interner.names, func, Val(tables))
+    ^parameters: [shared3.RegistrationParameter]{}
+    if pcount > 0 {
+        parameters.try_reserve(pcount) !! ()
+        loop (index, parameter) in func.params {
+            default_ref: if index < defaults.len() { defaults[index].copy() } else { None }
+            parameters.push(
+                shared3.RegistrationParameter{
+                    index: index,
+                    name: names_mod.ast_name_text(interner.names, parameter.name),
+                    span: parameter.name_span,
+                    ty: param_types[index],
+                    convention: parameter.convention,
+                    zone: parameter.zone,
+                    public_label: registration_parameter_label(interner.names, parameter),
+                    variadic: parameter.variadic,
+                    default: parameter.default.copy(),
+                    default_ref: default_ref,
+                    default_run: parameter.default_run,
+                },
+            )
+        }
+    }
+    shared3.RegistrationFunction{
+        symbol: ^^symbol,
+        declaration: if keep_body { func.copy() } else { registration_func_header(func) },
+        signature: signature,
+        generic_params: ^^generic_params,
+        parameters: ^^parameters,
+        abi: ^^abi,
+        raw_protocol_return: false,
+        item_index: item_index,
+        method_index: -1,
+        trait_block_index: -1,
+    }
+}
+
+priv registration_add_root_func_direct: fn(interner: ^foundation.Interner, module_row: ^shared3.RegistrationModule, module_text_value: String, symbols: ^types.SymbolTable, value: foundation.Func, source_file: String, source_origin: shared3.SourceOrigin, source_segments: [shared3.SourceSegment], diagnostics: ^[foundation.Diagnostic], item_index: Int) -> Bool {
+    name: names_mod.ast_name_text(interner.names, value.name)
+    if name == "" { return true }
+    if shared3.registration_module_has_name(module_row, name) {
+        diagnostics.push(shared3.defined_twice(name, "every function needs a unique name so calls aren't ambiguous", value.name_span))
+        return false
+    }
+    func_row: registration_function_direct(^interner, module_row.program.tables, value, module_row.module_identity, module_text_value, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index < 0, item_index)
+    symbol: types.Symbol{id: func_row.symbol.id, kind: func_row.symbol.kind, name: func_row.symbol.name.copy(), module_identity: func_row.symbol.module_identity, owner: func_row.symbol.owner.copy(), span: func_row.symbol.span, ty: func_row.signature, visibility: func_row.symbol.visibility}
+    declaration_id: registration_set_symbol_position(^module_row, name, module_row.symbols.len())
+    loop module_row.declaration_rows.len() <= declaration_id { module_row.declaration_rows.push(-1) }
+    module_row.declaration_rows[declaration_id] = module_row.declarations.len()
+    module_row.symbols.push(^^symbol)
+    module_row.symbol_nominal_rows.push(-1)
+    module_row.declarations.push(foundation.Item.Func{value: registration_func_header(value)})
+    module_row.functions.push(^^func_row)
+    true
+}
+
+// Single-thread (T1) Phase 2: interns directly into the compilation's
+// `graph_interner` (whose `names` is already frozen) so function-only modules
+// allocate zero `InternerDelta`s and mixed modules flush with identity remap.
+priv registration_prepare_phase2_direct: fn(interner: ^foundation.Interner, state: ^^RegistrationPhase1) -> RegistrationPreparedRow {
+    owned_state: ^^state
+    ^module_row: ^^owned_state.module_row
+    module_text_value: ^^owned_state.module_text
+    ^symbols: types.symbol_table_open(^^owned_state.symbols)
+    ^job_delta: [foundation.InternerDelta]{}
+    ^unit_distincts: ^^owned_state.unit_distincts
+    item_count: module_row.program.items.len()
+    ^fn_count: 0
+    ^nom_count: 0
+    ^impl_count: 0
+    loop (item_idx, item) in module_row.program.items {
+        if shared3.sema_marker_module_lookup_row(item) { module_row.marker_rows.push(item_idx) }
+        if item == {
+            .Func(_) -> fn_count += 1
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .UnitFamily(_) -> nom_count += 1
+            .Impl(_) -> impl_count += 1
+            .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    module_row.declarations.try_reserve(item_count) !! ()
+    module_row.symbols.try_reserve(item_count) !! ()
+    module_row.symbol_nominal_rows.try_reserve(item_count) !! ()
+    module_row.symbol_rows.try_reserve(item_count) !! ()
+    module_row.declaration_rows.try_reserve(item_count) !! ()
+    if fn_count > 0 { module_row.functions.try_reserve(fn_count) !! () }
+    if nom_count > 0 { module_row.nominals.try_reserve(nom_count) !! () }
+    if impl_count > 0 { module_row.impls.try_reserve(impl_count) !! () }
+    ^foreign_diagnostics: [foundation.Diagnostic]{}
+    loop facts in ^^owned_state.foreign_handles {
+        if shared3.registration_module_has_name(module_row, facts.jet_name) {
+            foreign_diagnostics.push(shared3.defined_twice(facts.jet_name, "module declarations share one namespace", facts.source_span))
+            skip
+        }
+        nominal: registration_foreign_handle_nominal(interner, ^job_delta, facts, module_row.module_identity, module_text_value, ^symbols, ^foreign_diagnostics)
+        if nominal == .Val(value) {
+            ^_: registration_set_symbol_position(^module_row, value.symbol.name, module_row.symbols.len())
+            module_row.symbols.push(value.symbol.copy())
+            module_row.symbol_nominal_rows.push(module_row.nominals.len())
+            module_row.nominals.push(value)
+        }
+    }
+    ^diagnostics: [foundation.Diagnostic]{}
+    if foreign_diagnostics.len() == 0 {
+        diagnostics = ^^owned_state.diagnostics
+    } else {
+        ^phase1_diags: ^^owned_state.diagnostics
+        phase1_diags.reverse()
+        ^at: 0
+        loop at < owned_state.foreign_diag_pos && phase1_diags.len() > 0 {
+            if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
+            at += 1
+        }
+        loop d in ^^foreign_diagnostics { diagnostics.push(d) }
+        loop phase1_diags.len() > 0 {
+            if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
+        }
+    }
+    row_source_file: module_row.source_file.copy()
+    row_source_origin: module_row.source_origin.copy()
+    row_source_segments: replace(^module_row.source_segments, [shared3.SourceSegment]{})
+    ^items: ^^module_row.program.items
+    module_row.program.items = [foundation.Item]{}
+    unit_distincts.reverse()
+    loop index in 0..<items.len() {
+        ^handled_direct: false
+        if job_delta.len() == 0 {
+            if items[index] == .Func(value) && value.declared_effects == None && value.declared_return_view_provenance == None {
+                ^_: registration_add_root_func_direct(^interner, ^module_row, module_text_value, ^symbols, value, row_source_file, row_source_origin, row_source_segments, ^diagnostics, index)
+                handled_direct = true
+            }
+        }
+        if !handled_direct {
+            if shared3.registration_add_root(interner, ^job_delta, interner.names, ^module_row, module_text_value, ^symbols, items[index], row_source_file, row_source_origin, row_source_segments, ^diagnostics, index) {
+                if unit_distincts.len() > 0 && unit_distincts[unit_distincts.len() - 1].item_index == index {
+                    entry: unit_distincts.pop() ?? skip
+                    loop definition in ^^entry.defs {
+                        ^_: shared3.registration_add_root(interner, ^job_delta, interner.names, ^module_row, module_text_value, ^symbols, foundation.Item.Distinct{value: definition}, row_source_file, row_source_origin, row_source_segments, ^diagnostics)
+                    }
+                }
+            } else if unit_distincts.len() > 0 && unit_distincts[unit_distincts.len() - 1].item_index == index {
+                ^_: unit_distincts.pop()
+            }
+        }
+    }
+    module_row.program.items = ^^items
+    module_row.source_segments = row_source_segments
+    loop nominal_index in 0..<module_row.nominals.len() {
+        if module_row.nominals[nominal_index].kind != shared3.RegistrationNominalKind.ForeignHandle {
+            skip
+        }
+        source: module_row.nominals[nominal_index].source.copy()
+        if source == .ForeignHandle(facts) {
+            ^updated_facts: facts
+            updated_facts.close_function_key = registration_foreign_handle_close_key(interner.names, module_row, symbols, updated_facts)
+            module_row.nominals[nominal_index].source = shared3.RegistrationNominalSource.ForeignHandle{value: updated_facts}
+        }
+    }
+    if impl_count > 0 {
+        impl_rows: shared3.registration_impl_rows(module_row)
+        items = ^^module_row.program.items
+        module_row.program.items = [foundation.Item]{}
+        loop index in 0..<items.len() {
+            if items[index] == .Impl(_) {
+                shared3.registration_add_impl(interner, ^job_delta, interner.names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
+            }
+        }
+        module_row.program.items = ^^items
+    }
+    ^export_count: 0
+    loop symbol_index in 0..<module_row.symbols.len() {
+        if module_row.symbols[symbol_index].visibility != 0 { export_count += 1 }
+    }
+    if export_count > 0 { module_row.exports.try_reserve(export_count) !! () }
+    loop symbol_index in 0..<module_row.symbols.len() {
+        if module_row.symbols[symbol_index].visibility == 0 { skip }
+        declaration_position: shared3.registration_declaration_position(interner.names, module_row, module_row.symbols[symbol_index])
+        is_const: module_row.symbols[symbol_index].kind == types.SymbolKind.Constant
+        export_symbol: if is_const {
+            module_row.symbols[symbol_index].copy()
+        } else {
+            types.Symbol{
+                id: module_row.symbols[symbol_index].id,
+                kind: module_row.symbols[symbol_index].kind,
+                name: module_row.symbols[symbol_index].name.copy(),
+                module_identity: module_row.symbols[symbol_index].module_identity,
+                owner: module_row.symbols[symbol_index].owner.copy(),
+                span: module_row.symbols[symbol_index].span,
+                visibility: module_row.symbols[symbol_index].visibility,
+            }
+        }
+        row_ref: if is_const { -1 } else { symbol_index }
+        module_row.exports.push(shared3.RegistrationExport{name: module_row.symbols[symbol_index].name.copy(), symbol: ^^export_symbol, declaration_position: declaration_position, source_module_identity: module_row.module_identity.copy(), visibility: module_row.symbols[symbol_index].visibility, target_symbol_row: row_ref})
+    }
+    shared3.attach_diagnostic_source_locations(^diagnostics, 0, module_row.source_segments)
+    if (module_row.nominals.len() > 0 || module_row.impls.len() > 0) && !names_mod.module_is_core(module_row.module_identity) && module_row.package_identity != "jet:canonical-prelude" && module_row.package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY {
+        shared3.populate_module(interner, ^job_delta, interner.names, ^module_row)
+    }
+    if job_delta.pop() == .Val(d) {
+        ^mut_d: d
+        if type_id_ops.delta_has_rows(mut_d) {
+            remap: foundation.interner_merge_delta(^interner, ^mut_d)
+            if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                registration_module_remap_types(^module_row, remap)
+            }
+        }
+    }
+    keys: symbols.ranges.pop() ?? types.symbol_keys(0, 0)
+    RegistrationPreparedRow{module_row: ^^module_row, symbols: ^^keys, diagnostics: ^^diagnostics, type_delta: None}
 }
 
 // A transparent alias of a fallible type (`Parsed<T>: T AppError!`)
@@ -3429,6 +3819,51 @@ registration_prepare_rows: fn(type_table: foundation.Interner, ast_names: ^names
 
 // Graph registration consumes the workers' exact slots, without packing and
 // reversing another full array of prepared programs before delta publication.
+// On T1 (`workers <= 1`), `registration_prepare_slots_into` interns directly
+// into `graph_interner` (after Phase 1 freezes `ast_names`) so delta staging,
+// replay, and remapping are eliminated completely.
+priv registration_prepare_slots_into: fn(graph_interner: ^foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], jci_jobs: [RegistrationJCIJob], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, names_in_interner: ^Bool) -> [RegistrationPreparedRow?] Err! {
+    ^owned: ^^jobs
+    ^weights: [Int]{}
+    weights.try_reserve(owned.len()) !! ()
+    ^work: 0
+    loop job in owned {
+        bytes: registration_symbol_weight(job.input, job.templates.len())
+        weights.push(bytes)
+        work += bytes
+    }
+    workers: threads_mod.compiler_threads_admit(threads, owned.len(), work, shared3.REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
+    if workers <= 1 {
+        if trace_sink == .Val(sink) { sink.progress("counters.register.prepare_workers", workers, -1) }
+        ^phase1_rows: [RegistrationPhase1]{}
+        phase1_rows.try_reserve(owned.len()) !! ()
+        owned.reverse()
+        loop owned.len() > 0 {
+            job: owned.pop() ?? break
+            phase1_rows.push(registration_prepare_phase1(graph_interner, ^ast_names, lazy_providers, ^^job, phase1_rows.len()))
+        }
+        graph_interner.names = replace(^ast_names, names_mod.name_table_sized(2))
+        names_in_interner = true
+        ^seen_ids: [U32:Bool]{}
+        loop jci_job in jci_jobs { seen_ids[jci_job.module_identity.id] = true }
+        ^rows: [RegistrationPreparedRow?]{}
+        rows.try_reserve(phase1_rows.len()) !! ()
+        phase1_rows.reverse()
+        loop phase1_rows.len() > 0 {
+            p1: phase1_rows.pop() ?? break
+            mod_id: p1.module_row.module_identity.id
+            if seen_ids.has_key(mod_id) {
+                rows.push(Val(registration_prepare_phase2(graph_interner, graph_interner.names, names_mod.name_count(graph_interner.names), ^^p1)))
+            } else {
+                seen_ids[mod_id] = true
+                rows.push(Val(registration_prepare_phase2_direct(^graph_interner, ^^p1)))
+            }
+        }
+        return ^^rows
+    }
+    registration_prepare_slots(graph_interner, ^ast_names, lazy_providers, ^^owned, ^spare, threads, trace_sink)!
+}
+
 priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> [RegistrationPreparedRow?] Err! {
     ^owned: ^^jobs
     ^weights: [Int]{}
@@ -5758,6 +6193,70 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
     Ok(^^sources)
 }
 
+priv registration_input_needs_foreign_codecs: fn(input: shared3.RegistrationModuleInput) -> Bool {
+    if input.source_file == prelude_derives.PRELUDE_ERROR_SOURCE_PATH { return false }
+    if input.program.applied_rules.len() > 0 || input.program.rule_facts.len() > 0 {
+        return true
+    }
+    loop item in input.program.items {
+        if item == {
+            .Struct(d) -> if d.fields.len() > 0 { return true }
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Comptime(_) -> return true
+            .Module(m) -> if m.body != None || items_mod.ast_module_is_template(m) || items_mod.ast_module_is_instance(m) { return true }
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) -> {}
+        }
+    }
+    false
+}
+
+priv registration_inputs_need_foreign_codecs: fn(inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?]) -> Bool {
+    loop idx in 0..<inputs.len() {
+        if entries[idx] == None && registration_input_needs_foreign_codecs(inputs[idx]) {
+            return true
+        }
+    }
+    false
+}
+
+priv registration_jobs_need_lazy_derives: fn(ast_names: names_mod.NameTable, jobs: [RegistrationPrepareJob], capture_derives: Bool, core_marker_laws: Bool) -> Bool {
+    if capture_derives || core_marker_laws { return true }
+    if names_mod.name_find(ast_names, "encode") != None || names_mod.name_find(ast_names, "decode") != None || names_mod.name_find(ast_names, "Dyn") != None {
+        return true
+    }
+    loop job in jobs {
+        if job.input.source_file == prelude_derives.PRELUDE_ERROR_SOURCE_PATH { skip }
+        if job.input.package_identity == shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY { skip }
+        if job.input.program.applied_rules.len() > 0 || job.input.program.rule_facts.len() > 0 {
+            return true
+        }
+        loop item in job.input.program.items {
+            if item == {
+                .Func(f) -> {
+                    if f.type_params.len() > 0 || f.markers.len() > 0 { return true }
+                }
+                .Struct(d) -> {
+                    if foundation.ast_struct_is_data(d) || d.derives.len() > 0 || d.type_markers.len() > 0 { return true }
+                }
+                .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return true
+            }
+        }
+        loop tag in job.input.program.tables.expr_tag {
+            if tag == .Err || tag == .Try || tag == .OrFallback || tag == .StructLit || tag == .TypedLit {
+                return true
+            }
+        }
+        loop ptag in job.input.program.tables.pattern_tag {
+            if ptag == .Err || ptag == .Struct || ptag == .Variant {
+                return true
+            }
+        }
+        loop call in job.input.program.tables.calls {
+            if call.name == names_mod.NAME_ERR { return true }
+        }
+    }
+    false
+}
+
 priv RegistrationForeignScanPart: struct {
     indexes: [shared3.DeriveItemIndex],
     held_names: [[String]],
@@ -5772,7 +6271,7 @@ priv registration_foreign_scan_range: fn(type_table: foundation.Interner, ast_na
     loop index in from..<to {
         indexes.push(shared3.derive_item_index(ast_names, inputs[index].program.items))
         ^names: [String]{}
-        if entries[index] == None {
+        if entries[index] == None && registration_input_needs_foreign_codecs(inputs[index]) {
             loop item in inputs[index].program.items { shared3.derive_held_type_names(type_table, ^type_delta, item, ^names) }
         }
         held_names.push(^^names)
@@ -5886,6 +6385,16 @@ priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names:
             indexes.extend(replace(^got.indexes, [shared3.DeriveItemIndex]{}))
             held_names.extend(replace(^got.held_names, [[String]]{}))
         }
+    }
+    ^any_held: false
+    loop names in held_names {
+        if names.len() > 0 {
+            any_held = true
+            break
+        }
+    }
+    if !any_held {
+        return Ok(RegistrationForeignCodecs{tables: [shared3.CodecNames]{}, indexes: ^^indexes})
     }
     ^ready_per_codec: [shared3.CodecNames]{}
     ready_per_codec.try_reserve(codec_names.len()) !! ()
@@ -6067,16 +6576,22 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     decode_shape: decode_shape_of(ast_names, prepared_inputs)
     // An impl of a trait another module declares gains the trait's default
     // bodies, read off every input the same way.
-    shared3.sema_trait_impls_foreign_rows(ast_names, ^prepared_inputs, edges, table, plan.providers, plan.consumers)
+    if plan.providers.len() > 0 && plan.consumers.len() > 0 {
+        shared3.sema_trait_impls_foreign_rows(ast_names, ^prepared_inputs, edges, table, plan.providers, plan.consumers)
+    }
     // The structural fixed point and the per-module derive must both see
     // the same lifted declarations, including fields held by peer fragments.
     package_rows: [loop input in prepared_inputs {
         if names_mod.name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[names_mod.name_index(found)] } else { -1 }
     }]
     ^sources: registration_inline_sources(graph_interner, ^ast_names, ^prepared_inputs, table, imported_templates, build_facts, package_rows, peer_groups, jci_entries, ^spare_names, threads)!
-    ^foreign_codecs: registration_foreign_codecs(graph_interner, ast_names, prepared_inputs, jci_entries, threads)!
-    ^codecs: replace(^foreign_codecs.tables, [shared3.CodecNames]{})
-    ^derive_indexes: replace(^foreign_codecs.indexes, [shared3.DeriveItemIndex]{})
+    ^codecs: [shared3.CodecNames]{}
+    ^derive_indexes: [shared3.DeriveItemIndex]{}
+    if registration_inputs_need_foreign_codecs(prepared_inputs, jci_entries) {
+        ^foreign_codecs: registration_foreign_codecs(graph_interner, ast_names, prepared_inputs, jci_entries, threads)!
+        codecs = replace(^foreign_codecs.tables, [shared3.CodecNames]{})
+        derive_indexes = replace(^foreign_codecs.indexes, [shared3.DeriveItemIndex]{})
+    }
     registration_trace_end(trace_sink, "register.pre_ast.providers", prepared_inputs.len())
     // Each module interns its symbols into its own id range, fixed before any
     // thread runs, so every id is the same for any thread count
@@ -6111,7 +6626,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     loop prepared_inputs.len() > 0 {
         ^input: prepared_inputs.pop() ?? break
         templates: imported_templates.pop() ?? break
-        module_codecs: codecs.pop() ?? break
+        module_codecs: codecs.pop() ?? shared3.CodecNames{}
         module_derive_index: derive_indexes.pop()
         jci_entry: jci_entries.pop() ?? None
         index: input_is_jci.len()
@@ -6147,12 +6662,16 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     }
     registration_trace_end(trace_sink, "register.pre_ast", jobs.len())
     registration_trace_begin(trace_sink, "register.prepare_rows")
-    lazy_providers: shared3.lazy_derive_load_providers(^ast_names, decode_shape)
-    loop word in prelude_rows.PRELUDE_DERIVE_WORDS { ^_: names_mod.name_intern(^ast_names, word) }
-    ^prepared: registration_prepare_slots(graph_interner, ^ast_names, lazy_providers, ^^jobs, ^spare_names, threads, trace_sink)!
+    any_lazy_derives: registration_jobs_need_lazy_derives(ast_names, jobs, capture_derives, core_marker_laws)
+    lazy_providers: if any_lazy_derives { shared3.lazy_derive_load_providers(^ast_names, decode_shape) } else { shared3.LazyDeriveProviders{source_tables: foundation.ASTTables{}} }
+    if any_lazy_derives {
+        loop word in prelude_rows.PRELUDE_DERIVE_WORDS { ^_: names_mod.name_intern(^ast_names, word) }
+    }
+    ^names_in_interner: false
+    ^prepared: registration_prepare_slots_into(^graph_interner, ^ast_names, lazy_providers, ^^jobs, jci_jobs, ^spare_names, threads, trace_sink, ^names_in_interner)!
     registration_trace_end(trace_sink, "register.prepare_rows", prepared.len())
     registration_trace_begin(trace_sink, "register.delta_merge")
-    graph_interner.names = ^^ast_names
+    if !names_in_interner { graph_interner.names = ^^ast_names }
     // Each prepared row moves out (front to back) into its module row, after
     // its diagnostics, as one module after another reported them. Interner
     // deltas merge serially in exact module order; non-identity type remaps
@@ -6281,7 +6800,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     ^graph: shared3.RegistrationGraph{package_identity: package_identity.copy(), entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine.copy(), build_facts: build_facts.copy(), modules: ^^modules, module_table: ^^table, module_rows: ^^module_rows, symbols: types.symbol_table_of(^^symbol_ranges), edges: edges.copy(), foreign_providers: foreign_providers.copy(), core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(), imports: [shared3.RegistrationImport]{}, unit_facts: [shared3.RegistrationUnitFact]{}, lookup_counters: lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: diagnostics.copy(), complete: diagnostics.len() == 0, nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{}, codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()}, derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()}, interner: ^^graph_interner}
     graph.core_marker_laws = core_marker_laws
     graph.decode_shape = decode_shape
-    graph.lazy_providers = Val(^^lazy_providers)
+    graph.lazy_providers = if lazy_providers.loaded { Val(^^lazy_providers) } else { None }
     graph.jci_mounted = [loop _ in 0..<graph.modules.len() { false }]
     if jci_mount_jobs.len() > 0 && derive_hooks.core_jci == .Val(jci_file) {
         registration_trace_begin(trace_sink, "register.jci_mount")
@@ -6307,7 +6826,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     registration_index_source_impls(^graph)
     loop module_index_value in 0..<graph.modules.len() {
         shared3.registration_note_root_functions(^graph, module_index_value)
-        if graph.core_seal { shared3.populate_module(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[module_index_value]) }
+        if graph.core_seal && (graph.modules[module_index_value].nominals.len() > 0 || graph.modules[module_index_value].impls.len() > 0) { shared3.populate_module(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[module_index_value]) }
     }
     shared3.registration_flush_delta(^graph, ^type_delta)
     shared3.codec_index_methods(^graph)
@@ -6611,44 +7130,228 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     registration_index_impl_traits(^type_delta, ^graph, threads)!
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_trace_end(trace_sink, "register.post_index.impl_traits", graph.modules.len())
-    if graph.complete { shared3.type_associated_cycles_check(^type_delta, ^graph) }
+    if graph.complete && registration_has_associated_type_sites(graph) { shared3.type_associated_cycles_check(^type_delta, ^graph) }
     registration_trace_begin(trace_sink, "register.post_index.thunks")
     registration_synthesize_entry_thunks(^type_delta, ^graph, package_entry)
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_trace_end(trace_sink, "register.post_index.thunks", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.guest_budget")
+    ^has_guest_surface: false
+    ^has_config_module: false
+    ^has_tests: false
+    loop mod_idx in 0..<graph.modules.len() {
+        if graph.modules[mod_idx].foreign_functions.len() > 0 { has_guest_surface = true }
+        if has_guest_surface && has_config_module && has_tests { break }
+        loop item in graph.modules[mod_idx].program.items {
+            if item == {
+                .Func(f) -> {
+                    if !has_guest_surface && f.markers.len() > 0 { has_guest_surface = true }
+                }
+                .Module(m) -> {
+                    if m.foreign != None { has_guest_surface = true }
+                    if m.config != None { has_config_module = true }
+                }
+                .Test(_) -> has_tests = true
+                .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
+            }
+            if has_guest_surface && has_config_module && has_tests { break }
+        }
+    }
     // The C guest boundary (import surface, export surface, symbol
     // collisions) is checked once every declaration is registered, before any
     // body is checked.
-    shared3.check_surfaces(^type_delta, ^graph)
-    shared3.registration_flush_delta(^graph, ^type_delta)
+    if has_guest_surface {
+        shared3.check_surfaces(^type_delta, ^graph)
+        shared3.registration_flush_delta(^graph, ^type_delta)
+    }
     // Every performance role elaborates into its canonical typed budgets once
     // every declaration is registered.
-    budget_findings: shared3.budget_validate_graph(^type_delta, graph)
-    loop finding in budget_findings {
-        shared3.registration_push_graph_diagnostic(^graph, finding.module_index, finding.diagnostic.copy())
-        graph.complete = false
+    if has_config_module {
+        budget_findings: shared3.budget_validate_graph(^type_delta, graph)
+        loop finding in budget_findings {
+            shared3.registration_push_graph_diagnostic(^graph, finding.module_index, finding.diagnostic.copy())
+            graph.complete = false
+        }
+        // Each environment's `services:` map refuses an `after:` cycle and a
+        // `run: outputs.<name>` that names no Service Output of the graph.
+        registration_service_checks_parallel(^graph, threads)!
     }
-    // Each environment's `services:` map refuses an `after:` cycle and a
-    // `run: outputs.<name>` that names no Service Output of the graph.
-    registration_service_checks_parallel(^graph, threads)!
     registration_trace_end(trace_sink, "register.post_index.guest_budget", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.nominals")
     registration_index_canonical_nominals_parallel(^graph, threads)!
     registration_trace_end(trace_sink, "register.post_index.nominals", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.divergence")
-    graph = shared3.solve(^type_delta, ^^graph, threads)!
+    if registration_needs_divergence_solve(^graph) {
+        graph = shared3.solve(^type_delta, ^^graph, threads)!
+    }
     registration_trace_end(trace_sink, "register.post_index.divergence", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.views")
     // Each test's id once the user templates have generated theirs.
-    registration_mint_tests_parallel(^graph, threads)!
+    if has_tests {
+        registration_mint_tests_parallel(^graph, threads)!
+    }
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_seed_interner(^graph)
-    shared3.registration_index_nominal_views(^type_delta, ^graph)
-    shared3.registration_flush_delta(^graph, ^type_delta)
+    if registration_graph_has_view_type(graph) {
+        shared3.registration_index_nominal_views(^type_delta, ^graph)
+        shared3.registration_flush_delta(^graph, ^type_delta)
+    } else {
+        ^empty_views: [[Bool]]{}
+        empty_views.try_reserve(graph.modules.len()) !! ()
+        loop mod_idx in 0..<graph.modules.len() {
+            n_count: graph.modules[mod_idx].nominals.len()
+            ^row_flags: [Bool]{}
+            if n_count > 0 {
+                row_flags.try_reserve(n_count) !! ()
+                loop _ in 0..<n_count { row_flags.push(false) }
+            }
+            empty_views.push(^^row_flags)
+        }
+        graph.nominal_contains_view = ^^empty_views
+    }
     registration_trace_end(trace_sink, "register.post_index.views", graph.modules.len())
     registration_trace_end(trace_sink, "register.post_index", graph.modules.len())
     graph
+}
+
+priv registration_has_associated_type_sites: fn(graph: shared3.RegistrationGraph) -> Bool {
+    loop module_index in 0..<graph.modules.len() {
+        if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] { skip }
+        loop index in 0..<graph.modules[module_index].impls.len() {
+            if graph.modules[module_index].impls[index].associated_types.len() > 0 { return true }
+        }
+        loop index in 0..<graph.modules[module_index].nominals.len() {
+            if graph.modules[module_index].nominals[index].source == .SourceAST(item) {
+                loop block in shared3.registration_item_trait_blocks(item) {
+                    if block.assoc_type_impls.len() > 0 { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+// Marks all declared-Never functions on `graph` (Step 1 of Divergence.solve),
+// and returns whether any non-Core module can possibly derive a new diverging
+// function during the fixed-point walk.
+priv registration_needs_divergence_solve: fn(graph: ^shared3.RegistrationGraph) -> Bool {
+    mod_count: graph.modules.len()
+    ^module_has_never: [Bool]{}
+    module_has_never.try_reserve(mod_count) !! ()
+    loop _ in 0..<mod_count { module_has_never.push(false) }
+    loop module_index in 0..<mod_count {
+        loop row in 0..<graph.modules[module_index].functions.len() {
+            if shared3.function_promises_never(graph.modules[module_index].functions[row].declaration) {
+                graph.modules[module_index].functions[row].declaration.diverges = true
+                graph.diverging_functions[graph.modules[module_index].functions[row].symbol.id.id] = true
+                module_has_never[module_index] = true
+            }
+        }
+    }
+    loop module_index in 0..<mod_count {
+        if names_mod.module_is_core(graph.modules[module_index].module_identity) { skip }
+        if graph.modules[module_index].functions.len() == 0 { skip }
+        if module_has_never[module_index] { return true }
+        loop imp in graph.modules[module_index].imports {
+            loop binding in imp.bindings {
+                if binding.symbol.kind == types.SymbolKind.Function && graph.diverging_functions.get(binding.symbol.id.id) != None {
+                    return true
+                }
+                if binding.target_module_index == .Val(target) && target >= 0 && target < mod_count && module_has_never[target] {
+                    return true
+                }
+            }
+        }
+        loop head in graph.modules[module_index].program.tables.loop_heads {
+            if head == {
+                .Forever | .While(_) | .Counted(_, _, _) -> return true
+                .For(_, _, _, _, _) -> {}
+            }
+        }
+        loop fb in graph.modules[module_index].program.tables.or_fallbacks {
+            if fb == .Panic(_, _) { return true }
+        }
+        loop call in graph.modules[module_index].program.tables.calls {
+            if call.name == names_mod.NAME_PANIC { return true }
+        }
+        loop binding in graph.modules[module_index].program.tables.bindings {
+            if binding.pattern == .Val(.Refutable(_, .Panic(_, _), _, _)) { return true }
+        }
+        loop tag in graph.modules[module_index].program.tables.expr_tag {
+            if tag == .Todo { return true }
+        }
+    }
+    false
+}
+
+priv registration_syntax_has_view: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Apply(name, args) -> {
+            if (name == "View" || name == "ViewMut" || name == "Pin") && args.len() == 1 { return true }
+            loop arg in args {
+                if registration_syntax_has_view(arg) { return true }
+            }
+            false
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .FixedList(inner, _) -> registration_syntax_has_view(inner)
+        .Result(ok, err) -> registration_syntax_has_view(ok) || registration_syntax_has_view(err)
+        .Map(key, _, value) -> registration_syntax_has_view(key) || registration_syntax_has_view(value)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if registration_syntax_has_view(field.ty) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if registration_syntax_has_view(param) { return true }
+            }
+            if ret == .Val(r) { return registration_syntax_has_view(r) }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+priv registration_graph_has_view_type: fn(graph: shared3.RegistrationGraph) -> Bool {
+    view_opt: names_mod.name_find(graph.interner.names, "View")
+    view_mut_opt: names_mod.name_find(graph.interner.names, "ViewMut")
+    pin_opt: names_mod.name_find(graph.interner.names, "Pin")
+    if view_opt != None || view_mut_opt != None || pin_opt != None {
+        has_view: view_opt != None
+        view_id: (view_opt ?? names_mod.name_empty()).id
+        has_view_mut: view_mut_opt != None
+        view_mut_id: (view_mut_opt ?? names_mod.name_empty()).id
+        has_pin: pin_opt != None
+        pin_id: (pin_opt ?? names_mod.name_empty()).id
+        apply_code: U8{13}
+        row_count: graph.interner.types.kind.len()
+        loop row in 1..<row_count {
+            if graph.interner.types.kind[row] == apply_code && graph.interner.types.count[row] == 1 {
+                name_id: graph.interner.types.a[row]
+                if (has_view && name_id == view_id) || (has_view_mut && name_id == view_mut_id) || (has_pin && name_id == pin_id) {
+                    return true
+                }
+            }
+        }
+    }
+    loop mod_idx in 0..<graph.modules.len() {
+        loop nominal in graph.modules[mod_idx].nominals {
+            if nominal.kind != shared3.RegistrationNominalKind.Enum { skip }
+            loop variant in nominal.variants {
+                if variant.payload == {
+                    .Unit -> {}
+                    .Single(payload_ty, _) -> if registration_syntax_has_view(payload_ty) { return true }
+                    .Named(fields) -> {
+                        loop field in fields {
+                            if registration_syntax_has_view(field.ty) { return true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 ENTRY_RUN_NAME: "__jet_entry_run"
@@ -6693,6 +7396,7 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
         has_entry_dispatch: entry_dispatch_opt != None
         entry_dispatch_id: entry_dispatch_opt ?? names_mod.name_empty()
         loop mod_idx in 0..<graph.modules.len() {
+            if graph.modules[mod_idx].impls.len() == 0 { skip }
             loop item_idx in 0..<graph.modules[mod_idx].program.items.len() {
                 if graph.modules[mod_idx].program.items[item_idx] == .Impl(impl_def) {
                     if (has_entry_args && impl_def.trait_name == entry_args_id) || (has_entry_dispatch && impl_def.trait_name == entry_dispatch_id) {
@@ -6720,6 +7424,7 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
     // 2. Guard against callable bindings on structs without `EntryArgs`.
     loop mod_idx in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
+        if graph.modules[mod_idx].nominals.len() == 0 { skip }
         mod_id: graph.modules[mod_idx].module_identity
         ^e1345s: [foundation.Diagnostic]{}
         loop item in graph.modules[mod_idx].program.items {
@@ -6745,8 +7450,7 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
     // 3. Synthesize entry thunks for 1-param `run` and `Output.Executable` entries.
     run_name_opt: names_mod.name_find(graph.interner.names, "run")
     pkg_entry_name_opt: if package_entry != "" && package_entry != "run" { names_mod.name_find(graph.interner.names, package_entry) } else { None }
-    made_output_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"})
-    output_ty: foundation.types_syntax(graph.interner, type_delta, made_output_ty)
+    output_ty: foundation.Type.Named{name: "Output"}
     ^added_any: false
     loop mod_idx in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
@@ -6871,37 +7575,30 @@ priv registration_func_fallible: fn(function: foundation.Func, is_run: Bool) -> 
 }
 
 priv registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_idx: Int, package_entry: String, run_name_opt: names_mod.Name?, pkg_entry_name_opt: names_mod.Name?, output_ty: foundation.Type) -> [EntryThunkTarget] {
-    has_run_name: run_name_opt != None
-    run_name_id: run_name_opt ?? names_mod.name_empty()
-    has_pkg_name: pkg_entry_name_opt != None
-    pkg_name_id: pkg_entry_name_opt ?? names_mod.name_empty()
-    ^run_idx: -1
-    ^pkg_idx: -1
-    ^output_const_idxs: [Int]{}
-    loop (idx, item) in graph.modules[mod_idx].program.items {
-        if item == .Func(function) && function.params.len() == 1 {
-            if run_idx < 0 && has_run_name && function.name == run_name_id { run_idx = idx }
-            if pkg_idx < 0 && has_pkg_name && function.name == pkg_name_id { pkg_idx = idx }
-        } else if item == .Const(definition) && definition.ty == .Val(def_ty) && def_ty == output_ty {
-            output_const_idxs.push(idx)
-        }
-    }
     ^targets: [EntryThunkTarget]{}
-    if run_idx < 0 && pkg_idx < 0 && output_const_idxs.len() == 0 { return targets }
-    if run_idx >= 0 && graph.modules[mod_idx].program.items[run_idx] == .Func(function) {
-        run_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
-        if !foundation.type_is_none(run_param) {
-            targets.push(EntryThunkTarget{wrapper: ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, true)})
+    if run_name_opt != None {
+        if shared3.registration_declaration_row(graph.modules[mod_idx], "run") == .Val(row) {
+            if graph.modules[mod_idx].declarations[row] == .Func(function) && function.params.len() == 1 {
+                run_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+                if !foundation.type_is_none(run_param) {
+                    targets.push(EntryThunkTarget{wrapper: ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, true)})
+                }
+            }
         }
     }
-    if pkg_idx >= 0 && graph.modules[mod_idx].program.items[pkg_idx] == .Func(function) {
-        entry_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
-        if !foundation.type_is_none(entry_param) {
-            targets.push(EntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, false)})
+    if pkg_entry_name_opt != None {
+        if shared3.registration_declaration_row(graph.modules[mod_idx], package_entry) == .Val(row) {
+            if graph.modules[mod_idx].declarations[row] == .Func(function) && function.params.len() == 1 {
+                entry_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+                if !foundation.type_is_none(entry_param) {
+                    targets.push(EntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, false)})
+                }
+            }
         }
     }
-    loop const_idx in output_const_idxs {
-        if graph.modules[mod_idx].program.items[const_idx] == .Const(definition) {
+    loop constant in graph.modules[mod_idx].constants {
+        definition: constant.declaration
+        if definition.ty == .Val(def_ty) && def_ty == output_ty {
             if foundation.ast_expr_kind(graph.modules[mod_idx].program.tables, definition.value) != .EnumLit { skip }
             enum_lit_view: foundation.ast_expr_enum_lit(graph.modules[mod_idx].program.tables, definition.value)
             if shared3.graph_name_text(graph, enum_lit_view.variant) != "Executable" { skip }
@@ -7042,6 +7739,11 @@ registration_derive_words: fn() -> [String] {
 // The graph row of each group's members. In a group many files share, every
 // lifted name has one member, so the row is the same from every other file.
 registration_bind_extensions: fn(graph: ^shared3.RegistrationGraph) {
+    if graph.peer_groups.len() == 0 { return }
+    if graph.peer_groups.len() == 1 && graph.peer_groups[0].members.len() == 0 {
+        graph.peer_groups[0].bound = true
+        return
+    }
     loop index in 0..<graph.modules.len() {
         group: graph.modules[index].peer_group
         if graph.peer_groups[group].bound { skip }
@@ -7830,7 +8532,7 @@ RegistrationHostHooks: struct {
 CoreBodiesCache: struct {
     loaded: [Bool]{[Bool]{}},
     read: Int{0},
-    reader: codec_mod.BodyCodecIn{codec_mod.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}},
+    reader: codec_mod.BodyCodecIn{codec_mod.BodyCodecIn{at: 0, end: 0, failed: false, name_table: names_mod.name_table_sized(2), symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}},
     ahead: [U32:CoreBodyAhead?]{[U32:CoreBodyAhead?]{}},
     unread: [String]{[String]{}},
     // Opt-in incremental cache: per module_index, a loaded user-module
@@ -9123,13 +9825,13 @@ registration_add_root: fn(type_table: foundation.Interner, type_delta: ^[foundat
     }
     name: registration_root_name(ast_names, item)
     if name == "" { return true }
-    if !registration_reserved_type_rule(module_text_value, item, name, ^diagnostics) { return false }
+    if !(item == .Func(_)) && !registration_reserved_type_rule(module_text_value, item, name, ^diagnostics) { return false }
     if registration_module_has_name(module_row, name) {
         why: if item == .Func(_) { "every function needs a unique name so calls aren't ambiguous" } else { "module declarations share one namespace" }
         diagnostics.push(defined_twice(name, why, registration_root_span(item)))
         return false
     }
-    if !registration_value_type_rules(type_table, ^type_delta, ast_names, module_row, item, ^diagnostics) { return false }
+    if (item == .Distinct(_) || item == .TypeAlias(_)) && !registration_value_type_rules(type_table, ^type_delta, ast_names, module_row, item, ^diagnostics) { return false }
     function: if item == {
         .Func(value) -> Val(registration_function(type_table, ^type_delta, ast_names, module_row.program.tables, value, false, module_row.module_identity, module_text_value, None, ^symbols, source_file, source_origin, source_segments, ^diagnostics, item_index < 0, item_index))
         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None

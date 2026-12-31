@@ -349,6 +349,51 @@ clear_origins: fn(values: ^[String]) {
     }
 }
 
+priv syntax_has_tagged: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Tagged(_, _) -> true
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Case(_, inner) | .Quantity(inner, _) -> syntax_has_tagged(inner)
+        .Map(key, _, value) -> syntax_has_tagged(key) || syntax_has_tagged(value)
+        .Result(ok, err) -> syntax_has_tagged(ok) || syntax_has_tagged(err)
+        .Apply(_, args) -> {
+            loop arg in args {
+                if syntax_has_tagged(arg) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if syntax_has_tagged(field.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if syntax_has_tagged(member) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop p in params {
+                if syntax_has_tagged(p) { return true }
+            }
+            if ret == .Val(r) { return syntax_has_tagged(r) }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+    }
+}
+
+priv syntax_type_name: fn(ty: foundation.Type) -> String? {
+    if ty == {
+        .Never -> Val("Never")
+        .Named(name) -> Val(name.copy())
+        .Apply(name, _) -> Val(name.copy())
+        .Tagged(_, inner) -> syntax_type_name(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
 type_name3: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
     if foundation.types_view(type_table, type_delta, ty) == {
         .Never -> return Val("Never")
@@ -631,16 +676,31 @@ core_fact: fn(module_identity: names_mod.ModuleID) -> Bool {
 
 add_callable: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, catalog: ^shared3.Catalog, module_identity: names_mod.ModuleID, owner: String, function: foundation.Func) {
     params: [loop parameter_index in 0..<function.params.len() {
-        param_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
-        TagList{tags: type_tags(type_table, type_delta, param_ty_id)}
+        if syntax_has_tagged(function.params[parameter_index].ty) {
+            param_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
+            TagList{tags: type_tags(type_table, type_delta, param_ty_id)}
+        } else {
+            TagList{tags: [String]{}}
+        }
     }]
-    ret_id_871: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-    success: success_type(type_table, type_delta, ret_id_871)
     ^return_tags: [String]{}
-    if !foundation.type_is_none(success) {
-        ty: success
-        return_tags = type_tags(type_table, type_delta, ty)
-    } else {
+    ^return_name: String?{Val("Unit")}
+    if function.return_type == .Val(each_type) {
+        if each_type == .Result(ok, _) {
+            if syntax_has_tagged(ok) {
+                ret_id: foundation.types_intern_syntax(type_table, ^type_delta, ok)
+                return_tags = type_tags(type_table, type_delta, ret_id)
+                return_name = type_name3(type_table, type_delta, ret_id)
+            } else {
+                return_name = syntax_type_name(ok)
+            }
+        } else if syntax_has_tagged(each_type) {
+            ret_id: foundation.types_intern_syntax(type_table, ^type_delta, each_type)
+            return_tags = type_tags(type_table, type_delta, ret_id)
+            return_name = type_name3(type_table, type_delta, ret_id)
+        } else {
+            return_name = syntax_type_name(each_type)
+        }
     }
     ffi_origin: function.inline_foreign != None
     if ffi_origin { shared3.add4(^return_tags, ORIGIN_FFI) }
@@ -648,27 +708,50 @@ add_callable: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inter
     if function.declared_effects == .Val(row) {
         loop entry in row { effects.push(entry.name.copy()) }
     }
-    catalog.callables.push(CallableFact{module_identity: module_identity, owner: owner.copy(), name: names_mod.ast_name_text(ast_names, function.name), parameter_tags: params, return_tags: return_tags, return_name: type_name3(type_table, type_delta, foundation.type_or(success, foundation.TYPE_ID_UNIT)), scrub_tag: if function.scrub_tag != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, function.scrub_tag)) } else { None }, ffi_origin: ffi_origin, effects: effects, serializes: serializes2(type_table, ^type_delta, ast_names, function), span: function.name_span})
+    catalog.callables.push(CallableFact{module_identity: module_identity, owner: owner.copy(), name: names_mod.ast_name_text(ast_names, function.name), parameter_tags: params, return_tags: return_tags, return_name: return_name, scrub_tag: if function.scrub_tag != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, function.scrub_tag)) } else { None }, ffi_origin: ffi_origin, effects: effects, serializes: serializes2(type_table, ^type_delta, ast_names, function), span: function.name_span})
 }
 
 add_extern_callable: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, catalog: ^shared3.Catalog, module_identity: names_mod.ModuleID, function: foundation.ExternFn) {
     params: [loop parameter_index in 0..<function.params.len() {
-        param_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
-        TagList{tags: type_tags(type_table, type_delta, param_ty_id)}
+        if syntax_has_tagged(function.params[parameter_index].ty) {
+            param_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
+            TagList{tags: type_tags(type_table, type_delta, param_ty_id)}
+        } else {
+            TagList{tags: [String]{}}
+        }
     }]
-    ret_id_890: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-    success: success_type(type_table, type_delta, ret_id_890)
     ^returns: [String]{ORIGIN_FFI}
-    if !foundation.type_is_none(success) { returns = type_tags(type_table, type_delta, success) }
+    ^return_name: String?{Val("Unit")}
+    if function.return_type == .Val(each_type) {
+        if each_type == .Result(ok, _) {
+            if syntax_has_tagged(ok) {
+                ret_id: foundation.types_intern_syntax(type_table, ^type_delta, ok)
+                returns = type_tags(type_table, type_delta, ret_id)
+                return_name = type_name3(type_table, type_delta, ret_id)
+            } else {
+                return_name = syntax_type_name(ok)
+            }
+        } else if syntax_has_tagged(each_type) {
+            ret_id: foundation.types_intern_syntax(type_table, ^type_delta, each_type)
+            returns = type_tags(type_table, type_delta, ret_id)
+            return_name = type_name3(type_table, type_delta, ret_id)
+        } else {
+            return_name = syntax_type_name(each_type)
+        }
+    }
     shared3.add4(^returns, ORIGIN_FFI)
     ^effects: [String]{}
     if function.effect_root == .Val(root) { effects.push(shared3.effect_root2(root)) }
-    catalog.callables.push(CallableFact{module_identity: module_identity, owner: "", name: names_mod.ast_name_text(ast_names, function.name), parameter_tags: params, return_tags: returns, return_name: type_name3(type_table, type_delta, foundation.type_or(success, foundation.TYPE_ID_UNIT)), scrub_tag: None, ffi_origin: true, effects: effects, span: function.name_span})
+    catalog.callables.push(CallableFact{module_identity: module_identity, owner: "", name: names_mod.ast_name_text(ast_names, function.name), parameter_tags: params, return_tags: returns, return_name: return_name, scrub_tag: None, ffi_origin: true, effects: effects, span: function.name_span})
 }
 
 add_field: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, catalog: ^shared3.Catalog, module_identity: names_mod.ModuleID, owner: String, field: foundation.Field) {
-    ty: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-    catalog.fields.push(FieldFact{module_identity: module_identity, owner_type: owner.copy(), field: names_mod.ast_name_text(ast_names, field.name), tags: type_tags(type_table, type_delta, ty), type_name: type_name3(type_table, type_delta, ty), span: field.ty_span})
+    if syntax_has_tagged(field.ty) {
+        ty: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
+        catalog.fields.push(FieldFact{module_identity: module_identity, owner_type: owner.copy(), field: names_mod.ast_name_text(ast_names, field.name), tags: type_tags(type_table, type_delta, ty), type_name: type_name3(type_table, type_delta, ty), span: field.ty_span})
+    } else {
+        catalog.fields.push(FieldFact{module_identity: module_identity, owner_type: owner.copy(), field: names_mod.ast_name_text(ast_names, field.name), tags: [String]{}, type_name: syntax_type_name(field.ty), span: field.ty_span})
+    }
 }
 
 collect_items2: fn(type_delta: ^[foundation.InternerDelta], catalog: ^shared3.Catalog, graph: shared3.RegistrationGraph, first: Int, last: Int, tags: ^[TagSite], raw_sinks: ^[String]) {
@@ -2654,11 +2737,16 @@ crossing_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AS
     })
     state.top += 1
     loop (parameter_index, parameter) in callee.params {
-        interned_ty_6: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-        ^tags: type_tags(graph.interner, type_delta, interned_ty_6)
+        ^tags: [String]{}
+        ^type_name_value: String?{None}
+        if syntax_has_tagged(parameter.ty) {
+            interned_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+            tags = type_tags(graph.interner, type_delta, interned_ty)
+            type_name_value = type_name3(graph.interner, type_delta, interned_ty)
+        } else {
+            type_name_value = syntax_type_name(parameter.ty)
+        }
         if parameter_index == index { shared3.add4(^tags, tag_value) }
-        interned_ty_5: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-        ^type_name_value: type_name3(graph.interner, type_delta, interned_ty_5)
         if parameter.name == names_mod.NAME_SELF && owner != "" { type_name_value = Val(owner) }
         bind2(^state, shared3.graph_name_text(graph, parameter.name), tags, type_name_value)
     }
@@ -3316,15 +3404,17 @@ check_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTa
             ^binding_type_name: String?{None}
             if binding.ty == {
                 .Val(ty) -> {
-                    interned_ty_4: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
-                    union2(^tags, type_tags(graph.interner, type_delta, interned_ty_4))
-                    module_identity: state.frames[state.top].module_identity
-                    ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
-                    validate_type_tags(type_delta, graph, ty_id, module_identity, ^state, binding.ty_span ?? foundation.ast_expr_span(tables, binding.init))
-                    ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
-                    check_wide_type(graph.interner, type_delta, ^state, ty_id2, binding.ty_span ?? foundation.ast_expr_span(tables, binding.init))
-                    interned_ty_3: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
-                    binding_type_name = type_name3(graph.interner, type_delta, interned_ty_3)
+                    if syntax_has_tagged(ty) {
+                        ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+                        union2(^tags, type_tags(graph.interner, type_delta, ty_id))
+                        module_identity: state.frames[state.top].module_identity
+                        ty_span: binding.ty_span ?? foundation.ast_expr_span(tables, binding.init)
+                        validate_type_tags(type_delta, graph, ty_id, module_identity, ^state, ty_span)
+                        check_wide_type(graph.interner, type_delta, ^state, ty_id, ty_span)
+                        binding_type_name = type_name3(graph.interner, type_delta, ty_id)
+                    } else {
+                        binding_type_name = syntax_type_name(ty)
+                    }
                 }
                 .None -> binding_type_name = type_of_expr(graph.interner, ^type_delta, graph.interner.names, tables, state, binding.init)
             }
@@ -3623,16 +3713,19 @@ register_scrubbers: fn(catalog: shared3.Catalog, graph: shared3.RegistrationGrap
 }
 
 initial_parameter_bindings: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, state: ^FlowState, function: foundation.Func, owner: String) {
+    module_identity: state.frames[state.top].module_identity
     loop parameter_index in 0..<function.params.len() {
-        interned_ty_2: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
-        tags: type_tags(graph.interner, type_delta, interned_ty_2)
-        module_identity: state.frames[state.top].module_identity
-        ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
-        validate_type_tags(type_delta, graph, ty_id, module_identity, ^state, function.params[parameter_index].ty_span)
-        ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
-        check_wide_type(graph.interner, type_delta, ^state, ty_id2, function.params[parameter_index].ty_span)
-        interned_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
-        ^type_name_value: type_name3(graph.interner, type_delta, interned_ty)
+        ^tags: [String]{}
+        ^type_name_value: String?{None}
+        if syntax_has_tagged(function.params[parameter_index].ty) {
+            ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
+            tags = type_tags(graph.interner, type_delta, ty_id)
+            validate_type_tags(type_delta, graph, ty_id, module_identity, ^state, function.params[parameter_index].ty_span)
+            check_wide_type(graph.interner, type_delta, ^state, ty_id, function.params[parameter_index].ty_span)
+            type_name_value = type_name3(graph.interner, type_delta, ty_id)
+        } else {
+            type_name_value = syntax_type_name(function.params[parameter_index].ty)
+        }
         if function.params[parameter_index].name == names_mod.NAME_SELF {
             if function.params[parameter_index].ty == {
                 .Named(_) | .Never -> {
@@ -3654,7 +3747,7 @@ check_function3: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     state.frames[state.top].diagnostics = [foundation.Diagnostic]{}
     state.frames[state.top].wrapping = false
     initial_parameter_bindings(^type_delta, graph, ^state, function, owner)
-    if function.return_type == .Val(ty) {
+    if function.return_type == .Val(ty) && syntax_has_tagged(ty) {
         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
         check_wide_type(graph.interner, type_delta, ^state, ty_id, function.return_type_span ?? function.name_span)
     }
@@ -3737,6 +3830,89 @@ catalog_summarize: fn(catalog: ^shared3.Catalog) {
     }
 }
 
+priv catalog_summarize_names: fn(ast_names: names_mod.NameTable, catalog: ^shared3.Catalog) {
+    catalog.summarized_name_count = names_mod.name_count(ast_names)
+    catalog.taint_names_ready = true
+    loop fact in catalog.callables {
+        if fact.return_tags.len() == 0 { skip }
+        ^_: slot_add(^catalog.return_tag_names, fact.name, 0)
+        if names_mod.name_find(ast_names, fact.name) == .Val(found) {
+            catalog.taint_name_ids[found.id] = true
+        }
+    }
+    loop source in catalog.all_sources {
+        if names_mod.name_find(ast_names, source) == .Val(found) {
+            catalog.taint_name_ids[found.id] = true
+            catalog.source_root_ids[found.id] = true
+        }
+    }
+}
+
+priv func_params_have_tagged: fn(function: foundation.Func) -> Bool {
+    loop param in function.params {
+        if syntax_has_tagged(param.ty) { return true }
+    }
+    false
+}
+
+priv module_body_taint_clean: fn(graph: shared3.RegistrationGraph, catalog: shared3.Catalog, module_index: Int) -> Bool {
+    if catalog.has_tagged_field || catalog.has_user_from { return false }
+    if !catalog.taint_names_ready || names_mod.name_count(graph.interner.names) != catalog.summarized_name_count { return false }
+    source: graph.modules[module_index]
+    tables: source.program.tables
+    if tables.delta_names.len() > 0 { return false }
+    loop import in source.imports {
+        if names_mod.module_is_core(import.target_module_identity) { return false }
+        if import_module_name(graph, import).starts_with("core.") { return false }
+        loop binding in import.bindings {
+            if slot5(catalog.return_tag_names, binding.original) != None { return false }
+        }
+    }
+    loop binding in tables.bindings {
+        if binding.ty == .Val(ty) && syntax_has_tagged(ty) { return false }
+    }
+    loop call in tables.calls {
+        if catalog.taint_name_ids.get(call.name.id) != None { return false }
+    }
+    base: Int{tables.expr_base}
+    loop i in 0..<tables.expr_tag.len() {
+        kind: tables.expr_tag[i]
+        if kind == foundation.ASTExprKind.Tainted { return false }
+        if kind == foundation.ASTExprKind.MethodCall {
+            mc: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: U32{base + i}})
+            if catalog.taint_name_ids.get(mc.method.id) != None { return false }
+            if foundation.ast_expr_kind(tables, mc.receiver) == .Ident {
+                if catalog.source_root_ids.get(foundation.ast_expr_ident(tables, mc.receiver).name.id) != None { return false }
+            }
+        } else if kind == foundation.ASTExprKind.OptMethodCall {
+            omc: foundation.ast_expr_opt_method_call(tables, foundation.ExprNode{id: U32{base + i}})
+            if catalog.taint_name_ids.get(omc.method.id) != None { return false }
+            if foundation.ast_expr_kind(tables, omc.receiver) == .Ident {
+                if catalog.source_root_ids.get(foundation.ast_expr_ident(tables, omc.receiver).name.id) != None { return false }
+            }
+        }
+    }
+    true
+}
+
+priv check_function_maybe_clean: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, graph: shared3.RegistrationGraph, state: ^FlowState, module_index: Int, function: foundation.Func, owner: String, clean: Bool, scope_ready: ^Bool, found: ^[foundation.Diagnostic]) {
+    if clean && !func_params_have_tagged(function) {
+        if function.return_type == .Val(ty) && syntax_has_tagged(ty) {
+            state.frames[state.top].diagnostics = [foundation.Diagnostic]{}
+            ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+            check_wide_type(graph.interner, type_delta, ^state, ty_id, function.return_type_span ?? function.name_span)
+            finish_body(graph, ^state, module_index, ^found)
+        }
+        return
+    }
+    if !scope_ready {
+        mod_id: state.frames[state.top].module_identity
+        state.frames[state.top].scope_at = scope_row(graph, ^state, mod_id)
+        scope_ready = true
+    }
+    check_function3(^type_delta, tables, graph, ^state, module_index, function, owner, ^found)
+}
+
 TagSite: struct {
     module_index: Int,
     item_index: Int,
@@ -3762,6 +3938,11 @@ Catalog: struct {
     has_tagged_field: Bool{false},
     has_fixed_field: Bool{false},
     has_user_from: Bool{false},
+    return_tag_names: Slots{slots3()},
+    taint_name_ids: [U32:Bool]{[U32:Bool]{}},
+    source_root_ids: [U32:Bool]{[U32:Bool]{}},
+    summarized_name_count: Int{0},
+    taint_names_ready: Bool{false},
 }
 
 flow_state_new: fn(catalog: ^^Catalog, open_switches: ^^[foundation.Span]) -> FlowState {
@@ -3929,22 +4110,31 @@ tag_exists_in_graph: fn(tag_value: String, module_identity: names_mod.ModuleID, 
 check_module3: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, state: ^FlowState, module_index: Int, found: ^[foundation.Diagnostic]) {
     state.frames[state.top].masked = [foundation.Span]{}
     state.frames[state.top].module_identity = graph.modules[module_index].module_identity
-    state.frames[state.top].scope_at = scope_row(graph, ^state, graph.modules[module_index].module_identity)
     state.frames[state.top].fixed_tags = fixed_tags2(graph, state.catalog, state.frames[state.top].module_identity)
+    clean: module_body_taint_clean(graph, state.catalog, module_index)
+    ^scope_ready: false
+    if !clean {
+        state.frames[state.top].scope_at = scope_row(graph, ^state, graph.modules[module_index].module_identity)
+        scope_ready = true
+    }
+    tables: graph.modules[module_index].program.tables
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Func(function) -> {
-                check_function3(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, function, "", ^found)
+                check_function_maybe_clean(^type_delta, tables, graph, ^state, module_index, function, "", clean, ^scope_ready, ^found)
             }
             .Struct(definition) -> {
                 state.frames[state.top].diagnostics = [foundation.Diagnostic]{}
                 loop field in definition.fields {
-                    ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                    check_wide_type(graph.interner, type_delta, ^state, ty_id, field.ty_span)
+                    if syntax_has_tagged(field.ty) {
+                        ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                        check_wide_type(graph.interner, type_delta, ^state, ty_id, field.ty_span)
+                    }
                 }
                 finish_body(graph, ^state, module_index, ^found)
+                owner_name: graph_name_text(graph, definition.name)
                 loop method in definition.methods {
-                    check_function3(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, method, graph_name_text(graph, definition.name), ^found)
+                    check_function_maybe_clean(^type_delta, tables, graph, ^state, module_index, method, owner_name, clean, ^scope_ready, ^found)
                 }
                 // A derived provider's body (Prelude/Derives.jet) is no authored
                 // code: a fixed value steers it where a derived method is
@@ -3953,21 +4143,27 @@ check_module3: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGr
                 loop trait_impl in definition.trait_impls {
                     if trait_impl.compiler_generated { skip }
                     loop method in trait_impl.methods {
-                        check_function3(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, method, graph_name_text(graph, definition.name), ^found)
+                        check_function_maybe_clean(^type_delta, tables, graph, ^state, module_index, method, owner_name, clean, ^scope_ready, ^found)
                     }
                 }
             }
             .Enum(definition) -> {
+                owner_name: graph_name_text(graph, definition.name)
                 loop method in definition.methods {
-                    check_function3(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, method, graph_name_text(graph, definition.name), ^found)
+                    check_function_maybe_clean(^type_delta, tables, graph, ^state, module_index, method, owner_name, clean, ^scope_ready, ^found)
                 }
             }
             .Impl(definition) -> {
+                owner_name: graph_name_text(graph, definition.type_name)
                 loop method in definition.methods {
-                    check_function3(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, method, graph_name_text(graph, definition.type_name), ^found)
+                    check_function_maybe_clean(^type_delta, tables, graph, ^state, module_index, method, owner_name, clean, ^scope_ready, ^found)
                 }
             }
-            .Test(test) -> { check_body(^type_delta, graph.modules[module_index].program.tables, graph, ^state, module_index, test.body, ^found) }
+            .Test(test) -> {
+                if !clean {
+                    check_body(^type_delta, tables, graph, ^state, module_index, test.body, ^found)
+                }
+            }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
@@ -4052,6 +4248,7 @@ prepare2: fn(graph: RegistrationGraph, weights: [Int], parts: ^^[Part2]) -> Prep
         }
     }
     catalog_summarize(^catalog)
+    catalog_summarize_names(graph.interner.names, ^catalog)
     register_scrubbers(catalog, graph, scrubbers, ^reports)
     Prepared{catalog: catalog, reports: reports, weights: [loop weight in weights { weight - 1 }]}
 }
