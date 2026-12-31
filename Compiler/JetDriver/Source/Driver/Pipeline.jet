@@ -71,6 +71,7 @@ use {
     nodes_mod: jet_foundation.nodes
     outputs: jet_sema.outputs
     overlay_policy: jet_pkg_model.overlay_policy
+    pipeline_files: core.files
     prelude_derives: jet_sema.prelude_derives
     prelude_rules: jet_sema.prelude_rules
     public_api: jet_sema.public_api
@@ -4706,9 +4707,13 @@ priv comptime_blocked: fn(source: shared3.ComptimeItemSource, settled: ComptimeS
 // With no new answers to publish, a pass that would park every request
 // cannot extend the closure. Land the batch now instead of rebuilding
 // pass sites, prechecks and prefetch just to arrive at the same flush.
-priv comptime_all_blocked: fn(pending: [shared3.ComptimeItemSource], settled: ComptimeSettledWaits, available: shared3.ComptimeAvailableConstants, batch: shared4.ComptimeBatch) -> Bool {
+priv comptime_all_blocked: fn(pending: [shared3.ComptimeItemSource], settled: ComptimeSettledWaits, available: shared3.ComptimeAvailableConstants, batch: shared4.ComptimeBatch, batch_dsl_waits: Int{0}) -> Bool {
+    ^unblocked: 0
     loop source in pending {
-        if !comptime_blocked(source, settled, available, batch) { return false }
+        if !comptime_blocked(source, settled, available, batch) {
+            unblocked += 1
+            if unblocked > batch_dsl_waits { return false }
+        }
     }
     true
 }
@@ -5504,28 +5509,47 @@ priv comptime_reads_target: fn(tree: foundation.Tree, functions: ^Bool, types: ^
     }
 }
 
-// Function rows establish which services can run, but not which entry
-// supplied a dynamic receiver. Intersect shared demand with each entry's
-// prepared columns in Sema, including providers with no reader of their own.
+// Only emit rule/type target slices for entries whose own expression or
+// checked function closure actually calls `.function_info()` / `.type_info()`.
+// Pure `from_literal` / `default` items in a coalesced batch never pay for
+// reflection discovery or type target materialization.
 priv comptime_targets_used: fn(batch: shared4.ComptimeBatch, jobs: [Int], slices: ^[shared3.ComptimeRuleSlice]) {
     if jobs.len() == 0 { return }
-    ^functions: false
-    ^types: false
+    ^foreign_functions: false
+    ^foreign_types: false
     loop foreign in batch.foreign {
-        if foreign.symbol.ends_with(".function_info") { functions = true }
-        if foreign.symbol.ends_with(".type_info") { types = true }
+        if foreign.symbol.ends_with(".function_info") { foreign_functions = true }
+        if foreign.symbol.ends_with(".type_info") { foreign_types = true }
     }
-    loop entry in batch.entries {
-        comptime_reads_target(entry.request.expression.tree, ^functions, ^types)
-    }
+    fn_count: batch.functions.len()
+    ^fn_functions: [Bool]{}
+    ^fn_types: [Bool]{}
+    fn_functions.try_reserve(fn_count) !! ()
+    fn_types.try_reserve(fn_count) !! ()
     loop body in batch.functions {
-        comptime_reads_target(body.tree, ^functions, ^types)
+        ^f: false
+        ^t: false
+        comptime_reads_target(body.tree, ^f, ^t)
+        fn_functions.push(f)
+        fn_types.push(t)
     }
-    if !functions && !types { return }
     loop row in jobs {
+        ^entry_functions: foreign_functions
+        ^entry_types: foreign_types
+        comptime_reads_target(batch.entries[row].request.expression.tree, ^entry_functions, ^entry_types)
+        if !entry_functions || !entry_types {
+            loop fn_row in batch.entries[row].function_rows {
+                if fn_row >= 0 && fn_row < fn_count {
+                    if fn_functions[fn_row] { entry_functions = true }
+                    if fn_types[fn_row] { entry_types = true }
+                    if entry_functions && entry_types { break }
+                }
+            }
+        }
+        if !entry_functions && !entry_types { skip }
         source: batch.entries[row].source
-        wires: functions && shared3.call_rule_batch_item(source)
-        if wires || types { comptime_precheck.comptime_rule_slices(source, row, wires, types, ^slices) }
+        wires: entry_functions && shared3.call_rule_batch_item(source)
+        if wires || entry_types { comptime_precheck.comptime_rule_slices(source, row, wires, entry_types, ^slices) }
     }
 }
 
@@ -5913,6 +5937,49 @@ priv comptime_clear_resident_held: fn(staging: ^shared4.ComptimeStaging) {
     staging.resident_held_applied = 0
     if staging.program.len() > 0 {
         comptime_strip_resident_exports(^staging.program[0])
+    }
+}
+
+priv comptime_evict_resident_held: fn(staging: ^shared4.ComptimeStaging, infallible: [String], union_keys: [String]) {
+    if staging.resident_held_rows.len() == 0 { return }
+    ^drop_idx: [Int:Bool]{}
+    loop key in infallible {
+        if staging.resident_held_keys.get(key) == .Val(idx) { drop_idx[idx] = true }
+    }
+    loop key in union_keys {
+        if staging.resident_held_keys.get(key) == .Val(idx) { drop_idx[idx] = true }
+    }
+    if drop_idx.len() == 0 { return }
+    ^kept_rows: [String]{}
+    ^kept_keys: [String:Int]{}
+    loop (idx, row) in staging.resident_held_rows {
+        if drop_idx.has_key(idx) { skip }
+        rest: row.partition("\t").tail
+        fn_key: rest.partition("\t").head
+        if fn_key != "" { kept_keys[fn_key.copy()] = kept_rows.len() }
+        kept_rows.push(row.copy())
+    }
+    staging.resident_held_rows = ^^kept_rows
+    staging.resident_held_keys = ^^kept_keys
+    staging.resident_held_applied = 0
+    if staging.program.len() > 0 {
+        comptime_strip_resident_exports(^staging.program[0])
+    }
+}
+
+priv comptime_reset_retained_bases: fn(bases: Shared<comptime_precheck.ComptimeBases>, invalidate_versions: Bool) {
+    ^guard: bases.guard_edit()
+    guard.value.waiting_checks = [String:comptime_precheck.PrecheckWaitEntry]{}
+    guard.value.cached_available = [shared3.ComptimeAvailableConstants]{}
+    guard.value.cached_available_count = -1
+    guard.value.cached_available_counted = -1
+    guard.value.cached_available_typed = -1
+    guard.value.cached_available_last = ""
+    if invalidate_versions {
+        loop (_, base) in guard.value.modules {
+            ^lg: base.light.guard_edit()
+            lg.value.version = -1
+        }
     }
 }
 
@@ -7860,6 +7927,7 @@ comptime_run2: fn(
         ^wait_rows: [ComptimeWaitRow]{}
         ^made_progress: false
         ^batch_has_awaited_dsl: false
+        ^batch_dsl_waits: 0
         ^deferred_unsettled: false
         // Schedule the independent ahead suffix in the same worker wave.
         // Keep its publication barrier: a turn that requeues any required
@@ -8008,6 +8076,7 @@ comptime_run2: fn(
                 }
                 made_progress = false
                 batch_has_awaited_dsl = false
+                batch_dsl_waits = 0
                 comptime_pass_sites(^run_index, pending, batch)
                 comptime_prefetch_prune(^run_index, values, available)
             }
@@ -8504,6 +8573,7 @@ comptime_run2: fn(
                     break
                 }
                 ^waiting_dsl: false
+                ^all_waited_dsls_in_batch: true
                 ^rejected_dsl_call: false
                 loop call in comptime_request.calls {
                     if call.dsl == .Val(evaluation) {
@@ -8519,6 +8589,8 @@ comptime_run2: fn(
                             }
                             if names_mod.name_find(batch.keys, checked_source.key) != None {
                                 batch_has_awaited_dsl = true
+                            } else {
+                                all_waited_dsls_in_batch = false
                             }
                             waiting_dsl = true
                         }
@@ -8526,6 +8598,7 @@ comptime_run2: fn(
                 }
                 if rejected_dsl_call { skip }
                 if waiting_dsl && source.kind != shared3.ComptimeItemKind.DSL {
+                    if all_waited_dsls_in_batch { batch_dsl_waits += 1 }
                     requeue = true
                     break
                 }
@@ -8580,9 +8653,9 @@ comptime_run2: fn(
                     computed: comptime_computes(source)
                     if computed {
                         comptime_type_land(^programs[0], ^available, staging.sites, source, comptime_request.expression, ^trail)
-                        made_progress = true
                     }
                     comptime_batch_add(^batch, ^source, comptime_request, ^closure.functions, closure.rows, checked_functions, ^^closure.foreign, computed, dependencies: batch_deps, holder_root: holder_root)
+                    made_progress = true
                     skip
                 }
                 if deferred_unsettled {
@@ -8598,6 +8671,7 @@ comptime_run2: fn(
                     flushed: comptime_staged_flush(request, ^batch, ^values, ^checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan, "ordered", source.key)!
                     comptime_batch_reset(^batch, async_drop)
                     batch_has_awaited_dsl = false
+                    batch_dsl_waits = 0
                     comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                     if flushed.progressed { made_progress = true }
                     if flushed.stop == .Val(stopped) {
@@ -8613,6 +8687,7 @@ comptime_run2: fn(
                 flushed: comptime_staged_flush(request, ^batch, ^values, ^checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan, reason, source.key)!
                 comptime_batch_reset(^batch, async_drop)
                 batch_has_awaited_dsl = false
+                batch_dsl_waits = 0
                 comptime_record_dsl_outcomes(flushed, ^accepted_dsl, ^rejected_dsl)
                 if flushed.progressed { made_progress = true }
                 if flushed.stop == .Val(stopped) {
@@ -8647,7 +8722,7 @@ comptime_run2: fn(
         carried: empty && held.len() > 0
         frontier_blocked: frontier.sleeping == 0 || !comptime_frontier_can_wake(frontier, batch, values, first_value)
         if batch.entries.len() > 0 && !carried && (!made_progress || empty || deferred_unsettled ||
-            (frontier_blocked && values.len() == resolved_count && comptime_all_blocked(next_pending, settled_waits, available, batch))) {
+            (frontier_blocked && values.len() == resolved_count && comptime_all_blocked(next_pending, settled_waits, available, batch, batch_dsl_waits))) {
             reason: if empty { "ready" } else if deferred_unsettled { "unsettled" } else if batch_has_awaited_dsl { "dsl" } else { "stalled" }
             ^blocker: ""
             if request.trace_sink != None {
@@ -8773,29 +8848,38 @@ comptime_run2: fn(
     } ?? false
     retain: body_wave && available.typed == 0 && !changed
     if !retain {
-        // Destructors own disjoint snapshots. Keep declaration-indexed rule
-        // caches/indexes/functions intact across waves (invalidated on entry
-        // if `decls.rows.len()` grows); only drop wave-local scopes and
-        // prefetched closures off the critical path.
-        old: replace(^run_index.bases, Shared{comptime_precheck.ComptimeBases{}})
+        // Destructors own disjoint snapshots. Retain warm `run_index.bases`
+        // across clean top-level -> body comptime waves (invalidating only
+        // per-run wait caches and version watermarks so landed constants
+        // refresh in place, while `comptime_prune_changed_bases` drops any
+        // module whose declaration counts change); only drop bases on refusal.
         cleared: comptime_prefetch_take_cleared(^run_index)
-        if request.release_state_aside {
-            t_bases: #Task ^^old {
-                guard: old.guard_read()
-                guard.value.prepared
-            }
-            t_bases.detach()
-            t_cleared: #Task ^^cleared { cleared.prefetched.len() }
-            t_cleared.detach()
-        } else if comptime_prefetches(request.compiler_threads) {
-            jet_driver_publish_drop: #Task(.Group) {
-                bases: #Task ^^old {
+        if refused_any {
+            old: replace(^run_index.bases, Shared{comptime_precheck.ComptimeBases{}})
+            if request.release_state_aside {
+                t_bases: #Task ^^old {
                     guard: old.guard_read()
                     guard.value.prepared
                 }
-                cleared_drop: #Task ^^cleared { cleared.prefetched.len() }
-                ^_: threads_mod.compiler_threads_joined(cleared_drop)
-                ^_: threads_mod.compiler_threads_joined(bases)
+                t_bases.detach()
+                t_cleared: #Task ^^cleared { cleared.prefetched.len() }
+                t_cleared.detach()
+            } else if comptime_prefetches(request.compiler_threads) {
+                jet_driver_publish_drop: #Task(.Group) {
+                    bases: #Task ^^old {
+                        guard: old.guard_read()
+                        guard.value.prepared
+                    }
+                    cleared_drop: #Task ^^cleared { cleared.prefetched.len() }
+                    ^_: threads_mod.compiler_threads_joined(cleared_drop)
+                    ^_: threads_mod.compiler_threads_joined(bases)
+                }
+            }
+        } else {
+            comptime_reset_retained_bases(run_index.bases, changed || available.typed != 0)
+            if request.release_state_aside {
+                t_cleared: #Task ^^cleared { cleared.prefetched.len() }
+                t_cleared.detach()
             }
         }
     } else {
@@ -9612,25 +9696,22 @@ entry_root_keys: fn(graph: shared3.RegistrationGraph, modules: [names_mod.Module
 // calls), which lowering roots whole, the methods lowering selects by owner
 // type (ir_core_method_lowered_by_owner) and the sibling reads it selects by
 // the target of the TypedDecodeRead read (ir_core_decoding_read).
-core_lowering_roots: fn(graph: shared3.RegistrationGraph, tested: [U32:Bool]) -> names_mod.NameTable {
-    ^roots: names_mod.name_table_sized(256)
-    loop module_row in graph.modules {
+priv core_lowering_roots_range: fn(graph: shared3.RegistrationGraph, core_indices: [Int], tested: [U32:Bool], provider_mods: [U32:Bool], start: Int, end: Int) -> [String] {
+    ^keys: [String]{}
+    loop at in start..<end {
+        module_row: graph.modules[core_indices[at]]
         identity: module_row.module_identity
-        if !names_mod.module_is_core(identity) { skip }
         identity_text: names_mod.module_text(graph.module_table, identity)
         // Generated calls have no source call fact. Check their private
         // definitions in the owning Core module, without exporting them.
         loop hook in shared3_mod.OBSERVER_HOOKS {
-            if hook.module_name == module_row.module_name { ^_: names_mod.name_intern(^roots, hook.key) }
+            if hook.module_name == module_row.module_name { keys.push(hook.key.copy()) }
         }
-        ^rooted: module_row.foreign_functions.len() > 0 || tested.get(identity.id) != None
-        loop provider in graph.foreign_providers {
-            if provider.module_identity == identity { rooted = true }
-        }
+        rooted: module_row.foreign_functions.len() > 0 || tested.get(identity.id) != None || provider_mods.has_key(identity.id)
         loop item in module_row.program.items {
             if item == .Func(func) {
                 if rooted || shared3.core_role(func.markers, graph, identity) != "" {
-                    ^_: names_mod.name_intern(^roots, types_mod.symbol_key_text(types_mod.SymbolKind.Function, identity_text, "", names_mod.ast_name_text(graph.interner.names, func.name)))
+                    keys.push(types_mod.symbol_key_text(types_mod.SymbolKind.Function, identity_text, "", names_mod.ast_name_text(graph.interner.names, func.name)))
                 }
             }
         }
@@ -9645,17 +9726,64 @@ core_lowering_roots: fn(graph: shared3.RegistrationGraph, tested: [U32:Bool]) ->
             loop method in nominal.methods {
                 method_name: names_mod.ast_name_text(graph.interner.names, method.declaration.name)
                 if slots_owner || core_reach.core_method_lowered_by_owner(method_name) || core_reach.core_decoding_read(fills_read, method_name) {
-                    ^_: names_mod.name_intern(^roots, types_mod.symbol_table_key(graph.symbols, method.symbol.id))
+                    keys.push(types_mod.symbol_table_key(graph.symbols, method.symbol.id))
                 }
             }
         }
         loop implementation in module_row.impls {
             loop method in implementation.methods {
                 if core_reach.core_method_lowered_by_owner(names_mod.ast_name_text(graph.interner.names, method.declaration.name)) {
-                    ^_: names_mod.name_intern(^roots, types_mod.symbol_table_key(graph.symbols, method.symbol.id))
+                    keys.push(types_mod.symbol_table_key(graph.symbols, method.symbol.id))
                 }
             }
         }
+    }
+    keys
+}
+
+priv core_lowering_roots_parts: fn(graph: shared3.RegistrationGraph, core_indices: [Int], tested: [U32:Bool], provider_mods: [U32:Bool], start: Int, width: Int, chunks: ^[[String]]) {
+    end: start + width
+    if end >= core_indices.len() {
+        chunks.push(core_lowering_roots_range(graph, core_indices, tested, provider_mods, start, core_indices.len()))
+        return
+    }
+    driver_core_roots_group: #Task(.Group) {
+        head: #Task core_lowering_roots_range(graph, core_indices, tested, provider_mods, start, end)
+        core_lowering_roots_parts(graph, core_indices, tested, provider_mods, end, width, ^chunks)
+        chunks.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+core_lowering_roots: fn(graph: shared3.RegistrationGraph, tested: [U32:Bool], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> names_mod.NameTable {
+    ^provider_mods: [U32:Bool]{}
+    loop provider in graph.foreign_providers {
+        provider_mods[provider.module_identity.id] = true
+    }
+    ^core_indices: [Int]{}
+    loop idx in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[idx].module_identity) {
+            core_indices.push(idx)
+        }
+    }
+    ^roots: names_mod.name_table_sized(256)
+    if core_indices.len() == 0 { return roots }
+    ways: if core_indices.len() >= 16 {
+        threads_mod.compiler_threads_admit(threads, core_indices.len(), core_indices.len(), 8, 0, 0)
+    } else {
+        1
+    }
+    if ways <= 1 {
+        keys: core_lowering_roots_range(graph, core_indices, tested, provider_mods, 0, core_indices.len())
+        loop key in keys { ^_: names_mod.name_intern(^roots, key) }
+        return roots
+    }
+    ^chunks: [[String]]{}
+    core_lowering_roots_parts(graph, core_indices, tested, provider_mods, 0, (core_indices.len() + ways - 1) /% ways, ^chunks)
+    // Pop tail-first: `core_lowering_roots_parts` pushes head after tail so
+    // popping restores exact `0..<core_indices.len()` module order.
+    loop chunks.len() > 0 {
+        chunk: chunks.pop() ?? break
+        loop key in chunk { ^_: names_mod.name_intern(^roots, key) }
     }
     roots
 }
@@ -10116,6 +10244,20 @@ CheckedDeclarations: struct {
 // of the package's kernel files, whether the package is one of the Jet
 // toolchain's own (jet_driver_mark_toolchain_packages), and what the native
 // provider registry says of it (jet_driver_mark_native_providers).
+priv module_meta_source_indexed: fn(unit: shared4.SourceUnit, packages: [shared4.PackageInfo], pkg_by_root: [Int:Int]) -> shared3.Source3 {
+    ^meta: shared3.Source3{file: unit.relative_path.copy()}
+    if pkg_by_root.get(unit.root_index) == .Val(pkg_idx) {
+        package: packages[pkg_idx]
+        meta.package = shared3.ModulePackage{name: package.name.copy(), version: package.version.copy() ?? "0.0.0", edition: if package.edition == "" { None } else { Val(package.edition.copy()) }, log: if package.log_filter == "" { None } else { Val(package.log_filter.copy()) }}
+        if package.policy_memory_kernel == .Val(kernel) {
+            meta.memory_kernel = unsafe_obligations.unsafe_path_within(meta.file, kernel)
+        }
+        meta.toolchain = package.toolchain
+        meta.native_admission = package.native_admission.copy()
+    }
+    meta
+}
+
 module_meta_source: fn(unit: shared4.SourceUnit, packages: [shared4.PackageInfo]) -> shared3.Source3 {
     ^meta: shared3.Source3{file: unit.relative_path.copy()}
     loop package in packages {
@@ -10899,17 +11041,34 @@ registered_module: fn(registered: ^RegisteredKeys, module_identity: names_mod.Mo
 // Per checked row (graph module order, then function order): an earlier row
 // has the same key. Function keys are never empty, so the table's id 0 (the
 // empty spelling) never matches one.
-checked_repeated_rows: fn(modules: [shared3.GraphModuleResult]) -> [Bool] {
-    ^seen: names_mod.name_table()
+CheckedFunctionIndex: struct {
+    repeated: [Bool]{[Bool]{}},
+    keys: names_mod.NameTable{names_mod.name_column_table()},
+    key_ids: [Int]{[Int]{}},
+}
+
+priv checked_repeated_rows_indexed: fn(modules: [shared3.GraphModuleResult]) -> CheckedFunctionIndex {
+    ^total: 0
+    loop graph_module in modules { total += graph_module.functions.len() }
+    ^seen: names_mod.name_column_table(total)
     ^repeated: [Bool]{}
+    ^key_ids: [Int]{}
+    repeated.try_reserve(total) !! ()
+    key_ids.try_reserve(total) !! ()
     loop graph_module in modules {
         loop function in graph_module.functions {
             before: names_mod.name_count(seen)
-            _: names_mod.name_intern(^seen, function.key)
+            id: names_mod.name_index(names_mod.name_intern(^seen, function.key))
             repeated.push(names_mod.name_count(seen) == before)
+            key_ids.push(id)
         }
     }
-    repeated
+    CheckedFunctionIndex{repeated: ^^repeated, keys: ^^seen, key_ids: ^^key_ids}
+}
+
+checked_repeated_rows: fn(modules: [shared3.GraphModuleResult]) -> [Bool] {
+    indexed: checked_repeated_rows_indexed(modules)
+    ^^indexed.repeated
 }
 
 // How many loaded modules carry each module id.
@@ -11028,7 +11187,8 @@ priv finalize_waves: fn(
         held_functions: functions.len()
         ^dirtied: false
         demand_graph = shared4.land_body_comptime(demand_graph, ^trail, ^bodies, post_demand, stage, ^values, ^functions, ^trace, request, host_hooks, ^landing, ^core_cache, ^dirtied, ^landed_diagnostics)!
-        step: finalize_step(^generated, post_demand, dirtied, functions.len() != held_functions)
+        need_generate: if generated && dirtied { local_splice.has_pending_generated_demand(^demand_graph) } else { true }
+        step: finalize_step(^generated, post_demand, dirtied, functions.len() != held_functions, need_generate: need_generate)
         if step == FinalizeStep.Done { break }
         if step == FinalizeStep.GenerateLand || step == FinalizeStep.GenerateDemand {
             demand_graph = finalize_generated(^td, ^^demand_graph, ^trail, values, host_hooks, ^core_cache, request, ^bodies)!
@@ -11044,50 +11204,108 @@ priv finalize_waves: fn(
     }
     ^rechecked: finalize.failure_recheck(^td, demand_graph, ^trail, stage, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
     if rechecked.rechecked {
-        ^post_graph: ^^rechecked.graph
-        // Failure projection changes function failure carriers on `post_graph`:
-        // drop pre-projection prefetched function checks and scopes, while
-        // preserving `landing` caches (defaults, from_literals, closed sites),
-        // IR layouts, fragments, query host, and unaffected rule caches/tables.
-        landing.stopped = false
-        landing.passes = 0
-        projected_any: rechecked.unions.minted || rechecked.infallible.len() > 0 || rechecked.unions.keys.len() > 0
-        if projected_any {
-            landing.accepted_rules = [String:[shared4.AcceptedRuleEntry]]{}
+        loop vi in landing.closed_values..<values.len() {
+            if values[vi].kind != shared3.ComptimeItemKind.BodyExpression { skip }
+            ^_: shared3.comptime_key_set_add(^landing.closed, values[vi].module_identity, values[vi].key)
         }
-        if landing.staging.len() > 0 {
+        landing.closed_values = values.len()
+        has_unlanded: loop mod_res in bodies.modules {
+            found_open: loop source in mod_res.comptime_body_sources {
+                if !shared3.comptime_key_set_has(landing.closed, source.module_identity, source.key) && !shared3.comptime_generic_site(source) {
+                    break true
+                }
+            } ?? false
+            if found_open { break true }
+        } ?? false
+        if has_unlanded {
+            ^post_graph: ^^rechecked.graph
+            // Failure projection changes function failure carriers on `post_graph`:
+            // evict only the affected keys/modules instead of wiping warm caches
+            // globally, while preserving `landing` caches (defaults, from_literals,
+            // closed sites), IR layouts, fragments, query host, and unaffected rows.
+            landing.stopped = false
+            landing.passes = 0
+            projected_any: rechecked.unions.minted || rechecked.infallible.len() > 0 || rechecked.unions.keys.len() > 0
             if projected_any {
-                comptime_clear_resident_held(^landing.staging[0])
-                if landing.staging[0].run_index.len() > 0 {
-                    comptime_prefetch_clear(^landing.staging[0].run_index[0])
-                    comptime_evict_projected_bases(landing.staging[0].run_index[0].bases, ^landing.staging[0].base_module_sigs, post_graph, rechecked.infallible, rechecked.unions.keys)
+                if rechecked.unions.minted {
+                    landing.accepted_rules = [String:[shared4.AcceptedRuleEntry]]{}
+                } else {
+                    evict_projected_accepted_rules(post_graph, rechecked.infallible, rechecked.unions.keys, ^landing.accepted_rules)
                 }
             }
-            if rechecked.unions.minted {
-                landing.staging[0].rule_cache = [shared3.RuleTargetCache]{}
-                landing.staging[0].rule_workers = [shared3.RuleTargetCache]{}
-                landing.staging[0].rule_indexes = [shared3.ComptimeRuleIndex]{}
-                landing.staging[0].rule_functions = [String:foundation.TComptimeValue]{}
-            } else if landing.staging[0].rule_functions.len() > 0 {
-                evict_projected_rule_functions(post_graph, rechecked.infallible, ^landing.staging[0].rule_functions)
-                evict_projected_rule_functions(post_graph, rechecked.unions.keys, ^landing.staging[0].rule_functions)
+            if landing.staging.len() > 0 {
+                if projected_any {
+                    if rechecked.unions.minted {
+                        comptime_clear_resident_held(^landing.staging[0])
+                    } else {
+                        comptime_evict_resident_held(^landing.staging[0], rechecked.infallible, rechecked.unions.keys)
+                    }
+                    if landing.staging[0].run_index.len() > 0 {
+                        comptime_prefetch_clear(^landing.staging[0].run_index[0], retain: !rechecked.unions.minted)
+                        comptime_evict_projected_bases(landing.staging[0].run_index[0].bases, ^landing.staging[0].base_module_sigs, post_graph, rechecked.infallible, rechecked.unions.keys)
+                    }
+                }
+                if rechecked.unions.minted {
+                    landing.staging[0].rule_cache = [shared3.RuleTargetCache]{}
+                    landing.staging[0].rule_workers = [shared3.RuleTargetCache]{}
+                    landing.staging[0].rule_indexes = [shared3.ComptimeRuleIndex]{}
+                    landing.staging[0].rule_functions = [String:foundation.TComptimeValue]{}
+                } else if landing.staging[0].rule_functions.len() > 0 {
+                    evict_projected_rule_functions(post_graph, rechecked.infallible, ^landing.staging[0].rule_functions)
+                    evict_projected_rule_functions(post_graph, rechecked.unions.keys, ^landing.staging[0].rule_functions)
+                }
+                landing.staging[0].ahead_scanned = 0
             }
-            landing.staging[0].ahead_scanned = 0
-        }
-        loop {
-            held_functions: functions.len()
-            ^dirtied: false
-            post_graph = shared4.land_body_comptime(post_graph, ^trail, ^bodies, true, stage, ^values, ^functions, ^trace, request, host_hooks, ^landing, ^core_cache, ^dirtied, ^landed_diagnostics)!
-            if !dirtied && functions.len() == held_functions { break }
-            if dirtied {
-                post_graph = finalize_generated(^td, ^^post_graph, ^trail, values, host_hooks, ^core_cache, request, ^bodies)!
+            loop {
+                held_functions: functions.len()
+                ^dirtied: false
+                post_graph = shared4.land_body_comptime(post_graph, ^trail, ^bodies, true, stage, ^values, ^functions, ^trace, request, host_hooks, ^landing, ^core_cache, ^dirtied, ^landed_diagnostics)!
+                if !dirtied && functions.len() == held_functions { break }
+                if dirtied && local_splice.has_pending_generated_demand(^post_graph) {
+                    post_graph = finalize_generated(^td, ^^post_graph, ^trail, values, host_hooks, ^core_cache, request, ^bodies)!
+                }
+                post_graph = finalize.demand2(^td, post_graph, ^trail, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
             }
-            post_graph = finalize.demand2(^td, post_graph, ^trail, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+            rechecked.graph = ^^post_graph
         }
-        rechecked.graph = ^^post_graph
     }
     carried_staging = ^^landing.staging
     finalize.program_after_recheck(^td, ^^rechecked, stage, values, functions, request.compiler_threads, request.trace_sink, ^^bodies)!
+}
+
+priv evict_projected_accepted_rules: fn(graph: shared3.RegistrationGraph, infallible: [String], union_keys: [String], accepted_rules: ^[String:[shared4.AcceptedRuleEntry]]) {
+    if accepted_rules.len() == 0 { return }
+    ^dirty_keys: [String:Bool]{}
+    ^dirty_mods: [U32:Bool]{}
+    mark_rule_keys: fn(keys: [String], g: shared3.RegistrationGraph, dkeys: ^[String:Bool], dmods: ^[U32:Bool]) {
+        loop key in keys {
+            dkeys[key.copy()] = true
+            row: shared3.registration_callable_row(g, key) ?? skip
+            mod_idx: if row == {
+                .Function(m, _) -> m
+                .NominalMethod(m, _, _) -> m
+                .ImplMethod(m, _, _) -> m
+                .Foreign(m, _) -> m
+            }
+            if mod_idx >= 0 && mod_idx < g.modules.len() {
+                dmods[g.modules[mod_idx].module_identity.id] = true
+            }
+        }
+    }
+    mark_rule_keys(infallible, graph, ^dirty_keys, ^dirty_mods)
+    mark_rule_keys(union_keys, graph, ^dirty_keys, ^dirty_mods)
+    ^drop_buckets: [String]{}
+    loop (bucket, entries) in accepted_rules {
+        if entries.len() == 0 { skip }
+        ^hit: dirty_mods.has_key(entries[0].module_identity.id)
+        if !hit && entries[0].texts.len() >= 2 && dirty_keys.has_key(entries[0].texts[1]) {
+            hit = true
+        }
+        if hit { drop_buckets.push(bucket.copy()) }
+    }
+    loop bucket in drop_buckets {
+        ^_: accepted_rules.remove(bucket)
+    }
 }
 
 priv evict_projected_rule_functions: fn(graph: shared3.RegistrationGraph, keys: [String], rule_functions: ^[String:foundation.TComptimeValue]) {
@@ -11127,9 +11345,9 @@ priv FinalizeStep: enum {
 // A landing that dirtied owners can demand more codecs or derived
 // methods, so the generated wave runs again. Generated defaults and rules,
 // not just locals, land before Core demand. `generated` records the wave.
-priv finalize_step: fn(generated: ^Bool, post_demand: Bool, dirtied: Bool, grew: Bool) -> FinalizeStep {
+priv finalize_step: fn(generated: ^Bool, post_demand: Bool, dirtied: Bool, grew: Bool, need_generate: Bool{true}) -> FinalizeStep {
     if post_demand && !dirtied && !grew { return FinalizeStep.Done }
-    if !generated || dirtied {
+    if !generated || (dirtied && need_generate) {
         generated = true
         if post_demand { return FinalizeStep.GenerateDemand }
         return FinalizeStep.GenerateLand
@@ -11607,29 +11825,38 @@ priv extract_runtime_modules: fn(modules: ^[shared3.GraphModuleResult], excluded
     }
 }
 
-// Builds `registered_function_keys` beside `repeated_rows`. Taking
-// `registration_graph` as a read parameter lets `#Task` borrow it by address
-// instead of deep-copying the registration graph before spawning.
-priv prelower_owner_indices: fn(registration_graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], threads: threads_mod.CompilerThreads, repeated_rows: ^[Bool]) -> RegisteredKeys {
+// Builds `registered_function_keys` beside `checked_index` (which interns
+// every checked function key once so `result_facts_parallel` reuses the same
+// `NameTable` without re-interning all 44k keys). Taking `registration_graph`
+// as a read parameter lets `#Task` borrow it by address instead of deep-copying
+// the registration graph before spawning.
+priv prelower_owner_indices: fn(registration_graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], threads: threads_mod.CompilerThreads, checked_index: ^CheckedFunctionIndex) -> RegisteredKeys {
     if threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 32, 0, 0) > 1 {
         ^out: [RegisteredKeys]{}
         driver_prelower_owners_index: #Task(.Group) {
             reg_task: #Task registered_function_keys_parallel(registration_graph, threads)
-            repeated_rows = checked_repeated_rows(modules)
+            checked_index = checked_repeated_rows_indexed(modules)
             out.push(threads_mod.compiler_threads_joined(reg_task))
         }
         return threads_mod.compiler_threads_taken(^out)
     }
-    repeated_rows = checked_repeated_rows(modules)
+    checked_index = checked_repeated_rows_indexed(modules)
     registered_function_keys2(registration_graph)
 }
 
+priv release_checked_index_aside: fn(checked: Int, index: ^^CheckedFunctionIndex) {
+    held: ^^index
+    if checked < RELEASE_ASIDE_MIN_FUNCTIONS { return }
+    released: #Task ^^held { held.key_ids.len() }
+    released.detach()
+}
+
 // Runs the post-lowering effect, foreign-link and budget fact queries in
-// parallel. Taking the large driver structures as read parameters lets each
-// `#Task` borrow them by address instead of cloning them before spawning.
+// parallel, reusing `shared_keys` remapped from `checked_repeated_rows_indexed`.
 priv result_facts_parallel: fn(
     load: shared4.LoadResult,
     sema_functions: [foundation.FnBody],
+    shared_keys: shared3_mod.FunctionRows,
     runtime_semantic_modules: [shared3.GraphModuleResult],
     interner: foundation.Interner,
     provider_effects: [String:[String]],
@@ -11644,11 +11871,6 @@ priv result_facts_parallel: fn(
     capture_sources: Bool,
     sources: ^[shared3_mod.SourceTexts],
 ) {
-    shared_keys: if entry_key != None {
-        build_mod.first_function_rows(sema_functions)
-    } else {
-        shared3_mod.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}
-    }
     driver_result_parallel: #Task(.Group) {
         t_req: #Task {
             if entry_key == .Val(key) { required_effects_with(sema_functions, key, shared_keys, provider_effects) } else { EntryEffects{} }
@@ -11832,6 +12054,31 @@ effect_budget_root: fn(load: shared4.LoadResult) -> Int? {
         return None
     }
     Val(index)
+}
+
+// Whether a project root holds a `.jet/lock` file with at least one
+// `[[package]]` record (or an unreadable lock that `--locked` must still
+// inspect). Without a package effect budget and without locked dependency
+// packages, neither `effect_budget_diagnostics` nor `lock_effect_rows`
+// consumes `result.package_effects`.
+priv lock_file_has_packages: fn(root_path: String) -> Bool {
+    if root_path == "" { return false }
+    lock_path: "{root_path}/.jet/lock"
+    if !pipeline_files.lexists(lock_path) { return false }
+    text: pipeline_files.read(lock_path) !! return true
+    text.contains("[[package]]")
+}
+
+priv needs_package_effects: fn(load: shared4.LoadResult, request: shared4.CompileRequest) -> Bool {
+    if effect_budget_root(load) != None { return true }
+    if entry_package_index(load) == .Val(entry_idx) {
+        if lock_file_has_packages(load.packages[entry_idx].root_path) { return true }
+    }
+    if request.authorized_sources.workspace_manifest == .Val(ws) {
+        ws_root: shared4.parent_path(ws.path)
+        if lock_file_has_packages(ws_root) { return true }
+    }
+    false
 }
 
 // Into `names`, each dependency's source root by its name and its name by its
@@ -14078,57 +14325,37 @@ checked_declarations: fn(checked: ^LoweringInputs) -> CheckedDeclarations {
 // module keeps an empty one (an ordinary compile reads programs only through
 // the registration graph from here on); otherwise the input is a copy.
 // `packages` give each module's Module record its package.
-registration_module_inputs: fn(
-    modules: ^[LoadedModule],
+priv registration_module_inputs_range: fn(
+    modules: [LoadedModule],
     source_units: [SourceUnit],
     source_files: [source_file_mod.SourceFile],
+    pos_paths: names_mod.NameTable,
+    pos_rows: [Int],
     packages: [PackageInfo],
-    providers: [shared3.ForeignProviderInput],
-    diagnostics: ^[foundation.Diagnostic],
-    core_sources: [CoreSource],
+    pkg_by_root: [Int:Int],
+    core_aliases: [String],
+    error_diags_by_path: [String:[foundation.Span]],
+    has_error_diags: Bool,
     release_programs: Bool,
-) -> [shared3.RegistrationModuleInput]? {
+    start: Int,
+    end: Int,
+) -> [shared3.RegistrationModuleInput] {
     ^inputs: [shared3.RegistrationModuleInput]{}
-    inputs.try_reserve(modules.len()) !! ()
-    source_positions: source_file_positions(source_files)
-    ^error_diags_by_path: [String:[foundation.Span]]{}
-    loop diagnostic in diagnostics {
-        if diagnostic.severity != diagnostic_mod.ERROR { skip }
-        span: diagnostic.span ?? skip
-        path: diagnostic.source_path ?? skip
-        if !error_diags_by_path.has_key(path) { error_diags_by_path[path.copy()] = [foundation.Span]{} }
-        error_diags_by_path[path].push(foundation.Span{start: span.start, end: span.end})
-    }
-    has_error_diags: error_diags_by_path.len() > 0
-    has_providers: providers.len() > 0
-    loop loaded_index in 0..<modules.len() {
-        // Fields are read through the index: a local binding of the loaded
-        // module would copy its whole parsed program.
+    inputs.try_reserve(end - start) !! ()
+    loop loaded_index in start..<end {
         unit_index: modules[loaded_index].source_unit_index
-        if unit_index < 0 || unit_index >= source_units.len() {
-            diagnostics.push(diagnostic_without_span("E0003", "a loaded module has no exact source-unit owner", "semantic registration preserves the loader's canonical source-unit identity", "retain the catalog source-unit index returned by JetDriver"))
-            return None
-        }
-        core_source_alias: core_source_alias2(source_units[unit_index], modules[loaded_index], core_sources)
-        handles: if has_providers {
-            registration_foreign_handle_facts(modules[loaded_index].module_identity, providers, ^diagnostics) ?? return None
-        } else {
-            [shared3.RegistrationForeignHandleFacts]{}
-        }
-        // Admission still needs the heads (including trait defaults) and
-        // the fallback needs the exact program. Hand registration the one
-        // loaded AST, including side tables, rather than materializing a
-        // second program. Only import-cascade diagnostics read it later.
-        // Query and script probes borrow the load and cannot consume it.
+        core_source_alias: core_aliases[loaded_index].copy()
+        // When `release_programs` is true, workers copy only the lightweight
+        // `imports` list into the placeholder program; the caller then swaps
+        // the owned AST + `units_mentions` into place in O(modules.len()).
         program: if release_programs {
             ^diagnostic_program: items_2.ast_program()
             diagnostic_program.imports = modules[loaded_index].program.imports.copy()
-            replace(^modules[loaded_index].program, ^^diagnostic_program)
+            ^^diagnostic_program
         } else {
             modules[loaded_index].program.copy()
         }
-        // Registration alone reads them, so the load gives them up with the program.
-        units_mentions: if release_programs { replace(^modules[loaded_index].units_mentions, None) } else { modules[loaded_index].units_mentions.copy() }
+        units_mentions: if release_programs { None } else { modules[loaded_index].units_mentions.copy() }
         ^load_error_spans: [foundation.Span]{}
         if has_error_diags {
             if error_diags_by_path.get(source_units[unit_index].path) == .Val(direct_spans) {
@@ -14156,18 +14383,127 @@ registration_module_inputs: fn(
                 source_segments: source_units[unit_index].source_segments.copy(),
                 source_origin: source_units[unit_index].source_origin,
                 program: ^^program,
-                foreign_handles: ^^handles,
+                foreign_handles: [shared3.RegistrationForeignHandleFacts]{},
                 namespace: modules[loaded_index].namespace.copy(),
                 namespace_private: modules[loaded_index].namespace_private.copy(),
-                source: source_text_at(source_files, source_positions, source_units[unit_index].path),
+                source: if names_mod.name_find(pos_paths, source_units[unit_index].path) == .Val(pid) {
+                    source_files[pos_rows[Int{pid.id}]].source.copy()
+                } else {
+                    ""
+                },
                 units_mentions: ^^units_mentions,
-                meta: module_meta_source(source_units[unit_index], packages),
+                meta: module_meta_source_indexed(source_units[unit_index], packages, pkg_by_root),
                 load_error_spans: ^^load_error_spans,
                 reach_unfollowed_deps: modules[loaded_index].reach_unfollowed_deps,
             },
         )
     }
-    Val(inputs)
+    ^^inputs
+}
+
+priv registration_module_inputs_parts: fn(
+    modules: [LoadedModule],
+    source_units: [SourceUnit],
+    source_files: [source_file_mod.SourceFile],
+    pos_paths: names_mod.NameTable,
+    pos_rows: [Int],
+    packages: [PackageInfo],
+    pkg_by_root: [Int:Int],
+    core_aliases: [String],
+    error_diags_by_path: [String:[foundation.Span]],
+    has_error_diags: Bool,
+    release_programs: Bool,
+    start: Int,
+    width: Int,
+    chunks: ^[[shared3.RegistrationModuleInput]],
+) {
+    end: start + width
+    if end >= modules.len() {
+        chunks.push(registration_module_inputs_range(modules, source_units, source_files, pos_paths, pos_rows, packages, pkg_by_root, core_aliases, error_diags_by_path, has_error_diags, release_programs, start, modules.len()))
+        return
+    }
+    driver_reg_inputs_group: #Task(.Group) {
+        head: #Task registration_module_inputs_range(modules, source_units, source_files, pos_paths, pos_rows, packages, pkg_by_root, core_aliases, error_diags_by_path, has_error_diags, release_programs, start, end)
+        registration_module_inputs_parts(modules, source_units, source_files, pos_paths, pos_rows, packages, pkg_by_root, core_aliases, error_diags_by_path, has_error_diags, release_programs, end, width, ^chunks)
+        chunks.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+registration_module_inputs: fn(
+    modules: ^[LoadedModule],
+    source_units: [SourceUnit],
+    source_files: [source_file_mod.SourceFile],
+    packages: [PackageInfo],
+    providers: [shared3.ForeignProviderInput],
+    diagnostics: ^[foundation.Diagnostic],
+    core_sources: [CoreSource],
+    release_programs: Bool,
+    threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()},
+) -> [shared3.RegistrationModuleInput]? {
+    count: modules.len()
+    has_providers: providers.len() > 0
+    ^pre_handles: [[shared3.RegistrationForeignHandleFacts]]{}
+    if has_providers { pre_handles.try_reserve(count) !! () }
+    ^core_aliases: [String]{}
+    core_aliases.try_reserve(count) !! ()
+    loop loaded_index in 0..<count {
+        unit_index: modules[loaded_index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() {
+            diagnostics.push(diagnostic_without_span("E0003", "a loaded module has no exact source-unit owner", "semantic registration preserves the loader's canonical source-unit identity", "retain the catalog source-unit index returned by JetDriver"))
+            return None
+        }
+        core_aliases.push(core_source_alias2(source_units[unit_index], modules[loaded_index], core_sources))
+        if has_providers {
+            handles: registration_foreign_handle_facts(modules[loaded_index].module_identity, providers, ^diagnostics) ?? return None
+            pre_handles.push(^^handles)
+        }
+    }
+    source_positions: source_file_positions(source_files)
+    ^pkg_by_root: [Int:Int]{}
+    loop (pkg_idx, package) in packages {
+        if !pkg_by_root.has_key(package.root_index) { pkg_by_root[package.root_index] = pkg_idx }
+    }
+    ^error_diags_by_path: [String:[foundation.Span]]{}
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        span: diagnostic.span ?? skip
+        path: diagnostic.source_path ?? skip
+        if !error_diags_by_path.has_key(path) { error_diags_by_path[path.copy()] = [foundation.Span]{} }
+        error_diags_by_path[path].push(foundation.Span{start: span.start, end: span.end})
+    }
+    has_error_diags: error_diags_by_path.len() > 0
+    ways: if count >= 64 {
+        threads_mod.compiler_threads_admit(threads, count, count, 32, 0, 0)
+    } else {
+        1
+    }
+    ^inputs: if ways > 1 {
+        ^chunks: [[shared3.RegistrationModuleInput]]{}
+        registration_module_inputs_parts(modules, source_units, source_files, source_positions.paths, source_positions.rows, packages, pkg_by_root, core_aliases, error_diags_by_path, has_error_diags, release_programs, 0, (count + ways - 1) /% ways, ^chunks)
+        ^merged: [shared3.RegistrationModuleInput]{}
+        merged.try_reserve(count) !! ()
+        loop chunks.len() > 0 {
+            ^chunk: chunks.pop() ?? break
+            foundation.compiler_transfer_rows<shared3.RegistrationModuleInput>(^merged, ^chunk)
+        }
+        ^^merged
+    } else {
+        registration_module_inputs_range(modules, source_units, source_files, source_positions.paths, source_positions.rows, packages, pkg_by_root, core_aliases, error_diags_by_path, has_error_diags, release_programs, 0, count)
+    }
+    if release_programs {
+        loop loaded_index in 0..<count {
+            ^diagnostic_program: items_2.ast_program()
+            diagnostic_program.imports = replace(^inputs[loaded_index].program.imports, [foundation.ImportDecl]{})
+            inputs[loaded_index].program = replace(^modules[loaded_index].program, ^^diagnostic_program)
+            inputs[loaded_index].units_mentions = replace(^modules[loaded_index].units_mentions, None)
+        }
+    }
+    if has_providers {
+        loop loaded_index in 0..<count {
+            inputs[loaded_index].foreign_handles = replace(^pre_handles[loaded_index], [shared3.RegistrationForeignHandleFacts]{})
+        }
+    }
+    Val(^^inputs)
 }
 
 // Compiler-internal finalizer over the original completed check. Service
@@ -14633,7 +14969,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // Registration takes the loaded programs. Only the imports are still
     // needed on the loader side, for import-cascade diagnostics.
     release_programs: true
-    ^registration_inputs: registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, foreign_provider_inputs, ^load.diagnostics, request.core_sources, release_programs) ?? return compile_result(^load, Val(Stage.Load), false, trace)
+    ^registration_inputs: registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, foreign_provider_inputs, ^load.diagnostics, request.core_sources, release_programs, threads: request.compiler_threads) ?? return compile_result(^load, Val(Stage.Load), false, trace)
     // A compile that reaches Core on demand (jet_driver_load_reach's
     // `use_driven`) leaves Core's casing to the Core library's check.
     if !request.every_core_body && request.core_tests == "" {
@@ -14812,7 +15148,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     lowers: request.mode == CompileMode.Program || request.mode == CompileMode.Test || request.mode == CompileMode.Eval || request.mode == CompileMode.RootRun
     if lowers || (request.mode == CompileMode.Check && request.core_tests != "") {
         tested: if request.core_tests != "" { test_modules2(load, request.core_tests) } else { [U32:Bool]{} }
-        registration_graph.core_lowering_roots = Val(core_lowering_roots(registration_graph, tested))
+        registration_graph.core_lowering_roots = Val(core_lowering_roots(registration_graph, tested, threads: request.compiler_threads))
     }
     if registration_graph.internal_problem != None {
         loop diagnostic in registration_graph.diagnostics { load.diagnostics.push(diagnostic) }
@@ -15499,8 +15835,9 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // Per row of `checked_functions`: false for a repeated key that
     // keep-going leaves unlowered.
     ^lowering_candidates: [Bool]{}
-    ^repeated_rows: [Bool]{}
-    ^registered_function_keys: prelower_owner_indices(registration_graph, checked_graph.modules, request.compiler_threads, ^repeated_rows)
+    ^checked_index: CheckedFunctionIndex{}
+    ^registered_function_keys: prelower_owner_indices(registration_graph, checked_graph.modules, request.compiler_threads, ^checked_index)
+    repeated_rows: replace(^checked_index.repeated, [Bool]{})
     ^loaded_identity_counts: loaded_identity_counts2(load.modules)
     ^checked_row: 0
     ^failed_stage: load.failed_stage.copy()
@@ -15781,6 +16118,10 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
                 },
             )
         }
+        if request.release_state_aside {
+            dropped_ci: replace(^checked_index, CheckedFunctionIndex{})
+            release_checked_index_aside(checked_row, ^^dropped_ci)
+        }
         return result
     }
 
@@ -15792,8 +16133,9 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     c_export_rows: c_export_rows2(registration_graph, load.entry_module_identity)
     job_rows: job_rows2(registration_graph, load.entry_module_identity)
     command_record: collect_command_record(^td_reg, registration_graph, comptime_values, shared4.entry_selection_name(load))
-    budget_spans: effect_budget_name_spans(load, registration_graph)
-    budget_roots: package_effect_roots(load, registration_graph)
+    want_package_effects: request.mode != CompileMode.Test && request.mode != CompileMode.Eval && needs_package_effects(load, request)
+    budget_spans: if want_package_effects { effect_budget_name_spans(load, registration_graph) } else { BudgetNameSpans{} }
+    budget_roots: if want_package_effects { package_effect_roots(load, registration_graph) } else { PackageEffectRoots{} }
     // A user module only compile-time code uses is left out like an
     // unreached Core module, and a dependency package's top-level bodies are
     // lowered only when reached, as Core's are; under `dead_code: remove` on
@@ -15973,9 +16315,30 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         return compile_result_with_names(^load, interner.names, Val(Stage.Assemble), false, trace)
     }
     // A test run or an evaluation runs no package entry, so only a build or
-    // a run spends the package effect budget, and only their rows are the
-    // ones the project lock records (JetDriverCompileResult.package_effects).
-    run_budget: request.mode != CompileMode.Test && request.mode != CompileMode.Eval && entry_key != None
+    // a run with a package effect budget or a locked-package `.jet/lock`
+    // computes package effect rows (`JetDriverCompileResult.package_effects`).
+    // Application required effects (`required_effects_with`) always run.
+    run_budget: want_package_effects && entry_key != None
+    // Remap the pre-interned function-key index from `checked_functions` to
+    // `sema_functions` in O(N) integer writes without re-interning all keys.
+    shared_keys: if entry_key != None {
+        key_count: names_mod.name_count(checked_index.keys)
+        ^remapped_rows: [loop _ in 0..<key_count { -1 }]
+        ^write: 0
+        loop read in 0..<lowering_rows.len() {
+            if !lowering_rows[read] { skip }
+            id: checked_index.key_ids[read]
+            if remapped_rows[id] < 0 { remapped_rows[id] = write }
+            write += 1
+        }
+        shared3_mod.FunctionRows{keys: replace(^checked_index.keys, names_mod.name_column_table()), rows: ^^remapped_rows}
+    } else {
+        if request.release_state_aside {
+            dropped_ci: replace(^checked_index, CheckedFunctionIndex{})
+            release_checked_index_aside(checked_row, ^^dropped_ci)
+        }
+        shared3_mod.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}
+    }
     ^package_effects: [effect_budget.PackageEffects]{}
     ^budget_rows: PackageEffectRows?{None}
     ^held_budget_rows: [PackageEffectRows]{}
@@ -15986,7 +16349,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     checked_graph.provider_effects = [String:[String]]{}
     if threads_mod.compiler_threads_admit(request.compiler_threads, sema_functions.len(), sema_functions.len(), 256, 0, 0) > 1 {
         if run_budget { trace_step_begin(request.trace_sink, "driver.result.budget") }
-        result_facts_parallel(load, sema_functions, runtime_semantic_modules, interner, provider_effects, entry_key, budget_spans, budget_roots, request.compiler_threads, run_budget, ^budget_rows, ^entry_effects, ^foreign_link, capture.stop_before_lowering, ^captured_sources)
+        result_facts_parallel(load, sema_functions, shared_keys, runtime_semantic_modules, interner, provider_effects, entry_key, budget_spans, budget_roots, request.compiler_threads, run_budget, ^budget_rows, ^entry_effects, ^foreign_link, capture.stop_before_lowering, ^captured_sources)
         if run_budget {
             if ^^budget_rows == .Val(found) {
                 ^owned_found: ^^found
@@ -16005,11 +16368,6 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
             trace_step_end(request.trace_sink, "driver.result.budget", package_effects.len())
         }
     } else {
-        shared_keys: if entry_key != None {
-            build_mod.first_function_rows(sema_functions)
-        } else {
-            shared3_mod.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}
-        }
         if run_budget {
             if entry_key == .Val(budget_entry) {
                 trace_step_begin(request.trace_sink, "driver.result.budget")

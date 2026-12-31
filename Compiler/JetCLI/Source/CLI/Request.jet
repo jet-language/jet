@@ -1125,6 +1125,162 @@ replace_source_budget: fn(budget: ^shared5.SourceBudget, before: String, after: 
     Ok(budget.bytes)
 }
 
+PendingSourceFile: struct {
+    path: String,
+    relative: String,
+    stat: cli_files.Stat,
+    limit: Int,
+}
+
+WalkCollected: struct {
+    pending: [PendingSourceFile]{[PendingSourceFile]{}},
+    name_paths: [String]{[String]{}},
+    manifest_problem: foundation.Diagnostic?{None},
+    file_error: String?{None},
+}
+
+WalkReadPart: struct {
+    files: [shared4.AuthorizedSourceFile],
+    problem: String?,
+}
+
+priv walk_read_chunk: fn(root: String, pending: [PendingSourceFile], start: Int, end: Int) -[FS.Read]> WalkReadPart {
+    ^cache: RootDirCache{}
+    ^out: [shared4.AuthorizedSourceFile]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end {
+        path: pending[i].path
+        relative: pending[i].relative
+        limit: pending[i].limit
+        parts: rooted_parse_relative(relative, limit) !! return WalkReadPart{files: ^^out, problem: Val("cannot read `{path}`: {err.message}")}
+        read: read_rooted_under_cached(^cache, root, parts, limit) !! return WalkReadPart{files: ^^out, problem: Val("cannot read `{path}`: {err.message}")}
+        if !build_read_same_file(pending[i].stat, read.stat) {
+            return WalkReadPart{files: ^^out, problem: Val("`{path}` changed while it was held")}
+        }
+        source: String.from_bytes(^^read.bytes) !! return WalkReadPart{files: ^^out, problem: Val("cannot read `{path}`: file is not valid UTF-8")}
+        if shared5.is_script(source) { skip }
+        out.push(shared4.AuthorizedSourceFile{path: path.copy(), relative_path: relative.copy(), identity: shared5.identity_key("file", read.stat), source: ^^source})
+    }
+    WalkReadPart{files: ^^out, problem: None}
+}
+
+priv walk_read_parallel: fn(root: String, pending: [PendingSourceFile], bounds: [Int], at: Int, out: ^[WalkReadPart?]) -[FS.Read]> {
+    if at + 1 >= bounds.len() { return }
+    if at + 2 >= bounds.len() {
+        out[at] = Val(walk_read_chunk(root, pending, bounds[at], bounds[at + 1]))
+        return
+    }
+    read_group: #Task(.Group) {
+        head: #Task walk_read_chunk(root, pending, bounds[at], bounds[at + 1])
+        walk_read_parallel(root, pending, bounds, at + 1, ^out)
+        out[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// Single-pass directory walk collecting directory listings, filename-collision
+// inventory, and validated file metadata without reading file contents yet.
+priv walk_held_collect: fn(
+    root: String,
+    relative: String,
+    depth: Int,
+    held: cli_files.Directory,
+    directories: ^[identity_mod.AuthorizedDirectory],
+    retain_directories: Bool,
+    check_names: Bool,
+    budget: ^shared5.SourceBudget,
+    collected: ^WalkCollected,
+) -[FS]> String? {
+    directory: if relative == "" { root.copy() } else { shared5.authority_path(root, relative) }
+    listing: held.list() !! return Val("cannot list `{directory}`: {err:Debug}")
+    if listing.len() > MAX_SOURCE_FILES - budget.entries {
+        return Val("the source walk exceeds the {MAX_SOURCE_FILES}-entry bound at `{directory}`")
+    }
+    budget.entries += listing.len()
+    if retain_directories {
+        ^entries: [identity_mod.AuthorizedDirectoryEntry]{}
+        entries.try_reserve(listing.len()) !! ()
+        loop entry in listing {
+            entries.push(
+                identity_mod.AuthorizedDirectoryEntry{
+                    name: entry.name.copy(),
+                    path: shared5.authority_path(directory, entry.name),
+                    is_directory: entry.is_dir,
+                    name_is_unicode: entry.name_is_unicode,
+                },
+            )
+        }
+        directories.push(identity_mod.AuthorizedDirectory{path: directory, entries: ^^entries})
+    }
+    loop entry in listing {
+        name: entry.name
+        child: if relative == "" { name.copy() } else { "{relative}/{name}" }
+        path: shared5.authority_path(root, child)
+        if !entry.name_is_unicode {
+            if name.ends_with(".jet") { return Val("`{path}` has a non-Unicode source name") }
+            skip
+        }
+        if check_names && !entry.is_dir {
+            if !shared5_mod.pkg_authority_source_walk_skips(name) && name.to_ascii_lower().ends_with(".jet") {
+                collected.name_paths.push(child.copy())
+            }
+        } else if !check_names && depth == 0 && !entry.is_dir && collected.manifest_problem == None {
+            if name != shared5.PACKAGE_FILE2 && name.to_ascii_lower() == shared5.PACKAGE_FILE2 {
+                collected.manifest_problem = shared4.reserved_file_problem(name)
+            }
+        }
+        stat: held.entry_stat(name) !! {
+            msg: "cannot inspect `{path}`: {err:Debug}"
+            if entry.is_dir { return Val(msg) }
+            if collected.file_error == None { collected.file_error = Val(msg) }
+            skip
+        }
+        if stat.is_symlink {
+            if cli_files.is_dir(path) { skip }
+            msg: "`{path}` is a symbolic link"
+            if entry.is_dir { return Val(msg) }
+            if collected.file_error == None { collected.file_error = Val(msg) }
+            skip
+        }
+        if shared5_mod.pkg_authority_source_walk_skips(name) { skip }
+        if stat.is_dir {
+            child_held: held.open_directory(name) !! return Val("cannot open `{path}`: {err:Debug}")
+            opened: child_held.stat() !! return Val("cannot inspect `{path}`: {err:Debug}")
+            if opened.id != stat.id { return Val("`{path}` changed while it was held") }
+            if held_project_boundary(child_held) == {
+                .Ok(boundary) -> {
+                    if boundary { skip }
+                }
+                .Err(problem) -> { return Val(problem.message.copy()) }
+            }
+            if depth >= MAX_TREE_DEPTH {
+                return Val("the source walk exceeds the {MAX_TREE_DEPTH}-level depth bound at `{path}`")
+            }
+            if walk_held_collect(root, child, depth + 1, child_held, ^directories, retain_directories, check_names, ^budget, ^collected) == .Val(problem) {
+                return Val(problem)
+            }
+            current: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err:Debug}")
+            if !current.is_dir || current.is_symlink || current.id != stat.id {
+                return Val("`{path}` changed while it was held")
+            }
+            skip
+        }
+        if !name.ends_with(".jet") { skip }
+        if !stat.is_file {
+            if collected.file_error == None { collected.file_error = Val("`{path}` is not a regular file") }
+            skip
+        }
+        if collected.file_error != None { skip }
+        limit: source_read_limit(budget, stat.size, path) !! {
+            collected.file_error = Val(err.message.copy())
+            skip
+        }
+        budget.bytes += stat.size
+        budget.files += 1
+        collected.pending.push(PendingSourceFile{path: ^^path, relative: ^^child, stat: stat, limit: limit})
+    }
+    None
+}
+
 walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_files.Directory, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^shared5.SourceBudget) -[FS]> String? {
     directory: if relative == "" { root.copy() } else { shared5.authority_path(root, relative) }
     listing: held.list() !! return Val("cannot list `{directory}`: {err:Debug}")
@@ -1409,6 +1565,117 @@ DepQueueItem: struct {
     slot: Int,
 }
 
+priv PendingDepRoot: struct {
+    canonical: String,
+    content_hash: String,
+    toolchain: Bool,
+}
+
+priv AuthorizedDepOutcome: enum {
+    Added(root: shared4.AuthorizedSourceRoot),
+    Skipped,
+    Refused(output: verbs.VerbOutput),
+}
+
+priv authorize_dep_one: fn(item: PendingDepRoot, color: Bool, walk_threads: Int) -[FS]> AuthorizedDepOutcome {
+    stat: cli_files.stat(item.canonical) !! return AuthorizedDepOutcome.Skipped
+    if !stat.is_dir { return AuthorizedDepOutcome.Skipped }
+    ^files: [shared4.AuthorizedSourceFile]{}
+    ^directories: [identity_mod.AuthorizedDirectory]{}
+    ^budget: shared5.SourceBudget{entries: 0, bytes: 0, files: 0, package_root: true}
+    if shared5.walk_sources(item.canonical, "", 0, ^files, ^directories, true, ^budget, max_threads: walk_threads) == .Val(problem) {
+        if budget.name_problem == .Val(report) {
+            return AuthorizedDepOutcome.Refused{output: shared5.report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+        }
+        return AuthorizedDepOutcome.Refused{output: shared5.report_output("", "E2105", "can't securely read the sources under `{item.canonical}`: {problem}", shared5.why3("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, verbs.EXIT_USER_ERROR2)}
+    }
+    AuthorizedDepOutcome.Added{root: shared4.AuthorizedSourceRoot{canonical_path: item.canonical.copy(), identity: shared5.identity_key("directory", stat), allow_hardlinks: false, files: ^^files, directories: ^^directories, content_hash: item.content_hash.copy(), toolchain: item.toolchain}}
+}
+
+priv authorize_deps_parallel: fn(items: [PendingDepRoot], color: Bool, inner_threads: Int, at: Int, out: ^[AuthorizedDepOutcome?]) -[FS]> {
+    if at >= items.len() { return }
+    if at + 1 == items.len() {
+        out[at] = Val(authorize_dep_one(items[at], color, inner_threads))
+        return
+    }
+    dep_group: #Task(.Group) {
+        head: #Task authorize_dep_one(items[at], color, inner_threads)
+        authorize_deps_parallel(items, color, inner_threads, at + 1, ^out)
+        out[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv flush_pending_deps: fn(
+    roots: ^[shared4.AuthorizedSourceRoot],
+    queue: ^[DepQueueItem],
+    pending: ^[PendingDepRoot],
+    color: Bool,
+    walk_threads: Int,
+) -[FS]> verbs.VerbOutput? {
+    if pending.len() == 0 { return None }
+    batch: replace(^pending, [PendingDepRoot]{})
+    if batch.len() == 1 || walk_threads <= 1 {
+        loop item in batch {
+            outcome: authorize_dep_one(item, color, walk_threads)
+            if ^^outcome == {
+                .Added(root) -> {
+                    roots.push(^^root)
+                    queue.push(DepQueueItem{from_held: false, slot: roots.len() - 1})
+                }
+                .Skipped -> {}
+                .Refused(output) -> return Val(output)
+            }
+        }
+        return None
+    }
+    raw_inner: walk_threads /% batch.len()
+    inner_threads: if raw_inner > 1 { raw_inner } else { 1 }
+    ^results: [AuthorizedDepOutcome?]{}
+    results.try_reserve(batch.len()) !! ()
+    loop _ in 0..<batch.len() { results.push(None) }
+    authorize_deps_parallel(batch, color, inner_threads, 0, ^results)
+    loop i in 0..<results.len() {
+        got: replace(^results[i], None) ?? AuthorizedDepOutcome.Skipped
+        if ^^got == {
+            .Added(root) -> {
+                roots.push(^^root)
+                queue.push(DepQueueItem{from_held: false, slot: roots.len() - 1})
+            }
+            .Skipped -> {}
+            .Refused(output) -> return Val(output)
+        }
+    }
+    None
+}
+
+priv queue_dependency_root: fn(
+    roots: [shared4.AuthorizedSourceRoot],
+    held_roots: [shared4.AuthorizedSourceRoot],
+    queue: ^[DepQueueItem],
+    visited_held: ^[Int],
+    pending: ^[PendingDepRoot],
+    canonical: String,
+    content_hash: String,
+    toolchain: Bool,
+) {
+    loop existing in roots {
+        if existing.canonical_path == canonical { return }
+    }
+    loop queued in pending {
+        if queued.canonical == canonical { return }
+    }
+    loop (held_slot, existing) in held_roots {
+        if existing.canonical_path == canonical {
+            if !visited_held.contains(held_slot) {
+                visited_held.push(held_slot)
+                queue.push(DepQueueItem{from_held: true, slot: held_slot})
+            }
+            return
+        }
+    }
+    pending.push(PendingDepRoot{canonical: canonical.copy(), content_hash: content_hash.copy(), toolchain: toolchain})
+}
+
 // Evaluates and authorizes every declared dependency of one parent root.
 path_dependency_links: fn(
     roots: ^[shared4.AuthorizedSourceRoot],
@@ -1422,31 +1689,36 @@ path_dependency_links: fn(
     dependencies: [String:shared4_mod.DepSpec],
     is_entry: Bool,
     color: Bool,
+    walk_threads: Int{1},
 ) -[FS, Env]> verbs.VerbOutput? {
     ^names: dependencies.keys().to_list()
     names.sort()
+    ^pending_deps: [PendingDepRoot]{}
     loop name in names {
         if dependencies[name] == .Registry(source) {
             // No battery leaves the dependency unbound: the driver emits
             // E0603 at the declaration.
-            batteries: shared5.batteries_dir(entry) !! return Val(shared5.batteries_refusal(err, color))
+            batteries: shared5.batteries_dir(entry) !! {
+                if flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads) == .Val(refusal) { return Val(refusal) }
+                return Val(shared5.batteries_refusal(err, color))
+            }
             if shared4.dependency_selector(source, name) == None { skip }
             if shared5.package_name_problem(shared5.authority_path(batteries, name)) == .Val(report) {
+                if flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads) == .Val(refusal) { return Val(refusal) }
                 return Val(shared5.report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
             }
             battery: first_party_battery(name, source, batteries) ?? skip
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, "", true, color) == .Val(refusal) {
-                return Val(refusal)
-            }
+            queue_dependency_root(roots, held_roots, ^queue, ^visited_held, ^pending_deps, battery, "", true)
             skip
         }
         if dependencies[name] == .Git(_, _) {
             // The source-store entry `jet fetch` pinned in the project's
             // lock; checking it against the lock is `jet build --locked`.
-            directory: locked_git_root(lock, name) ?? return Val(shared5.report_output("", "E1202", "git dependency `{name}` is not fetched: {git_root_absence(lock, name)}", shared5.diagnostic_copy2("E1202").why, "run `jet fetch`, then build again", color, verbs.EXIT_USER_ERROR2))
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, locked_content_hash(lock, name), false, color) == .Val(refusal) {
-                return Val(refusal)
+            directory: locked_git_root(lock, name) ?? {
+                if flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads) == .Val(refusal) { return Val(refusal) }
+                return Val(shared5.report_output("", "E1202", "git dependency `{name}` is not fetched: {git_root_absence(lock, name)}", shared5.diagnostic_copy2("E1202").why, "run `jet fetch`, then build again", color, verbs.EXIT_USER_ERROR2))
             }
+            queue_dependency_root(roots, held_roots, ^queue, ^visited_held, ^pending_deps, directory, locked_content_hash(lock, name), false)
             skip
         }
         if dependencies[name] == .Path(relative) {
@@ -1454,20 +1726,20 @@ path_dependency_links: fn(
             canonical: cli_files.realpath(path) !! ""
             declared_by_root: !relative.starts_with("/") && canonical != "" && path_dependency_reachable(canonical, root_reach)
             if !is_entry && !declared_by_root && (relative.starts_with("/") || !dependency_within(path, parent)) {
+                if flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads) == .Val(refusal) { return Val(refusal) }
                 return Val(path_dependency_escape(name, relative, parent, color))
             }
             // A missing target stays unbound: the driver emits E0603 at
             // the declaration rather than a host filesystem diagnostic.
             if canonical == "" { skip }
             if !is_entry && !declared_by_root && !dependency_within(canonical, parent) {
+                if flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads) == .Val(refusal) { return Val(refusal) }
                 return Val(path_dependency_escape(name, relative, parent, color))
             }
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, locked_content_hash(lock, name), false, color) == .Val(refusal) {
-                return Val(refusal)
-            }
+            queue_dependency_root(roots, held_roots, ^queue, ^visited_held, ^pending_deps, canonical, locked_content_hash(lock, name), false)
         }
     }
-    None
+    flush_pending_deps(^roots, ^queue, ^pending_deps, color, walk_threads)
 }
 
 // Authorize each path root once, in dependency-name order, and each version
@@ -1479,7 +1751,7 @@ path_dependency_links: fn(
 // Roots whose canonical path already appears in `held_roots` are traversed via
 // their already-loaded manifest without re-walking disk, while keeping all
 // escape and reachability checks for this entry root intact.
-path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: String, color: Bool, held_roots: [shared4.AuthorizedSourceRoot]) -[FS, Env]> verbs.VerbOutput? {
+path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: String, color: Bool, held_roots: [shared4.AuthorizedSourceRoot], walk_threads: Int{1}) -[FS, Env]> verbs.VerbOutput? {
     entry: roots[0].canonical_path
     root_reach: root_path_reach(entry, root_dependencies(roots[0], entry_path))
     // The project's lock, read once for every dependency of the walk.
@@ -1494,11 +1766,11 @@ path_dependency_roots: fn(roots: ^[shared4.AuthorizedSourceRoot], entry_path: St
         item: queue[cursor]
         refusal: if item.from_held {
             dependencies: root_dependencies(held_roots[item.slot], "")
-            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, held_roots[item.slot].canonical_path, dependencies, false, color)
+            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, held_roots[item.slot].canonical_path, dependencies, false, color, walk_threads: walk_threads)
         } else {
             parent: roots[item.slot].canonical_path
             dependencies: root_dependencies(roots[item.slot], if cursor == 0 { entry_path } else { "" })
-            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, parent, dependencies, cursor == 0, color)
+            path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, lock, root_reach, parent, dependencies, cursor == 0, color, walk_threads: walk_threads)
         }
         if refusal == .Val(output) { return Val(output) }
         cursor += 1
@@ -3487,13 +3759,90 @@ package_name_problem: fn(root: String, required: Bool{false}) -[FS]> foundation.
     shared4.check_file_names(inventory.paths)
 }
 
-walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget) -[FS]> String? {
-    if package_name_problem(root, budget.package_root) == .Val(problem) {
+walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget, max_threads: Int{1}) -[FS]> String? {
+    if relative != "" {
+        if package_name_problem(root, budget.package_root) == .Val(problem) {
+            what: problem.what.copy()
+            budget.name_problem = Val(problem)
+            return Val(what)
+        }
+        return walk_source_tree(root, relative, depth, ^files, ^directories, retain_directories, ^budget)
+    }
+    check_names: budget.package_root || cli_files.is_file(authority_path(root, PACKAGE_FILE2))
+    ^chain: [cli_files.Directory]{}
+    ^names: [String]{}
+    initial: hold_root_chain(root, ^chain, ^names) !! {
+        if check_names {
+            diag: shared4.diagnostic_without_span("E2105", "can't securely list the sources under `{root}`: {err.message}", why3("E2105"), "check that the source folders are readable")
+            what: diag.what.copy()
+            budget.name_problem = Val(^^diag)
+            return Val(what)
+        }
+        return Val(err.message.copy())
+    }
+    if build_read_chain_current(chain, names, initial) == .Err(problem) {
+        if check_names {
+            diag: shared4.diagnostic_without_span("E2105", "can't securely list the sources under `{root}`: {problem.message}", why3("E2105"), "check that the source folders are readable")
+            what: diag.what.copy()
+            budget.name_problem = Val(^^diag)
+            return Val(what)
+        }
+        return Val(problem.message.copy())
+    }
+    ^collected: WalkCollected{}
+    if walk_held_collect(root, "", depth, chain[chain.len() - 1], ^directories, retain_directories, check_names, ^budget, ^collected) == .Val(problem) {
+        if check_names {
+            diag: shared4.diagnostic_without_span("E2105", "can't securely list the sources under `{root}`: {problem}", why3("E2105"), "check that the source folders are readable")
+            what: diag.what.copy()
+            budget.name_problem = Val(^^diag)
+            return Val(what)
+        }
+        return Val(problem)
+    }
+    if check_names {
+        collected.name_paths.sort()
+        if shared4.check_file_names(collected.name_paths) == .Val(problem) {
+            what: problem.what.copy()
+            budget.name_problem = Val(problem)
+            return Val(what)
+        }
+    } else if collected.manifest_problem == .Val(problem) {
         what: problem.what.copy()
         budget.name_problem = Val(problem)
         return Val(what)
     }
-    walk_source_tree(root, relative, depth, ^files, ^directories, retain_directories, ^budget)
+    if collected.file_error == .Val(problem) {
+        return Val(problem)
+    }
+    count: collected.pending.len()
+    if count > 0 {
+        files.try_reserve(count) !! ()
+        if count >= 4 && max_threads > 1 {
+            half: (count + 1) /% 2
+            parts: if max_threads < half { max_threads } else { half }
+            ^bounds: [Int]{}
+            loop at in 0..<(parts + 1) {
+                bounds.push(count * at /% parts)
+            }
+            ^results: [WalkReadPart?]{}
+            results.try_reserve(parts) !! ()
+            loop _ in 0..<parts { results.push(None) }
+            walk_read_parallel(root, collected.pending, bounds, 0, ^results)
+            loop p in 0..<results.len() {
+                ^got: threads_mod.compiler_threads_slot_taken(replace(^results[p], WalkReadPart?{None}))
+                if got.problem == .Val(problem) { return Val(problem) }
+                files.extend(replace(^got.files, [shared4.AuthorizedSourceFile]{}))
+            }
+        } else {
+            ^got: walk_read_chunk(root, collected.pending, 0, count)
+            if got.problem == .Val(problem) { return Val(problem) }
+            files.extend(replace(^got.files, [shared4.AuthorizedSourceFile]{}))
+        }
+    }
+    if build_read_chain_current(chain, names, initial) == .Err(problem) {
+        return Val(problem.message.copy())
+    }
+    None
 }
 
 walk_source_tree: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget) -[FS]> String? {
@@ -4658,7 +5007,7 @@ snapshot_file_count: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Int {
 // folder, and `appended` overlays only add code to the files they replace,
 // as jet_cli_prepare_snapshot says.
 prepare_overlays: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, threads: Int?, mode: shared4.CompileMode, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> Prepared {
-    if prepare_snapshot(anchor, entry, overlays, color, alone, target, appended, ignore_outside_overlays) == {
+    if prepare_snapshot(anchor, entry, overlays, color, alone, target, appended, ignore_outside_overlays, threads: threads) == {
         .Refused(output) -> Prepared.Refused{output: output}
         .Held(snapshot) -> prepare_request(snapshot, color, threads, mode)
     }
@@ -4854,11 +5203,11 @@ entry_is_script: fn(entry_path: String, overlays: [source_documents.SourceDocume
 // unsaved buffer). Overlays that are `appended` (a debugger's expression added
 // to a source it reaches) keep a loose entry loose: they reach no other file
 // than the disk copies do.
-prepare_snapshot: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> Snapshotted {
-    prepare_snapshot_with_held(anchor, entry, overlays, color, [shared4.AuthorizedSourceRoot]{}, alone, target, appended, ignore_outside_overlays)
+prepare_snapshot: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}, threads: Int?{None}) -> Snapshotted {
+    prepare_snapshot_with_held(anchor, entry, overlays, color, [shared4.AuthorizedSourceRoot]{}, alone, target, appended, ignore_outside_overlays, threads: threads)
 }
 
-prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, held_roots: [shared4.AuthorizedSourceRoot], alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> Snapshotted {
+prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, held_roots: [shared4.AuthorizedSourceRoot], alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}, threads: Int?{None}) -> Snapshotted {
     anchor_path: cli_files.realpath(anchor) !! overlaid_path(anchor, overlays) ?? return snapshot_refused(unread_file_what(anchor), "check the spelling, or run jet from the folder that contains it", color)
     entry_path: overlay_path(entry)
     script: alone || entry_is_script(entry_path, overlays)
@@ -4888,8 +5237,10 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
             budget = SourceBudget{entries: 0, bytes: 0, files: 0, package_root: budget.package_root}
         }
     }
+    raw_walk_threads: threads ?? cli_sys.cpu_count()
+    walk_threads: if raw_walk_threads < 1 { 1 } else if raw_walk_threads > 16 { 16 } else { raw_walk_threads }
     if !script && !reached {
-        if walk_sources(root, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
+        if walk_sources(root, "", 0, ^files, ^directories, true, ^budget, max_threads: walk_threads) == .Val(problem) {
             if budget.name_problem == .Val(report) {
                 return Snapshotted.Refused{output: report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
             }
@@ -4972,9 +5323,9 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
     }
     no_held: [shared4.AuthorizedSourceRoot]{}
     path_refusal: if outside.len() == 0 {
-        path_dependency_roots(^roots, entry_path, color, held_roots)
+        path_dependency_roots(^roots, entry_path, color, held_roots, walk_threads: walk_threads)
     } else {
-        path_dependency_roots(^roots, entry_path, color, no_held)
+        path_dependency_roots(^roots, entry_path, color, no_held, walk_threads: walk_threads)
     }
     if path_refusal == .Val(refusal) {
         return Snapshotted.Refused{output: refusal}

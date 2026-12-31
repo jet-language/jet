@@ -105,13 +105,14 @@ OWN_FRAME_LOOP: 1
 OWN_FRAME_IF: 2
 
 // Minimum instruction weight to fan verification across worker threads.
-MIN_INSTRUCTIONS_PER_THREAD3: 50000
+MIN_INSTRUCTIONS_PER_THREAD3: 4000
 
-// Conservative per-worker scratch estimate for VerifyOwn admission: at least
-// 64 MiB, scaling with the widest function's slot count (~4 KiB per slot).
-priv VERIFY_OWN_MIN_BYTES_PER_THREAD: 67108864
+// Per-worker scratch estimate for VerifyOwn admission: at least 1 MiB,
+// scaling with average slot count (~256 bytes per slot; `SlotFacts` is 208B),
+// while charging the single widest function once as `parallel_scratch`.
+priv VERIFY_OWN_MIN_BYTES_PER_THREAD: 1048576
 
-priv VERIFY_OWN_BYTES_PER_SLOT: 4096
+priv VERIFY_OWN_BYTES_PER_SLOT: 256
 
 // Module-wide facts precomputed once before checking individual functions.
 Context3: struct {
@@ -865,16 +866,29 @@ priv RowFindings: struct {
     found: [shared3.Finding],
 }
 
-// Dynamic work-stealing cursor claim: single heavy functions one-by-one below
-// `heavy_end`, then chunks of 12 functions to amortize guard overhead.
-priv verify_own_claim: fn(cursor: Shared<Int>, total: Int, heavy_end: Int) -> Int {
-    ^guard: cursor.guard_edit()
-    start: guard.value
-    if start >= total { return total }
-    step: if start < heavy_end { 1 } else { 12 }
-    next: start + step
-    guard.value = if next < total { next } else { total }
-    start
+// Wait-free dynamic work-stealing cursors: heavy functions claimed 1-by-1
+// from `heavy` (`0..<heavy_end`), light functions claimed in chunks of 12
+// from `light` (`heavy_end..<total`) with zero mutex contention.
+priv VerifyCursor: struct {
+    heavy: Atomic<Int>{Atomic<Int>.new(0)},
+    light: Atomic<Int>{Atomic<Int>.new(0)},
+}
+
+priv verify_own_claim: fn(cursor: VerifyCursor, total: Int, heavy_end: Int) -> {start: Int, end: Int} {
+    h: cursor.heavy.add(1)
+    if h < heavy_end {
+        return {start: h, end: h + 1}
+    }
+    off: cursor.light.add(12)
+    start: heavy_end + off
+    if start >= total { return {start: total, end: total} }
+    end: if start + 12 < total { start + 12 } else { total }
+    {start: start, end: end}
+}
+
+priv DeferShare: struct {
+    found: [RowFindings]{[RowFindings]{}},
+    clean_rows: [Int]{[Int]{}},
 }
 
 // Read-only zero-move verification over `m`: worker tasks borrow `m`, `context`,
@@ -885,45 +899,58 @@ priv verify_own_claim: fn(cursor: Shared<Int>, total: Int, heavy_end: Int) -> In
 priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], kept: ^function_store.KeptFunctions, use_mem: Bool, fresh_roots: [Int], clean: ^[String:Bool]) -> [shared3.Finding] {
     ^out: [shared3.Finding]{}
     keeps: kept.start != ""
+    // When the in-memory cross-batch cache is empty (e.g. batch 1), no function
+    // can hit `clean` upfront: skip the 5-pass `kept_rows` hashing before
+    // verification and compute keys afterwards only for verified clean helpers.
+    defer_kept: keeps && use_mem && clean.len() == 0
+    need_rows_upfront: keeps && !defer_kept
     ^context_box: [Context3]{}
     ^rows_box: [function_store.KeptRows]{}
-    if keeps && threads_mod.compiler_threads_limit(threads) >= 2 {
+    if need_rows_upfront && threads_mod.compiler_threads_limit(threads) >= 2 {
         beside: threads_mod.compiler_threads_beside(threads, 1)
         verify_own_prep_group: #Task(.Group) {
-            ctx_task: #Task shared3.context3_parallel(m, beside)
+            ctx_task: #Task shared3.context3_parallel(m, beside, live)
             rows_box.push(function_store.kept_rows(m, m.functions, beside))
             context_box.push(threads_mod.compiler_threads_joined(ctx_task))
         }
     } else {
-        context_box.push(shared3.context3_parallel(m, threads))
-        rows_box.push(if keeps { function_store.kept_rows(m, m.functions, threads) } else { function_store.KeptRows{} })
+        context_box.push(shared3.context3_parallel(m, threads, live))
+        rows_box.push(if need_rows_upfront { function_store.kept_rows(m, m.functions, threads) } else { function_store.KeptRows{} })
     }
     context: threads_mod.compiler_threads_taken(^context_box)
     rows: threads_mod.compiler_threads_taken(^rows_box)
     ^weights: [Int]{}
     weights.try_reserve(m.functions.len()) !! ()
     ^total: 0
+    ^live_count: 0
+    ^total_slots: 0
     ^max_slots: 0
     loop (row, f) in m.functions {
-        if live.len() > 0 && !live[row] {
+        if (live.len() > 0 && !live[row]) || f.retained_walk {
             weights.push(0)
             skip
         }
         ops: 1 + f.op.len()
         weights.push(ops)
         total += ops
-        if f.slot_type.len() > max_slots { max_slots = f.slot_type.len() }
+        live_count += 1
+        sc: f.slot_type.len()
+        total_slots += sc
+        if sc > max_slots { max_slots = sc }
     }
-    ^per_worker_bytes: max_slots * VERIFY_OWN_BYTES_PER_SLOT
+    avg_slots: if live_count > 0 { total_slots /% live_count } else { 0 }
+    ^per_worker_bytes: avg_slots * VERIFY_OWN_BYTES_PER_SLOT
     if per_worker_bytes < VERIFY_OWN_MIN_BYTES_PER_THREAD {
         per_worker_bytes = VERIFY_OWN_MIN_BYTES_PER_THREAD
     }
-    workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, MIN_INSTRUCTIONS_PER_THREAD3, per_worker_bytes, 0)
+    parallel_scratch: max_slots * VERIFY_OWN_BYTES_PER_SLOT
+    workers: threads_mod.compiler_threads_admit(threads, live_count, total, MIN_INSTRUCTIONS_PER_THREAD3, per_worker_bytes, parallel_scratch)
     if workers <= 1 {
         ^vscratch: verify_own_scratch_new()
         if !keeps {
+            ^cacheable: false
             loop (row, f) in m.functions {
-                if weights[row] > 0 { ^_: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out) }
+                if weights[row] > 0 { ^_: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out, ^cacheable) }
             }
             return out
         }
@@ -936,6 +963,29 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
                 if r >= 0 && r < fcount { is_fresh[r] = true }
             }
         }
+        if defer_kept {
+            ^clean_rows: [Int]{}
+            loop (row, f) in m.functions {
+                if weights[row] == 0 { skip }
+                fresh: row < is_fresh.len() && is_fresh[row]
+                before: out.len()
+                ^cacheable: false
+                opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out, ^cacheable)
+                if !fresh && cacheable && !opened && out.len() == before {
+                    clean_rows.push(row)
+                }
+            }
+            if out.len() == 0 && clean_rows.len() > 0 {
+                drows: function_store.kept_rows(m, m.functions, threads)
+                ^kscratch: function_store.kept_scratch(drows.digest.len() /% 2)
+                loop row in clean_rows {
+                    key: function_store.kept_check_key(kept, drows, ^kscratch, m.functions[row], row, context.param_consumed_start, context.param_consumed)
+                    clean[key] = true
+                    kept.misses += 1
+                }
+            }
+            return out
+        }
         ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
         ^pack: incremental_x64.IRX64IncPack{}
         loop (row, f) in m.functions {
@@ -943,7 +993,8 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
             ^key: ""
             ^known: false
             fresh: row < is_fresh.len() && is_fresh[row]
-            if !fresh && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+            is_glue: row < context.is_runtime_glue.len() && context.is_runtime_glue[row]
+            if !fresh && !is_glue && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
                 key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
                 known = if use_mem { clean.has_key(key) } else { incremental_x64.x64_inc_find(kept.store, key) != None }
                 if known {
@@ -955,7 +1006,8 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
                 }
             }
             before: out.len()
-            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out)
+            ^cacheable: false
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out, ^cacheable)
             if key != "" && !known && !opened && out.len() == before {
                 if use_mem {
                     clean[key] = true
@@ -977,11 +1029,47 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
     }
     if work_rows.len() == 0 { return out }
     actual_workers: if work_rows.len() < workers { work_rows.len() } else { workers }
-    cursor: Shared{0}
+    cursor: VerifyCursor{}
     ^found: [RowFindings]{}
     if !keeps {
         // Fast uncached path (main O0 build): zero cache/map captures in `#Task`.
         verify_own_fast_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, ^found)
+    } else if defer_kept {
+        ^is_fresh: [Bool]{}
+        if fresh_roots.len() > 0 {
+            fcount: m.functions.len()
+            is_fresh.try_reserve(fcount) !! ()
+            loop _ in 0..<fcount { is_fresh.push(false) }
+            loop r in fresh_roots {
+                if r >= 0 && r < fcount { is_fresh[r] = true }
+            }
+        }
+        ^clean_rows: [Int]{}
+        loop part in verify_own_defer_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, is_fresh) {
+            ^share: part
+            found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
+            clean_rows.extend(foundation.compiler_take_rows<Int>(^share.clean_rows))
+        }
+        if found.len() == 0 && clean_rows.len() > 0 {
+            drows: function_store.kept_rows(m, m.functions, threads)
+            hash_workers: if clean_rows.len() >= 64 && actual_workers > 1 {
+                hw: clean_rows.len() /% 32
+                if hw > actual_workers { actual_workers } else { hw }
+            } else { 1 }
+            if hash_workers > 1 {
+                ^new_keys: [String]{}
+                verify_own_hash_clean_parts(m, context, kept, drows, clean_rows, 0, clean_rows.len(), hash_workers, ^new_keys)
+                kept.misses += new_keys.len()
+                loop k in ^^new_keys { clean[k] = true }
+            } else {
+                ^kscratch: function_store.kept_scratch(drows.digest.len() /% 2)
+                loop row in clean_rows {
+                    key: function_store.kept_check_key(kept, drows, ^kscratch, m.functions[row], row, context.param_consumed_start, context.param_consumed)
+                    clean[key] = true
+                }
+                kept.misses += clean_rows.len()
+            }
+        }
     } else if !use_mem {
         loop part in verify_own_kept_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, kept, rows) {
             ^share: part
@@ -1025,20 +1113,18 @@ priv Share: struct {
     misses: Int{0},
 }
 
-priv verify_own_fast_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>) -> [RowFindings] {
+priv verify_own_fast_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor) -> [RowFindings] {
     ^vscratch: verify_own_scratch_new()
     ^done: [RowFindings]{}
     ^found: [shared3.Finding]{}
+    ^cacheable: false
     total: work_rows.len()
     loop {
-        start: verify_own_claim(cursor, total, heavy_end)
-        if start >= total { break }
-        step: if start < heavy_end { 1 } else { 12 }
-        ^end: start + step
-        if end > total { end = total }
-        loop pos in start..<end {
+        claim: verify_own_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
             row: work_rows[pos]
-            ^_: verify_own_function_checked(m, context, m.functions[row], row, pass, ^vscratch, ^found)
+            ^_: verify_own_function_checked(m, context, m.functions[row], row, pass, ^vscratch, ^found, ^cacheable)
             if found.len() > 0 {
                 done.push(RowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
             }
@@ -1047,7 +1133,7 @@ priv verify_own_fast_worker: fn(m: shared3.Module, context: Context3, pass: Stri
     done
 }
 
-priv verify_own_fast_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, out: ^[RowFindings]) {
+priv verify_own_fast_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, workers: Int, out: ^[RowFindings]) {
     if workers <= 1 {
         out.extend(verify_own_fast_worker(m, context, pass, work_rows, heavy_end, cursor))
         return
@@ -1059,24 +1145,81 @@ priv verify_own_fast_workers: fn(m: shared3.Module, context: Context3, pass: Str
     }
 }
 
-priv verify_own_kept_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> Share {
+priv verify_own_defer_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, is_fresh: [Bool]) -> DeferShare {
+    ^done: DeferShare{}
+    ^vscratch: verify_own_scratch_new()
+    ^found: [shared3.Finding]{}
+    total: work_rows.len()
+    loop {
+        claim: verify_own_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
+            row: work_rows[pos]
+            fresh: row < is_fresh.len() && is_fresh[row]
+            ^cacheable: false
+            opened: verify_own_function_checked(m, context, m.functions[row], row, pass, ^vscratch, ^found, ^cacheable)
+            if found.len() > 0 {
+                done.found.push(RowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
+            } else if !fresh && cacheable && !opened {
+                done.clean_rows.push(row)
+            }
+        }
+    }
+    done
+}
+
+priv verify_own_defer_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, workers: Int, is_fresh: [Bool]) -> [DeferShare] {
+    if workers <= 1 { return [DeferShare]{verify_own_defer_worker(m, context, pass, work_rows, heavy_end, cursor, is_fresh)} }
+    ^done: [DeferShare]{}
+    verify_own_defer_group: #Task(.Group) {
+        head: #Task verify_own_defer_worker(m, context, pass, work_rows, heavy_end, cursor, is_fresh)
+        rest: verify_own_defer_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, is_fresh)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv verify_own_hash_clean_range: fn(m: shared3.Module, context: Context3, kept: function_store.KeptFunctions, rows: function_store.KeptRows, clean_rows: [Int], from: Int, to: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(to - from) !! ()
+    ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
+    loop idx in from..<to {
+        row: clean_rows[idx]
+        out.push(function_store.kept_check_key(kept, rows, ^kscratch, m.functions[row], row, context.param_consumed_start, context.param_consumed))
+    }
+    out
+}
+
+priv verify_own_hash_clean_parts: fn(m: shared3.Module, context: Context3, kept: function_store.KeptFunctions, rows: function_store.KeptRows, clean_rows: [Int], from: Int, to: Int, workers: Int, out: ^[String]) {
+    if workers <= 1 || to - from < 32 {
+        out.extend(verify_own_hash_clean_range(m, context, kept, rows, clean_rows, from, to))
+        return
+    }
+    mid: from + (to - from) /% workers
+    verify_own_hash_group: #Task(.Group) {
+        head: #Task verify_own_hash_clean_range(m, context, kept, rows, clean_rows, from, mid)
+        verify_own_hash_clean_parts(m, context, kept, rows, clean_rows, mid, to, workers - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv verify_own_kept_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> Share {
     ^done: Share{}
     ^vscratch: verify_own_scratch_new()
     ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
     ^found: [shared3.Finding]{}
     total: work_rows.len()
     loop {
-        start: verify_own_claim(cursor, total, heavy_end)
-        if start >= total { break }
-        step: if start < heavy_end { 1 } else { 12 }
-        ^end: start + step
-        if end > total { end = total }
-        loop pos in start..<end {
+        claim: verify_own_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
             row: work_rows[pos]
             f: m.functions[row]
             ^key: ""
             ^known: false
-            if !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+            is_glue: row < context.is_runtime_glue.len() && context.is_runtime_glue[row]
+            if !is_glue && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
                 key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
                 known = incremental_x64.x64_inc_find(kept.store, key) != None
                 if known {
@@ -1087,7 +1230,8 @@ priv verify_own_kept_worker: fn(m: shared3.Module, context: Context3, pass: Stri
                     done.misses += 1
                 }
             }
-            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found)
+            ^cacheable: false
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found, ^cacheable)
             if key != "" && !known && !opened && found.len() == 0 {
                 incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{})
             }
@@ -1099,7 +1243,7 @@ priv verify_own_kept_worker: fn(m: shared3.Module, context: Context3, pass: Stri
     done
 }
 
-priv verify_own_kept_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> [Share] {
+priv verify_own_kept_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> [Share] {
     if workers <= 1 { return [Share]{verify_own_kept_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows)} }
     ^done: [Share]{}
     verify_own_kept_group: #Task(.Group) {
@@ -1111,25 +1255,23 @@ priv verify_own_kept_workers: fn(m: shared3.Module, context: Context3, pass: Str
     done
 }
 
-priv verify_own_cached_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> Share {
+priv verify_own_cached_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> Share {
     ^done: Share{}
     ^vscratch: verify_own_scratch_new()
     ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
     ^found: [shared3.Finding]{}
     total: work_rows.len()
     loop {
-        start: verify_own_claim(cursor, total, heavy_end)
-        if start >= total { break }
-        step: if start < heavy_end { 1 } else { 12 }
-        ^end: start + step
-        if end > total { end = total }
-        loop pos in start..<end {
+        claim: verify_own_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
             row: work_rows[pos]
             f: m.functions[row]
             ^key: ""
             ^known: false
             fresh: row < is_fresh.len() && is_fresh[row]
-            if !fresh && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+            is_glue: row < context.is_runtime_glue.len() && context.is_runtime_glue[row]
+            if !fresh && !is_glue && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
                 key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
                 known = clean.has_key(key)
                 if known {
@@ -1139,7 +1281,8 @@ priv verify_own_cached_worker: fn(m: shared3.Module, context: Context3, pass: St
                     done.misses += 1
                 }
             }
-            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found)
+            ^cacheable: false
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found, ^cacheable)
             if key != "" && !known && !opened && found.len() == 0 {
                 done.new_clean.push(^^key)
             }
@@ -1151,7 +1294,7 @@ priv verify_own_cached_worker: fn(m: shared3.Module, context: Context3, pass: St
     done
 }
 
-priv verify_own_cached_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> [Share] {
+priv verify_own_cached_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> [Share] {
     if workers <= 1 { return [Share]{verify_own_cached_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows, is_fresh, clean)} }
     ^done: [Share]{}
     verify_own_cached_group: #Task(.Group) {
@@ -5157,6 +5300,8 @@ priv FAST_OP_BORROW_MOVE: U8{1}
 priv FAST_OP_OWNED_LOAD: U8{2}
 priv FAST_OP_TRANSFER_COPY: U8{4}
 priv FAST_OP_BORROW_COPY: U8{8}
+priv FAST_OP_RETIRE: U8{16}
+priv FAST_OP_PREFILL_COPY: U8{32}
 
 // Non-owned pointer provenance tags stored in `fast_own[slot]` (unused for
 // non-owned slots and distinct from owned lattice states 0..6).
@@ -5172,13 +5317,30 @@ priv FastWalkState: struct {
     exit_len: Int,
     pending_root: Int,
     pending_prev: I64,
+    pending_root2: Int,
+    pending_prev2: I64,
     last_poll_slot: Int,
     has_move_masks: Bool,
     has_op_flags: Bool,
+    check_glue_call: Bool,
     loop_blk: Int,
     loop_allow_retry: Bool,
     loop_needs_retry: Bool,
     loop_took_outer: Bool,
+}
+
+priv verify_own_has_glue_call: fn(context: Context3, f: shared3.Function, from: Int, to: Int) -> Bool {
+    glue_len: context.drop_glue_fn.len()
+    loop k in from..<to {
+        if f.op[k] != .Call || f.dst[k] >= 0 || f.c[k] != 1 { skip }
+        callee: f.a[k]
+        if callee < 0 { skip }
+        slot: f.args[f.b[k]]
+        if slot < 0 { skip }
+        trow: f.slot_type[slot]
+        if trow >= 0 && trow < glue_len && context.drop_glue_fn[trow] == callee { return true }
+    }
+    false
 }
 
 priv verify_own_fast_clear_marks: fn(fast_mark: ^[Int], fast_dropped: ^[Int]) {
@@ -5444,10 +5606,12 @@ priv verify_own_fast_walk: fn(
             close: f.a[at]
             if close <= at || close >= end_pos { return false }
             if !reachable {
+                if fs.check_glue_call && verify_own_has_glue_call(context, f, at, close) { return false }
                 at = close + 1
                 skip
             }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             j0: fs.j_len
             exit0: fs.exit_len
@@ -5481,6 +5645,7 @@ priv verify_own_fast_walk: fn(
                 reachable = true
             }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             at = close + 1
             skip
@@ -5491,6 +5656,7 @@ priv verify_own_fast_walk: fn(
             cond: f.a[at]
             if close <= at || close >= end_pos { return false }
             if !reachable {
+                if fs.check_glue_call && verify_own_has_glue_call(context, f, at, close) { return false }
                 at = close + 1
                 skip
             }
@@ -5498,7 +5664,7 @@ priv verify_own_fast_walk: fn(
             // Fast check for trivial O0 stop-poll `If`s (no `Else`, drops + Return).
             if else_at < 0 && close > at + 1 && !vscratch.owned_slot[cond] {
                 is_poll_if: cond == fs.last_poll_slot
-                    || (fs.pending_root < 0 && at > 0 && f.op[at - 1] == .Call && f.dst[at - 1] == cond && f.a[at - 1] >= 0 && f.a[at - 1] < context.stop_call_polls.len() && context.stop_call_polls[f.a[at - 1]])
+                    || (fs.pending_root < 0 && fs.pending_root2 < 0 && at > 0 && f.op[at - 1] == .Call && f.dst[at - 1] == cond && f.a[at - 1] >= 0 && f.a[at - 1] < context.stop_call_polls.len() && context.stop_call_polls[f.a[at - 1]])
                 if is_poll_if {
                     if f.op[close - 1] != .Return { return false }
                     ret_a: f.a[close - 1]
@@ -5514,7 +5680,7 @@ priv verify_own_fast_walk: fn(
                             s: verify_own_ended(f, k, ei)
                             if s < 0 || s >= slot_count || !vscratch.owned_slot[s] { skip }
                             if vscratch.fast_mark[s] != -1 { return false }
-                            eff: if s == fs.pending_root { fs.pending_prev } else { vscratch.fast_own[s] }
+                            eff: if s == fs.pending_root { fs.pending_prev } else if s == fs.pending_root2 { fs.pending_prev2 } else { vscratch.fast_own[s] }
                             if eff != OWN_LIVE && eff != OWN_IMMORTAL { return false }
                             vscratch.fast_mark[s] = 1
                             vscratch.fast_dropped.push(s)
@@ -5523,14 +5689,18 @@ priv verify_own_fast_walk: fn(
                     loop li in 0..<vscratch.fast_live.len() {
                         s: vscratch.fast_live[li]
                         if vscratch.fast_mark[s] == 1 { skip }
-                        eff: if s == fs.pending_root { fs.pending_prev } else { vscratch.fast_own[s] }
+                        eff: if s == fs.pending_root { fs.pending_prev } else if s == fs.pending_root2 { fs.pending_prev2 } else { vscratch.fast_own[s] }
                         if eff == OWN_LIVE { return false }
                     }
                     if fs.pending_root >= 0 && vscratch.owned_slot[fs.pending_root] && vscratch.fast_mark[fs.pending_root] != 1 && fs.pending_prev == OWN_LIVE {
                         return false
                     }
+                    if fs.pending_root2 >= 0 && vscratch.owned_slot[fs.pending_root2] && vscratch.fast_mark[fs.pending_root2] != 1 && fs.pending_prev2 == OWN_LIVE {
+                        return false
+                    }
                     verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
                     fs.pending_root = -1
+                    fs.pending_root2 = -1
                     fs.last_poll_slot = -1
                     at = close + 1
                     skip
@@ -5539,6 +5709,7 @@ priv verify_own_fast_walk: fn(
             if vscratch.owned_slot[cond] && vscratch.fast_own[cond] == OWN_DEAD { return false }
             if else_at >= 0 && (else_at <= at || else_at >= close) { return false }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             j0: fs.j_len
             if_blk: verify_own_fast_blk_push(^vscratch, ^fs, OWN_FRAME_IF, j0, fs.exit_len)
@@ -5572,6 +5743,7 @@ priv verify_own_fast_walk: fn(
                 }
                 reachable = true
                 fs.pending_root = -1
+                fs.pending_root2 = -1
                 fs.last_poll_slot = -1
                 at = close + 1
                 skip
@@ -5585,6 +5757,7 @@ priv verify_own_fast_walk: fn(
                 fs.blk_len = if_blk
                 reachable = else_reach
                 fs.pending_root = -1
+                fs.pending_root2 = -1
                 fs.last_poll_slot = -1
                 at = close + 1
                 skip
@@ -5621,6 +5794,7 @@ priv verify_own_fast_walk: fn(
                 reachable = true
             }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             at = close + 1
             skip
@@ -5629,10 +5803,12 @@ priv verify_own_fast_walk: fn(
             close: f.a[at]
             if close <= at || close >= end_pos { return false }
             if !reachable {
+                if fs.check_glue_call && verify_own_has_glue_call(context, f, at, close) { return false }
                 at = close + 1
                 skip
             }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             j0: fs.j_len
             exit0: fs.exit_len
@@ -5686,6 +5862,7 @@ priv verify_own_fast_walk: fn(
             fs.loop_took_outer = outer_took_outer || took_outer
             reachable = loop_reach
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
             at = close + 1
             skip
@@ -5694,6 +5871,9 @@ priv verify_own_fast_walk: fn(
             return false
         }
         if !reachable {
+            if fs.check_glue_call && op == .Call && f.dst[at] < 0 && f.c[at] == 1 && verify_own_has_glue_call(context, f, at, at + 1) {
+                return false
+            }
             at += 1
             skip
         }
@@ -5705,10 +5885,13 @@ priv verify_own_fast_walk: fn(
         if fs.last_poll_slot >= 0 {
             if op == .BrIf { return false }
             fs.pending_root = -1
+            fs.pending_root2 = -1
             fs.last_poll_slot = -1
-        } else if !is_stop_poll && fs.pending_root >= 0 {
-            if !verify_own_is_post_call_cleanup(context, f, vscratch.owned_slot, at, fs.pending_root) {
+        } else if !is_stop_poll && (fs.pending_root >= 0 || fs.pending_root2 >= 0) {
+            if (fs.pending_root >= 0 && !verify_own_is_post_call_cleanup(context, f, vscratch.owned_slot, at, fs.pending_root))
+                || (fs.pending_root2 >= 0 && !verify_own_is_post_call_cleanup(context, f, vscratch.owned_slot, at, fs.pending_root2)) {
                 fs.pending_root = -1
+                fs.pending_root2 = -1
             }
         }
         if op == {
@@ -5744,6 +5927,7 @@ priv verify_own_fast_walk: fn(
                     return false
                 }
                 fs.pending_root = -1
+                fs.pending_root2 = -1
                 fs.last_poll_slot = -1
             }
             .Return -> {
@@ -5953,20 +6137,33 @@ priv verify_own_fast_walk: fn(
                 }
             }
             .Store | .StreamStore -> {
-                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
-                if c >= 0 && c < slot_count && vscratch.owned_slot[c] && vscratch.fast_own[c] == OWN_DEAD { return false }
-                a_ok_plain: a >= 0 && a < slot_count && ((vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_BORROWED) || (!vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN))
-                a_ok_scalar: a_ok_plain || (a >= 0 && a < slot_count && !vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_STACK)
-                if c < 0 || c >= slot_count || !vscratch.owned_slot[c] {
-                    if !a_ok_scalar { return false }
+                is_retire: fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_RETIRE) != U8{0}
+                if is_retire {
+                    if c >= 0 && c < slot_count && vscratch.owned_slot[c] && vscratch.fast_own[c] == OWN_DEAD { return false }
+                    if a >= 0 && a < slot_count {
+                        if vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == OWN_BORROWED { return false }
+                            verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                        } else if vscratch.fast_own[a] == FAST_NON_OWN_OWNED_OFF {
+                            return false
+                        }
+                    }
                 } else {
-                    is_borrow_store: fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_BORROW_COPY) != U8{0}
-                    if is_borrow_store {
+                    if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                    if c >= 0 && c < slot_count && vscratch.owned_slot[c] && vscratch.fast_own[c] == OWN_DEAD { return false }
+                    a_ok_plain: a >= 0 && a < slot_count && ((vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_BORROWED) || (!vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN))
+                    a_ok_scalar: a_ok_plain || (a >= 0 && a < slot_count && !vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_STACK)
+                    if c < 0 || c >= slot_count || !vscratch.owned_slot[c] {
                         if !a_ok_scalar { return false }
                     } else {
-                        if !a_ok_plain { return false }
-                        if vscratch.fast_own[c] == OWN_LIVE {
-                            verify_own_fast_set(^vscratch, ^fs, journaling, c, OWN_DEAD)
+                        is_borrow_store: fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_BORROW_COPY) != U8{0}
+                        if is_borrow_store {
+                            if !a_ok_scalar { return false }
+                        } else {
+                            if !a_ok_plain { return false }
+                            if vscratch.fast_own[c] == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, c, OWN_DEAD)
+                            }
                         }
                     }
                 }
@@ -5983,6 +6180,13 @@ priv verify_own_fast_walk: fn(
                             if vscratch.fast_own[a] != OWN_BORROWED {
                                 verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_BORROWED)
                             }
+                        }
+                    } else if (fl & FAST_OP_PREFILL_COPY) != U8{0} {
+                        if vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == OWN_LIVE || vscratch.fast_own[a] == OWN_BORROWED { return false }
+                            verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_IMMORTAL)
+                        } else {
+                            return false
                         }
                     } else if (fl & FAST_OP_TRANSFER_COPY) != U8{0} {
                         if vscratch.owned_slot[a] && vscratch.owned_slot[b] {
@@ -6012,17 +6216,23 @@ priv verify_own_fast_walk: fn(
             }
             .Call -> {
                 if is_stop_poll {
-                    if fs.pending_root >= 0 { fs.last_poll_slot = dst }
+                    if fs.pending_root >= 0 || fs.pending_root2 >= 0 { fs.last_poll_slot = dst }
                     if dst >= 0 && dst < slot_count && !vscratch.owned_slot[dst] && vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
                         verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
                     }
                     at += 1
                     skip
                 }
+                if fs.check_glue_call && dst < 0 && c == 1 && a >= 0 && b >= 0 && b < f.args.len() {
+                    gslot: f.args[b]
+                    if gslot >= 0 && gslot < slot_count {
+                        trow: f.slot_type[gslot]
+                        if trow >= 0 && trow < context.drop_glue_fn.len() && context.drop_glue_fn[trow] == a { return false }
+                    }
+                }
                 if dst < 0 && c == 1 && a >= 0 && a < context.is_runtime_glue.len() && context.is_runtime_glue[a] { return false }
-                if a >= 0 && a < context.table_copy_functions.len() && context.table_copy_functions[a] { return false }
-                if a >= 0 && a < context.unique_functions.len() && context.unique_functions[a] { return false }
-                if a >= 0 && a < context.copy_functions.len() && context.copy_functions[a] { return false }
+                if dst < 0 && c == 1 && a >= 0 && a < context.copy_functions.len() && context.copy_functions[a] { return false }
+                is_unique: c == 1 && dst >= 0 && a >= 0 && a < context.unique_functions.len() && context.unique_functions[a]
                 if b >= 0 && c > 0 && b + c <= f.args.len() {
                     pstart: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a] } else { -1 }
                     pend: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a + 1] } else { -1 }
@@ -6031,8 +6241,52 @@ priv verify_own_fast_walk: fn(
                         if arg < 0 || arg >= slot_count || !vscratch.owned_slot[arg] { skip }
                         if vscratch.fast_own[arg] == OWN_DEAD { return false }
                         takes: pstart >= 0 && pstart + k < pend && context.param_consumed[pstart + k]
-                        if takes && vscratch.fast_own[arg] == OWN_LIVE {
-                            verify_own_fast_set(^vscratch, ^fs, journaling, arg, OWN_DEAD)
+                        if takes {
+                            if is_unique {
+                                if !context.is_runtime_glue[a] { return false }
+                                if fs.pending_root == arg || fs.pending_root2 == arg {
+                                } else if fs.pending_root < 0 {
+                                    fs.pending_root = arg
+                                    fs.pending_prev = vscratch.fast_own[arg]
+                                } else if fs.pending_root2 < 0 {
+                                    fs.pending_root2 = arg
+                                    fs.pending_prev2 = vscratch.fast_own[arg]
+                                } else {
+                                    return false
+                                }
+                            }
+                            if vscratch.fast_own[arg] == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, arg, OWN_DEAD)
+                            }
+                        }
+                    }
+                }
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        if fs.pending_root == dst || fs.pending_root2 == dst {
+                        } else if fs.pending_root < 0 {
+                            fs.pending_root = dst
+                            fs.pending_prev = vscratch.fast_own[dst]
+                        } else if fs.pending_root2 < 0 {
+                            fs.pending_root2 = dst
+                            fs.pending_prev2 = vscratch.fast_own[dst]
+                        } else {
+                            return false
+                        }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
+                    }
+                }
+            }
+            .CallIndirect -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if b >= 0 && c > 0 && b + c <= f.args.len() {
+                    loop k in 0..<c {
+                        arg: f.args[b + k]
+                        if arg >= 0 && arg < slot_count && vscratch.owned_slot[arg] && vscratch.fast_own[arg] == OWN_DEAD {
+                            return false
                         }
                     }
                 }
@@ -6059,8 +6313,8 @@ priv verify_own_fast_walk: fn(
                 }
                 is_free_arg0: a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a]
                 is_raw_free: a >= 0 && a < context.is_raw_free_names.len() && context.is_raw_free_names[a]
+                if is_free_arg0 || is_raw_free { return false }
                 is_panic_stop: a >= 0 && a < context.panic_stop_names.len() && context.panic_stop_names[a]
-                if is_free_arg0 || is_raw_free || is_panic_stop { return false }
                 move_mask: if fs.has_move_masks { vscratch.fast_move_mask[at] } else { 0 }
                 if move_mask != 0 && c >= 63 { return false }
                 is_init_into: a >= 0 && a < context.init_into_names.len() && context.init_into_names[a]
@@ -6072,7 +6326,7 @@ priv verify_own_fast_walk: fn(
                     loop k in 0..<c {
                         arg: f.args[b + k]
                         if arg < 0 || arg >= slot_count { skip }
-                        if vscratch.owned_slot[arg] && move_mask != 0 && ((move_mask >> k) & 1) != 0 {
+                        if vscratch.owned_slot[arg] && (is_panic_stop || (move_mask != 0 && ((move_mask >> k) & 1) != 0)) {
                             if vscratch.fast_own[arg] == OWN_DEAD { return false }
                             if vscratch.fast_own[arg] == OWN_LIVE {
                                 verify_own_fast_set(^vscratch, ^fs, journaling, arg, OWN_DEAD)
@@ -6133,7 +6387,7 @@ priv verify_own_fast_walk: fn(
                     }
                 }
             }
-            .CallIndirect | .Block | .Loop | .If | .Else | .End -> return false
+            .Block | .Loop | .If | .Else | .End -> return false
         }
         at += 1
     }
@@ -6163,9 +6417,10 @@ priv verify_own_try_fast_linear: fn(
     f: shared3.Function,
     fn_row: Int,
     key: String,
+    check_glue_call: Bool,
     vscratch: ^VerifyScratch,
 ) -> Bool {
-    if f.unsafe_ranges.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0 {
+    if f.unsafe_ranges.len() > 0 {
         return false
     }
     slot_count: vscratch.owned_slot.len()
@@ -6202,7 +6457,7 @@ priv verify_own_try_fast_linear: fn(
             mi += 2
         }
     }
-    has_op_flags: f.borrow_moves.len() > 0 || f.owned_loads.len() > 0 || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
+    has_op_flags: f.borrow_moves.len() > 0 || f.owned_loads.len() > 0 || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0 || f.retire_stores.len() > 0 || f.prefill_copies.len() > 0
     if has_op_flags {
         if vscratch.fast_op_flags.len() < n {
             need: n - vscratch.fast_op_flags.len()
@@ -6220,6 +6475,12 @@ priv verify_own_try_fast_linear: fn(
         }
         loop idx in f.borrow_copies {
             if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_BORROW_COPY) }
+        }
+        loop idx in f.retire_stores {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_RETIRE) }
+        }
+        loop idx in f.prefill_copies {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_PREFILL_COPY) }
         }
     }
     has_pstart: fn_row >= 0 && fn_row + 1 < context.param_consumed_start.len()
@@ -6251,9 +6512,12 @@ priv verify_own_try_fast_linear: fn(
         exit_len: 0,
         pending_root: -1,
         pending_prev: OWN_UNINIT,
+        pending_root2: -1,
+        pending_prev2: OWN_UNINIT,
         last_poll_slot: -1,
         has_move_masks: has_move_masks,
         has_op_flags: has_op_flags,
+        check_glue_call: check_glue_call,
         loop_blk: -1,
         loop_allow_retry: false,
         loop_needs_retry: false,
@@ -6291,42 +6555,36 @@ priv verify_own_try_fast_linear: fn(
     final_ok
 }
 
-priv verify_own_function_checked: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding]) -> Bool {
-    if pass == "ir.build" {
-        glue_len: context.drop_glue_fn.len()
-        loop at in 0..<f.op.len() {
-            if f.op[at] != .Call || f.dst[at] >= 0 || f.c[at] != 1 { skip }
-            callee: f.a[at]
-            if callee < 0 { skip }
-            slot: f.args[f.b[at]]
-            if slot < 0 { skip }
-            trow: f.slot_type[slot]
-            if trow < 0 || trow >= glue_len || context.drop_glue_fn[trow] != callee { skip }
-            ^found: shared3.at3(f, at, pass, shared3.GLUE_CALL, "calls {shared3.name2(m, m.functions[callee].key)}, the drop glue of its own argument: emit a Drop")
-            found.function = "{shared3.name2(m, f.name)} [{shared3.name2(m, f.key)}]"
-            found.key = shared3.name2(m, f.key)
-            out.push(found)
-        }
+priv verify_own_check_glue_calls: fn(m: shared3.Module, context: Context3, f: shared3.Function, pass: String, out: ^[shared3.Finding]) {
+    glue_len: context.drop_glue_fn.len()
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Call || f.dst[at] >= 0 || f.c[at] != 1 { skip }
+        callee: f.a[at]
+        if callee < 0 { skip }
+        slot: f.args[f.b[at]]
+        if slot < 0 { skip }
+        trow: f.slot_type[slot]
+        if trow < 0 || trow >= glue_len || context.drop_glue_fn[trow] != callee { skip }
+        ^found: shared3.at3(f, at, pass, shared3.GLUE_CALL, "calls {shared3.name2(m, m.functions[callee].key)}, the drop glue of its own argument: emit a Drop")
+        found.function = "{shared3.name2(m, f.name)} [{shared3.name2(m, f.key)}]"
+        found.key = shared3.name2(m, f.key)
+        out.push(found)
     }
+}
+
+priv verify_own_function_checked: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding], cacheable: ^Bool) -> Bool {
     ^opened: false
-    _: verify_own_function_with_scratch(m, context, f, fn_row, pass, ^vscratch, ^out, ^opened)
+    _: verify_own_function_with_scratch(m, context, f, fn_row, pass, ^vscratch, ^out, ^opened, ^cacheable, check_glue: pass == "ir.build")
     opened
 }
 
-priv verify_own_function_with_scratch: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding], opened: ^Bool) -> Int {
-    if f.asm || f.unsafe_fn || f.op.len() == 0 {
+priv verify_own_function_with_scratch: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding], opened: ^Bool, cacheable: ^Bool, check_glue: Bool{false}) -> Int {
+    if f.asm || f.op.len() == 0 {
         return 0
     }
     slot_count: f.slot_type.len()
     if slot_count == 0 {
         return 0
-    }
-    ^key: ""
-    if fn_row >= 0 && fn_row < context.is_runtime_glue.len() {
-        if context.is_runtime_glue[fn_row] { return 0 }
-    } else {
-        key = shared3.name2(m, f.key)
-        if verify_own_is_runtime_glue(m, f, key) { return 0 }
     }
     vscratch.owned_slot.clear()
     vscratch.owned_slot.try_reserve(slot_count) !! ()
@@ -6341,10 +6599,23 @@ priv verify_own_function_with_scratch: fn(m: shared3.Module, context: Context3, 
     if !any_owned {
         return 0
     }
-    if verify_own_try_fast_linear(context, f, fn_row, key, ^vscratch) {
+    ^key: ""
+    is_glue: if fn_row >= 0 && fn_row < context.is_runtime_glue.len() {
+        context.is_runtime_glue[fn_row]
+    } else {
+        key = shared3.name2(m, f.key)
+        verify_own_is_runtime_glue(m, f, key)
+    }
+    if f.unsafe_fn || is_glue {
+        if check_glue { verify_own_check_glue_calls(m, context, f, pass, ^out) }
+        return 0
+    }
+    cacheable = true
+    if verify_own_try_fast_linear(context, f, fn_row, key, check_glue, ^vscratch) {
         opened = false
         return 0
     }
+    if check_glue { verify_own_check_glue_calls(m, context, f, pass, ^out) }
     verify_own_prescan_into(context, f, vscratch.owned_slot, ^vscratch.prescan, ^vscratch.inline_prefills)
     before: out.len()
     verify_own_state_reset(^vscratch.state, slot_count, f.param_count, vscratch.owned_slot, context, fn_row, key, f)
@@ -6414,7 +6685,7 @@ priv VerifyOwnNameFacts: struct {
     stop_owned_names: [Bool],
 }
 
-priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts {
+priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool], live: [Bool]) -> VerifyOwnFnFacts {
     ^stop_call_polls: [Bool]{}
     ^is_runtime_glue: [Bool]{}
     ^copy_functions: [Bool]{}
@@ -6424,6 +6695,7 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
     ^param_consumed_start: [Int]{}
     ^param_consumed: [Bool]{}
     fcount: m.functions.len()
+    has_live: live.len() == fcount
     stop_call_polls.try_reserve(fcount) !! ()
     is_runtime_glue.try_reserve(fcount) !! ()
     copy_functions.try_reserve(fcount) !! ()
@@ -6431,8 +6703,37 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
     close_functions.try_reserve(fcount) !! ()
     unique_functions.try_reserve(fcount) !! ()
     param_consumed_start.try_reserve(fcount + 1) !! ()
-    loop f in m.functions {
-        key: name2(m, f.key)
+    owned_len: owned_types.len()
+    loop (row, f) in m.functions {
+        if f.retained_walk {
+            stop_call_polls.push(false)
+            is_runtime_glue.push(false)
+            table_copy: name_is(m, f.name, "__table_slots_copy")
+            copy_functions.push(table_copy)
+            table_copy_functions.push(table_copy)
+            close_functions.push(false)
+            unique_functions.push(false)
+            param_consumed_start.push(param_consumed.len())
+            has_moved: f.param_moved.len() == f.param_count
+            loop p in 0..<f.param_count {
+                tr: if p < f.slot_type.len() { f.slot_type[p] } else { -1 }
+                owned: tr >= 0 && tr < owned_len && owned_types[tr]
+                param_consumed.push(owned && has_moved && f.param_moved[p])
+            }
+            skip
+        }
+        if has_live && !live[row] {
+            stop_call_polls.push(false)
+            is_runtime_glue.push(false)
+            copy_functions.push(false)
+            table_copy_functions.push(false)
+            close_functions.push(false)
+            unique_functions.push(false)
+            param_consumed_start.push(param_consumed.len())
+            skip
+        }
+        key_id: Int{f.key.id}
+        key: if key_id >= 0 && key_id < m.names.texts.len() { m.names.texts[key_id].copy() } else { "" }
         stop_call_polls.push(key == STOP_POLL_KEY || key == STOP_TRAP_KEY)
         is_runtime_glue.push(verify_own_is_runtime_glue(m, f, key))
         table_copy: name_is(m, f.name, "__table_slots_copy")
@@ -6455,6 +6756,60 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
         unique_functions: unique_functions,
         param_consumed_start: param_consumed_start,
         param_consumed: param_consumed,
+    }
+}
+
+priv StructDropPart: struct {
+    drop_glue_fn: [Int],
+    offset_counts: [Int],
+    offsets: [Int],
+    masks: [I64],
+}
+
+priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], start: Int, end: Int) -> StructDropPart {
+    n: end - start
+    ^drop_glue_fn: [Int]{}
+    ^offset_counts: [Int]{}
+    ^offsets: [Int]{}
+    ^masks: [I64]{}
+    drop_glue_fn.try_reserve(n) !! ()
+    offset_counts.try_reserve(n) !! ()
+    masks.try_reserve(n) !! ()
+    fcount: m.functions.len()
+    loop r in start..<end {
+        before: offsets.len()
+        ^mask: I64{0}
+        ty: m.types[r]
+        g_id: if ty.drop.id != U32{0} { named_function(m, ty.drop) ?? -1 } else { -1 }
+        drop_glue_fn.push(g_id)
+        if owned_types[r] && ty.kind == .Aggregate && g_id >= 0 && g_id < fcount {
+            drop_id: Int{ty.drop.id}
+            drop_key: if drop_id >= 0 && drop_id < m.names.texts.len() { m.names.texts[drop_id].copy() } else { "" }
+            if drop_key.starts_with("#drop<") && !drop_key.starts_with("#drop<enum:") {
+                mask = verify_own_collect_struct_drop(m, m.functions[g_id], is_raw_free_names, ^offsets)
+            }
+        }
+        offset_counts.push(offsets.len() - before)
+        masks.push(mask)
+    }
+    StructDropPart{
+        drop_glue_fn: ^^drop_glue_fn,
+        offset_counts: ^^offset_counts,
+        offsets: ^^offsets,
+        masks: ^^masks,
+    }
+}
+
+priv verify_own_struct_drop_parts: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], start: Int, end: Int, workers: Int, out: ^[StructDropPart]) {
+    if workers <= 1 || end - start < 128 {
+        out.push(verify_own_struct_drop_range(m, owned_types, is_raw_free_names, start, end))
+        return
+    }
+    mid: start + (end - start) /% workers
+    verify_own_drop_group: #Task(.Group) {
+        head: #Task verify_own_struct_drop_range(m, owned_types, is_raw_free_names, start, mid)
+        verify_own_struct_drop_parts(m, owned_types, is_raw_free_names, mid, end, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
@@ -6512,7 +6867,7 @@ priv verify_own_name_facts: fn(m: Module) -> VerifyOwnNameFacts {
     }
 }
 
-context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Context3 {
+context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bool]{[Bool]{}}) -> Context3 {
     ^owned_types: [Bool]{}
     ^type_kinds: [TypeKind2]{}
     ^int_clone_types: [Bool]{}
@@ -6536,14 +6891,15 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Contex
     }
     ^fn_box: [VerifyOwnFnFacts]{}
     ^name_box: [VerifyOwnNameFacts]{}
-    if threads_mod.compiler_threads_limit(threads) >= 2 && m.functions.len() >= 1024 {
+    thread_limit: threads_mod.compiler_threads_limit(threads)
+    if thread_limit >= 2 && m.functions.len() >= 1024 {
         verify_own_ctx_group: #Task(.Group) {
-            fn_task: #Task verify_own_fn_facts(m, owned_types)
+            fn_task: #Task verify_own_fn_facts(m, owned_types, live)
             name_box.push(verify_own_name_facts(m))
             fn_box.push(threads_mod.compiler_threads_joined(fn_task))
         }
     } else {
-        fn_box.push(verify_own_fn_facts(m, owned_types))
+        fn_box.push(verify_own_fn_facts(m, owned_types, live))
         name_box.push(verify_own_name_facts(m))
     }
     fn_facts: threads_mod.compiler_threads_taken(^fn_box)
@@ -6563,19 +6919,36 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Contex
     drop_glue_fn.try_reserve(tcount) !! ()
     struct_drop_start.try_reserve(tcount + 1) !! ()
     struct_drop_masks.try_reserve(tcount) !! ()
-    loop r in 0..<m.types.len() {
-        struct_drop_start.push(struct_drop_offsets.len())
-        ^mask: I64{0}
-        ty: m.types[r]
-        g_id: if ty.drop.id != U32{0} { named_function(m, ty.drop) ?? -1 } else { -1 }
-        drop_glue_fn.push(g_id)
-        if owned_types[r] && ty.kind == .Aggregate && g_id >= 0 && g_id < m.functions.len() {
-            drop_key: name2(m, ty.drop)
-            if drop_key.starts_with("#drop<") && !drop_key.starts_with("#drop<enum:") {
-                mask = verify_own_collect_struct_drop(m, m.functions[g_id], name_facts.is_raw_free_names, ^struct_drop_offsets)
+    drop_workers: if thread_limit >= 2 && tcount >= 256 {
+        dw: tcount /% 128
+        if dw > thread_limit { thread_limit } else { dw }
+    } else { 1 }
+    if drop_workers > 1 {
+        ^parts: [StructDropPart]{}
+        verify_own_struct_drop_parts(m, owned_types, name_facts.is_raw_free_names, 0, tcount, drop_workers, ^parts)
+        // `verify_own_struct_drop_parts` pushes suffix first and prefix last,
+        // so popping from the back restores exact `0..<tcount` order.
+        ^off_cursor: 0
+        loop parts.len() > 0 {
+            ^part: parts.pop() ?? break
+            drop_glue_fn.extend(foundation.compiler_take_rows<Int>(^part.drop_glue_fn))
+            struct_drop_masks.extend(foundation.compiler_take_rows<I64>(^part.masks))
+            loop cnt in part.offset_counts {
+                struct_drop_start.push(off_cursor)
+                off_cursor += cnt
             }
+            struct_drop_offsets.extend(foundation.compiler_take_rows<Int>(^part.offsets))
         }
-        struct_drop_masks.push(mask)
+    } else {
+        ^part: verify_own_struct_drop_range(m, owned_types, name_facts.is_raw_free_names, 0, tcount)
+        drop_glue_fn = foundation.compiler_take_rows<Int>(^part.drop_glue_fn)
+        struct_drop_masks = foundation.compiler_take_rows<I64>(^part.masks)
+        struct_drop_offsets = foundation.compiler_take_rows<Int>(^part.offsets)
+        ^off_cursor: 0
+        loop cnt in part.offset_counts {
+            struct_drop_start.push(off_cursor)
+            off_cursor += cnt
+        }
     }
     struct_drop_start.push(struct_drop_offsets.len())
     Context3{
@@ -6663,7 +7036,8 @@ function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Fi
 // (FunctionStore.jet kept_check_key), so its answer may not be kept.
 function_checked: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) -> Bool {
     ^vscratch: verify_own_scratch_new()
-    verify_own_function_checked(m, context, f, -1, pass, ^vscratch, ^out)
+    ^cacheable: false
+    verify_own_function_checked(m, context, f, -1, pass, ^vscratch, ^out, ^cacheable)
 }
 
 // Checks a single function body and returns how many slot rows its forks,
@@ -6672,6 +7046,7 @@ function_checked: fn(m: Module, context: Context3, f: Function, pass: String, ou
 // function_checked does.
 verify_own_function: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding], opened: ^Bool) -> Int {
     ^vscratch: verify_own_scratch_new()
-    verify_own_function_with_scratch(m, context, f, -1, pass, ^vscratch, ^out, ^opened)
+    ^cacheable: false
+    verify_own_function_with_scratch(m, context, f, -1, pass, ^vscratch, ^out, ^opened, ^cacheable)
 }
 }

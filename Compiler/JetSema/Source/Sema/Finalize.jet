@@ -1432,8 +1432,9 @@ walk_inputs2: fn(prepared: ^^shared3.Prepared, existing_diagnostics: [foundation
     limit: threads_mod.compiler_threads_limit(threads)
     beside: limit > 1 && work >= WALK_BESIDE_MIN_BYTES
     workers: if beside {
-        quarter: limit /% 4
-        budget: threads_mod.compiler_threads_capped(threads, if quarter > 0 { quarter } else { 1 })
+        eighth: limit /% 8
+        cap_w: if eighth > 2 { 2 } else if eighth > 0 { eighth } else { 1 }
+        budget: threads_mod.compiler_threads_capped(threads, cap_w)
         threads_mod.compiler_threads_admit(budget, taint_weights.len(), work, WALK_MIN_BYTES_PER_THREAD, 0, 0)
     } else {
         threads_mod.compiler_threads_admit(threads, taint_weights.len(), work, WALK_MIN_BYTES_PER_THREAD, 0, 0)
@@ -3276,6 +3277,10 @@ priv(package) SpanOwnerEntry: struct {
 priv(package) SpanOwnerMap: struct {
     disjoint: Bool,
     entries: [SpanOwnerEntry],
+    primary_file: String{""},
+    file_index: [String:Int]{[String:Int]{}},
+    other_entries: [[SpanOwnerEntry]]{[[SpanOwnerEntry]]{}},
+    has_other_files: Bool{false},
 }
 
 priv span_owner_sort: fn(entries: ^[SpanOwnerEntry]) {
@@ -3327,37 +3332,15 @@ priv span_owner_sort: fn(entries: ^[SpanOwnerEntry]) {
     }
 }
 
-priv(package) sema_span_owner_map: fn(result: GraphModuleResult) -> SpanOwnerMap {
-    count: result.functions.len()
-    if count == 0 {
-        return SpanOwnerMap{disjoint: true, entries: [SpanOwnerEntry]{}}
-    }
-    ^entries: [SpanOwnerEntry]{}
-    entries.try_reserve(count) !! ()
-    loop (slot, f) in result.functions {
-        if f.source_file != result.source_file || f.source_span.start < 0 || f.source_span.start >= f.source_span.end {
-            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
-        }
-        entries.push(SpanOwnerEntry{start: f.source_span.start, end: f.source_span.end, slot: slot})
-    }
-    span_owner_sort(^entries)
-    loop i in 1..<entries.len() {
-        if entries[i].start < entries[i - 1].end {
-            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
-        }
-    }
-    SpanOwnerMap{disjoint: true, entries: ^^entries}
-}
-
-priv(package) sema_span_owner_slot: fn(map: SpanOwnerMap, span: foundation.Span) -> Int {
-    if !map.disjoint || map.entries.len() == 0 || span.start < 0 || span.end < span.start {
+priv span_owner_lookup: fn(entries: [SpanOwnerEntry], span: foundation.Span) -> Int {
+    if entries.len() == 0 || span.start < 0 || span.end < span.start {
         return -1
     }
     ^low: 0
-    ^high: map.entries.len()
+    ^high: entries.len()
     loop low < high {
         mid: (low + high) >> 1
-        if map.entries[mid].start <= span.start {
+        if entries[mid].start <= span.start {
             low = mid + 1
         } else {
             high = mid
@@ -3365,16 +3348,102 @@ priv(package) sema_span_owner_slot: fn(map: SpanOwnerMap, span: foundation.Span)
     }
     idx: low - 1
     if idx < 0 { return -1 }
-    if span.end <= map.entries[idx].end {
-        return map.entries[idx].slot
+    if span.end <= entries[idx].end {
+        return entries[idx].slot
     }
     -1
 }
 
+priv(package) sema_span_owner_map: fn(result: GraphModuleResult) -> SpanOwnerMap {
+    count: result.functions.len()
+    if count == 0 {
+        return SpanOwnerMap{disjoint: true, entries: [SpanOwnerEntry]{}, primary_file: result.source_file.copy()}
+    }
+    ^entries: [SpanOwnerEntry]{}
+    entries.try_reserve(count) !! ()
+    ^file_index: [String:Int]{}
+    ^other_entries: [[SpanOwnerEntry]]{}
+    loop (slot, f) in result.functions {
+        if f.source_span.start < 0 || f.source_span.start >= f.source_span.end {
+            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+        }
+        entry: SpanOwnerEntry{start: f.source_span.start, end: f.source_span.end, slot: slot}
+        if f.source_file == result.source_file {
+            entries.push(entry)
+        } else {
+            idx: if file_index.get(f.source_file) == .Val(found) {
+                found
+            } else {
+                next_idx: other_entries.len()
+                file_index[f.source_file.copy()] = next_idx
+                other_entries.push([SpanOwnerEntry]{})
+                next_idx
+            }
+            other_entries[idx].push(entry)
+        }
+    }
+    span_owner_sort(^entries)
+    loop i in 1..<entries.len() {
+        if entries[i].start < entries[i - 1].end {
+            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+        }
+    }
+    loop fi in 0..<other_entries.len() {
+        span_owner_sort(^other_entries[fi])
+        loop i in 1..<other_entries[fi].len() {
+            if other_entries[fi][i].start < other_entries[fi][i - 1].end {
+                return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+            }
+        }
+    }
+    has_other: other_entries.len() > 0
+    SpanOwnerMap{disjoint: true, entries: ^^entries, primary_file: result.source_file.copy(), file_index: ^^file_index, other_entries: ^^other_entries, has_other_files: has_other}
+}
+
+priv span_owner_slot_for_file: fn(map: SpanOwnerMap, target_file: String, span: foundation.Span) -> Int {
+    if !map.disjoint { return -1 }
+    if target_file == map.primary_file {
+        return span_owner_lookup(map.entries, span)
+    }
+    if map.has_other_files {
+        if map.file_index.get(target_file) == .Val(idx) {
+            return span_owner_lookup(map.other_entries[idx], span)
+        }
+    }
+    -1
+}
+
+priv(package) sema_span_owner_slot: fn(map: SpanOwnerMap, span: foundation.Span) -> Int {
+    if !map.disjoint || span.start < 0 || span.end < span.start {
+        return -1
+    }
+    if !map.has_other_files {
+        return span_owner_lookup(map.entries, span)
+    }
+    ^found: span_owner_lookup(map.entries, span)
+    ^matches: if found >= 0 { 1 } else { 0 }
+    loop file_entries in map.other_entries {
+        slot: span_owner_lookup(file_entries, span)
+        if slot >= 0 {
+            found = slot
+            matches += 1
+            if matches > 1 { return -1 }
+        }
+    }
+    if matches == 1 { found } else { -1 }
+}
+
 priv(package) sema_diagnostic_owner_slot: fn(map: SpanOwnerMap, source_file: String, diag: foundation.Diagnostic) -> Int {
-    if diag.source_path == .Val(path) && path != source_file { return -1 }
     span: diag.span ?? return -1
-    sema_span_owner_slot(map, span)
+    target_file: if diag.source_path == .Val(p) { p.copy() } else { source_file.copy() }
+    span_owner_slot_for_file(map, target_file, span)
+}
+
+priv sema_request_owner_slot: fn(map: SpanOwnerMap, req: ComptimeRequest) -> Int {
+    if req.dsl == .Val(d) && d.source_file != "" {
+        return span_owner_slot_for_file(map, d.source_file, req.span)
+    }
+    sema_span_owner_slot(map, req.span)
 }
 
 priv UnkeyedSplicePlan: struct {
@@ -3581,21 +3650,7 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
         if replay[prior].incomplete_reasons != fresh.incomplete_reasons || replay[prior].injected_function_keys != fresh.injected_function_keys || replay[prior].tests != fresh.tests { return false }
     }
     // `exact_int_reachable` is a monotonic OR across all bodies in the module.
-    next_exact_int: if !has_prior {
-        if !result.exact_int_reachable {
-            fresh.exact_int_reachable
-        } else if fresh.exact_int_reachable {
-            true
-        } else {
-            return false
-        }
-    } else if replay[prior].exact_int_reachable == fresh.exact_int_reachable {
-        result.exact_int_reachable
-    } else if fresh.exact_int_reachable {
-        true
-    } else {
-        return false
-    }
+    next_exact_int: result.exact_int_reachable || fresh.exact_int_reachable
     slots: slots2(result.functions)
     ^owned: [Int:Bool]{}
     loop key in keys {
@@ -3672,9 +3727,9 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
     } else {
         ^planned: UnkeyedSplicePlan?{None}
         if span_map.disjoint {
-            held_slots: [loop r in result.comptime_requests { sema_span_owner_slot(span_map, r.span) }]
-            before_slots: if has_prior { [loop r in replay[prior].comptime_requests { sema_span_owner_slot(span_map, r.span) }] } else { [Int]{} }
-            fresh_slots: [loop r in fresh.comptime_requests { sema_span_owner_slot(span_map, r.span) }]
+            held_slots: [loop r in result.comptime_requests { sema_request_owner_slot(span_map, r) }]
+            before_slots: if has_prior { [loop r in replay[prior].comptime_requests { sema_request_owner_slot(span_map, r) }] } else { [Int]{} }
+            fresh_slots: [loop r in fresh.comptime_requests { sema_request_owner_slot(span_map, r) }]
             planned = plan_span_owner_splice<ComptimeRequest>(
                 result.comptime_requests,
                 ^^held_slots,
@@ -3780,6 +3835,62 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
                 ^_: replace(^result.core_bodies[ci], ^^cb)
             }
         }
+    }
+    true
+}
+
+// Mirrors LocalSplice.landed_keyed: proves every unkeyed row in `result`
+// maps to its owning function via disjoint `(source_file, span)` in monotonic
+// function order, so `dirty_modules2` can skip the `"sema.bodies.owners.before"`
+// replay pass and splice directly in `sema_merge_body_owners`.
+priv dirty_landed_keyed: fn(result: GraphModuleResult, keys: [String]) -> Bool {
+    if !result.complete || result.incomplete_reasons.len() > 0 || result.faults.len() > 0 || result.eval_answers.len() > 0 {
+        return false
+    }
+    if result.injected_function_keys.len() > result.tests.len() {
+        return false
+    }
+    if result.injected_function_keys.len() > 0 || result.tests.len() > 0 {
+        loop test_fact in result.tests {
+            if !result.injected_function_keys.contains(test_fact.function.key) { return false }
+            if keys.contains(test_fact.function.key) { return false }
+        }
+        loop key in keys {
+            if result.injected_function_keys.contains(key) { return false }
+        }
+    }
+    if result.diagnostics.len() == 0 && result.comptime_requests.len() == 0 && result.copy_events.len() == 0 {
+        return true
+    }
+    ^dirty_keys: [String:Bool]{}
+    loop key in keys { dirty_keys[key.copy()] = true }
+    loop f in result.functions {
+        if dirty_keys.has_key(f.key) && f.tree.templates.len() > 0 { return false }
+    }
+    if result.comptime_requests.len() > 0 || result.diagnostics.len() > 0 {
+        loop source in result.comptime_body_sources {
+            if dirty_keys.has_key(source.function_key) && source.eval_module != None { return false }
+        }
+    }
+    span_map: sema_span_owner_map(result)
+    if !span_map.disjoint { return false }
+    ^prev: -1
+    loop d in result.diagnostics {
+        slot: sema_diagnostic_owner_slot(span_map, result.source_file, d)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
+    }
+    prev = -1
+    loop r in result.comptime_requests {
+        slot: sema_request_owner_slot(span_map, r)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
+    }
+    prev = -1
+    loop e in result.copy_events {
+        slot: sema_span_owner_slot(span_map, e.span)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
     }
     true
 }
@@ -3899,6 +4010,7 @@ dirty_modules2: fn(
     } else { dirty_modules.copy() }
     ^selected: [Int]{}
     ^exact: [Int]{}
+    ^replay: [Int]{}
     ^positions: [Int]{}
     ^wave: names_mod.name_table_sized(16)
     tracing: if trace_sink == .Val(sink) { sink.functions() } else { false }
@@ -3930,6 +4042,9 @@ dirty_modules2: fn(
                 if comptime_key_set_has(host_sites, source.module_identity, source.key) { break true }
             } ?? false
             if !capturing && !held && owners[i].len() > 0 && !owners[i].contains("") {
+                if !dirty_landed_keyed(bodies.modules[m], owners[i]) {
+                    replay.push(m)
+                }
                 exact.push(m)
                 positions.push(i)
                 loop key in owners[i] { ^_: names_mod.name_intern(^wave, key) }
@@ -3949,23 +4064,33 @@ dirty_modules2: fn(
     sema_lend_wave_state(^bodies)
     ^merged: [Int:Bool]{}
     if exact.len() > 0 {
-        // Replay the old owners to isolate their unkeyed contributions.
+        // Replay only modules whose unkeyed contributions cannot be proven
+        // disjoint by span ownership (mirroring LocalSplice.landed_keyed).
         // Only the new check may add demand. Both checks merge their type
         // deltas and invalidate cached call positions via the normal pass.
         graph.core_wave_rows = ^^wave
         held: module_body_rows_take(^bodies.modules, exact)
-        demand: demand_swap(^graph, demand_empty())
-        graph.asked_after_values = false
-        graph = check_modules(^type_delta, ^^graph, earlier_values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
-        before: module_body_rows_take(^bodies.modules, exact)
-        ^_: demand_swap(^graph, ^^demand)
+        ^before: [ModuleBodyRows]{}
+        if replay.len() > 0 {
+            demand: demand_swap(^graph, demand_empty())
+            graph.asked_after_values = false
+            graph = check_modules(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, true, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
+            before = module_body_rows_take(^bodies.modules, replay)
+            ^_: demand_swap(^graph, ^^demand)
+        }
         graph.asked_after_values = true
         graph = check_modules(^type_delta, ^^graph, values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules)!
         ^after: module_body_rows_take(^bodies.modules, exact)
         graph.core_wave_rows = names_mod.name_table_sized(4)
         module_body_rows_put(^bodies.modules, ^^held)
+        ^cursor: 0
         loop (row, m) in exact {
-            if sema_merge_body_owners(^bodies.modules[m], owners[positions[row]], before, row, ^after[row]) {
+            prior_row: if cursor < replay.len() && replay[cursor] == m {
+                at: cursor
+                cursor += 1
+                at
+            } else { -1 }
+            if sema_merge_body_owners(^bodies.modules[m], owners[positions[row]], before, prior_row, ^after[row]) {
                 merged[m] = true
             }
         }

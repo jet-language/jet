@@ -672,14 +672,27 @@ add_source_file_indexed: fn(files: ^[source_file.SourceFile], added_paths: ^name
     add_source_file_indexed_owned(^files, ^added_paths, ^added_row, ^added_ids, ^^owned, ^diagnostics)
 }
 
-collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [SourceUnit], modules: [LoadedModule], generated_sources: [source_file.SourceFile]) -> SourceFileCollection {
+SourceFileAuthIndex: struct {
+    entry_root: String,
+    auth_paths: names.NameTable,
+    auth_root: [Int],
+    auth_slot: [Int],
+    auth_ambiguous: [Bool],
+    gen_paths: names.NameTable,
+    gen_slot: [Int],
+}
+
+build_source_file_auth_index: fn(snapshot: AuthorizedSourceSnapshot, generated_sources: [source_file.SourceFile]) -> SourceFileAuthIndex {
     entry_root: entry_root_path(snapshot)
-    // Index authorized snapshot files once in O(N) so provenance checks avoid
-    // quadratic scans over roots and files.
-    ^auth_paths: names.name_table()
+    ^auth_total: 0
+    loop root in snapshot.roots { auth_total += root.files.len() }
+    ^auth_paths: names.name_table_sized(if auth_total > 16 { auth_total } else { 16 })
     ^auth_root: [Int]{-1}
     ^auth_slot: [Int]{-1}
     ^auth_ambiguous: [Bool]{false}
+    auth_root.try_reserve(auth_total + 1) !! ()
+    auth_slot.try_reserve(auth_total + 1) !! ()
+    auth_ambiguous.try_reserve(auth_total + 1) !! ()
     loop (root_index, root) in snapshot.roots {
         loop (file_index, file) in root.files {
             id: names.name_index(names.name_intern(^auth_paths, file.path))
@@ -694,32 +707,59 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             } else { auth_ambiguous[id] = true }
         }
     }
-    ^gen_paths: names.name_table()
+    ^gen_paths: names.name_table_sized(if generated_sources.len() > 16 { generated_sources.len() } else { 16 })
     ^gen_slot: [Int]{-1}
+    gen_slot.try_reserve(generated_sources.len() + 1) !! ()
     loop (generated_index, generated) in generated_sources {
         id: names.name_index(names.name_intern(^gen_paths, generated.path))
         loop gen_slot.len() <= id { gen_slot.push(-1) }
         if gen_slot[id] == -1 { gen_slot[id] = generated_index } else { gen_slot[id] = -2 }
     }
+    SourceFileAuthIndex{
+        entry_root: ^^entry_root,
+        auth_paths: ^^auth_paths,
+        auth_root: ^^auth_root,
+        auth_slot: ^^auth_slot,
+        auth_ambiguous: ^^auth_ambiguous,
+        gen_paths: ^^gen_paths,
+        gen_slot: ^^gen_slot,
+    }
+}
+
+collect_source_files_range: fn(
+    snapshot: AuthorizedSourceSnapshot,
+    source_units: [SourceUnit],
+    modules: [LoadedModule],
+    generated_sources: [source_file.SourceFile],
+    auth_index: SourceFileAuthIndex,
+    start: Int,
+    end: Int,
+    include_generated_tail: Bool,
+) -> SourceFileCollection {
+    entry_root: auth_index.entry_root
+    expected: (end - start) + (if include_generated_tail { generated_sources.len() } else { 0 })
     ^files: [source_file.SourceFile]{}
-    ^added_paths: names.name_table()
+    files.try_reserve(expected) !! ()
+    ^added_paths: names.name_table_sized(if expected > 16 { expected } else { 16 })
     ^added_row: [Int]{-1}
+    added_row.try_reserve(expected + 1) !! ()
     ^added_ids: [U64:Int]{}
     ^diagnostics: [foundation.Diagnostic]{}
-    loop loaded_module in modules {
-        if loaded_module.source_unit_index < 0 || loaded_module.source_unit_index >= source_units.len() {
+    loop mod_idx in start..<end {
+        unit_index: modules[mod_idx].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() {
             diagnostics.push(diagnostic_without_span("E0003", "a loaded module names no cataloged source unit", "module source bytes must be read from the exact authorized source snapshot or its explicit generated origin", "retain the catalog source-unit index returned by JetDriver"))
             skip
         }
-        unit: source_units[loaded_module.source_unit_index]
+        unit: source_units[unit_index]
         // Embedded Core modules have no authority root: their exact text is
         // the compiler-generated record the loader retained for them.
         if unit_is_embedded(unit) {
-            if names.name_find(auth_paths, physical_path2(entry_root, unit.path)) != None {
+            if names.name_find(auth_index.auth_paths, physical_path2(entry_root, unit.path)) != None {
                 diagnostics.push(diagnostic_without_span("E0003", "an embedded Core module aliases an authorized physical source", "Core library identities are distinct from immutable disk snapshots", "keep the embedded library origin for embedded Core sources"))
                 skip
             }
-            core_file: find_generated_source_indexed(generated_sources, gen_paths, gen_slot, unit.path, ^diagnostics) ?? {
+            core_file: find_generated_source_indexed(generated_sources, auth_index.gen_paths, auth_index.gen_slot, unit.path, ^diagnostics) ?? {
                 diagnostics.push(diagnostic_without_span("E0003", "an embedded Core module has no exact source text record", "Core source bytes are retained beside the loaded module", "retain the loader's Core source record"))
                 skip
             }
@@ -731,7 +771,7 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             skip
         }
         root: snapshot.roots[unit.root_index]
-        if root.identity != unit.root_identity || loaded_module.package_identity != unit.package_identity {
+        if root.identity != unit.root_identity || modules[mod_idx].package_identity != unit.package_identity {
             diagnostics.push(diagnostic_without_span("E0003", "a loaded module's provenance does not match its pinned source root and package", "source-unit identity, package identity, and bytes stay attached to one root", "rebuild the loaded module from its catalog source unit"))
             skip
         }
@@ -752,9 +792,9 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             segment: unit.source_segments[0]
             physical: physical_path2(entry_root, segment.source_file)
             ^same_record: false
-            if names.name_find(auth_paths, physical) == .Val(found_name) {
+            if names.name_find(auth_index.auth_paths, physical) == .Val(found_name) {
                 aid: names.name_index(found_name)
-                if !auth_ambiguous[aid] && auth_root[aid] == unit.root_index && auth_slot[aid] == unit.file_index {
+                if !auth_index.auth_ambiguous[aid] && auth_index.auth_root[aid] == unit.root_index && auth_index.auth_slot[aid] == unit.file_index {
                     same_record = true
                 }
             }
@@ -814,17 +854,17 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
                 // file's, so they only hold their place here.
                 loop (at, segment) in unit.source_segments {
                     if at == 0 { skip }
-                    added: find_generated_source_indexed(generated_sources, gen_paths, gen_slot, segment.source_file, ^diagnostics) ?? break
+                    added: find_generated_source_indexed(generated_sources, auth_index.gen_paths, auth_index.gen_slot, segment.source_file, ^diagnostics) ?? break
                     text = "{text}{" ".repeat(segment.generated.start - text.count_bytes())}{added.source}"
                 }
                 aggregate_file = Val(source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: text})
             }
             .CompilerGenerated -> {
-                if unit.file_index != -1 || names.name_find(auth_paths, physical_path2(entry_root, unit.path)) != None {
+                if unit.file_index != -1 || names.name_find(auth_index.auth_paths, physical_path2(entry_root, unit.path)) != None {
                     diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated source unit aliases an authorized physical source", "generated source identities are distinct from immutable disk snapshots", "use a unique compiler-generated origin path"))
                     skip
                 }
-                aggregate_file = find_generated_source_indexed(generated_sources, gen_paths, gen_slot, unit.path, ^diagnostics)
+                aggregate_file = find_generated_source_indexed(generated_sources, auth_index.gen_paths, auth_index.gen_slot, unit.path, ^diagnostics)
                 if aggregate_file == None {
                     diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated source unit has no exact generated text record", "generated source bytes must be preserved separately from authorized disk files", "retain the unique generated source record"))
                     skip
@@ -869,12 +909,12 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
                 .Snapshot -> {
                     ^raw_found: AuthorizedSourceFile?{None}
                     physical: physical_path2(entry_root, segment.source_file)
-                    if names.name_find(auth_paths, physical) == .Val(found_name) {
+                    if names.name_find(auth_index.auth_paths, physical) == .Val(found_name) {
                         aid: names.name_index(found_name)
-                        if auth_ambiguous[aid] {
+                        if auth_index.auth_ambiguous[aid] {
                             raw_found = find_snapshot_source_file(snapshot, unit.root_index, segment.source_file, ^diagnostics)
-                        } else if auth_root[aid] == unit.root_index {
-                            raw_found = Val(root.files[auth_slot[aid]].copy())
+                        } else if auth_index.auth_root[aid] == unit.root_index {
+                            raw_found = Val(root.files[auth_index.auth_slot[aid]].copy())
                         }
                     }
                     raw: raw_found ?? {
@@ -895,11 +935,11 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
                     add_source_file_indexed_owned(^files, ^added_paths, ^added_row, ^added_ids, ^^raw_entry, ^diagnostics)
                 }
                 .CompilerGenerated -> {
-                    if names.name_find(auth_paths, physical_path2(entry_root, segment.source_file)) != None {
+                    if names.name_find(auth_index.auth_paths, physical_path2(entry_root, segment.source_file)) != None {
                         diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated segment claims an authorized disk path", "compiler-produced text has a distinct non-disk identity", "give the generated segment a unique virtual origin"))
                         skip
                     }
-                    raw: find_generated_source_indexed(generated_sources, gen_paths, gen_slot, segment.source_file, ^diagnostics) ?? {
+                    raw: find_generated_source_indexed(generated_sources, auth_index.gen_paths, auth_index.gen_slot, segment.source_file, ^diagnostics) ?? {
                         diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated source segment has no exact generated text record", "generated source text and identity are retained explicitly", "retain the unique generated source record"))
                         skip
                     }
@@ -913,20 +953,27 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             }
         }
     }
-    ^seen_generated: names.name_table()
-    ^seen_generated_count: [Int]{0}
-    loop generated in generated_sources {
-        gid: names.name_index(names.name_intern(^seen_generated, generated.path))
-        loop seen_generated_count.len() <= gid { seen_generated_count.push(0) }
-        loop _ in 0..<seen_generated_count[gid] {
-            diagnostics.push(diagnostic_without_span("E0003", "two compiler-generated source records share one virtual identity", "generated source identity maps to one exact text payload", "give each generated source a unique identity"))
+    if include_generated_tail {
+        ^seen_generated: names.name_table_sized(if generated_sources.len() > 16 { generated_sources.len() } else { 16 })
+        ^seen_generated_count: [Int]{0}
+        loop generated in generated_sources {
+            gid: names.name_index(names.name_intern(^seen_generated, generated.path))
+            loop seen_generated_count.len() <= gid { seen_generated_count.push(0) }
+            loop _ in 0..<seen_generated_count[gid] {
+                diagnostics.push(diagnostic_without_span("E0003", "two compiler-generated source records share one virtual identity", "generated source identity maps to one exact text payload", "give each generated source a unique identity"))
+            }
+            seen_generated_count[gid] = seen_generated_count[gid] + 1
+            if names.name_find(auth_index.auth_paths, physical_path2(entry_root, generated.path)) != None {
+                diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated source record aliases an authorized disk path", "compiler output is never substituted for an authorized source record", "use a distinct generated-source identity"))
+            }
+            add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, generated, ^diagnostics)
         }
-        seen_generated_count[gid] = seen_generated_count[gid] + 1
-        if names.name_find(auth_paths, physical_path2(entry_root, generated.path)) != None {
-            diagnostics.push(diagnostic_without_span("E0003", "a compiler-generated source record aliases an authorized disk path", "compiler output is never substituted for an authorized source record", "use a distinct generated-source identity"))
-        }
-        add_source_file_indexed(^files, ^added_paths, ^added_row, ^added_ids, generated, ^diagnostics)
     }
     SourceFileCollection{files: files, diagnostics: diagnostics.copy(), complete: !has_errors2(diagnostics)}
+}
+
+collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [SourceUnit], modules: [LoadedModule], generated_sources: [source_file.SourceFile]) -> SourceFileCollection {
+    auth_index: build_source_file_auth_index(snapshot, generated_sources)
+    collect_source_files_range(snapshot, source_units, modules, generated_sources, auth_index, 0, modules.len(), true)
 }
 }

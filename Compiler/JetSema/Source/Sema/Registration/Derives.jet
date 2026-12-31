@@ -4713,6 +4713,50 @@ priv derive_codec_collect_parts: fn(type_table: foundation.Interner, ast_names: 
     done
 }
 
+priv DeriveFieldsReadyPart: struct {
+    failed: [Int],
+    edges_dep: [Int],
+    edges_node: [Int],
+}
+
+priv derive_fields_ready_range: fn(ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], readiness: DeriveReadiness, inputs: [shared3.RegistrationModuleInput], node_modules: [Int], node_positions: [Int], from: Int, to: Int) -> DeriveFieldsReadyPart {
+    ^failed: [Int]{}
+    ^edges_dep: [Int]{}
+    ^edges_node: [Int]{}
+    ^relied_on: [Int]{}
+    loop node in from..<to {
+        module_index: node_modules[node]
+        relied_on.clear()
+        if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
+            loop dependency in relied_on {
+                if dependency != node {
+                    edges_dep.push(dependency)
+                    edges_node.push(node)
+                }
+            }
+        } else {
+            failed.push(node)
+        }
+    }
+    DeriveFieldsReadyPart{failed: ^^failed, edges_dep: ^^edges_dep, edges_node: ^^edges_node}
+}
+
+priv derive_fields_ready_parts: fn(ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], readiness: DeriveReadiness, inputs: [shared3.RegistrationModuleInput], node_modules: [Int], node_positions: [Int], bounds: [Int], at: Int) -> [DeriveFieldsReadyPart] {
+    ^done: [DeriveFieldsReadyPart]{}
+    if at + 1 >= bounds.len() { return done }
+    if at + 2 == bounds.len() {
+        done.push(derive_fields_ready_range(ast_names, indexes, readiness, inputs, node_modules, node_positions, bounds[at], bounds[at + 1]))
+        return done
+    }
+    sema_derive_fields_ready: #Task(.Group) {
+        head: #Task derive_fields_ready_range(ast_names, indexes, readiness, inputs, node_modules, node_positions, bounds[at], bounds[at + 1])
+        rest: derive_fields_ready_parts(ast_names, indexes, readiness, inputs, node_modules, node_positions, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // One codec's graph-wide fixed point, into `ready`: a type has it when it
 // asks for it explicitly or writes it (`readiness.foreign`), or when the
 // structural auto-derive selects it over every module at once, as
@@ -4765,14 +4809,26 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
             failed.push(false)
             dependents.push([Int]{})
         }
-        ^relied_on: [Int]{}
-        loop (node, module_index) in node_modules {
-            relied_on.clear()
-            if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
-                loop dependency in relied_on {
-                    if dependency != node { dependents[dependency].push(node) }
+        check_workers: threads_mod.compiler_threads_admit(threads, names.len(), names.len(), 32, 0, 0)
+        if check_workers <= 1 {
+            ^relied_on: [Int]{}
+            loop (node, module_index) in node_modules {
+                relied_on.clear()
+                if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
+                    loop dependency in relied_on {
+                        if dependency != node { dependents[dependency].push(node) }
+                    }
+                } else { failed[node] = true }
+            }
+        } else {
+            bounds: [loop k in 0..<(check_workers + 1) { k * names.len() /% check_workers }]
+            parts: derive_fields_ready_parts(ast_names, indexes, readiness, inputs, node_modules, node_positions, bounds, 0)
+            loop part in parts {
+                loop node in part.failed { failed[node] = true }
+                loop ei in 0..<part.edges_dep.len() {
+                    dependents[part.edges_dep[ei]].push(part.edges_node[ei])
                 }
-            } else { failed[node] = true }
+            }
         }
         derive_fail_dependents(^failed, dependents)
         loop (node, name) in names {
@@ -6261,6 +6317,64 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
     selected
 }
 
+priv derive_foreign_codec_one: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, indexes: [DeriveItemIndex], inputs: [RegistrationModuleInput], trait_name: String, threads: threads_mod.CompilerThreads) -> CodecNames {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^readiness: DeriveReadiness{trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: CodecNames{}, global: true}
+    ^ready: CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
+    derive_codec_ready(type_table, ^type_delta, ast_names, indexes, ^readiness, inputs, trait_name, ^ready, threads: threads)
+    ready
+}
+
+priv derive_foreign_codec_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, indexes: [DeriveItemIndex], inputs: [RegistrationModuleInput], codec_names: [String], sub_threads: threads_mod.CompilerThreads, at: Int, out: ^[CodecNames?]) Err! {
+    if at >= codec_names.len() { return }
+    if at + 1 >= codec_names.len() {
+        out[at] = Val(derive_foreign_codec_one(type_table, ast_names, indexes, inputs, codec_names[at], sub_threads))
+        return
+    }
+    sema_derive_foreign_codecs_group: #Task(.Group) {
+        head: #Task derive_foreign_codec_one(type_table, ast_names, indexes, inputs, codec_names[at], sub_threads)
+        derive_foreign_codec_parts(type_table, ast_names, indexes, inputs, codec_names, sub_threads, at + 1, ^out)!
+        out[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv derive_foreign_tables_range: fn(held_names: [[String]], ready_per_codec: [CodecNames], codec_names: [String], from: Int, to: Int) -> [CodecNames] {
+    ^out: [CodecNames]{}
+    out.try_reserve(to - from) !! ()
+    loop idx in from..<to {
+        names: held_names[idx]
+        if names.len() == 0 {
+            out.push(CodecNames{})
+        } else {
+            ^table: CodecNames{names: names_mod.name_table_sized(names.len() + 3)}
+            loop name in names {
+                loop (c_idx, trait_name) in codec_names {
+                    if codec_names_has(ready_per_codec[c_idx], trait_name, name) || codec_names_tree_has(ready_per_codec[c_idx], trait_name, name) {
+                        codec_names_add(^table, trait_name, name)
+                    }
+                }
+            }
+            out.push(^^table)
+        }
+    }
+    ^^out
+}
+
+priv derive_foreign_tables_parts: fn(held_names: [[String]], ready_per_codec: [CodecNames], codec_names: [String], bounds: [Int], part: Int, parts: ^[[CodecNames]?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(derive_foreign_tables_range(held_names, ready_per_codec, codec_names, from, to))
+        return
+    }
+    sema_derive_foreign_tables_group: #Task(.Group) {
+        head: #Task derive_foreign_tables_range(held_names, ready_per_codec, codec_names, from, to)
+        derive_foreign_tables_parts(held_names, ready_per_codec, codec_names, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 derive_foreign_codecs: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, inputs: [RegistrationModuleInput], threads: threads_mod.CompilerThreads) -> [CodecNames] Err! {
     ^indexes: [DeriveItemIndex]{}
     ^held_names: [[String]]{}
@@ -6270,22 +6384,41 @@ derive_foreign_codecs: fn(type_table: foundation.Interner, type_delta: ^[foundat
         indexes = replace(^done.indexes, [DeriveItemIndex]{})
         held_names = replace(^done.held_names, [[String]]{})
     } else { derive_foreign_scan_spawn(type_table, ^type_delta, ast_names, inputs, 0, workers, ^indexes, ^held_names)! }
-    ^readiness: DeriveReadiness{trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: CodecNames{}, global: true}
-    ^ready: CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
-    loop codec in DERIVE_CODEC_METHODS { derive_codec_ready(type_table, ^type_delta, ast_names, indexes, ^readiness, inputs, codec.name, ^ready, threads: threads) }
-    tables: [loop names in held_names {
-        ^table: CodecNames{names: names_mod.name_table_sized(names.len() + 3)}
-        loop name in names {
-            loop codec in DERIVE_CODEC_METHODS {
-                trait_name: codec.name
-                if codec_names_has(ready, trait_name, name) || codec_names_tree_has(ready, trait_name, name) {
-                    codec_names_add(^table, trait_name, name)
-                }
-            }
+    codec_names: [loop codec in DERIVE_CODEC_METHODS { codec.name.copy() }]
+    ^ready_per_codec: [CodecNames]{}
+    ready_per_codec.try_reserve(codec_names.len()) !! ()
+    if workers > 1 && codec_names.len() > 1 {
+        sub_cap: if workers /% codec_names.len() > 1 { workers /% codec_names.len() } else { 1 }
+        sub_threads: threads_mod.compiler_threads_capped(threads, sub_cap)
+        ^codec_slots: [CodecNames?]{}
+        codec_slots.try_reserve(codec_names.len()) !! ()
+        loop _ in 0..<codec_names.len() { codec_slots.push(None) }
+        derive_foreign_codec_parts(type_table, ast_names, indexes, inputs, codec_names, sub_threads, 0, ^codec_slots)!
+        loop c in 0..<codec_slots.len() {
+            ready_per_codec.push(threads_mod.compiler_threads_slot_taken(replace(^codec_slots[c], CodecNames?{None})))
         }
-        table
-    }]
-    tables
+    } else {
+        loop trait_name in codec_names {
+            ready_per_codec.push(derive_foreign_codec_one(type_table, ast_names, indexes, inputs, trait_name, threads))
+        }
+    }
+    if workers <= 1 {
+        return Ok(derive_foreign_tables_range(held_names, ready_per_codec, codec_names, 0, held_names.len()))
+    }
+    ^table_weights: [Int]{}
+    table_weights.try_reserve(held_names.len()) !! ()
+    loop names in held_names { table_weights.push(1 + names.len()) }
+    table_bounds: threads_mod.compiler_threads_partition(table_weights, workers)
+    ^table_parts: [[CodecNames]?]{}
+    table_parts.try_reserve(table_bounds.len() - 1) !! ()
+    loop _ in 0..<(table_bounds.len() - 1) { table_parts.push(None) }
+    derive_foreign_tables_parts(held_names, ready_per_codec, codec_names, table_bounds, 0, ^table_parts)!
+    ^tables: [CodecNames]{}
+    tables.try_reserve(held_names.len()) !! ()
+    loop p in 0..<table_parts.len() {
+        tables.extend(threads_mod.compiler_threads_slot_taken(replace(^table_parts[p], [CodecNames]?{None})))
+    }
+    ^^tables
 }
 
 priv derive_held_syntax_type_names: fn(ty: foundation.Type, names: ^[String]) {
@@ -6634,6 +6767,10 @@ computed_field_getter_function: fn(ast_names: names_mod.NameTable, func: foundat
 derive_computed_getters: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item]) {
     loop index in 0..<items.len() {
         if items[index].in_place() == .Struct(definition) {
+            has_computed: loop field in definition.fields {
+                if field.computed != None { break true }
+            } ?? false
+            if !has_computed { skip }
             ^rewrite: inline_rewrite_empty()
             loop field in definition.fields {
                 receiver: foundation.ast_add_expr_ident(^tables, names_mod.NAME_SELF, field.name_span, foundation.AST_NODE_GENERATED)
@@ -6689,6 +6826,10 @@ derive_computed_getters: fn(type_table: foundation.Interner, type_delta: ^[found
         // An enum's getters come from the parser; their formulas read the
         // shared and computed fields they name the same way.
         if items[index].in_place() == .Enum(definition) {
+            has_computed_enum: loop method in definition.methods {
+                if computed_field_getter_function(ast_names, method) { break true }
+            } ?? false
+            if !has_computed_enum { skip }
             ^rewrite: inline_rewrite_empty()
             ^computed: false
             loop method in definition.methods {

@@ -84,6 +84,7 @@ JoinInputs: struct {
     base_types: [Int]{[Int]{}},
     fn_row: [Int]{[Int]{}},
     method_row: [Int]{[Int]{}},
+    method_rt: [Int]{[Int]{}},
     // Pre-interned IR data row for >23B string literals, keyed by CoreKept.names index.
     text_data: [Int:Int]{[Int:Int]{}},
     // Emit per-row timing/status lines into `log` only when explicitly enabled.
@@ -154,12 +155,24 @@ join_names_live: fn(m: ^Module, kept: [shared3_mod.CoreKept], live: [Bool], part
     loop name in JOIN_ROUTINES { ^_: intern_name(^m, name) }
     ^seen_lit: [Int:Bool]{}
     ^items: [{text: String, nid: Int}]{}
+    ^seen_mrt: [Int:Bool]{}
+    ^mrt_syms: [String]{}
     one: kept[0]
     has_live: live.len() > 0
     loop row in 0..<part_of.len() {
         part: part_of[row]
         if part < 0 || (has_live && !live[row]) { skip }
         given: one.parts[part].bodies[body_of[row]]
+        loop fi in 0..<given.body.fact_kind.len() {
+            if given.body.fact_kind[fi] != walk.FACT_ROW { skip }
+            target: Int{given.body.fact_a[fi]}
+            if target < 0 || target >= one.method.len() || seen_mrt.has_key(target) { skip }
+            seen_mrt[target] = true
+            mk: one.method[target]
+            if (mk.starts_with("function:<corelib>/") || mk.starts_with("method:<corelib>/")) && keyed_function(m, mk) == None {
+                mrt_syms.push(core_symbol(mk))
+            }
+        }
         tree_i: one.module_tree[given.at_module]
         if tree_i < 0 { skip }
         loop n in 0..<given.body.node_kind.len() {
@@ -172,6 +185,10 @@ join_names_live: fn(m: ^Module, kept: [shared3_mod.CoreKept], live: [Bool], part
             }
         }
     }
+    if mrt_syms.len() > 1 {
+        mrt_syms.sort_by(fn(a: String, b: String) { a <=> b })
+    }
+    loop sym in mrt_syms { ^_: intern_name(^m, sym) }
     if items.len() > 1 {
         items.sort_by(fn(left: {text: String, nid: Int}, right: {text: String, nid: Int}) {
             if left.text != right.text { left.text <=> right.text } else { left.nid <=> right.nid }
@@ -202,6 +219,9 @@ priv join_push_type_one_live: fn(m: Module, kept: shared3_mod.CoreKept, prog: wa
     tkind: prog.type_kind[ty]
     if tkind == walk.KIND_LIST || tkind == walk.KIND_OPTION {
         join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.type_row[ty]}, ^seen_base, ^seen_part, ^live, ^work)
+    } else if tkind == walk.KIND_RESULT {
+        join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.type_row[ty]}, ^seen_base, ^seen_part, ^live, ^work)
+        join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.argument[ty]}, ^seen_base, ^seen_part, ^live, ^work)
     } else if tkind == walk.KIND_STRUCT {
         srow: Int{prog.type_row[ty]}
         loop fidx in Int{prog.struct_start[srow]}..<Int{prog.struct_start[srow + 1]} {
@@ -213,6 +233,13 @@ priv join_push_type_one_live: fn(m: Module, kept: shared3_mod.CoreKept, prog: wa
             loop pidx in Int{prog.payload_start[v]}..<Int{prog.payload_start[v + 1]} {
                 join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.payload_type[pidx]}, ^seen_base, ^seen_part, ^live, ^work)
             }
+        }
+    } else if tkind == walk.KIND_CORE {
+        crow: Int{prog.type_row[ty]}
+        if prog.core_head[crow] == prog.heads.map {
+            cstart: Int{prog.core_start[crow]}
+            join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.core_part[cstart]}, ^seen_base, ^seen_part, ^live, ^work)
+            join_push_type_one_live(m, kept, prog, part, base_n, by_id, map_by_kv, Int{prog.core_part[cstart + 1]}, ^seen_base, ^seen_part, ^live, ^work)
         }
     }
     ty_row: join_lookup_type_row(m, by_id, map_by_kv, kept, prog, ty)
@@ -229,14 +256,21 @@ priv join_push_type_one_live: fn(m: Module, kept: shared3_mod.CoreKept, prog: wa
         if keyed_function(m, "#unique<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
         if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
         if keyed_function(m, "#copy<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
-        if keyed_function(m, "#settle<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
     } else if m.types[ty_row].kind == .Aggregate {
         if shape_name != "" && keyed_function(m, "#copy<{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
         if keyed_function(m, "#copy<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
-        if keyed_function(m, "#settle<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
-    } else if m.types[ty_row].kind == .Pointer && (tkind == walk.KIND_OPTION || tkind == walk.KIND_ENUM) {
+    } else if m.types[ty_row].kind == .Pointer && (tkind == walk.KIND_OPTION || tkind == walk.KIND_ENUM || tkind == walk.KIND_RESULT) {
+        if drop_key.starts_with("#drop<shape:box:") && shape_name != "" && keyed_function(m, "#clone<box|{shape_name}>") == .Val(h) { join_enqueue(^live, ^work, h) }
         if keyed_function(m, "#clone<box|{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
     }
+}
+
+priv join_push_settle_one_live: fn(m: Module, kept: shared3_mod.CoreKept, prog: walk.Program, by_id: [U32:Int], map_by_kv: [Int:Int], ty: Int, live: ^[Bool], work: ^[Int]) {
+    if !m.user_values || ty < 0 || ty >= prog.type_kind.len() { return }
+    ty_row: join_lookup_type_row(m, by_id, map_by_kv, kept, prog, ty)
+    if ty_row < 0 { return }
+    rk: row_key2(m, ty_row)
+    if keyed_function(m, "#settle.val<{rk}>") == .Val(h) { join_enqueue(^live, ^work, h) }
 }
 
 // Demand-driven liveness step for one reachable `retained_walk` kept body:
@@ -286,6 +320,42 @@ join_walk_body_live: fn(m: Module, kept: shared3_mod.CoreKept, prep: ^JoinPrep, 
     }
     loop raw_ty in given.body.node_type {
         join_push_type_one_live(m, kept, prog, part, base_n, prep.by_id, prep.map_by_kv, Int{raw_ty}, ^seen_base, ^seen_part, ^live, ^work)
+    }
+    if m.user_values {
+        loop s in 0..<given.body.stmt_kind.len() {
+            if given.body.stmt_kind[s] == walk.STMT_SET {
+                target: Int{given.body.stmt_local[s]}
+                if target >= 0 && target < given.body.node_type.len() && feed.far(given.body, target) {
+                    join_push_settle_one_live(m, kept, prog, prep.by_id, prep.map_by_kv, Int{given.body.node_type[target]}, ^live, ^work)
+                }
+            }
+        }
+        loop n in 0..<given.body.node_kind.len() {
+            nk: given.body.node_kind[n]
+            if nk == walk.NODE_CALL && given.body.node_b[n] > U32{0} {
+                a: Int{given.body.node_a[n]}
+                if a >= 0 && a < given.body.node_type.len() {
+                    aty: Int{given.body.node_type[a]}
+                    if aty < prog.type_kind.len() && prog.type_kind[aty] == walk.KIND_LIST {
+                        join_push_settle_one_live(m, kept, prog, prep.by_id, prep.map_by_kv, Int{prog.type_row[aty]}, ^live, ^work)
+                    }
+                }
+            } else if nk == walk.NODE_EXCHANGE && given.body.node_b[n] <= U32{1} {
+                a: Int{given.body.node_a[n]}
+                if a >= 0 && a < given.body.list.len() {
+                    p_row: Int{given.body.list[a]}
+                    if p_row >= 0 && p_row < given.body.node_type.len() {
+                        join_push_settle_one_live(m, kept, prog, prep.by_id, prep.map_by_kv, Int{given.body.node_type[p_row]}, ^live, ^work)
+                    }
+                }
+                if given.body.node_b[n] == U32{1} && a + 1 < given.body.list.len() {
+                    p2_row: Int{given.body.list[a + 1]}
+                    if p2_row >= 0 && p2_row < given.body.node_type.len() {
+                        join_push_settle_one_live(m, kept, prog, prep.by_id, prep.map_by_kv, Int{given.body.node_type[p2_row]}, ^live, ^work)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -387,6 +457,47 @@ priv join_lookup_type_row: fn(m: Module, by_id: [U32:Int], map_by_kv: [Int:Int],
                 if by_id.get(oid.id) == .Val(found) { return found }
             }
         }
+    } else if program.type_kind[ty] == walk.KIND_RESULT {
+        ok_ty: Int{program.type_row[ty]}
+        err_ty: Int{program.argument[ty]}
+        ^ok_id: if ok_ty == Int{walk.TYPE_UNIT} {
+            foundation.TYPE_ID_UNIT
+        } else {
+            join_type_id(m, kept, program, ok_ty)
+        }
+        if foundation.type_is_none(ok_id) {
+            orow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, ok_ty)
+            if orow >= 0 { ok_id = m.types[orow].ty }
+        }
+        ^err_id: join_type_id(m, kept, program, err_ty)
+        if foundation.type_is_none(err_id) {
+            erow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, err_ty)
+            if erow >= 0 { err_id = m.types[erow].ty }
+        }
+        if !foundation.type_is_none(ok_id) && !foundation.type_is_none(err_id) {
+            rid: type_views.type_find_view(m.interner[0], foundation.TypeView.Result{ok: ok_id, err: err_id})
+            if !foundation.type_is_none(rid) {
+                if by_id.get(rid.id) == .Val(found) { return found }
+            }
+            orow: if ok_ty == Int{walk.TYPE_UNIT} { -1 } else { join_lookup_type_row(m, by_id, map_by_kv, kept, program, ok_ty) }
+            if orow >= 0 && m.types[orow].ty.id != ok_id.id {
+                rid2: type_views.type_find_view(m.interner[0], foundation.TypeView.Result{ok: m.types[orow].ty, err: err_id})
+                if !foundation.type_is_none(rid2) {
+                    if by_id.get(rid2.id) == .Val(found) { return found }
+                }
+            }
+            if orow >= 0 {
+                loop (r_idx, r_ty) in m.types {
+                    if foundation.type_is_none(r_ty.ty) { skip }
+                    if type_views.type_view(m.interner[0], r_ty.ty) == .Result(tok, terr) && terr.id == err_id.id {
+                        if tok.id == ok_id.id || tok.id == m.types[orow].ty.id { return r_idx }
+                        if type_views.type_view(m.interner[0], tok) == .Map(mk, _, mv) {
+                            if map_by_kv.get((Int{mk.id} << 32) | Int{mv.id}) == .Val(mrow) && mrow == orow { return r_idx }
+                        }
+                    }
+                }
+            }
+        }
     }
     -1
 }
@@ -410,6 +521,36 @@ priv join_seed_lay: fn(lay: ^feed.Layouts, m: Module, by_id: [U32:Int], map_by_k
             irow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, inner_ty)
             if irow >= 0 { ^_: join_seed_lay(^lay, m, by_id, map_by_kv, kept, program, inner_ty, irow) }
         }
+    } else if kind == walk.KIND_RESULT {
+        ok_ty: Int{program.type_row[ty]}
+        if ok_ty > 0 && ok_ty != Int{walk.TYPE_UNIT} && ok_ty < program.type_kind.len() && (ok_ty >= lay.known.len() || lay.known[ok_ty] != feed.LAY_KNOWN) {
+            orow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, ok_ty)
+            if orow >= 0 { ^_: join_seed_lay(^lay, m, by_id, map_by_kv, kept, program, ok_ty, orow) }
+        }
+        err_ty: Int{program.argument[ty]}
+        if err_ty > 0 && err_ty < program.type_kind.len() && (err_ty >= lay.known.len() || lay.known[err_ty] != feed.LAY_KNOWN) {
+            erow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, err_ty)
+            if erow >= 0 { ^_: join_seed_lay(^lay, m, by_id, map_by_kv, kept, program, err_ty, erow) }
+        }
+    } else if kind == walk.KIND_ENUM && m.types[row].kind == .Aggregate {
+        if ty < lay.known.len() && lay.known[ty] == 3 { return false }
+        feed.lay_ensure(^lay, ty)
+        lay.known[ty] = 3
+        at_e: Int{program.type_row[ty]}
+        v_first: Int{program.enum_start[at_e]}
+        v_end: Int{program.enum_start[at_e + 1]}
+        loop vi in v_first..<v_end {
+            p_first: Int{program.payload_start[vi]}
+            p_end: Int{program.payload_start[vi + 1]}
+            loop pi in p_first..<p_end {
+                pty: Int{program.payload_type[pi]}
+                if pty > 0 && pty < program.type_kind.len() && (pty >= lay.known.len() || lay.known[pty] == 0) {
+                    prow: join_lookup_type_row(m, by_id, map_by_kv, kept, program, pty)
+                    if prow >= 0 { ^_: join_seed_lay(^lay, m, by_id, map_by_kv, kept, program, pty, prow) }
+                }
+            }
+        }
+        lay.known[ty] = 0
     }
     if ty < lay.known.len() && lay.known[ty] == feed.LAY_KNOWN { return true }
     if feed.simple(U32{ty}) || U32{ty} == walk.TYPE_FLOAT || U32{ty} == walk.TYPE_STRING {
@@ -661,6 +802,7 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
     out.base_types = [loop _ in owned_kept[0].type_id { -2 }]
     out.fn_row = [loop _ in owned_kept[0].key { -2 }]
     out.method_row = [loop _ in owned_kept[0].method { -2 }]
+    out.method_rt = [loop _ in owned_kept[0].method { -1 }]
     ^live_mod: [loop _ in owned_kept[0].source { false }]
     ^base_lay: feed.Layouts{}
     base_lay.base = JOIN_GLUES
@@ -702,6 +844,14 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
                         keyed_function(m, owned_kept[0].method[target]) ?? -1
                     }
                     out.method_row[target] = if mrow >= 0 && (!has_live || live[mrow]) && !m.functions[mrow].asm { mrow } else { -1 }
+                    if out.method_row[target] < 0 {
+                        mk: owned_kept[0].method[target]
+                        if mk.starts_with("function:<corelib>/") || mk.starts_with("method:<corelib>/") {
+                            if interned_name(m, core_symbol(mk)) == .Val(rt_id) {
+                                out.method_rt[target] = rt_id
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -792,6 +942,8 @@ join_feed: fn(m: Module, fast: IRX64FastModule) -> feed.Feed {
     f.methods = JOIN_METHODS
     f.path_symbol = Int{machine.symbol(X64_LOCAL_DATA, machine.SYM_DATA)}
     f.constants = JOIN_GLUES
+    f.user_values = m.user_values
+    f.param_default_base = if fast.join.kept.len() > 0 { fast.join.kept[0].values.param_default_base } else { 0 }
     f
 }
 
@@ -817,6 +969,11 @@ join_type_id: fn(m: Module, kept: shared3_mod.CoreKept, program: walk.Program, t
         }
         return tid
     }
+    if ty == Int{walk.TYPE_ERR} || ty == Int{walk.TYPE_ERR_INFERRED} {
+        err_idx: Int{walk.TYPE_ERR}
+        if err_idx < kept.type_id.len() && !foundation.type_is_none(kept.type_id[err_idx]) { return kept.type_id[err_idx] }
+        return foundation.type_none()
+    }
     if kind == walk.KIND_LIST {
         item: join_type_id(m, kept, program, Int{program.type_row[ty]})
         if foundation.type_is_none(item) { return item }
@@ -826,6 +983,12 @@ join_type_id: fn(m: Module, kept: shared3_mod.CoreKept, program: walk.Program, t
         inner: join_type_id(m, kept, program, Int{program.type_row[ty]})
         if foundation.type_is_none(inner) { return inner }
         return type_views.type_find_view(m.interner[0], foundation.TypeView.Option{inner: inner})
+    }
+    if kind == walk.KIND_RESULT {
+        ok: join_type_id(m, kept, program, Int{program.type_row[ty]})
+        err: join_type_id(m, kept, program, Int{program.argument[ty]})
+        if foundation.type_is_none(ok) || foundation.type_is_none(err) { return foundation.type_none() }
+        return type_views.type_find_view(m.interner[0], foundation.TypeView.Result{ok: ok, err: err})
     }
     foundation.type_none()
 }
@@ -957,7 +1120,12 @@ join_symbol: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, part: I
     if id >= JOIN_METHODS {
         mkey: patch.f[0].method_key[id - JOIN_METHODS]
         found: join_method(^patch, m, fast, part, mkey)
-        return if found < 0 { I64{0 - JOIN_METHOD} } else { machine.symbol(found, machine.SYM_FUNCTION) }
+        if found >= 0 { return machine.symbol(found, machine.SYM_FUNCTION) }
+        method_i: mkey >> 32
+        if method_i >= 0 && method_i < fast.join.method_rt.len() && fast.join.method_rt[method_i] >= 0 {
+            return I64{flat_routine(fast, fast.join.method_rt[method_i])}
+        }
+        return I64{0 - JOIN_METHOD}
     }
     none: I64{0 - JOIN_GLUE}
     ty: join_type(^patch, m, fast, part, (id - JOIN_GLUES) /% feed.GLUES)
@@ -978,19 +1146,25 @@ join_symbol: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, part: I
         return if cached < 0 { none } else { machine.symbol(cached, machine.SYM_FUNCTION) }
     }
     ^found_helper: Int?{None}
-    if (what == feed.GLUE_COPY || what == feed.GLUE_UNIQUE) && m.types[ty].drop.id != U32{0} {
+    if (what == feed.GLUE_COPY || what == feed.GLUE_UNIQUE || what == feed.GLUE_BOX_COPY) && m.types[ty].drop.id != U32{0} {
         drop_key: name2(m, m.types[ty].drop)
         if drop_key.starts_with("#drop<shape:") && drop_key.len() > 7 {
             shape_name: drop_key.slice(6, drop_key.len() - 1)
-            skey: if what == feed.GLUE_COPY { "#copy<{shape_name}>" } else { "#unique<{shape_name}>" }
-            found_helper = keyed_function(m, skey)
+            if what == feed.GLUE_BOX_COPY {
+                if drop_key.starts_with("#drop<shape:box:") {
+                    found_helper = keyed_function(m, "#clone<box|{shape_name}>")
+                }
+            } else {
+                skey: if what == feed.GLUE_COPY { "#copy<{shape_name}>" } else { "#unique<{shape_name}>" }
+                found_helper = keyed_function(m, skey)
+            }
         }
     }
     if found_helper == None {
         key: if what == {
             feed.GLUE_COPY -> "#copy<{row_key2(m, ty)}>"
             feed.GLUE_UNIQUE -> "#unique<{row_key2(m, ty)}>"
-            feed.GLUE_SETTLE -> "#settle<{row_key2(m, ty)}>"
+            feed.GLUE_SETTLE -> "#settle.val<{row_key2(m, ty)}>"
             feed.GLUE_BOX_COPY -> "#clone<box|{row_key2(m, ty)}>"
             else -> {
                 patch.glue_cache[ckey] = -1
@@ -1087,6 +1261,7 @@ join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int,
     feed.rows_feed(^patch.f[0], ^patch.flat, given.body, program, tables, kept.names, lines_tbl, kept.constant, kept.settled, fast.join.values.default_number, kept.plain_nominal)
     if patch.flat.found > 0 || patch.flat.maybe > 0 {
         patch.why = JOIN_OWNER
+        patch.detail = "found={patch.flat.found} maybe={patch.flat.maybe} vals={patch.flat.vals.len()}"
         log.push("rows {join_reason_name(JOIN_OWNER)} {lines} 0 {given.check_ns} 0 0 0 {key}")
         return None
     }

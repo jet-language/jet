@@ -765,6 +765,34 @@ move_at2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, base: Int, offset: I
     _: emit2(^b.f, Op2.Store, -1, base, offset, part, b.line)
 }
 
+// The IR function settling a value of type row `row` stored at address `at`
+// (either an aggregate's address or a pointer to a stored box-pointer slot)
+// into the allocator owning `at`'s storage. Used by the direct backend's
+// `GLUE_SETTLE`.
+settle_value_helper: fn(m: ^Module, p: Program, b: ^Builder, row: Int) -> Int {
+    helper_key: "#settle.val<{row_key2(m, row)}>"
+    known: direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "settle_val", helper_key, "jet_ir_settle_val_", "", 0))
+    at: new_slot(^a, pointer_row2(^m), SlotKind.Param, intern_name(^m, "at"))
+    if m.user_values && move_needs(^m, p, row) {
+        saved: move_open(p, ^m, ^a, MOVE_ENTER_AT, at)
+        move_at2(^m, p, ^a, row, at, 0)
+        move_close(p, ^m, ^a, saved)
+    }
+    if a.error != "" {
+        emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        function_bind(^m, helper_key, -1)
+        fail(^b, a.error_span, a.error)
+        return -1
+    }
+    emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
 // Whether a byte copy of a box holding `shape` shares a member with it.
 
 }

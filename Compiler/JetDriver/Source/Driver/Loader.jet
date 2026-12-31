@@ -170,54 +170,31 @@ priv load_jci_skip: fn(
     flags
 }
 
-// The provenance reader needs only the source index and package binding.
-// Never slice the loaded modules: that would copy the parsed programs.
-priv source_file_part: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], start: Int, end: Int, final_part: Bool) -> shared4.SourceFileCollection {
-    ^needed: [String:Bool]{}
-    ^headers: [shared4.LoadedModule]{}
-    headers.try_reserve(end - start) !! ()
-    loop index in start..<end {
-        if !final_part {
-            unit: units[modules[index].source_unit_index]
-            if shared4.unit_is_embedded(unit) {
-                needed[unit.path.copy()] = true
-            } else {
-                if unit.source_origin == shared3.SourceOrigin.CompilerGenerated { needed[unit.path.copy()] = true }
-                loop segment in unit.source_segments {
-                    if segment.origin == shared3.SourceOrigin.CompilerGenerated { needed[segment.source_file.copy()] = true }
-                }
-            }
-        }
-        headers.push(shared4.LoadedModule{
-            source_unit_index: modules[index].source_unit_index, package_identity: modules[index].package_identity.copy(),
-            source_identity: "", module_identity: names.module_none(), module_name: "", program: items_mod.ast_program(),
-        })
-    }
-    // The collector appends all generated files after module references.
-    // Only the final part may append files not already used by that part.
-    if final_part { return shared4.collect_source_files(snapshot, units, headers, generated) }
-    ^local: [source_file.SourceFile]{}
-    loop file in generated {
-        if needed.has_key(file.path) { local.push(file.copy()) }
-    }
-    shared4.collect_source_files(snapshot, units, headers, local)
-}
-
-priv source_file_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], bounds: [Int], part: Int, parts: ^[shared4.SourceFileCollection]) {
+priv source_file_parts: fn(
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    units: [shared4.SourceUnit],
+    modules: [shared4.LoadedModule],
+    generated: [source_file.SourceFile],
+    auth_index: shared4.SourceFileAuthIndex,
+    bounds: [Int],
+    part: Int,
+    parts: ^[shared4.SourceFileCollection],
+) {
     start: bounds[part]
     if part + 2 == bounds.len() {
-        parts.push(source_file_part(snapshot, units, modules, generated, start, modules.len(), true))
+        parts.push(shared4.collect_source_files_range(snapshot, units, modules, generated, auth_index, start, modules.len(), true))
         return
     }
     load_source_tasks: #Task(.Group) {
-        head: #Task source_file_part(snapshot, units, modules, generated, start, bounds[part + 1], false)
-        source_file_parts(snapshot, units, modules, generated, bounds, part + 1, ^parts)
+        head: #Task shared4.collect_source_files_range(snapshot, units, modules, generated, auth_index, start, bounds[part + 1], false)
+        source_file_parts(snapshot, units, modules, generated, auth_index, bounds, part + 1, ^parts)
         parts.push(threads.compiler_threads_joined(head))
     }
 }
 
 priv load_source_files: fn(request: shared4.CompileRequest, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile]) -> shared4.SourceFileCollection {
     ^weights: [Int]{}
+    weights.try_reserve(modules.len()) !! ()
     ^total: 0
     loop loaded in modules {
         index: loaded.source_unit_index
@@ -231,30 +208,43 @@ priv load_source_files: fn(request: shared4.CompileRequest, units: [shared4.Sour
         weights.push(weight)
         total += weight
     }
-    // Amortize each reader's authority index over a substantial run.
-    ^authorized: 0
-    loop root in request.authorized_sources.roots { authorized += root.files.len() }
-    workers: threads.compiler_threads_admit(request.compiler_threads, weights.len() /% 32, total, 4096, authorized * 128, 0)
-    if workers <= 1 { return shared4.collect_source_files(request.authorized_sources, units, modules, generated) }
+    // Build the read-only authority/generated index once and share it across
+    // all worker threads instead of rebuilding it per worker.
+    auth_index: shared4.build_source_file_auth_index(request.authorized_sources, generated)
+    workers: if modules.len() >= 64 {
+        threads.compiler_threads_admit(request.compiler_threads, modules.len(), total, 1024, 0, 0)
+    } else {
+        1
+    }
+    if workers <= 1 {
+        return shared4.collect_source_files_range(request.authorized_sources, units, modules, generated, auth_index, 0, modules.len(), true)
+    }
     bounds: threads.compiler_threads_partition(weights, workers)
     ^parts: [shared4.SourceFileCollection]{}
-    source_file_parts(request.authorized_sources, units, modules, generated, bounds, 0, ^parts)
+    source_file_parts(request.authorized_sources, units, modules, generated, auth_index, bounds, 0, ^parts)
+    expected: modules.len() + generated.len()
     ^files: [source_file.SourceFile]{}
-    ^paths: names.name_table()
+    files.try_reserve(expected) !! ()
+    ^paths: names.name_table_sized(if expected > 16 { expected } else { 16 })
     ^rows: [Int]{-1}
+    rows.try_reserve(expected + 1) !! ()
     ^ids: [U64:Int]{}
     ^diagnostics: [foundation.Diagnostic]{}
     // Recheck cross-part path/id collisions in load order. On any error
     // replay the single reader for the exact original diagnostic sequence.
     loop parts.len() > 0 {
         ^part: parts.pop() ?? break
-        if !part.complete || part.diagnostics.len() != 0 { return shared4.collect_source_files(request.authorized_sources, units, modules, generated) }
+        if !part.complete || part.diagnostics.len() != 0 {
+            return shared4.collect_source_files_range(request.authorized_sources, units, modules, generated, auth_index, 0, modules.len(), true)
+        }
         part.files.reverse()
         loop part.files.len() > 0 {
             file: part.files.pop() ?? break
             shared4.add_source_file_indexed_owned(^files, ^paths, ^rows, ^ids, ^^file, ^diagnostics)
         }
-        if diagnostics.len() != 0 { return shared4.collect_source_files(request.authorized_sources, units, modules, generated) }
+        if diagnostics.len() != 0 {
+            return shared4.collect_source_files_range(request.authorized_sources, units, modules, generated, auth_index, 0, modules.len(), true)
+        }
     }
     shared4.SourceFileCollection{files: files, diagnostics: diagnostics, complete: true}
 }
@@ -311,6 +301,110 @@ root_policies2: fn(request: shared4.CompileRequest, catalog: shared4.SourceCatal
     policies
 }
 
+priv CycleCheckEdge: struct {
+    source: names.ModuleID,
+    target: names.ModuleID,
+    edge_count: Int,
+    unit_path: String,
+    diag_index: Int,
+}
+
+// Fast O(V + E) topological check for acyclic user import graphs; replays
+// exact per-edge `module_reaches` + `import_cycle` only when a cycle exists
+// so cycle diagnostics and their exact interleaving positions are preserved.
+priv check_deferred_import_cycles: fn(
+    cycle_edges: [CycleCheckEdge],
+    resolved_imports: [shared3.RegistrationImportEdge],
+    source_units: [shared4.SourceUnit],
+    table: ^names.ModuleTable,
+    entry_index: Int?,
+    diagnostics: ^[foundation.Diagnostic],
+    failed_stage: ^shared4.Stage?,
+) {
+    if cycle_edges.len() == 0 { return }
+    ^has_cycle: false
+    ^node_map: [U32:Int]{}
+    ^in_deg: [Int]{}
+    ^adj: [[Int]]{}
+    loop edge in cycle_edges {
+        if edge.source == edge.target {
+            has_cycle = true
+            break
+        }
+        u: if node_map.get(edge.source.id) == .Val(slot) {
+            slot
+        } else {
+            slot: in_deg.len()
+            node_map[edge.source.id] = slot
+            in_deg.push(0)
+            adj.push([Int]{})
+            slot
+        }
+        v: if node_map.get(edge.target.id) == .Val(slot) {
+            slot
+        } else {
+            slot: in_deg.len()
+            node_map[edge.target.id] = slot
+            in_deg.push(0)
+            adj.push([Int]{})
+            slot
+        }
+        adj[u].push(v)
+        in_deg[v] += 1
+    }
+    if !has_cycle {
+        ^queue: [Int]{}
+        loop i in 0..<in_deg.len() {
+            if in_deg[i] == 0 { queue.push(i) }
+        }
+        ^visited: 0
+        loop queue.len() > 0 {
+            u: queue.pop() ?? break
+            visited += 1
+            loop v in adj[u] {
+                in_deg[v] -= 1
+                if in_deg[v] == 0 { queue.push(v) }
+            }
+        }
+        if visited == in_deg.len() { return }
+    }
+    entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
+    ^replay_edges: shared4.module_edges2()
+    ^edge_pos: 0
+    ^found_positions: [Int]{}
+    ^found_diags: [foundation.Diagnostic]{}
+    loop ce in cycle_edges {
+        loop edge_pos < ce.edge_count && edge_pos < resolved_imports.len() {
+            shared4.module_edges_add(^replay_edges, resolved_imports[edge_pos])
+            edge_pos += 1
+        }
+        if shared4.module_reaches(replay_edges, ce.target, ce.source) {
+            prefix: resolved_imports[0..<ce.edge_count].copy()
+            diag: diagnostic_mod.with_source_path(
+                shared4.import_cycle(prefix, source_units, table, entry_identity, ce.target, ce.source),
+                ce.unit_path,
+                0,
+            )
+            found_positions.push(ce.diag_index)
+            found_diags.push(^^diag)
+            failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+        }
+    }
+    // Splice from back to front so earlier indices stay valid and multiple
+    // cycles at the same index retain their exact order.
+    ^i: found_positions.len()
+    loop i > 0 {
+        i -= 1
+        diag: found_diags.pop() ?? break
+        pos: found_positions[i]
+        if pos >= diagnostics.len() {
+            diagnostics.push(^^diag)
+        } else {
+            diagnostics.insert(pos, ^^diag)
+        }
+    }
+}
+
 // The load's walk (jet_driver_load_reach): takes each queued unit, in
 // `pending` order, as its parse comes in (JetDriverParseStream), loads it and
 // queues the units it reaches, until no unit is left to load; returns whether
@@ -357,6 +451,27 @@ load_walk: fn(
     ^spells_program: false
     ^stream: shared4.parse_stream()
     walk_interner: foundation.interner()
+    ^cycle_edges: [CycleCheckEdge]{}
+    ^has_embedded_to_user: false
+    // Open the entry package namespace and speculatively pre-enqueue all
+    // remaining cataloged package files onto the worker pool on ms 1 so all
+    // cores saturate immediately instead of ramping across import hops.
+    if pending.len() > 0 {
+        first_entry: source_units[pending[0]]
+        if !request.build_entry_reach && shared4.unit_is_namespace_member(first_entry) && !package_discovered[first_entry.root_index] {
+            package_discovered[first_entry.root_index] = true
+            loop (index, member) in source_units {
+                if member.root_index == first_entry.root_index && !queued[index] && shared4.unit_is_namespace_member(member) {
+                    queued[index] = true
+                    pending.push(index)
+                }
+            }
+        }
+        if !request.build_entry_reach && entry_module == "" && !request.prelude_entry && !request.core_entry {
+            shared4.parse_stream_send(group, ^stream, jobs, claims, done, request, source_units, generated_records, pending, -1, -1, ^interface)!
+            shared4.parse_stream_speculate(group, ^stream, jobs, claims, done, request, source_units, queued, ^interface)!
+        }
+    }
     loop {
         if pending_index == pending.len() {
             // Every queued unit is loaded: when a module carries a Module
@@ -883,10 +998,23 @@ load_walk: fn(
             target_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit))
             // Core library modules import one another as a transitive Core
             // closure; only user module edges must be acyclic.
-            if !shared4.unit_is_embedded(target_unit) && shared4.module_reaches(module_edges, target_identity, module_identity) {
-                entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
-                diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, target_identity, module_identity))
-                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+            if !shared4.unit_is_embedded(target_unit) {
+                if !embedded && !has_embedded_to_user {
+                    cycle_edges.push(CycleCheckEdge{
+                        source: module_identity,
+                        target: target_identity,
+                        edge_count: resolved_imports.len(),
+                        unit_path: unit.path.copy(),
+                        diag_index: diagnostics.len(),
+                    })
+                } else {
+                    if embedded { has_embedded_to_user = true }
+                    if shared4.module_reaches(module_edges, target_identity, module_identity) {
+                        entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
+                        diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, target_identity, module_identity))
+                        failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                    }
+                }
             }
             edge: shared3.RegistrationImportEdge{
                 source_module_identity: module_identity,
@@ -992,7 +1120,15 @@ load_walk: fn(
                     }
                     target_unit: source_units[target_unit_index]
                     target_identity: names.module_intern(^table, shared4.unit_module_identity(target_unit))
-                    if shared4.module_reaches(module_edges, target_identity, module_identity) {
+                    if !has_embedded_to_user {
+                        cycle_edges.push(CycleCheckEdge{
+                            source: module_identity,
+                            target: target_identity,
+                            edge_count: resolved_imports.len(),
+                            unit_path: unit.path.copy(),
+                            diag_index: diagnostics.len(),
+                        })
+                    } else if shared4.module_reaches(module_edges, target_identity, module_identity) {
                         entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
                         diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, target_identity, module_identity))
                         failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
@@ -1123,10 +1259,21 @@ load_walk: fn(
                         foreign_binding: None,
                     }
                     if core_module == None && shared4.scoped_alias(aliases, module_alias_text, scoped.scope) == None {
-                        if shared4.module_reaches(module_edges, edge.target_module_identity, module_identity) {
-                            entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
-                            diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, edge.target_module_identity, module_identity))
-                            failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                        if !embedded && !shared4.unit_is_embedded(target_unit) && !has_embedded_to_user {
+                            cycle_edges.push(CycleCheckEdge{
+                                source: module_identity,
+                                target: edge.target_module_identity,
+                                edge_count: resolved_imports.len(),
+                                unit_path: unit.path.copy(),
+                                diag_index: diagnostics.len(),
+                            })
+                        } else {
+                            if embedded && !shared4.unit_is_embedded(target_unit) { has_embedded_to_user = true }
+                            if shared4.module_reaches(module_edges, edge.target_module_identity, module_identity) {
+                                entry_identity: names.module_intern(^table, shared4.unit_module_identity(source_units[entry_index ?? 0]))
+                                diagnostics.push(shared4.import_cycle(resolved_imports, source_units, table, entry_identity, edge.target_module_identity, module_identity))
+                                failed_stage = shared4.set_failed_stage(failed_stage, shared4.Stage.Load)
+                            }
                         }
                         shared4.module_edges_add(^module_edges, edge)
                     }
@@ -1179,6 +1326,7 @@ load_walk: fn(
             diagnostics[import_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
         }
     }
+    check_deferred_import_cycles(cycle_edges, resolved_imports, source_units, ^table, entry_index, ^diagnostics, ^failed_stage)
     shared4.parse_volume_emit(request, stream.volume)
     spells_program
 }

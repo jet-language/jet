@@ -15,6 +15,7 @@ CoreValues: struct {
     body: [shared5.Body]{[shared5.Body]{}},
     trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
     constants: Int{0},
+    param_default_base: Int{0},
     ty: [U32]{[U32]{}},
     // the checked value's row in `body`, -1 for one no kept body needs or the
     // core doesn't take; `tree` is the one of `trees` it stands in
@@ -48,17 +49,26 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
     if at.len() != facts.program.const_type.len() || fields.len() > facts.program.field_name.len() || fields.len() > facts.program.field_type.len() || at.len() != facts.const_symbol.len() { return CoreValues{} }
     ^worker: core_worker(facts)
     core_worker_ensure(^worker, facts, false)
-    ^out: CoreValues{constants: at.len()}
+    ^out: CoreValues{constants: at.len(), param_default_base: fields.len()}
     out.ty.extend(facts.program.const_type.copy())
     out.ty.extend(facts.program.field_type[0..<fields.len()])
+    loop pt in facts.program.param_type { out.ty.push(pt & shared5.PARAM_TYPE) }
     out.node = [loop _ in out.ty { -1 }]
     out.tree = [loop _ in out.ty { -1 }]
     out.ran = [loop _ in out.ty { [Int]{} }]
     out.has_run = [loop _ in out.ty { false }]
     at.extend(^^fields)
+    ^param_mod: [loop _ in 0..<facts.program.param_type.len() { -1 }]
+    loop fn_row in 0..<facts.func_module.len() {
+        m_idx: facts.func_module[fn_row]
+        if m_idx < 0 || fn_row + 1 >= facts.program.func_start.len() { skip }
+        loop p in Int{facts.program.func_start[fn_row]}..<Int{facts.program.func_start[fn_row + 1]} {
+            if p < param_mod.len() { param_mod[p] = m_idx }
+        }
+    }
     ^seen: [loop _ in out.ty { false }]
     ^wanted: [Int]{}
-    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, settled, out.ty, ^seen, ^wanted) } }
+    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted) } }
     wanted.sort()
     ^tree_of: [Int:Int]{}
     shared5.body_reset(^worker.body, facts.names.texts.len())
@@ -66,37 +76,51 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
     loop next < wanted.len() {
         row: wanted[next]
         next += 1
-        place: at[row]
+        ^mod_idx: -1
         ^node: Int?{None}
-        if graph.modules[place.at_module].program.items[place.item] == {
-            .Const(def) -> {
-                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
-                if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(facts.program, out.ty[row], numbers) {
-                    out.ran[row] = numbers
-                    out.has_run[row] = true
-                    skip
+        if row < at.len() {
+            place: at[row]
+            mod_idx = place.at_module
+            if graph.modules[place.at_module].program.items[place.item] == {
+                .Const(def) -> {
+                    if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
+                    if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(facts.program, out.ty[row], numbers) {
+                        out.ran[row] = numbers
+                        out.has_run[row] = true
+                        skip
+                    }
+                    if def.resolved_output != None || def.is_comptime { skip }
+                    node = Val(Int{def.value.id})
                 }
-                if def.resolved_output != None || def.is_comptime { skip }
-                node = Val(Int{def.value.id})
+                .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
+                .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
-            .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        } else {
+            p_idx: row - at.len()
+            if p_idx >= 0 && p_idx < param_mod.len() && p_idx < facts.program.param_default.len() {
+                mod_idx = param_mod[p_idx]
+                raw: facts.program.param_default[p_idx]
+                if mod_idx >= 0 && mod_idx < graph.modules.len() && raw != U32{0} && (raw & shared5.DEFAULT_CALLS) == U32{0} {
+                    node = Val(Int{raw})
+                }
+            }
         }
         written: node ?? skip
-        tree: tree_of.get(place.at_module) ?? out.trees.len()
+        if mod_idx < 0 || mod_idx >= graph.modules.len() { skip }
+        tree: tree_of.get(mod_idx) ?? out.trees.len()
         if tree == out.trees.len() {
-            tree_of[place.at_module] = tree
-            out.trees.push(core_tables_slim(graph.modules[place.at_module].program.tables))
+            tree_of[mod_idx] = tree
+            out.trees.push(core_tables_slim(graph.modules[mod_idx].program.tables))
         }
         first: worker.body.node_kind.len()
-        checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, graph.modules[place.at_module].program.tables, U32{written}, out.ty[row])
+        checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[mod_idx], facts.names, graph.modules[mod_idx].program.tables, U32{written}, out.ty[row])
         if checked < 0 || worker.body.reports.len() > 0 {
             worker.body.reports.clear()
             skip
         }
         out.tree[row] = tree
         out.node[row] = checked
-        core_values_named(worker.body, first, out.constants, [Bool]{}, out.ty, ^seen, ^wanted)
+        core_values_named(worker.body, first, out.constants, out.param_default_base, [Bool]{}, out.ty, ^seen, ^wanted)
     }
     out.program.push(^^worker.program)
     out.body.push(^^worker.body)
@@ -118,17 +142,26 @@ core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32
     }
     if at.len() != facts.program.const_type.len() || fields.len() > facts.program.field_name.len() || fields.len() > facts.program.field_type.len() || at.len() != facts.const_symbol.len() { return CoreValues{} }
     ^prog: replace(^facts.program, shared5.program_empty())
-    ^out: CoreValues{constants: at.len()}
+    ^out: CoreValues{constants: at.len(), param_default_base: fields.len()}
     out.ty.extend(prog.const_type.copy())
     out.ty.extend(prog.field_type[0..<fields.len()])
+    loop pt in prog.param_type { out.ty.push(pt & shared5.PARAM_TYPE) }
     out.node = [loop _ in out.ty { -1 }]
     out.tree = [loop _ in out.ty { -1 }]
     out.ran = [loop _ in out.ty { [Int]{} }]
     out.has_run = [loop _ in out.ty { false }]
     at.extend(^^fields)
+    ^param_mod: [loop _ in 0..<prog.param_type.len() { -1 }]
+    loop fn_row in 0..<facts.func_module.len() {
+        m_idx: facts.func_module[fn_row]
+        if m_idx < 0 || fn_row + 1 >= prog.func_start.len() { skip }
+        loop p in Int{prog.func_start[fn_row]}..<Int{prog.func_start[fn_row + 1]} {
+            if p < param_mod.len() { param_mod[p] = m_idx }
+        }
+    }
     ^seen: [loop _ in out.ty { false }]
     ^wanted: [Int]{}
-    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, settled, out.ty, ^seen, ^wanted) } }
+    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted) } }
     wanted.sort()
     ^tree_of: [Int:Int]{}
     ^body: shared5.body_new()
@@ -137,23 +170,37 @@ core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32
     loop next < wanted.len() {
         row: wanted[next]
         next += 1
-        place: at[row]
+        ^mod_idx: -1
         ^node: Int?{None}
-        if graph.modules[place.at_module].program.items[place.item] == {
-            .Const(def) -> {
-                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
-                if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(prog, out.ty[row], numbers) {
-                    out.ran[row] = numbers
-                    out.has_run[row] = true
-                    skip
+        if row < at.len() {
+            place: at[row]
+            mod_idx = place.at_module
+            if graph.modules[place.at_module].program.items[place.item] == {
+                .Const(def) -> {
+                    if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
+                    if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(prog, out.ty[row], numbers) {
+                        out.ran[row] = numbers
+                        out.has_run[row] = true
+                        skip
+                    }
+                    if def.resolved_output != None || def.is_comptime { skip }
+                    node = Val(Int{def.value.id})
                 }
-                if def.resolved_output != None || def.is_comptime { skip }
-                node = Val(Int{def.value.id})
+                .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
+                .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
-            .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
-            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        } else {
+            p_idx: row - at.len()
+            if p_idx >= 0 && p_idx < param_mod.len() && p_idx < prog.param_default.len() {
+                mod_idx = param_mod[p_idx]
+                raw: prog.param_default[p_idx]
+                if mod_idx >= 0 && mod_idx < graph.modules.len() && raw != U32{0} && (raw & shared5.DEFAULT_CALLS) == U32{0} {
+                    node = Val(Int{raw})
+                }
+            }
         }
         written: node ?? skip
+        if mod_idx < 0 || mod_idx >= graph.modules.len() { skip }
         if !body_ready {
             if facts.plain_nominal.len() > 0 {
                 body.plain_nominal = facts.plain_nominal.copy()
@@ -163,20 +210,20 @@ core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32
             shared5.body_reset(^body, facts.names.texts.len())
             body_ready = true
         }
-        tree: tree_of.get(place.at_module) ?? out.trees.len()
+        tree: tree_of.get(mod_idx) ?? out.trees.len()
         if tree == out.trees.len() {
-            tree_of[place.at_module] = tree
-            out.trees.push(core_tables_slim(graph.modules[place.at_module].program.tables))
+            tree_of[mod_idx] = tree
+            out.trees.push(core_tables_slim(graph.modules[mod_idx].program.tables))
         }
         first: body.node_kind.len()
-        checked: shared5.value_checked(^body, ^prog, facts.files[place.at_module], facts.names, graph.modules[place.at_module].program.tables, U32{written}, out.ty[row])
+        checked: shared5.value_checked(^body, ^prog, facts.files[mod_idx], facts.names, graph.modules[mod_idx].program.tables, U32{written}, out.ty[row])
         if checked < 0 || body.reports.len() > 0 {
             body.reports.clear()
             skip
         }
         out.tree[row] = tree
         out.node[row] = checked
-        core_values_named(body, first, out.constants, [Bool]{}, out.ty, ^seen, ^wanted)
+        core_values_named(body, first, out.constants, out.param_default_base, [Bool]{}, out.ty, ^seen, ^wanted)
     }
     out.program.push(prog)
     out.body.push(body)
@@ -185,14 +232,22 @@ core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32
 
 // Adds to `wanted` what `body` names from row `first` on. When `settled` is
 // non-empty, skips scalar constants already folded into `CoreKept.constant`.
-core_values_named: fn(body: shared5.Body, first: Int, constants: Int, settled: [Bool], tys: [U32], seen: ^[Bool], wanted: ^[Int]) {
+core_values_named: fn(body: shared5.Body, first: Int, constants: Int, param_default_base: Int, settled: [Bool], tys: [U32], seen: ^[Bool], wanted: ^[Int]) {
     loop at in first..<body.node_kind.len() {
         kind: body.node_kind[at]
-        default: kind == shared5.NODE_DEFAULT && body.node_b[at] == U32{0}
-        if kind != shared5.NODE_CONST && !default { skip }
-        row: Int{body.node_a[at]} + (if default { constants } else { 0 })
-        if row < 0 || row >= seen.len() || (!default && row >= constants) { skip }
-        if !default && row < settled.len() && settled[row] && core_value_simple(tys[row]) { skip }
+        field_def: kind == shared5.NODE_DEFAULT && body.node_b[at] == U32{0}
+        param_def: kind == shared5.NODE_DEFAULT && body.node_b[at] == U32{1}
+        is_def: field_def || param_def
+        if kind != shared5.NODE_CONST && !is_def { skip }
+        row: if param_def {
+            constants + param_default_base + Int{body.node_a[at]}
+        } else if field_def {
+            constants + Int{body.node_a[at]}
+        } else {
+            Int{body.node_a[at]}
+        }
+        if row < 0 || row >= seen.len() || (!is_def && row >= constants) { skip }
+        if !is_def && row < settled.len() && settled[row] && core_value_simple(tys[row]) { skip }
         if seen[row] { skip }
         seen[row] = true
         wanted.push(row)

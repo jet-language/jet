@@ -1221,25 +1221,107 @@ priv splice_extract_computed_tree: fn(tree: foundation.Tree, root_row: Int, chil
     ^^out
 }
 
+priv splice_simple_wrapper_child: fn(tree: foundation.Tree, row: Int) -> Int? {
+    kind: body_mod.kind_at(tree, row)
+    inner_id: if kind == .Try(inner, _, _) {
+        inner
+    } else if kind == .DistinctCtor(inner) {
+        inner
+    } else if kind == .Clone(inner, _) {
+        inner
+    } else if kind == .ExplicitCopy(inner) {
+        inner
+    } else if kind == .Present(inner) {
+        inner
+    } else if kind == .Ok(inner) {
+        inner
+    } else if kind == .Err(inner) {
+        inner
+    } else if kind == .Unary(_, inner) {
+        inner
+    } else if kind == .MaterializeView(inner) {
+        inner
+    } else if kind == .TraitBox(inner, _) {
+        inner
+    } else {
+        return None
+    }
+    child_row: splice_node_row_opt(tree, inner_id)
+    if child_row < 0 { return None }
+    Val(child_row)
+}
+
+priv splice_unwrap_target_row: fn(tree: foundation.Tree, start_row: Int, span: foundation.Span, expected_ty: foundation.TypeID) -> Int {
+    ^cur: start_row
+    ^depth: 0
+    loop depth <= 4 {
+        if tree.nodes[cur].span == span {
+            if foundation.expr_type_id(tree.expr_types, tree.nodes[cur].id) == .Val(got_ty) && got_ty == expected_ty {
+                return cur
+            }
+        }
+        next_row: splice_simple_wrapper_child(tree, cur) ?? break
+        if next_row == cur { break }
+        cur = next_row
+        depth += 1
+    }
+    -1
+}
+
+priv splice_from_literal_hook_at: fn(tree: foundation.Tree, row: Int) -> Bool {
+    kind: body_mod.kind_at(tree, row)
+    if kind == .StaticCall(_, _, method, _, _) {
+        method.name == "from_literal"
+    } else if kind == .MethodCall(_, method, _, _) {
+        method.name == "from_literal"
+    } else {
+        false
+    }
+}
+
+priv splice_wrapped_from_literal_at: fn(tree: foundation.Tree, row: Int, span: foundation.Span) -> Bool {
+    root_kind: body_mod.kind_at(tree, row)
+    // Never replace a `.Try` node itself (which would drop error propagation).
+    if root_kind == .Try(_, _, _) { return false }
+    ^cur: splice_simple_wrapper_child(tree, row) ?? return false
+    ^depth: 1
+    loop depth <= 4 {
+        if tree.nodes[cur].span == span && splice_from_literal_hook_at(tree, cur) {
+            return true
+        }
+        next_row: splice_simple_wrapper_child(tree, cur) ?? break
+        if next_row == cur { break }
+        cur = next_row
+        depth += 1
+    }
+    false
+}
+
 priv splice_find_from_literal_row: fn(tree: foundation.Tree, source: shared3.ComptimeBodySource) -> Int {
     ^found: -1
+    ^wrapped: -1
+    ^wrapped_ambiguous: false
     loop row in 0..<tree.nodes.len() {
         if tree.nodes[row].span != source.span { skip }
         ty: foundation.expr_type_id(tree.expr_types, tree.nodes[row].id) ?? skip
         if ty != source.expected_type { skip }
-        kind: body_mod.kind_at(tree, row)
-        is_hook: if kind == .StaticCall(_, _, method, _, _) {
-            method.name == "from_literal"
-        } else if kind == .MethodCall(_, method, _, _) {
-            method.name == "from_literal"
-        } else {
-            false
+        if splice_from_literal_hook_at(tree, row) {
+            if found >= 0 { return -1 }
+            found = row
+            skip
         }
-        if !is_hook { skip }
-        if found >= 0 { return -1 }
-        found = row
+        if !wrapped_ambiguous && splice_wrapped_from_literal_at(tree, row, source.span) {
+            if wrapped >= 0 {
+                wrapped_ambiguous = true
+                wrapped = -1
+            } else {
+                wrapped = row
+            }
+        }
     }
-    found
+    if found >= 0 { return found }
+    if wrapped_ambiguous { return -1 }
+    wrapped
 }
 
 priv splice_find_default_row: fn(tree: foundation.Tree, source: shared3.ComptimeBodySource) -> Int {
@@ -1264,17 +1346,30 @@ priv splice_find_default_row: fn(tree: foundation.Tree, source: shared3.Comptime
             loop a in args { arg_ids.push(a) }
         } else if kind == .AllocNew(_, args) {
             loop a in args { arg_ids.push(a.value) }
+        } else if kind == .StructLit(fields) {
+            loop f in fields { arg_ids.push(f.value) }
+        } else if kind == .EnumCtor(_, _, payload) {
+            if payload == .Positional(args) {
+                loop a in args { arg_ids.push(a.value) }
+            } else if payload == .Named(fields) {
+                loop f in fields { arg_ids.push(f.value.value) }
+            }
+        } else if kind == .EnumLit(_, _, payload) {
+            if payload == .Positional(args) {
+                loop a in args { arg_ids.push(a.value) }
+            } else if payload == .Named(fields) {
+                loop f in fields { arg_ids.push(f.value.value) }
+            }
         } else {
             skip
         }
         loop arg_id in arg_ids {
             arg_row: splice_node_row_opt(tree, arg_id)
             if arg_row < 0 { skip }
-            if tree.nodes[arg_row].span != source.span { skip }
-            ty: foundation.expr_type_id(tree.expr_types, arg_id) ?? skip
-            if ty != source.expected_type { skip }
+            target_row: splice_unwrap_target_row(tree, arg_row, source.span, source.expected_type)
+            if target_row < 0 { skip }
             if found >= 0 { return -1 }
-            found = arg_row
+            found = target_row
         }
     }
     found
@@ -1547,7 +1642,7 @@ landed_splice_sites: fn(
         fn_has_templates: checked.functions[slot].tree.templates.len() > 0
         fn_is_generic: checked.functions[slot].generic_params.len() > 0
         fn_has_core_body: core_body_keys.has_key(key)
-        can_splice_values: allow_value_splice && !fn_has_templates && !fn_is_generic && !fn_has_core_body
+        can_splice_values: allow_value_splice && !fn_has_templates && !fn_has_core_body
         ^patches: [SitePatch]{}
         ^patched_stmts: [Int:Bool]{}
         ^patched_nodes: [Int:Bool]{}
@@ -1587,6 +1682,12 @@ landed_splice_sites: fn(
                 skip
             }
             if !can_splice_values { break false }
+            if fn_is_generic {
+                if shared3.comptime_generic_site(source) { break false }
+                empty_delta: [foundation.InternerDelta]{}
+                if shared3.ownership_type_mentions_generic(interner, empty_delta, source.expected_type, checked.functions[slot].generic_params) { break false }
+                if shared3.ownership_type_mentions_generic(interner, empty_delta, values[vi].ty, checked.functions[slot].generic_params) { break false }
+            }
             if foundation.type_is_none(source.expected_type) || !splice_types_compatible(interner, values[vi].ty, source.expected_type, values[vi].value, source.eval_module != None || source.name == "from_literal") { break false }
             if !splice_value_pure(values[vi].value) { break false }
             if splice_value_node_kind(interner, values[vi].value, source.expected_type) == None { break false }
@@ -1625,23 +1726,28 @@ landed_splice_sites: fn(
                 if splice_unlanded_conflicts_local(checked.functions[slot].tree, source, unlanded_sources, checked.comptime_body_sources) { break false }
                 ^at: -1
                 ^init_id: -1
+                ^let_local_ty: foundation.type_none()
                 loop si in 0..<checked.functions[slot].tree.stmts.len() {
                     stmt: body_mod.stmt_at(checked.functions[slot].tree, si)
                     if stmt == .Let(local, let_ty, init_expr, _) {
                         if local.span != source.site_span || local.name != source.name { skip }
-                        if at >= 0 || local.generated || local.mutable || local.ty != source.expected_type || local.run_time_reason != None || let_ty == .StrView {
+                        if at >= 0 || local.generated || local.mutable || local.run_time_reason != None || let_ty == .StrView {
                             at = -1
                             break
                         }
                         at = si
                         init_id = init_expr
+                        let_local_ty = local.ty
                     }
                 }
                 if at < 0 || patched_stmts.has_key(at) { break false }
-                init_row: splice_node_row_opt(checked.functions[slot].tree, init_id)
+                raw_init_row: splice_node_row_opt(checked.functions[slot].tree, init_id)
+                if raw_init_row < 0 { break false }
+                raw_init_kind: body_mod.kind_at(checked.functions[slot].tree, raw_init_row)
+                if raw_init_kind == .Move(_) || raw_init_kind == .Clone(_, _) || raw_init_kind == .ExplicitCopy(_) { break false }
+                init_row: splice_unwrap_target_row(checked.functions[slot].tree, raw_init_row, source.span, source.expected_type)
                 if init_row < 0 || patched_nodes.has_key(init_row) { break false }
-                if checked.functions[slot].tree.nodes[init_row].span != source.span { break false }
-                if foundation.expr_type_id(checked.functions[slot].tree.expr_types, init_id) != Val(source.expected_type) { break false }
+                if init_row == raw_init_row && let_local_ty != source.expected_type { break false }
                 init_kind: body_mod.kind_at(checked.functions[slot].tree, init_row)
                 if init_kind == .Move(_) || init_kind == .Clone(_, _) || init_kind == .ExplicitCopy(_) { break false }
                 ^children: [Int]{}

@@ -16,6 +16,7 @@
 use {
     check: jet_sema.shared5
     foundation: jet_foundation.common
+    names_mod: jet_foundation.names
 }
 
 feed: module {
@@ -122,8 +123,16 @@ Feed: struct {
     str_data: Int{0},
     str_byte_len: Int{0},
     panic_msg: Int{0},
-    // Per node: statement index owned by a diverging NODE_FALLBACK (-1 for none).
+    // Per node: statement range [fb_stmt[n] ..< fb_stmt_end[n]) owned by a NODE_FALLBACK (-1 for none),
+    // ambient `err` local slot for `!!` (-1 if unused), and whether it is `.Try` (`!`).
     fb_stmt: [Int]{[Int]{}},
+    fb_stmt_end: [Int]{[Int]{}},
+    fb_err_slot: [Int]{[Int]{}},
+    fb_is_try: [Bool]{[Bool]{}},
+    // Per local: whether defined by param / STMT_LET / STMT_LOOP / STMT_RANGE / pattern (false for ambient `err`).
+    defined_local: [Bool]{[Bool]{}},
+    // Reserved Ok() box value for fallthrough of a unit-returning fallible function (-1 for none).
+    fall_result: Int{-1},
     // Per statement: true when emitted inside eval_fallback instead of top-level tape.
     skip_stmt: [Bool]{[Bool]{}},
     // current file's source bytes (saved by feed_file) and optional name table
@@ -178,6 +187,9 @@ Feed: struct {
     indirect_param: [Bool]{[Bool]{}},
     // caller-side [slot, stack_ptr] pairs to reload after a call with non-placed `^local`
     write_reloads: [Int]{[Int]{}},
+    // inter-lane flags wired by Join.jet:join_feed
+    user_values: Bool{true},
+    param_default_base: Int{0},
 }
 
 feed_new: fn() -> Feed { Feed{} }
@@ -348,6 +360,7 @@ placed_type: fn(f: Feed, ty: U32) -> Bool { Int{ty} < f.lay.placed.len() && f.la
 
 boxed_type: fn(f: Feed, ty: U32) -> Bool {
     if simple(ty) || placed_type(f, ty) { return false }
+    if Int{ty} < f.lay.result_boxed.len() && f.lay.result_boxed[Int{ty}] { return true }
     d: f.lay.drop[Int{ty}]
     d != machine.DROP_NONE && d != machine.DROP_INT
 }
@@ -356,8 +369,12 @@ drops_int: fn(f: Feed, ty: U32) -> Bool {
     ty == check.TYPE_INT || (Int{ty} < f.lay.drop.len() && f.lay.drop[Int{ty}] == machine.DROP_INT)
 }
 
+is_ordering: fn(program: check.Program, ty: U32) -> Bool {
+    program.type_kind[Int{ty}] == check.KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.ordering
+}
+
 is_unit_enum: fn(f: Feed, program: check.Program, ty: U32) -> Bool {
-    program.type_kind[Int{ty}] == check.KIND_ENUM && !f.lay.enum_inline[Int{ty}] && !f.lay.enum_boxed[Int{ty}]
+    (program.type_kind[Int{ty}] == check.KIND_ENUM && !f.lay.enum_inline[Int{ty}] && !f.lay.enum_boxed[Int{ty}]) || is_ordering(program, ty)
 }
 
 // A type this path works with, its bytes known: 0, or why not.
@@ -366,7 +383,7 @@ type_take: fn(f: ^Feed, program: check.Program, ty: U32) -> Int {
         ^_: lay(^f.lay, program, ty)
         return 0
     }
-    if ty == check.TYPE_STRING {
+    if ty == check.TYPE_STRING || ty == check.TYPE_ERR || ty == check.TYPE_ERR_INFERRED {
         if !lay(^f.lay, program, ty) { return ROW_LAYOUT }
         return 0
     }
@@ -377,7 +394,8 @@ type_take: fn(f: ^Feed, program: check.Program, ty: U32) -> Int {
         return 0
     }
     is_map: kind == check.KIND_CORE && program.core_head[Int{program.type_row[at]}] == program.heads.map
-    if kind != check.KIND_LIST && kind != check.KIND_STRUCT && kind != check.KIND_ENUM && kind != check.KIND_OPTION && !is_map { return ROW_TYPE }
+    is_ord: kind == check.KIND_CORE && program.core_head[Int{program.type_row[at]}] == program.heads.ordering
+    if kind != check.KIND_LIST && kind != check.KIND_STRUCT && kind != check.KIND_ENUM && kind != check.KIND_OPTION && kind != check.KIND_RESULT && !is_map && !is_ord { return ROW_TYPE }
     if !lay(^f.lay, program, ty) || (kind == check.KIND_LIST && !lay(^f.lay, program, program.type_row[at])) { return ROW_LAYOUT }
     0
 }
@@ -458,13 +476,22 @@ INDEX: U32{14}
 // Reads every row of the checked body once: 0, or why the old path keeps it.
 rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, function: Int, line: Int, names: [String], source: [U8], constant: [Int], settled: [Bool], default_kind: [Int], default_number: [Int], plain_nominal: [U8], text_data: [Int:Int]{[Int:Int]{}}) -> Int {
     if program.func_marks[function] & ~check.MARK_ROW != check.MARK_KNOWN { return ROW_MARKED }
-    if body.fails != check.TYPE_NONE { return ROW_TYPE }
     // `.in_place()` pattern mutation writes through a borrowed payload address; refuse cleanly.
     if body.opened.len() > 0 { return ROW_PLACE }
+    fallible: body.fails != check.TYPE_NONE
     unit: body.returns == check.TYPE_UNIT
     if !unit {
         why: type_take(^f, program, body.returns)
         if why != 0 { return why }
+    }
+    if fallible {
+        ret_res: program.func_result[function]
+        if program.type_kind[Int{ret_res}] != check.KIND_RESULT { return ROW_TYPE }
+        why_f: type_take(^f, program, body.fails)
+        if why_f != 0 { return why_f }
+        why_r: type_take(^f, program, ret_res)
+        if why_r != 0 { return why_r }
+        if !f.lay.result_boxed[Int{ret_res}] { return ROW_LAYOUT }
     }
     params: Int{program.func_start[function + 1] - program.func_start[function]}
     f.indirect_param.clear()
@@ -477,6 +504,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
     }
     machine.w_begin(^w, line, params)
     f.some.clear()
+    f.defined_local.clear()
     loop (loc_idx, ty) in body.local_type {
         why: type_take(^f, program, ty)
         if why != 0 { return why }
@@ -486,6 +514,17 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             ^_: value_of(f, ^w, ty)
         }
         f.some.push(false)
+        f.defined_local.push(loc_idx < params || (body.local_flags[loc_idx] & check.LOCAL_BORROWED) != U8{0})
+    }
+    loop s in 0..<body.stmt_kind.len() {
+        sk: body.stmt_kind[s]
+        loc: Int{body.stmt_local[s]}
+        if sk == check.STMT_LET || sk == check.STMT_RANGE {
+            if loc >= 0 && loc < f.defined_local.len() { f.defined_local[loc] = true }
+        } else if sk == check.STMT_LOOP && body.node_type[Int{body.stmt_value[s]}] != check.TYPE_BOOL {
+            if loc >= 0 && loc < f.defined_local.len() { f.defined_local[loc] = true }
+            if two_names(tables, body.stmt_syntax[s]) && loc + 1 < f.defined_local.len() { f.defined_local[loc + 1] = true }
+        }
     }
     loop flag in body.clean_flag { if flag != U32{0} { f.some[Int{flag} - 1] = true } }
     // A mutable owned local that is conditionally moved out and reassigned
@@ -502,10 +541,17 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
     f.fixed = false
     f.parts = false
     f.wild = false
+    f.fall_result = -1
     f.value.clear()
     f.more.clear()
     f.words.clear()
     f.text_words.clear()
+    f.fb_err_slot.clear()
+    f.fb_is_try.clear()
+    loop _ in 0..<body.node_kind.len() {
+        f.fb_err_slot.push(-1)
+        f.fb_is_try.push(false)
+    }
     ^chosen: 0
     ^fact: 0
     loop n in 0..<body.node_kind.len() {
@@ -519,7 +565,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if ty != body.local_type[a] { return ROW_PLACE }
                 f.value.push(made_of(f, ^w, ty))
                 if boxed_type(f, ty) {
-                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                    if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
                 }
                 skip
             }
@@ -530,13 +576,13 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if why != 0 { return why }
                 f.value.push(made_of(f, ^w, ty))
                 if placed_type(f, ty) || boxed_type(f, ty) {
-                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                    if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
                 }
                 skip
             }
             f.value.push(a)
             if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
             }
             skip
         }
@@ -574,8 +620,12 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             skip
         }
         if kind == check.NODE_METHOD {
-            if !method_take(^f, ^w, body, program, n) { return ROW_CALL }
+            if !method_take(^f, ^w, body, program, n, names) { return ROW_CALL }
             if f.wild && crossed(body, program, b, method_count(body, program, n) + 1, n) { return ROW_ORDER }
+            if f.more[n] >= 0 {
+                // inline List.pop() already pushed its result value into f.value
+                skip
+            }
             f.value.push(if ty == check.TYPE_UNIT { -1 } else { made_of(f, ^w, ty) })
             skip
         }
@@ -593,7 +643,6 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 pkind: body.node_kind[p_row]
                 if pkind != check.NODE_LOCAL && pkind != check.NODE_FIELD && pkind != check.NODE_INDEX { return ROW_PLACE }
                 if f.wild && !steady(body, p_row) && changes(body, program, p_row + 1, v_row) { return ROW_ORDER }
-                if placed_type(f, ty) && far(body, p_row) && f.lay.needs_settle[Int{ty}] { return ROW_PLACE }
                 f.wild = true
                 f.value.push(made_of(f, ^w, ty))
                 if !placed_type(f, ty) {
@@ -603,6 +652,8 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                         machine.w_made(^w, slot)
                     } else if !boxed_type(f, ty) {
                         f.more[n] = made_of(f, ^w, ty)
+                    } else {
+                        f.more[n] = pointer_made(^w)
                     }
                 }
                 skip
@@ -617,7 +668,6 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 k2: body.node_kind[p2]
                 if (k1 != check.NODE_LOCAL && k1 != check.NODE_FIELD && k1 != check.NODE_INDEX) || (k2 != check.NODE_LOCAL && k2 != check.NODE_FIELD && k2 != check.NODE_INDEX) { return ROW_PLACE }
                 if f.wild && !steady(body, p1) && changes(body, program, p1 + 1, p2) { return ROW_ORDER }
-                if placed_type(f, ety) && (far(body, p1) || far(body, p2)) && f.lay.needs_settle[Int{ety}] { return ROW_PLACE }
                 f.value.push(-1)
                 if placed_type(f, ety) {
                     machine.w_value(^w, machine.KIND_AGGREGATE, f.lay.size[Int{ety}], 64, 0, machine.DROP_NONE)
@@ -639,13 +689,17 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     machine.w_made(^w, t1)
                     t2: made_of(f, ^w, ety)
                     machine.w_made(^w, t2)
+                    if boxed_type(f, ety) {
+                        ^_: pointer_made(^w)
+                        ^_: pointer_made(^w)
+                    }
                     f.more[n] = t1
                 }
                 skip
             }
             return ROW_VALUE
         }
-        if ty == check.TYPE_NEVER && kind == check.NODE_VALUE {
+        if (ty == check.TYPE_NEVER || (ty == check.TYPE_UNIT && a == 0 && b == 0)) && kind == check.NODE_VALUE {
             f.value.push(-1)
             skip
         }
@@ -655,6 +709,20 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             f.more[n] = w.vals.len()
             ^_: pointer_made(^w)
             ^_: value_made(^w, INDEX)
+            skip
+        }
+        if kind == check.NODE_RANGE {
+            if body.node_type[a] != check.TYPE_INT || body.node_type[b] != check.TYPE_INT { return ROW_VALUE }
+            expr: body.node_expr[n]
+            if expr < tables.expr_base { return ROW_VALUE }
+            rrow: unwrap_paren(tables, expr)
+            if rrow >= tables.expr_tag.len() || tables.expr_tag[rrow] != .Range { return ROW_VALUE }
+            f.value.push(-1)
+            skip
+        }
+        if kind == check.NODE_FALLBACK {
+            why: fallback_take(^f, ^w, body, program, tables, n, ty, a, b)
+            if why != 0 { return why }
             skip
         }
         if !simple(ty) {
@@ -676,8 +744,8 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if why != 0 { return why }
             skip
         }
-        if kind == check.NODE_FALLBACK {
-            why: fallback_take(^f, ^w, body, program, tables, n, ty, a, b)
+        if kind == check.NODE_SLICE {
+            why: slice_take(^f, ^w, body, program, tables, n, ty, a, b)
             if why != 0 { return why }
             skip
         }
@@ -686,7 +754,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if rooted(body, n) {
                 f.value.push(made_of(f, ^w, ty))
                 if placed_type(f, ty) || boxed_type(f, ty) {
-                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                    if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
                 }
             } else {
                 if placed_type(f, ty) {
@@ -696,6 +764,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     f.value.push(made_of(f, ^w, ty))
                     f.more[n] = pointer_made(^w)
                 } else if drops_int(f, ty) || boxed_type(f, ty) {
+                    if no_box_copy(program, ty) { return ROW_CALL }
                     f.value.push(made_of(f, ^w, ty))
                     f.more[n] = made_of(f, ^w, ty)
                 } else {
@@ -709,7 +778,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if rooted(body, n) {
                 f.value.push(made_of(f, ^w, ty))
                 if placed_type(f, ty) || boxed_type(f, ty) {
-                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                    if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
                 }
             } else {
                 if placed_type(f, ty) {
@@ -718,6 +787,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     if f.lay.ints[Int{ty}] > 0 { f.parts = true }
                     f.value.push(made_of(f, ^w, ty))
                 } else if drops_int(f, ty) || boxed_type(f, ty) {
+                    if no_box_copy(program, ty) { return ROW_CALL }
                     f.value.push(made_of(f, ^w, ty))
                     f.more[n] = made_of(f, ^w, ty)
                 } else {
@@ -730,6 +800,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         if kind == check.NODE_COPY {
             if body.node_type[a] != ty { return ROW_VALUE }
             if ty == check.TYPE_STRING && f.str_clone == 0 { return ROW_CALL }
+            if no_box_copy(program, ty) { return ROW_CALL }
             f.value.push(made_of(f, ^w, ty))
             if placed_type(f, ty) && f.lay.ints[Int{ty}] > 0 { f.parts = true }
             skip
@@ -792,19 +863,30 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if why != 0 { return why }
                 skip
             }
-            return ROW_VALUE
-        }
-        if kind == check.NODE_DEFAULT {
-            // a field's own default; one of a parameter stands in the callee's file
-            if b != 0 || a >= default_kind.len() { return ROW_VALUE }
-            tkind: program.type_kind[Int{ty}]
-            if simple(ty) || is_unit_enum(f, program, ty) {
-                if default_kind[a] != DEFAULT_NUMBER { return ROW_VALUE }
-                if ty == check.TYPE_INT && (default_number[a] >= machine.HI || default_number[a] <= machine.LO) { return ROW_BIG }
+            if tkind == check.KIND_RESULT {
+                why: result_ctor_take(^f, ^w, body, program, n, ty, a, b)
+                if why != 0 { return why }
+                skip
+            }
+            if is_ordering(program, ty) && a == 0 && b <= 2 {
                 f.value.push(made_of(f, ^w, ty))
                 skip
             }
-            if default_kind[a] != DEFAULT_EMPTY { return ROW_VALUE }
+            return ROW_VALUE
+        }
+        if kind == check.NODE_DEFAULT {
+            // b == 0: struct field default; b == 1: function parameter default
+            if b != 0 && b != 1 { return ROW_VALUE }
+            idx: if b == 1 { f.param_default_base + a } else { a }
+            if idx < 0 || idx >= default_kind.len() { return ROW_VALUE }
+            tkind: program.type_kind[Int{ty}]
+            if simple(ty) || is_unit_enum(f, program, ty) {
+                if default_kind[idx] != DEFAULT_NUMBER { return ROW_VALUE }
+                if ty == check.TYPE_INT && (default_number[idx] >= machine.HI || default_number[idx] <= machine.LO) { return ROW_BIG }
+                f.value.push(made_of(f, ^w, ty))
+                skip
+            }
+            if default_kind[idx] != DEFAULT_EMPTY { return ROW_VALUE }
             if tkind != check.KIND_LIST && ty != check.TYPE_STRING && tkind != check.KIND_OPTION { return ROW_VALUE }
             f.value.push(made_of(f, ^w, ty))
             if tkind == check.KIND_LIST || ty == check.TYPE_STRING { ^_: word_of(^f, ^w, 0) }
@@ -862,7 +944,6 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     skip
                 }
                 if op == 3 || op == 7 || op == 19 { return ROW_VALUE }
-                if op >= 4 && op <= 6 && under != check.TYPE_INT && !nonzero(body, tables, b, constant) { return ROW_DIVIDE }
                 if f.wild && disturbed(body, program, a, b) { return ROW_ORDER }
             }
         } else if kind == check.NODE_CONVERT {
@@ -897,6 +978,27 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             f.value.push(value_of(f, ^w, ty))
             skip
         } else if kind == check.NODE_VALUE {
+            // Check 1-arg receiver methods (`starts_with`/`ends_with`/`contains` on String/List) BEFORE `b == 0..3`!
+            m1: one_arg_method_kind(tables, body.node_expr[n], names, source)
+            if m1 > 0 && ty == check.TYPE_BOOL {
+                if body.node_type[a] == check.TYPE_STRING && body.node_type[b] == check.TYPE_STRING {
+                    if f.str_data == 0 || f.str_byte_len == 0 { return ROW_CALL }
+                    if f.wild && disturbed(body, program, a, b) { return ROW_ORDER }
+                    why: string_one_arg_take(^f, ^w, n, m1)
+                    if why != 0 { return why }
+                    skip
+                }
+                if m1 == 3 && program.type_kind[Int{body.node_type[a]}] == check.KIND_LIST {
+                    elem: program.type_row[Int{body.node_type[a]}]
+                    if body.node_type[b] != elem { return ROW_VALUE }
+                    if !simple(elem) && elem != check.TYPE_STRING && !is_unit_enum(f, program, elem) { return ROW_VALUE }
+                    if f.wild && disturbed(body, program, a, b) { return ROW_ORDER }
+                    why: list_contains_take(^f, ^w, n, elem)
+                    if why != 0 { return why }
+                    skip
+                }
+                return ROW_VALUE
+            }
             // `true`, unary `!`/`-`/`~`, `xs.len()`/`xs.is_empty()`, `s.len()`/`s.count_bytes()`/`s.is_empty()`.
             if ty == check.TYPE_BOOL && b == 0 && a < 2 {} else if b == 3 && program.type_kind[Int{body.node_type[a]}] == check.KIND_LIST && is_zero_arg_method(tables, body.node_expr[n]) {
                 // `xs.len()` and `xs.is_empty()`
@@ -937,13 +1039,13 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             // its bytes stand in the program: the value, or the address and the value
             if placed_type(f, ty) {
                 f.value.push(pointer_made(^w))
-                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
                 skip
             }
             f.value.push(made_of(f, ^w, ty))
             ^_: pointer_made(^w)
             if boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, program, n, ty, plain_nominal) { return ROW_CALL }
             }
             skip
         } else if kind == check.NODE_CONST {
@@ -970,9 +1072,16 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         machine.w_made(^w, f.path)
         f.path_len = value_made(^w, WORD)
     }
-    whole: !unit && placed_type(f, body.returns)
-    ret_kind: if unit { machine.KIND_UNIT } else if whole { machine.KIND_AGGREGATE } else if body.returns == check.TYPE_INT { machine.KIND_INT } else if body.returns == check.TYPE_BOOL { machine.KIND_BOOL } else if body.returns == check.TYPE_CHAR { machine.KIND_CHAR } else if body.returns == check.TYPE_FLOAT { machine.KIND_FLOAT } else if boxed_type(f, body.returns) { machine.KIND_POINTER } else { machine.KIND_WORD }
-    machine.w_start(^w, ret_kind, if unit { 0 } else if whole { f.lay.size[Int{body.returns}] } else { 8 })
+    if fallible && unit {
+        ret_res: program.func_result[function]
+        f.fall_result = made_of(f, ^w, ret_res)
+        ^_: word_of(^f, ^w, f.lay.result_box_size[Int{ret_res}])
+        ^_: word_of(^f, ^w, 8)
+        ^_: word_of(^f, ^w, 1)
+    }
+    whole: !fallible && !unit && placed_type(f, body.returns)
+    ret_kind: if fallible { machine.KIND_POINTER } else if unit { machine.KIND_UNIT } else if whole { machine.KIND_AGGREGATE } else if body.returns == check.TYPE_INT { machine.KIND_INT } else if body.returns == check.TYPE_BOOL { machine.KIND_BOOL } else if body.returns == check.TYPE_CHAR { machine.KIND_CHAR } else if body.returns == check.TYPE_FLOAT { machine.KIND_FLOAT } else if boxed_type(f, body.returns) { machine.KIND_POINTER } else { machine.KIND_WORD }
+    machine.w_start(^w, ret_kind, if fallible { 8 } else if unit { 0 } else if whole { f.lay.size[Int{body.returns}] } else { 8 })
     0
 }
 
@@ -980,13 +1089,66 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
 // only rows through that leave no choice: the list doesn't say how many it has.
 method_count: fn(body: check.Body, program: check.Program, n: Int) -> Int { Int{program.methods.row_max[Int{body.node_a[n]}]} }
 
+method_shape_unsupported: fn(methods: check.MethodTable, shape: U32, depth: Int) -> Bool {
+    if shape < check.SHAPE_FIRST || depth <= 0 { return false }
+    idx: Int{shape - check.SHAPE_FIRST}
+    if idx < 0 || idx >= methods.shape_kind.len() { return false }
+    sk: methods.shape_kind[idx]
+    if sk == check.SHAPE_PARAM || sk == check.SHAPE_UNION || sk == check.SHAPE_TUPLE || sk == check.SHAPE_FN { return true }
+    first: Int{methods.shape_start[idx]}
+    end: Int{methods.shape_start[idx + 1]}
+    loop at in first..<end {
+        if method_shape_unsupported(methods, methods.shape_part[at], depth - 1) { return true }
+    }
+    false
+}
+
 // Whether a call of one of Core's methods is a plain call: its types known,
 // nothing left out, and a result that is nobody else's.
-method_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, n: Int) -> Bool {
+method_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, n: Int, names: [String]) -> Bool {
     row: Int{body.node_a[n]}
     ty: body.node_type[n]
     if ty == check.TYPE_NEVER || (ty != check.TYPE_UNIT && type_take(^f, program, ty) != 0) { return false }
     if program.methods.row_min[row] != program.methods.row_max[row] { return false }
+    // Inline `List.pop()` -> `T?`
+    if program.methods.row_owner[row] == check.OWNER_LIST && program.methods.row_max[row] == U32{0} && program.type_kind[Int{ty}] == check.KIND_OPTION {
+        rname_id: Int{program.methods.row_name[row]}
+        if rname_id >= 0 && rname_id < names.len() && names[rname_id] == "pop" {
+            start: Int{body.node_b[n]}
+            recv: Int{body.list[start]}
+            if program.type_kind[Int{body.node_type[recv]}] != check.KIND_LIST { return false }
+            elem: program.type_row[Int{ty}]
+            if elem != program.type_row[Int{body.node_type[recv]}] { return false }
+            if !lay(^f.lay, program, elem) { return false }
+            f.wild = true
+            d: made_of(f, ^w, ty)
+            machine.w_made(^w, d)
+            f.value.push(d)
+            f.more[n] = w.vals.len()
+            ^_: value_made(^w, INDEX)
+            ^_: value_made(^w, check.TYPE_BOOL)
+            ^_: value_made(^w, INDEX)
+            ^_: pointer_made(^w)
+            ^_: value_made(^w, INDEX)
+            ^_: pointer_made(^w)
+            if !option_word(program, elem) && !placed_type(f, elem) { ^_: made_of(f, ^w, elem) }
+            ^_: word_of(^f, ^w, 0)
+            ^_: word_of(^f, ^w, 1)
+            ^_: word_of(^f, ^w, stride(f.lay, elem))
+            if !option_word(program, elem) {
+                bytes: (f.lay.size[Int{elem}] + 7) /% 8 * 8
+                ^_: word_of(^f, ^w, if bytes < 8 { 8 } else { bytes })
+                ^_: word_of(^f, ^w, 8)
+            }
+            return true
+        }
+    }
+    if method_shape_unsupported(program.methods, program.methods.row_result[row], 8) { return false }
+    arg_first: Int{program.methods.row_start[row]}
+    arg_end: Int{program.methods.row_start[row + 1]}
+    loop ai in arg_first..<arg_end {
+        if method_shape_unsupported(program.methods, program.methods.arg_shape[ai], 8) { return false }
+    }
     // Core's own parsed functions say in `row_lent` whether they hand back a place
     written: program.methods.row_owner[row] >= check.OWNER_NAMED && (row < program.methods.static_first || row >= program.methods.static_end)
     if !simple(ty) && ty != check.TYPE_FLOAT && (program.methods.row_lends[row] != U8{0} || (written && program.methods.row_lent[row])) { return false }
@@ -1028,9 +1190,13 @@ rooted: fn(body: check.Body, n: Int) -> Bool {
     body.node_kind[at] == check.NODE_CONST
 }
 
+no_box_copy: fn(program: check.Program, ty: U32) -> Bool {
+    ty == check.TYPE_ERR || ty == check.TYPE_ERR_INFERRED || program.type_kind[Int{ty}] == check.KIND_RESULT
+}
+
 // Room for a copy of place `n`, where a new owner gets one: the checker says so
 // (node_taken 2 and 3), or it counts as plain and is copied by being read.
-copy_room: fn(f: ^Feed, w: ^machine.Work, body: check.Body, n: Int, ty: U32, plain_nominal: [U8]) -> Bool {
+copy_room: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, n: Int, ty: U32, plain_nominal: [U8]) -> Bool {
     if body.node_taken[n] < U8{2} && !plain_of(plain_nominal, body, ty) {
         // a name given away may stand on `owned` as a value of this step
         if body.node_taken[n] == U8{1} {
@@ -1053,6 +1219,7 @@ copy_room: fn(f: ^Feed, w: ^machine.Work, body: check.Body, n: Int, ty: U32, pla
         return true
     }
     if ty == check.TYPE_STRING && f.str_clone == 0 { return false }
+    if no_box_copy(program, ty) { return false }
     f.more[n] = made_of(f, ^w, ty)
     if placed_type(f, ty) && f.lay.ints[Int{ty}] > 0 { f.parts = true }
     true
@@ -1228,10 +1395,11 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if body.node_kind[local] != check.NODE_LOCAL || indirect_loc {
                     if !indirect_loc && body.node_kind[local] != check.NODE_FIELD && body.node_kind[local] != check.NODE_INDEX { return ROW_PLACE }
                     if !indirect_loc && f.wild && !steady(body, local) && changes(body, program, local + 1, value) { return ROW_ORDER }
-                    // the new value of its own, the old one
+                    // the new value of its own, the old one, and an optional slot pointer for settle
                     if !placed_type(f, lty) {
                         ^_: made_of(f, ^w, lty)
                         ^_: made_of(f, ^w, lty)
+                        if boxed_type(f, lty) { ^_: pointer_made(^w) }
                     }
                 } else if placed_type(f, lty) {} else {
                     slot: Int{body.node_a[local]}
@@ -1240,10 +1408,27 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     if !boxed_type(f, lty) && set_op(body, tables, s) > 0 { ^_: value_made(^w, body.local_type[slot]) }
                 }
             }
-            check.STMT_RETURN | check.STMT_CALL -> {}
+            check.STMT_RETURN -> {
+                if body.fails != check.TYPE_NONE {
+                    ret_res: program.func_result[Int{body.function}]
+                    box_sz: f.lay.result_box_size[Int{ret_res}]
+                    if value == 0 && body.returns == check.TYPE_UNIT {
+                        ^_: made_of(f, ^w, ret_res)
+                        ^_: word_of(^f, ^w, box_sz)
+                        ^_: word_of(^f, ^w, 8)
+                        ^_: word_of(^f, ^w, 1)
+                    } else if value < body.node_type.len() && body.node_type[value] != ret_res && body.node_type[value] != check.TYPE_NEVER {
+                        ^_: made_of(f, ^w, ret_res)
+                        if drops_int(f, body.returns) { ^_: made_of(f, ^w, body.returns) } else if placed_type(f, body.returns) { ^_: pointer_made(^w) }
+                        ^_: word_of(^f, ^w, box_sz)
+                        ^_: word_of(^f, ^w, 8)
+                        ^_: word_of(^f, ^w, 1)
+                    }
+                }
+            }
+            check.STMT_CALL -> {}
             check.STMT_VALUE -> {
-                if !chosen { return ROW_STATEMENT }
-                f.gives[value] = -1
+                if chosen { f.gives[value] = -1 }
                 arms = true
             }
             check.STMT_JUMP -> {
@@ -1268,17 +1453,27 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             }
             check.STMT_ELSE -> {
                 h: f.frames.len()
-                if h == 0 || f.frames[h - 3] != FRAME_IF { return ROW_STATEMENT }
-                f.after[f.frames[h - 2]] = 1
-                f.frames[h - 1] = 1
+                if h == 0 { return ROW_STATEMENT }
+                if f.frames[h - 3] == FRAME_IF {
+                    f.after[f.frames[h - 2]] = 1
+                    f.frames[h - 1] = 1
+                } else if f.frames[h - 3] == FRAME_MATCH {
+                    prev_arm: f.frames[h - 1]
+                    if prev_arm < 0 { return ROW_STATEMENT }
+                    f.end_of[prev_arm] = s
+                    f.frames[h - 1] = -2
+                } else {
+                    return ROW_STATEMENT
+                }
             }
             check.STMT_MATCH -> {
                 subj_ty: body.node_type[value]
                 skind: program.type_kind[Int{subj_ty}]
-                if skind != check.KIND_ENUM && skind != check.KIND_OPTION { return ROW_STATEMENT }
+                if skind != check.KIND_ENUM && skind != check.KIND_OPTION && skind != check.KIND_RESULT { return ROW_STATEMENT }
                 if skind == check.KIND_ENUM && !is_unit_enum(f, program, subj_ty) {
                     if Int{subj_ty} >= f.lay.enum_payloads_known.len() || !f.lay.enum_payloads_known[Int{subj_ty}] { return ROW_LAYOUT }
                 }
+                if skind == check.KIND_RESULT && !f.lay.result_boxed[Int{subj_ty}] { return ROW_LAYOUT }
                 f.frames.push(FRAME_MATCH)
                 f.frames.push(s)
                 f.frames.push(-1)
@@ -1288,6 +1483,7 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if h == 0 || f.frames[h - 3] != FRAME_MATCH { return ROW_STATEMENT }
                 match_s: f.frames[h - 2]
                 prev_arm: f.frames[h - 1]
+                if prev_arm == -2 { return ROW_STATEMENT }
                 if prev_arm >= 0 { f.end_of[prev_arm] = s }
                 f.frames[h - 1] = s
                 subj_ty: body.node_type[Int{body.stmt_value[match_s]}]
@@ -1330,9 +1526,11 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if h == 0 { return ROW_STATEMENT }
                 if f.frames[h - 3] == FRAME_MATCH {
                     last_arm: f.frames[h - 1]
-                    if last_arm < 0 || (f.arm_flags[last_arm] & 2) != 0 { return ROW_STATEMENT }
-                    f.end_of[last_arm] = s
-                    f.arm_flags[last_arm] = f.arm_flags[last_arm] | 1
+                    if last_arm != -2 {
+                        if last_arm < 0 || (f.arm_flags[last_arm] & 2) != 0 { return ROW_STATEMENT }
+                        f.end_of[last_arm] = s
+                        f.arm_flags[last_arm] = f.arm_flags[last_arm] | 1
+                    }
                 }
                 f.end_of[f.frames[h - 2]] = s
                 ^_: f.frames.pop()
@@ -1346,31 +1544,35 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         choices: kind == check.STMT_LET || kind == check.STMT_SET || kind == check.STMT_RETURN
         if choices && value < body.node_kind.len() && body.node_kind[value] == check.NODE_CHOICE && f.value[value] >= 0 { choice_whole(^f, ^w, body, value) }
     }
-    // every choice must have been claimed by a step
-    if chosen { loop n in 0..<body.node_kind.len() { if body.node_kind[n] == check.NODE_CHOICE && f.value[n] >= 0 && w.vals[f.value[n]].defs == 0 { return ROW_INNER_IF } } }
-    // and every arm's value must have its choice
-    if arms { loop s in 0..<body.stmt_kind.len() {
-        value: Int{body.stmt_value[s]}
-        if body.stmt_kind[s] == check.STMT_VALUE && body.node_kind[value] != check.NODE_CHOICE && f.gives[value] < 0 { return ROW_STATEMENT }
-    } }
     if f.frames.len() > 0 { return ROW_STATEMENT }
     if !div_fallback_plan(^f, body, program, tables) { return ROW_VALUE }
+    // every choice must have been claimed by a step
+    if chosen { loop n in 0..<body.node_kind.len() { if body.node_kind[n] == check.NODE_CHOICE && f.value[n] >= 0 && w.vals[f.value[n]].defs == 0 { return ROW_INNER_IF } } }
+    // and every non-skipped arm's value must have its choice
+    if arms { loop s in 0..<body.stmt_kind.len() {
+        if s < f.skip_stmt.len() && f.skip_stmt[s] { skip }
+        value: Int{body.stmt_value[s]}
+        if body.stmt_kind[s] == check.STMT_VALUE && (!chosen || (body.node_kind[value] != check.NODE_CHOICE && f.gives[value] < 0)) { return ROW_STATEMENT }
+    } }
     if !hoist_plan(^f, body, program, tables) { return ROW_INNER_IF }
     0
 }
 
-// 0 = unsupported, 1 = Return(None), 2 = Return(Val), 3 = Break, 4 = Continue, 5 = Panic.
+// 0 = unsupported, 1 = Return(None), 2 = Return(Val), 3 = Break, 4 = Continue, 5 = Panic, 6 = Block, 7 = Try (!).
 div_fallback_kind: fn(tables: foundation.ASTTables, expr: U32) -> Int {
     if expr < tables.expr_base { return 0 }
     erow: unwrap_paren(tables, expr)
-    if erow >= tables.expr_tag.len() || tables.expr_tag[erow] != .OrFallback { return 0 }
+    if erow >= tables.expr_tag.len() { return 0 }
+    if tables.expr_tag[erow] == .Try { return 7 }
+    if tables.expr_tag[erow] != .OrFallback { return 0 }
     fbase: Int{tables.expr_a[erow]}
     if tables.or_fallbacks[Int{tables.extra[fbase + 1]}] == {
         .Return(rv, _) -> if rv == None { 1 } else { 2 }
         .Break(_) -> 3
         .Continue(_) -> 4
         .Panic(_, _) -> 5
-        .Value(_) | .Block(_, _, _) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> 0
+        .Block(_, _, _) -> 6
+        .Value(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> 0
     }
 }
 
@@ -1383,16 +1585,19 @@ div_fallback_collect: fn(f: Feed, body: check.Body, program: check.Program, tabl
     b: Int{body.node_b[n]}
     if kind == check.NODE_MOVE || kind == check.NODE_COPY || kind == check.NODE_CONVERT || kind == check.NODE_OVERFLOW || kind == check.NODE_FIELD || kind == check.NODE_PATTERN || kind == check.NODE_STOP {
         div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
-    } else if kind == check.NODE_INDEX || check.binary_kind(kind) {
+    } else if kind == check.NODE_INDEX || kind == check.NODE_SLICE || kind == check.NODE_RANGE || check.binary_kind(kind) {
         div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
         div_fallback_collect(f, body, program, tables, b, ^visited, ^out)
     } else if kind == check.NODE_FALLBACK {
         div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
-        if b > 0 {
+        fk: div_fallback_kind(tables, body.node_expr[n])
+        if fk == 6 {
+            // Block fallback: claims its statements [fb_stmt..fb_stmt_end)
+            out.push(n)
+        } else if b > 0 {
             div_fallback_collect(f, body, program, tables, b - 1, ^visited, ^out)
-        } else {
-            fk: div_fallback_kind(tables, body.node_expr[n])
-            if fk >= 1 && fk <= 4 { out.push(n) }
+        } else if (fk >= 1 && fk <= 4) || fk == 7 {
+            out.push(n)
         }
     } else if kind == check.NODE_LIST || kind == check.NODE_TEXT {
         loop k in a..<(a + b) { div_fallback_collect(f, body, program, tables, Int{body.list[k]}, ^visited, ^out) }
@@ -1415,13 +1620,18 @@ div_fallback_collect: fn(f: Feed, body: check.Body, program: check.Program, tabl
             div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
         }
     } else if kind == check.NODE_VALUE {
-        if ty == check.TYPE_NEVER || (ty == check.TYPE_BOOL && b == 0) {
+        if ty == check.TYPE_BOOL && is_one_arg_method(tables, body.node_expr[n]) && b > 0 && b < body.node_kind.len() {
+            div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
+            div_fallback_collect(f, body, program, tables, b, ^visited, ^out)
+        } else if ty == check.TYPE_NEVER || ty == check.TYPE_UNIT || (ty == check.TYPE_BOOL && b == 0) || is_ordering(program, ty) {
         } else if ty == check.TYPE_FLOAT {
             if is_float_unary(tables, body.node_expr[n]) { div_fallback_collect(f, body, program, tables, a, ^visited, ^out) }
         } else if b == 3 || simple(ty) {
             div_fallback_collect(f, body, program, tables, a, ^visited, ^out)
         } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
             if b == 1 { div_fallback_collect(f, body, program, tables, a, ^visited, ^out) }
+        } else if program.type_kind[Int{ty}] == check.KIND_RESULT {
+            if b == 1 || b == 2 { div_fallback_collect(f, body, program, tables, a, ^visited, ^out) }
         } else if program.type_kind[Int{ty}] == check.KIND_LIST || program.type_kind[Int{ty}] == check.KIND_STRUCT {
             loop k in a..<(a + b) { div_fallback_collect(f, body, program, tables, Int{body.list[k]}, ^visited, ^out) }
         } else if program.type_kind[Int{ty}] == check.KIND_ENUM {
@@ -1435,30 +1645,35 @@ div_fallback_plan: fn(f: ^Feed, body: check.Body, program: check.Program, tables
     ncount: body.node_kind.len()
     scount: body.stmt_kind.len()
     f.fb_stmt.clear()
+    f.fb_stmt_end.clear()
     f.skip_stmt.clear()
     ^has_stmt_fb: false
     loop n in 0..<ncount {
-        if body.node_kind[n] == check.NODE_FALLBACK && body.node_b[n] == U32{0} {
+        if body.node_kind[n] == check.NODE_FALLBACK {
             fk: div_fallback_kind(tables, body.node_expr[n])
-            if fk >= 1 && fk <= 4 {
+            if (body.node_b[n] == U32{0} && ((fk >= 1 && fk <= 4) || fk == 7)) || fk == 6 {
                 has_stmt_fb = true
                 break
             }
         }
     }
     if !has_stmt_fb { return true }
-    loop _ in 0..<ncount { f.fb_stmt.push(-1) }
+    loop _ in 0..<ncount {
+        f.fb_stmt.push(-1)
+        f.fb_stmt_end.push(-1)
+    }
     loop _ in 0..<scount { f.skip_stmt.push(false) }
     ^visited: [loop _ in 0..<ncount { false }]
     ^found: [Int]{}
     loop s in 0..<scount {
         sk: body.stmt_kind[s]
-        if sk == check.STMT_IF || sk == check.STMT_ELSE || sk == check.STMT_ARM || sk == check.STMT_END || sk == check.STMT_FOREVER || sk == check.STMT_JUMP { skip }
+        if sk == check.STMT_ELSE || sk == check.STMT_ARM || sk == check.STMT_END || sk == check.STMT_FOREVER || sk == check.STMT_JUMP { skip }
         found.clear()
         val: Int{body.stmt_value[s]}
         loc: Int{body.stmt_local[s]}
         if sk == {
             check.STMT_LET | check.STMT_CALL | check.STMT_VALUE | check.STMT_MATCH | check.STMT_GUARD | check.STMT_LOOP -> div_fallback_collect(f, body, program, tables, val, ^visited, ^found)
+            check.STMT_IF -> div_fallback_collect(f, body, program, tables, f.test[s], ^visited, ^found)
             check.STMT_RETURN -> if !(body.returns == check.TYPE_UNIT && val == 0) { div_fallback_collect(f, body, program, tables, val, ^visited, ^found) }
             check.STMT_SET -> {
                 div_fallback_collect(f, body, program, tables, loc, ^visited, ^found)
@@ -1473,31 +1688,77 @@ div_fallback_plan: fn(f: ^Feed, body: check.Body, program: check.Program, tables
         k: found.len()
         if k == 0 { skip }
         if k > 1 { found.sort() }
-        if s < k { return false }
-        loop i in 0..<k {
+        // Refuse more than one `.Block` fallback in a single statement for clean boundary partitioning.
+        ^block_count: 0
+        loop fbn in found { if div_fallback_kind(tables, body.node_expr[fbn]) == 6 { block_count += 1 } }
+        if block_count > 1 { return false }
+        ^cursor: s
+        outer_blk: body.stmt_block[s]
+        ^i: k - 1
+        loop i >= 0 {
             fbn: found[i]
-            s_fb: s - k + i
-            if f.skip_stmt[s_fb] || body.stmt_syntax[s_fb] != body.stmt_syntax[s] || body.stmt_block[s_fb] == body.stmt_block[s] { return false }
             fk: div_fallback_kind(tables, body.node_expr[fbn])
-            fb_sk: body.stmt_kind[s_fb]
-            fb_sv: Int{body.stmt_value[s_fb]}
-            fb_sl: Int{body.stmt_local[s_fb]}
-            ok: if fk == {
-                1 -> fb_sk == check.STMT_RETURN && body.returns == check.TYPE_UNIT && fb_sv == 0
-                2 -> fb_sk == check.STMT_RETURN && fb_sv > Int{body.node_a[fbn]} && fb_sv < fbn
-                3 -> fb_sk == check.STMT_JUMP && fb_sv == 0 && fb_sl != 0
-                4 -> fb_sk == check.STMT_JUMP && fb_sv == 1 && fb_sl != 0
-                else -> false
+            if fk == 6 {
+                // Only allowed when it is the earliest remaining fallback (or only fallback) before cursor
+                if i > 0 { return false }
+                ^fb_start: cursor
+                loop fb_start > 0 && !f.skip_stmt[fb_start - 1] && body.stmt_block[fb_start - 1] > outer_blk {
+                    fb_start -= 1
+                }
+                // Check balanced control-flow frames in [fb_start ..< cursor)
+                ^depth_bal: 0
+                loop st in fb_start..<cursor {
+                    stk: body.stmt_kind[st]
+                    if stk == check.STMT_IF {
+                        if f.joins[st] == 0 { depth_bal += 1 }
+                    } else if stk == check.STMT_MATCH || stk == check.STMT_LOOP || stk == check.STMT_RANGE || stk == check.STMT_FOREVER {
+                        depth_bal += 1
+                    } else if stk == check.STMT_END {
+                        depth_bal -= 1
+                        if depth_bal < 0 { return false }
+                    }
+                }
+                if depth_bal != 0 { return false }
+                fb_b: Int{body.node_b[fbn]}
+                ^play_end: cursor
+                if fb_b > 0 {
+                    if cursor <= fb_start || body.stmt_kind[cursor - 1] != check.STMT_VALUE || Int{body.stmt_value[cursor - 1]} != fb_b - 1 { return false }
+                    play_end = cursor - 1
+                } else {
+                    if cursor <= fb_start { return false }
+                }
+                loop st in fb_start..<cursor { f.skip_stmt[st] = true }
+                f.fb_stmt[fbn] = fb_start
+                f.fb_stmt_end[fbn] = play_end
+                cursor = fb_start
+            } else {
+                if cursor <= 0 { return false }
+                s_fb: cursor - 1
+                if f.skip_stmt[s_fb] || body.stmt_syntax[s_fb] != body.stmt_syntax[s] || body.stmt_block[s_fb] == outer_blk { return false }
+                fb_sk: body.stmt_kind[s_fb]
+                fb_sv: Int{body.stmt_value[s_fb]}
+                fb_sl: Int{body.stmt_local[s_fb]}
+                ok: if fk == {
+                    1 -> fb_sk == check.STMT_RETURN && body.returns == check.TYPE_UNIT && fb_sv == 0
+                    2 -> fb_sk == check.STMT_RETURN && fb_sv > Int{body.node_a[fbn]} && fb_sv < fbn
+                    3 -> fb_sk == check.STMT_JUMP && fb_sv == 0 && fb_sl != 0
+                    4 -> fb_sk == check.STMT_JUMP && fb_sv == 1 && fb_sl != 0
+                    7 -> fb_sk == check.STMT_RETURN && fb_sv == 0 && fb_sl == 0
+                    else -> false
+                }
+                if !ok { return false }
+                f.skip_stmt[s_fb] = true
+                f.fb_stmt[fbn] = s_fb
+                f.fb_stmt_end[fbn] = s_fb + 1
+                cursor -= 1
             }
-            if !ok { return false }
-            f.skip_stmt[s_fb] = true
-            f.fb_stmt[fbn] = s_fb
+            i -= 1
         }
     }
     loop n in 0..<ncount {
-        if body.node_kind[n] == check.NODE_FALLBACK && body.node_b[n] == U32{0} {
+        if body.node_kind[n] == check.NODE_FALLBACK {
             fk: div_fallback_kind(tables, body.node_expr[n])
-            if fk >= 1 && fk <= 4 && f.fb_stmt[n] < 0 { return false }
+            if ((body.node_b[n] == U32{0} && ((fk >= 1 && fk <= 4) || fk == 7)) || fk == 6) && f.fb_stmt[n] < 0 { return false }
         }
     }
     true
@@ -1518,7 +1779,7 @@ hoist_collect: fn(f: ^Feed, body: check.Body, program: check.Program, tables: fo
     b: Int{body.node_b[n]}
     if kind == check.NODE_MOVE || kind == check.NODE_COPY || kind == check.NODE_CONVERT || kind == check.NODE_OVERFLOW || kind == check.NODE_FIELD || kind == check.NODE_PATTERN || kind == check.NODE_FALLBACK || kind == check.NODE_STOP {
         hoist_collect(^f, body, program, tables, a, ^hoisted)
-    } else if kind == check.NODE_INDEX {
+    } else if kind == check.NODE_INDEX || kind == check.NODE_SLICE || kind == check.NODE_RANGE {
         hoist_collect(^f, body, program, tables, a, ^hoisted)
         hoist_collect(^f, body, program, tables, b, ^hoisted)
     } else if check.binary_kind(kind) {
@@ -1545,13 +1806,18 @@ hoist_collect: fn(f: ^Feed, body: check.Body, program: check.Program, tables: fo
             hoist_collect(^f, body, program, tables, a, ^hoisted)
         }
     } else if kind == check.NODE_VALUE {
-        if ty == check.TYPE_NEVER || (ty == check.TYPE_BOOL && b == 0) {
+        if ty == check.TYPE_BOOL && is_one_arg_method(tables, body.node_expr[n]) && b > 0 && b < body.node_kind.len() {
+            hoist_collect(^f, body, program, tables, a, ^hoisted)
+            hoist_collect(^f, body, program, tables, b, ^hoisted)
+        } else if ty == check.TYPE_NEVER || ty == check.TYPE_UNIT || (ty == check.TYPE_BOOL && b == 0) || is_ordering(program, ty) {
         } else if ty == check.TYPE_FLOAT {
             if is_float_unary(tables, body.node_expr[n]) { hoist_collect(^f, body, program, tables, a, ^hoisted) }
         } else if b == 3 || simple(ty) {
             hoist_collect(^f, body, program, tables, a, ^hoisted)
         } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
             if b == 1 { hoist_collect(^f, body, program, tables, a, ^hoisted) }
+        } else if program.type_kind[Int{ty}] == check.KIND_RESULT {
+            if b == 1 || b == 2 { hoist_collect(^f, body, program, tables, a, ^hoisted) }
         } else if program.type_kind[Int{ty}] == check.KIND_LIST || program.type_kind[Int{ty}] == check.KIND_STRUCT {
             loop k in a..<(a + b) { hoist_collect(^f, body, program, tables, Int{body.list[k]}, ^hoisted) }
         } else if program.type_kind[Int{ty}] == check.KIND_ENUM {
@@ -1586,7 +1852,7 @@ hoist_plan: fn(f: ^Feed, body: check.Body, program: check.Program, tables: found
         b: Int{body.node_b[n]}
         if kind == check.NODE_MOVE || kind == check.NODE_COPY || kind == check.NODE_CONVERT || kind == check.NODE_OVERFLOW || kind == check.NODE_FIELD || kind == check.NODE_PATTERN || kind == check.NODE_STOP {
             f.node_refs[a] += 1
-        } else if kind == check.NODE_INDEX || check.binary_kind(kind) {
+        } else if kind == check.NODE_INDEX || kind == check.NODE_SLICE || kind == check.NODE_RANGE || check.binary_kind(kind) {
             f.node_refs[a] += 1
             f.node_refs[b] += 1
         } else if kind == check.NODE_FALLBACK {
@@ -1613,13 +1879,18 @@ hoist_plan: fn(f: ^Feed, body: check.Body, program: check.Program, tables: found
                 f.node_refs[a] += 1
             }
         } else if kind == check.NODE_VALUE {
-            if ty == check.TYPE_NEVER || (ty == check.TYPE_BOOL && b == 0) {
+            if ty == check.TYPE_BOOL && is_one_arg_method(tables, body.node_expr[n]) && b > 0 && b < body.node_kind.len() {
+                f.node_refs[a] += 1
+                f.node_refs[b] += 1
+            } else if ty == check.TYPE_NEVER || ty == check.TYPE_UNIT || (ty == check.TYPE_BOOL && b == 0) || is_ordering(program, ty) {
             } else if ty == check.TYPE_FLOAT {
                 if is_float_unary(tables, body.node_expr[n]) { f.node_refs[a] += 1 }
             } else if b == 3 || simple(ty) {
                 f.node_refs[a] += 1
             } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
                 if b == 1 { f.node_refs[a] += 1 }
+            } else if program.type_kind[Int{ty}] == check.KIND_RESULT {
+                if b == 1 || b == 2 { f.node_refs[a] += 1 }
             } else if program.type_kind[Int{ty}] == check.KIND_LIST || program.type_kind[Int{ty}] == check.KIND_STRUCT {
                 loop k in a..<(a + b) { f.node_refs[Int{body.list[k]}] += 1 }
             } else if program.type_kind[Int{ty}] == check.KIND_ENUM {
@@ -1632,6 +1903,10 @@ hoist_plan: fn(f: ^Feed, body: check.Body, program: check.Program, tables: found
         kind: body.stmt_kind[s]
         value: Int{body.stmt_value[s]}
         local: Int{body.stmt_local[s]}
+        if s < f.skip_stmt.len() && f.skip_stmt[s] {
+            if kind == check.STMT_VALUE { skip }
+            if kind == check.STMT_RETURN && value == 0 { skip }
+        }
         if kind == {
             check.STMT_LET | check.STMT_CALL | check.STMT_VALUE | check.STMT_MATCH | check.STMT_GUARD | check.STMT_LOOP -> f.node_refs[value] += 1
             check.STMT_RETURN -> if !(body.returns == check.TYPE_UNIT && value == 0) { f.node_refs[value] += 1 }
@@ -1787,10 +2062,39 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         machine.w_address(^w, f.path, f.path_symbol)
         machine.w_constant(^w, f.path_len, f.path_size)
     }
-    ^s: 0
-    n: body.stmt_kind.len()
-    loop s < n {
-        if s < f.skip_stmt.len() && f.skip_stmt[s] {
+    feed_stmt_range(^f, ^w, body, program, tables, 0, body.stmt_kind.len(), false, names, lines, constant, settled, default_number, plain_nominal)
+    if !w.left {
+        if body.fails != check.TYPE_NONE {
+            if body.returns == check.TYPE_UNIT {
+                ret_res: program.func_result[Int{body.function}]
+                box_sz: f.lay.result_box_size[Int{ret_res}]
+                box_d: f.fall_result
+                sz_w: word(f, box_sz)
+                eight: word(f, 8)
+                one: word(f, 1)
+                machine.w_argument(^w, sz_w)
+                machine.w_argument(^w, eight)
+                alloc_rt: f.alloc
+                machine.w_call(^w, box_d, alloc_rt, 2)
+                poll: f.poll
+                stop(^f, ^w, machine.ASK_CALL, poll)
+                machine.w_store(^w, box_d, 0, one)
+                leave(^f, ^w, box_d)
+            } else {
+                machine.w_unreachable(^w)
+            }
+        } else if body.returns == check.TYPE_UNIT {
+            leave(^f, ^w, -1)
+        } else {
+            machine.w_unreachable(^w)
+        }
+    }
+}
+
+feed_stmt_range: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s_start: Int, s_end: Int, in_fb: Bool, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
+    ^s: s_start
+    loop s < s_end {
+        if !in_fb && s < f.skip_stmt.len() && f.skip_stmt[s] {
             s += 1
             skip
         }
@@ -1849,7 +2153,7 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 step_line(^f, ^w, body, tables, lines, value)
                 if body.node_kind[value] != check.NODE_CHOICE { into(^f, ^w, body, program, tables, value, f.gives[value], names, lines, constant, settled, default_number, plain_nominal) }
             }
-            check.STMT_RETURN -> emit_return_stmt(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
+            check.STMT_RETURN -> emit_return_stmt(^f, ^w, body, program, tables, s, value, names, lines, constant, settled, default_number, plain_nominal)
             check.STMT_JUMP -> emit_jump_stmt(^f, ^w, value, local)
             check.STMT_IF -> {
                 if f.joins[s] == 1 {
@@ -1882,9 +2186,24 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 }
             }
             check.STMT_ELSE -> {
-                h: f.frames.len()
-                scope_end(^f, ^w, f.frames[h - FRAME + 2])
-                machine.w_otherwise(^w)
+                h: f.frames.len() - FRAME
+                if f.frames[h] == FRAME_MATCH {
+                    mh: f.matches.len() - 5
+                    arm_mark: f.matches[mh + 3]
+                    block_depth: f.matches[mh + 4]
+                    if f.frames[h + 3] > 0 {
+                        scope_end(^f, ^w, arm_mark)
+                        if !w.left {
+                            d_jump: depth(w) - 1 - block_depth
+                            machine.w_jump(^w, d_jump)
+                        }
+                        loop _ in 0..<f.frames[h + 3] { machine.w_close(^w) }
+                        f.frames[h + 3] = 0
+                    }
+                } else {
+                    scope_end(^f, ^w, f.frames[h + 2])
+                    machine.w_otherwise(^w)
+                }
             }
             check.STMT_MATCH -> {
                 step_line(^f, ^w, body, tables, lines, value)
@@ -2036,7 +2355,6 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         }
         s += 1
     }
-    if !w.left { if body.returns == check.TYPE_UNIT { leave(^f, ^w, -1) } else { machine.w_unreachable(^w) } }
 }
 
 frame: fn(f: ^Feed, kind: Int, s: Int, skip_to: Int, break_to: Int) {
@@ -2086,7 +2404,7 @@ leave: fn(f: ^Feed, w: ^machine.Work, v: Int) {
     ^k: f.owned.len() - 1
     loop k >= 0 {
         s: f.owned[k]
-        if s != v { end_value(^w, s) }
+        if s != v && w.vals[s].state != 2 { end_value(^w, s) }
         k -= 1
     }
     machine.w_leave(^w, v, false)
@@ -2101,8 +2419,66 @@ leave_value: fn(f: ^Feed, w: ^machine.Work, v: Int, mark: Int) {
     leave(^f, ^w, f.spare)
 }
 
-// Emits a `return` (bare or with `value`), shared by top-level STMT_RETURN and `?? return`.
-emit_return_stmt: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, value: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
+// Emits a `return` (bare or with `value`), shared by top-level STMT_RETURN and `??`/`!! return`.
+emit_return_stmt: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s: Int, value: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
+    if body.fails != check.TYPE_NONE {
+        ret_res: program.func_result[Int{body.function}]
+        box_sz: f.lay.result_box_size[Int{ret_res}]
+        if body.returns == check.TYPE_UNIT && value == 0 {
+            box_d: f.extra[s]
+            sz_w: word(f, box_sz)
+            eight: word(f, 8)
+            one: word(f, 1)
+            machine.w_argument(^w, sz_w)
+            machine.w_argument(^w, eight)
+            alloc_rt: f.alloc
+            machine.w_call(^w, box_d, alloc_rt, 2)
+            poll: f.poll
+            stop(^f, ^w, machine.ASK_CALL, poll)
+            machine.w_store(^w, box_d, 0, one)
+            return leave(^f, ^w, box_d)
+        }
+        step_line(^f, ^w, body, tables, lines, value)
+        mark: f.owned.len()
+        v: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
+        if w.left {
+            forget(^f, mark)
+            return
+        }
+        if body.node_type[value] == ret_res {
+            ^out: v
+            if body.node_kind[value] != check.NODE_LOCAL || is_indirect_param(f, Int{body.node_a[value]}) || body.node_type[value] != body.local_type[Int{body.node_a[value]}] || body.local_flags[v] & check.LOCAL_BORROWED != U8{0} || v < w.params { out = own_boxed(^f, ^w, body, value, v, mark) }
+            return leave(^f, ^w, out)
+        }
+        // Auto-wrap plain return value `v` of type `body.returns` into `Ok(v)` box.
+        ^ov: v
+        if drops_int(f, body.returns) {
+            if f.owned.len() == mark {
+                tmp: f.extra[s] + 1
+                hand(^f, ^w, v, tmp, mark)
+                ov = tmp
+                f.owned.push(ov)
+            }
+        } else if placed_type(f, body.returns) {
+            ov = own_part(^f, ^w, body, program, value, v, mark)
+        } else if boxed_type(f, body.returns) {
+            ov = own_boxed_part(^f, ^w, body, value, v, mark)
+        }
+        box_d: f.extra[s]
+        sz_w2: word(f, box_sz)
+        eight2: word(f, 8)
+        one2: word(f, 1)
+        machine.w_argument(^w, sz_w2)
+        machine.w_argument(^w, eight2)
+        alloc_rt: f.alloc
+        machine.w_call(^w, box_d, alloc_rt, 2)
+        poll: f.poll
+        stop(^f, ^w, machine.ASK_CALL, poll)
+        machine.w_store(^w, box_d, 0, one2)
+        put(^f, ^w, body.returns, box_d, 8, ov, f.extra[s] + 1)
+        if w.vals[ov].drop != machine.DROP_NONE { machine.set_state(^w, ov, 2) }
+        return leave(^f, ^w, box_d)
+    }
     if body.returns == check.TYPE_UNIT && value == 0 { return leave(^f, ^w, -1) }
     step_line(^f, ^w, body, tables, lines, value)
     mark: f.owned.len()
@@ -2251,6 +2627,155 @@ is_zero_arg_method: fn(tables: foundation.ASTTables, expr: U32) -> Bool {
     if row >= tables.expr_tag.len() || tables.expr_tag[row] != .MethodCall { return false }
     base: Int{tables.expr_a[row]}
     base + 7 < tables.extra.len() && tables.extra[base + 7] == U32{0}
+}
+
+is_one_arg_method: fn(tables: foundation.ASTTables, expr: U32) -> Bool {
+    if expr < tables.expr_base { return false }
+    row: unwrap_paren(tables, expr)
+    if row >= tables.expr_tag.len() || tables.expr_tag[row] != .MethodCall { return false }
+    base: Int{tables.expr_a[row]}
+    base + 7 < tables.extra.len() && tables.extra[base + 7] == U32{1}
+}
+
+// 0 = none, 1 = starts_with, 2 = ends_with, 3 = contains
+one_arg_method_kind: fn(tables: foundation.ASTTables, expr: U32, names: [String], source: [U8]) -> Int {
+    if !is_one_arg_method(tables, expr) { return 0 }
+    row: unwrap_paren(tables, expr)
+    base: Int{tables.expr_a[row]}
+    name_id: Int{tables.extra[base + 1]}
+    if name_id < names.len() {
+        m: names[name_id]
+        if m == "starts_with" { return 1 }
+        if m == "ends_with" { return 2 }
+        if m == "contains" { return 3 }
+        return 0
+    }
+    start: Int{tables.expr_span_start[row]}
+    end: Int{tables.expr_span_end[row]}
+    if bytes_eq_ascii(source, start, end, "starts_with") { return 1 }
+    if bytes_eq_ascii(source, start, end, "ends_with") { return 2 }
+    if bytes_eq_ascii(source, start, end, "contains") { return 3 }
+    0
+}
+
+// Workspace for inline String.starts_with (1) / ends_with (2) / contains (3).
+string_one_arg_take: fn(f: ^Feed, w: ^machine.Work, n: Int, mkind: Int) -> Int {
+    d: value_made(^w, check.TYPE_BOOL)
+    machine.w_made(^w, d)
+    machine.w_made(^w, d)
+    f.value.push(d)
+    f.more[n] = w.vals.len()
+    // +0 s_ptr, +1 s_len, +2 p_ptr, +3 p_len, +4 cmp, +5 idx, +6 addr1, +7 addr2,
+    // +8 b1, +9 b2, +10 base_off, +11 limit, +12 ok_flag, +13 s_pos
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    cmp: value_made(^w, check.TYPE_BOOL)
+    machine.w_made(^w, cmp)
+    machine.w_made(^w, cmp)
+    machine.w_made(^w, cmp)
+    machine.w_made(^w, cmp)
+    idx: value_made(^w, INDEX)
+    machine.w_made(^w, idx)
+    ^_: pointer_made(^w)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, check.TYPE_SIZED)
+    ^_: value_made(^w, check.TYPE_SIZED)
+    boff: value_made(^w, INDEX)
+    machine.w_made(^w, boff)
+    ^_: value_made(^w, INDEX)
+    ok_f: value_made(^w, check.TYPE_BOOL)
+    machine.w_made(^w, ok_f)
+    ^_: value_made(^w, INDEX)
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, 1)
+    _: mkind
+    0
+}
+
+// Workspace for inline List.contains(v).
+list_contains_take: fn(f: ^Feed, w: ^machine.Work, n: Int, elem: U32) -> Int {
+    d: value_made(^w, check.TYPE_BOOL)
+    machine.w_made(^w, d)
+    f.value.push(d)
+    f.more[n] = w.vals.len()
+    // +0 len, +1 data, +2 idx, +3 done, +4 scaled, +5 el_addr, +6 eq_res, +7 el_val (if !String)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    idx: value_made(^w, INDEX)
+    machine.w_made(^w, idx)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    if elem != check.TYPE_STRING { ^_: made_of(f, ^w, elem) }
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, 1)
+    ^_: word_of(^f, ^w, stride(f.lay, elem))
+    0
+}
+
+// Workspace for `[T]` slice `xs[a..<b]` / `xs[a..b]` via temporary stack header + GLUE_UNIQUE.
+slice_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, n: Int, ty: U32, a: Int, b: Int) -> Int {
+    if program.type_kind[Int{ty}] != check.KIND_LIST { return ROW_VALUE }
+    if body.node_type[a] != ty || body.node_kind[b] != check.NODE_RANGE { return ROW_VALUE }
+    if f.out_of_bounds == 0 { return ROW_CALL }
+    elem: program.type_row[Int{ty}]
+    if no_box_copy(program, elem) { return ROW_CALL }
+    if placed_type(f, elem) && f.lay.drop[Int{elem}] != machine.DROP_NONE && f.lay.ints[Int{elem}] == 0 { return ROW_PLACE }
+    if f.wild && changes(body, program, a + 1, n) { return ROW_ORDER }
+    _: tables.expr_base
+    f.value.push(made_of(f, ^w, ty))
+    f.more[n] = w.vals.len()
+    // +0 lo, +1 hi, +2 len, +3 bad1, +4 bad2, +5 bad, +6 site_ptr, +7 new_len, +8 data, +9 scaled, +10 sub_data, +11 hi_excl
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, INDEX)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: value_made(^w, check.TYPE_BOOL)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: pointer_made(^w)
+    ^_: value_made(^w, INDEX)
+    ^_: word_of(^f, ^w, 0)
+    ^_: word_of(^f, ^w, 1)
+    ^_: word_of(^f, ^w, stride(f.lay, elem))
+    0
+}
+
+result_ctor_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, n: Int, ty: U32, a: Int, b: Int) -> Int {
+    if !f.lay.result_boxed[Int{ty}] { return ROW_LAYOUT }
+    ok_ty: program.type_row[Int{ty}]
+    err_ty: program.argument[Int{ty}]
+    box_sz: f.lay.result_box_size[Int{ty}]
+    ^_: word_of(^f, ^w, box_sz)
+    ^_: word_of(^f, ^w, 8)
+    if b == 0 {
+        if ok_ty != check.TYPE_UNIT { return ROW_VALUE }
+        ^_: word_of(^f, ^w, 1)
+        f.value.push(made_of(f, ^w, ty))
+        return 0
+    }
+    if b == 1 {
+        if ok_ty == check.TYPE_UNIT || body.node_type[a] != ok_ty { return ROW_VALUE }
+        ^_: word_of(^f, ^w, 1)
+        f.value.push(made_of(f, ^w, ty))
+        if drops_int(f, ok_ty) { f.more[n] = made_of(f, ^w, ok_ty) } else if placed_type(f, ok_ty) { f.more[n] = pointer_made(^w) }
+        return 0
+    }
+    if b == 2 {
+        et: body.node_type[a]
+        if et != err_ty && !(err_ty == check.TYPE_ERR_INFERRED && et == check.TYPE_ERR) { return ROW_VALUE }
+        ^_: word_of(^f, ^w, 0)
+        f.value.push(made_of(f, ^w, ty))
+        if drops_int(f, et) { f.more[n] = made_of(f, ^w, et) } else if placed_type(f, et) { f.more[n] = pointer_made(^w) }
+        return 0
+    }
+    ROW_VALUE
 }
 
 // 0 = none, 1 = is_empty(), 2 = count_bytes(), 3 = len()
@@ -2492,7 +3017,7 @@ enum_ctor_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.
         ^_: word_of(^f, ^w, vsize)
         ^_: word_of(^f, ^w, 8)
     }
-    f.more[n] = w.vals.len()
+    if count > 0 { f.more[n] = w.vals.len() }
     loop k in 0..<count {
         if body.list[a + k] == check.FIELD_OPEN { return ROW_VALUE }
         child: Int{body.list[a + k]}
@@ -2531,10 +3056,11 @@ pattern_node_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: che
     if row >= tables.expr_tag.len() || tables.expr_tag[row] != .PatternTest { return ROW_VALUE }
     subj_ty: body.node_type[a]
     skind: program.type_kind[Int{subj_ty}]
-    if skind != check.KIND_ENUM && skind != check.KIND_OPTION { return ROW_VALUE }
+    if skind != check.KIND_ENUM && skind != check.KIND_OPTION && skind != check.KIND_RESULT { return ROW_VALUE }
     if skind == check.KIND_ENUM && !is_unit_enum(f, program, subj_ty) {
         if Int{subj_ty} >= f.lay.enum_payloads_known.len() || !f.lay.enum_payloads_known[Int{subj_ty}] { return ROW_LAYOUT }
     }
+    if skind == check.KIND_RESULT && !f.lay.result_boxed[Int{subj_ty}] { return ROW_LAYOUT }
     pat_id: tables.expr_b[row]
     f.value.push(value_made(^w, check.TYPE_BOOL))
     f.more[n] = w.vals.len()
@@ -2572,6 +3098,21 @@ pattern_single_check: fn(f: ^Feed, w: ^machine.Work, program: check.Program, tab
                 slot: tables.list_pat_slot[Int{tables.extra[base + 1]}]
                 if slot == .Wildcard { return 0 }
                 if slot == .Bind(_, _) { return 1 }
+                return -1
+            }
+            if skind == check.KIND_RESULT {
+                vname: tables.extra[base]
+                is_ok: vname == names_mod.NAME_OK.id
+                is_err: vname == names_mod.NAME_ERR.id
+                if !is_ok && !is_err { return -1 }
+                if tables.extra[base + 2] != U32{1} { return -1 }
+                ^_: word_of(^f, ^w, if is_ok { 1 } else { 0 })
+                slot: tables.list_pat_slot[Int{tables.extra[base + 1]}]
+                if slot == .Wildcard { return 0 }
+                if slot == .Bind(_, _) {
+                    if is_ok && program.type_row[Int{ty}] == check.TYPE_UNIT { return -1 }
+                    return 1
+                }
                 return -1
             }
             if skind != check.KIND_ENUM { return -1 }
@@ -2643,21 +3184,114 @@ pattern_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Pr
 }
 
 fallback_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, n: Int, ty: U32, a: Int, b: Int) -> Int {
-    opt_ty: body.node_type[a]
-    if program.type_kind[Int{opt_ty}] != check.KIND_OPTION { return ROW_VALUE }
+    subj_ty: body.node_type[a]
+    skind: program.type_kind[Int{subj_ty}]
+    if skind != check.KIND_OPTION && skind != check.KIND_RESULT { return ROW_VALUE }
+    if ty != check.TYPE_UNIT {
+        why: type_take(^f, program, ty)
+        if why != 0 { return why }
+    }
     expr: body.node_expr[n]
     if expr < tables.expr_base { return ROW_VALUE }
     row: unwrap_paren(tables, expr)
-    if row >= tables.expr_tag.len() || tables.expr_tag[row] != .OrFallback { return ROW_VALUE }
+    if row >= tables.expr_tag.len() { return ROW_VALUE }
+    etag: tables.expr_tag[row]
+    if etag == .Try {
+        if skind != check.KIND_RESULT || b != 0 || body.fails == check.TYPE_NONE { return ROW_VALUE }
+        // Require uniquely owned Result subject (`!stands` and not `NODE_MOVE`) so payload move + shallow free is 100% sound.
+        if stands(body, a) || body.node_kind[a] == check.NODE_MOVE { return ROW_PLACE }
+        caller_res_ty: program.func_result[Int{body.function}]
+        if !f.lay.result_boxed[Int{subj_ty}] || !f.lay.result_boxed[Int{caller_res_ty}] { return ROW_LAYOUT }
+        err_ty: program.argument[Int{subj_ty}]
+        caller_err: body.fails
+        plain_match: (err_ty == check.TYPE_ERR || err_ty == check.TYPE_ERR_INFERRED) && (caller_err == check.TYPE_ERR || caller_err == check.TYPE_ERR_INFERRED)
+        if err_ty != caller_err && !plain_match { return ROW_TYPE }
+        f.fb_is_try[n] = true
+        d: if ty == check.TYPE_UNIT { -1 } else { made_of(f, ^w, ty) }
+        f.value.push(d)
+        f.more[n] = w.vals.len()
+        // +0 sel, +1 is_err, +2 new_box, +3 src_ptr, +4 dst_ptr, +5 err_tmp (if !placed)
+        ^_: value_made(^w, WORD)
+        ^_: value_made(^w, check.TYPE_BOOL)
+        ^_: made_of(f, ^w, caller_res_ty)
+        src_p: pointer_made(^w)
+        machine.w_made(^w, src_p)
+        ^_: pointer_made(^w)
+        if !placed_type(f, err_ty) { ^_: made_of(f, ^w, err_ty) }
+        ^_: word_of(^f, ^w, 0)
+        ^_: word_of(^f, ^w, 8)
+        ^_: word_of(^f, ^w, f.lay.result_box_size[Int{subj_ty}])
+        ^_: word_of(^f, ^w, f.lay.result_box_size[Int{caller_res_ty}])
+        return 0
+    }
+    if etag != .OrFallback { return ROW_VALUE }
     base: Int{tables.expr_a[row]}
+    fk: div_fallback_kind(tables, expr)
+    is_block: fk == 6
+    is_value: tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(_)
+    if skind == check.KIND_RESULT {
+        if stands(body, a) || body.node_kind[a] == check.NODE_MOVE { return ROW_PLACE }
+        if !f.lay.result_boxed[Int{subj_ty}] { return ROW_LAYOUT }
+        if b == 0 {
+            if fk == 0 { return ROW_VALUE }
+            if fk == 5 {
+                if n <= a + 1 || body.node_kind[n - 1] != check.NODE_STOP || f.str_data == 0 || f.str_byte_len == 0 || f.panic_msg == 0 { return ROW_CALL }
+            }
+        } else {
+            if !is_value && !is_block { return ROW_VALUE }
+            if body.node_type[b - 1] == check.TYPE_NEVER { return ROW_VALUE }
+        }
+        // Refuse nested choices or nested statement-emitting fallbacks inside the fallback body.
+        ^err_slot: -1
+        loop r in a + 1..<n {
+            rk: body.node_kind[r]
+            if rk == check.NODE_CHOICE { return ROW_VALUE }
+            if rk == check.NODE_FALLBACK {
+                nfk: div_fallback_kind(tables, body.node_expr[r])
+                if (body.node_b[r] == U32{0} && ((nfk >= 1 && nfk <= 4) || nfk == 7)) || nfk == 6 { return ROW_VALUE }
+            }
+            if rk == check.NODE_LOCAL {
+                loc: Int{body.node_a[r]}
+                if loc >= 0 && loc < f.defined_local.len() && !f.defined_local[loc] {
+                    if err_slot < 0 { err_slot = loc } else if err_slot != loc { return ROW_VALUE }
+                }
+            }
+        }
+        err_ty: program.argument[Int{subj_ty}]
+        if err_slot >= 0 {
+            el_ty: body.local_type[err_slot]
+            if el_ty != err_ty && !(err_ty == check.TYPE_ERR_INFERRED && el_ty == check.TYPE_ERR) { return ROW_TYPE }
+            machine.w_made(^w, err_slot)
+            f.fb_err_slot[n] = err_slot
+        }
+        d: if ty == check.TYPE_UNIT { -1 } else { made_of(f, ^w, ty) }
+        if b > 0 && d >= 0 { machine.w_made(^w, d) }
+        f.value.push(d)
+        f.more[n] = w.vals.len()
+        // +0 sel, +1 cond_bool, +2 src_ptr
+        ^_: value_made(^w, WORD)
+        ^_: value_made(^w, check.TYPE_BOOL)
+        src_p: pointer_made(^w)
+        machine.w_made(^w, src_p)
+        ^_: word_of(^f, ^w, 0)
+        ^_: word_of(^f, ^w, 8)
+        ^_: word_of(^f, ^w, f.lay.result_box_size[Int{subj_ty}])
+        return 0
+    }
+    // KIND_OPTION (`??`)
+    if ty == check.TYPE_UNIT { return ROW_VALUE }
     if b == 0 {
-        fk: div_fallback_kind(tables, expr)
         if fk == 0 { return ROW_VALUE }
         if fk == 5 {
             if n <= a + 1 || body.node_kind[n - 1] != check.NODE_STOP || f.str_data == 0 || f.str_byte_len == 0 || f.panic_msg == 0 { return ROW_CALL }
         }
         loop r in a + 1..<n {
-            if body.node_kind[r] == check.NODE_CHOICE || (body.node_kind[r] == check.NODE_FALLBACK && body.node_b[r] == U32{0}) { return ROW_VALUE }
+            rk: body.node_kind[r]
+            if rk == check.NODE_CHOICE { return ROW_VALUE }
+            if rk == check.NODE_FALLBACK {
+                nfk: div_fallback_kind(tables, body.node_expr[r])
+                if (body.node_b[r] == U32{0} && ((nfk >= 1 && nfk <= 4) || nfk == 7)) || nfk == 6 { return ROW_VALUE }
+            }
         }
         d: made_of(f, ^w, ty)
         f.value.push(d)
@@ -2670,6 +3304,7 @@ fallback_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
                 if ty == check.TYPE_STRING && f.str_clone == 0 { return ROW_CALL }
                 if f.lay.ints[Int{ty}] > 0 { f.parts = true }
             } else if boxed_type(f, ty) {
+                if no_box_copy(program, ty) { return ROW_CALL }
                 ^_: pointer_made(^w)
             } else {
                 ^_: made_of(f, ^w, ty)
@@ -2678,10 +3313,17 @@ fallback_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
         ^_: word_of(^f, ^w, if inline_opt { OPTION_NONE } else { 0 })
         return 0
     }
-    if tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(_) {} else { return ROW_VALUE }
-    // Refuse if fallback expression emitted control-flow statements (e.g. `NODE_CHOICE`) or never returns.
+    if !is_value && !is_block { return ROW_VALUE }
+    // Refuse if fallback expression emitted control-flow choices or nested statement-emitting fallbacks or never returns.
     if body.node_type[b - 1] == check.TYPE_NEVER { return ROW_VALUE }
-    loop r in a + 1..<b { if body.node_kind[r] == check.NODE_CHOICE { return ROW_VALUE } }
+    loop r in a + 1..<n {
+        rk: body.node_kind[r]
+        if rk == check.NODE_CHOICE { return ROW_VALUE }
+        if rk == check.NODE_FALLBACK {
+            nfk: div_fallback_kind(tables, body.node_expr[r])
+            if (body.node_b[r] == U32{0} && ((nfk >= 1 && nfk <= 4) || nfk == 7)) || nfk == 6 { return ROW_VALUE }
+        }
+    }
     d: made_of(f, ^w, ty)
     machine.w_made(^w, d)
     f.value.push(d)
@@ -2694,6 +3336,7 @@ fallback_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.P
             if ty == check.TYPE_STRING && f.str_clone == 0 { return ROW_CALL }
             if f.lay.ints[Int{ty}] > 0 { f.parts = true }
         } else if boxed_type(f, ty) {
+            if ty == check.TYPE_ERR || ty == check.TYPE_ERR_INFERRED { return ROW_CALL }
             ^_: pointer_made(^w)
         } else {
             ^_: made_of(f, ^w, ty)

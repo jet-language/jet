@@ -493,7 +493,7 @@ comptime_scope_unapplied: fn(module_identity: names.ModuleID) -> shared3.Comptim
 
 // How many module scopes a run keeps (SemaComptimeScopes): each is a whole
 // module scope, its package's names included.
-COMPTIME_SCOPE_SLOTS: 8
+COMPTIME_SCOPE_SLOTS: 32
 
 // Copies each waiting constant that a staged value has typed since the last
 // check from its graph row into its binding: exactly the rows a rebuilt table
@@ -586,16 +586,78 @@ priv precheck_wait_key: fn(source: shared3.ComptimeItemSource) -> String {
     "{source.module_identity.id}:{source.key}"
 }
 
-priv precheck_wait_still_blocked: fn(entry: PrecheckWaitEntry, source: shared3.ComptimeItemSource, available: shared3.ComptimeAvailableConstants, body_pub_len: Int) -> Bool {
-    if entry.typed_version != available.typed || entry.body_pub_len != body_pub_len { return false }
+priv comptime_bases_ensure_constant_locs: fn(bases: ^ComptimeBases, graph: shared3.RegistrationGraph) {
+    if bases.constant_locs_modules == graph.modules.len() { return }
+    bases.constant_locs.clear()
+    loop m in 0..<graph.modules.len() {
+        loop c in 0..<graph.modules[m].constants.len() {
+            bases.constant_locs[graph.modules[m].constants[c].symbol.id.id] = (m << 32) | c
+        }
+    }
+    bases.constant_locs_modules = graph.modules.len()
+}
+
+priv comptime_wait_collect_untyped: fn(graph: shared3.RegistrationGraph, constant_locs: [U32:Int], waiting_deps: [String], untyped_locs: ^[Int], untyped_syms: ^[U32], has_unknown_dep: ^Bool) {
+    loop dep in waiting_deps {
+        sym_id: types_mod.symbol_find(graph.symbols, dep) ?? {
+            has_unknown_dep = true
+            skip
+        }
+        packed: constant_locs.get(sym_id.id) ?? {
+            has_unknown_dep = true
+            skip
+        }
+        m: packed >> 32
+        c: packed & 0xffffffff
+        if m < 0 || m >= graph.modules.len() || c < 0 || c >= graph.modules[m].constants.len() {
+            has_unknown_dep = true
+            skip
+        }
+        if graph.modules[m].constants[c].symbol.id.id != sym_id.id {
+            has_unknown_dep = true
+            skip
+        }
+        ty_none: foundation.type_is_none(graph.modules[m].constants[c].ty)
+        sym_ty_none: foundation.type_is_none(graph.modules[m].constants[c].symbol.ty)
+        decl_ty_none: graph.modules[m].constants[c].declaration.ty == None
+        if ty_none && sym_ty_none && decl_ty_none {
+            untyped_locs.push(packed)
+            untyped_syms.push(sym_id.id)
+        } else if ty_none || sym_ty_none || decl_ty_none {
+            // Partially-typed constant: fall back conservatively to global typed_version.
+            has_unknown_dep = true
+        }
+    }
+}
+
+priv precheck_wait_untyped_changed: fn(graph: shared3.RegistrationGraph, untyped_locs: [Int], untyped_syms: [U32]) -> Bool {
+    loop i in 0..<untyped_locs.len() {
+        packed: untyped_locs[i]
+        m: packed >> 32
+        c: packed & 0xffffffff
+        if m < 0 || m >= graph.modules.len() || c < 0 || c >= graph.modules[m].constants.len() { return true }
+        if graph.modules[m].constants[c].symbol.id.id != untyped_syms[i] { return true }
+        if !foundation.type_is_none(graph.modules[m].constants[c].ty) || !foundation.type_is_none(graph.modules[m].constants[c].symbol.ty) || graph.modules[m].constants[c].declaration.ty != None {
+            return true
+        }
+    }
+    false
+}
+
+priv precheck_wait_still_blocked: fn(entry: PrecheckWaitEntry, source: shared3.ComptimeItemSource, available: shared3.ComptimeAvailableConstants, programs: [shared3.ProgramTables], body_pub_len: Int) -> Bool {
+    if entry.body_pub_len != body_pub_len { return false }
     if entry.kind != source.kind || entry.expected_type != source.expected_type || entry.span != source.span || entry.place != source.place || entry.runtime_check != source.runtime_check {
         return false
     }
-    loop dep in entry.check.dependencies {
-        if names.name_find(available.keys, dep) != None { return false }
-    }
+    if entry.check.waiting_dependencies.len() == 0 { return false }
     loop dep in entry.check.waiting_dependencies {
         if names.name_find(available.keys, dep) != None { return false }
+    }
+    if entry.typed_version != available.typed {
+        if entry.has_unknown_dep || programs.len() == 0 { return false }
+        if entry.untyped_locs.len() > 0 && precheck_wait_untyped_changed(programs[0].registration_graph, entry.untyped_locs, entry.untyped_syms) {
+            return false
+        }
     }
     true
 }
@@ -615,9 +677,9 @@ items2: fn(type_delta: ^[foundation.InternerDelta], environments: ^[shared3.Scop
     ^checks: [shared3.ComptimeItemCheck?]{}
     loop _ in 0..<sources.len() { checks.push(None) }
     cur_body_pub_len: if environments.len() > 0 { environments[0].comptime_body_publication.length } else { -1 }
-    // Reuse cached waiting-dependency prechecks whose waited/referenced keys
-    // are still absent from `available` (with unchanged typed/body versions),
-    // skipping redundant module entry and worker rechecks.
+    // Reuse cached waiting-dependency prechecks whose waited keys are still
+    // absent from `available.keys` and whose untyped dependencies have not had
+    // their types landed in the graph, avoiding global `available.typed` storms.
     ^stale_wait_keys: [String]{}
     ^cached_positions: [Bool]{}
     ^any_cached: false
@@ -629,7 +691,7 @@ items2: fn(type_delta: ^[foundation.InternerDelta], environments: ^[shared3.Scop
                 if source.dsl.len() > 0 || source.prepared.len() > 0 { skip }
                 cache_key: precheck_wait_key(source)
                 entry: guard.value.waiting_checks.get(cache_key) ?? skip
-                if precheck_wait_still_blocked(entry, source, available, cur_body_pub_len) {
+                if precheck_wait_still_blocked(entry, source, available, programs, cur_body_pub_len) {
                     checks[position] = Val(entry.check.copy())
                     cached_positions[position] = true
                     any_cached = true
@@ -683,31 +745,40 @@ items2: fn(type_delta: ^[foundation.InternerDelta], environments: ^[shared3.Scop
     program.registration_graph.counting = counting
     environments.push(environment)
     programs.push(program)
-    ^new_wait_keys: [String]{}
-    ^new_wait_entries: [PrecheckWaitEntry]{}
+    ^new_wait_positions: [Int]{}
     loop pos in uncached_positions {
         if checks[pos] == .Val(checked) && precheck_wait_cacheable(sources[pos], checked) {
-            new_wait_keys.push(precheck_wait_key(sources[pos]))
-            new_wait_entries.push(PrecheckWaitEntry{
-                check: checked.copy(),
-                typed_version: available.typed,
-                body_pub_len: cur_body_pub_len,
-                kind: sources[pos].kind,
-                expected_type: sources[pos].expected_type,
-                span: sources[pos].span,
-                place: sources[pos].place.copy(),
-                runtime_check: sources[pos].runtime_check,
-            })
+            new_wait_positions.push(pos)
         }
     }
-    if new_wait_keys.len() > 0 {
+    if new_wait_positions.len() > 0 {
         ^guard: bases.guard_edit()
-        new_wait_keys.reverse()
-        new_wait_entries.reverse()
-        loop new_wait_keys.len() > 0 {
-            k: new_wait_keys.pop() ?? break
-            entry: new_wait_entries.pop() ?? break
-            guard.value.waiting_checks[k] = ^^entry
+        if programs.len() > 0 {
+            comptime_bases_ensure_constant_locs(^guard.value, programs[0].registration_graph)
+        }
+        loop pos in new_wait_positions {
+            if checks[pos] == .Val(checked) {
+                k: precheck_wait_key(sources[pos])
+                ^untyped_locs: [Int]{}
+                ^untyped_syms: [U32]{}
+                ^has_unknown_dep: programs.len() == 0
+                if programs.len() > 0 {
+                    comptime_wait_collect_untyped(programs[0].registration_graph, guard.value.constant_locs, checked.waiting_dependencies, ^untyped_locs, ^untyped_syms, ^has_unknown_dep)
+                }
+                guard.value.waiting_checks[k] = PrecheckWaitEntry{
+                    check: checked.copy(),
+                    typed_version: available.typed,
+                    body_pub_len: cur_body_pub_len,
+                    kind: sources[pos].kind,
+                    expected_type: sources[pos].expected_type,
+                    span: sources[pos].span,
+                    place: sources[pos].place.copy(),
+                    runtime_check: sources[pos].runtime_check,
+                    untyped_locs: ^^untyped_locs,
+                    untyped_syms: ^^untyped_syms,
+                    has_unknown_dep: has_unknown_dep,
+                }
+            }
         }
     }
     checks
@@ -734,7 +805,7 @@ PrecheckEntered: struct {
     kept: Bool,
     scope_items: Int,
     environment: shared3.ScopeEnvironment?,
-    slot: shared3.ComptimeModuleScope?,
+    light: Shared<shared3.ComptimeModuleScope>?,
 }
 
 // Runs over unchanged declarations share a bounded set of snapshots.
@@ -754,6 +825,9 @@ PrecheckWaitEntry: struct {
     span: foundation.Span,
     place: shared3.ComptimeBodyPlace?,
     runtime_check: Bool,
+    untyped_locs: [Int]{[Int]{}},
+    untyped_syms: [U32]{[U32]{}},
+    has_unknown_dep: Bool{false},
 }
 
 ComptimeBases: struct {
@@ -767,6 +841,17 @@ ComptimeBases: struct {
     cached_available_typed: Int{-1},
     cached_available_last: String{""},
     waiting_checks: [String:PrecheckWaitEntry]{[String:PrecheckWaitEntry]{}},
+    constant_locs: [U32:Int]{[U32:Int]{}},
+    constant_locs_modules: Int{-1},
+}
+
+priv comptime_bases_row_cap: fn(module_count: Int) -> Int {
+    base_cap: shared3.BODY_STREAM_SCOPE_ROWS * 8
+    min_cap: 2000000
+    scaled_cap: module_count * 16384
+    ^cap: if base_cap > min_cap { base_cap } else { min_cap }
+    if scaled_cap > cap { cap = scaled_cap }
+    cap
 }
 
 priv comptime_base_find: fn(bases: Shared<ComptimeBases>, row: Int) -> ComptimeBase? {
@@ -775,14 +860,15 @@ priv comptime_base_find: fn(bases: Shared<ComptimeBases>, row: Int) -> ComptimeB
 }
 
 priv comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, slot: shared3.ComptimeModuleScope, version: Int) -> Bool {
+    if slot.constants.len() == 0 { return false }
     if slot.version == version && version >= 0 { return false }
-    loop waiting in slot.constants {
-        if waiting.source == {
+    loop index in 0..<slot.constants.len() {
+        if slot.constants[index].source == {
             .Symbol(position) -> {
                 if !shared3.comptime_symbol_waits(graph.modules[row].symbols[position]) { return true }
             }
-            .Import(index, binding) -> {
-                if !shared3.comptime_symbol_waits(graph.modules[row].imports[index].bindings[binding].symbol) { return true }
+            .Import(import_index, binding) -> {
+                if !shared3.comptime_symbol_waits(graph.modules[row].imports[import_index].bindings[binding].symbol) { return true }
             }
             .Extension(owner, position) -> {
                 if !shared3.comptime_symbol_waits(graph.modules[owner].symbols[position]) { return true }
@@ -800,21 +886,27 @@ priv comptime_base_needs_refresh: fn(base: ComptimeBase, graph: shared3.Registra
 priv comptime_base_refresh_in_place: fn(base: ComptimeBase, graph: shared3.RegistrationGraph, row: Int, version: Int) -> Bool {
     ^light_guard: base.light.guard_edit()
     if !comptime_base_changed(graph, row, light_guard.value, version) {
+        if light_guard.value.version < version { light_guard.value.version = version }
         return false
     }
     ^table_guard: base.table.guard_edit()
     ^waiting: [shared3.ComptimeWaitingConstant]{}
     loop index in 0..<light_guard.value.constants.len() {
-        w: light_guard.value.constants[index].copy()
-        sym: if w.source == {
-            .Symbol(position) -> graph.modules[row].symbols[position].copy()
-            .Import(import_index, binding) -> graph.modules[row].imports[import_index].bindings[binding].symbol.copy()
-            .Extension(owner, position) -> graph.modules[owner].symbols[position].copy()
+        source: light_guard.value.constants[index].source.copy()
+        still_waiting: if source == {
+            .Symbol(position) -> shared3.comptime_symbol_waits(graph.modules[row].symbols[position])
+            .Import(import_index, binding) -> shared3.comptime_symbol_waits(graph.modules[row].imports[import_index].bindings[binding].symbol)
+            .Extension(owner, position) -> shared3.comptime_symbol_waits(graph.modules[owner].symbols[position])
         }
-        if shared3.comptime_symbol_waits(sym) {
-            waiting.push(^^w)
+        if still_waiting {
+            waiting.push(light_guard.value.constants[index].copy())
         } else {
-            b_idx: w.binding
+            sym: if source == {
+                .Symbol(position) -> graph.modules[row].symbols[position].copy()
+                .Import(import_index, binding) -> graph.modules[row].imports[import_index].bindings[binding].symbol.copy()
+                .Extension(owner, position) -> graph.modules[owner].symbols[position].copy()
+            }
+            b_idx: light_guard.value.constants[index].binding
             sym_ty: sym.ty
             table_guard.value.bindings[b_idx].symbol = sym.copy()
             light_guard.value.table.bindings[b_idx].symbol = ^^sym
@@ -853,13 +945,14 @@ priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.Mo
     raw: replace(^slot.table, light)
     built: ComptimeBase{table: Shared{^^raw}, light: Shared{^^slot}}
     rows: shared3.check_module_scope_rows(graph, row)
+    row_cap: comptime_bases_row_cap(graph.modules.len())
     ^guard: bases.guard_edit()
     if guard.value.modules.has_key(row) {
         guard.value.refreshed += 1
         guard.value.modules[row] = built.copy()
     } else {
         guard.value.prepared += 1
-        if guard.value.rows + rows <= shared3.BODY_STREAM_SCOPE_ROWS {
+        if guard.value.rows + rows <= row_cap {
             guard.value.rows += rows
             guard.value.modules[row] = built.copy()
         }
@@ -904,12 +997,9 @@ enter_one: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTab
     if shared3.scope_environment_enter_comptime_module(^entered_environment, program, module_identity, body_values) && comptime_base(program, module_identity, version, bases) == .Val(base) {
         scope_items: program.registration_graph.modules[entered_environment.module_row].program.items.len()
         entered_environment.module_scope = Val(base.table.copy())
-        template: base.light.guard_read()
-        ^slot: template.value.copy()
-        slot.version = version
-        return PrecheckEntered{offset: offset, kept: true, scope_items: scope_items, environment: Val(^^entered_environment), slot: Val(^^slot)}
+        return PrecheckEntered{offset: offset, kept: true, scope_items: scope_items, environment: Val(^^entered_environment), light: Val(base.light.copy())}
     }
-    PrecheckEntered{offset: offset, kept: false, scope_items: 0, environment: None, slot: None}
+    PrecheckEntered{offset: offset, kept: false, scope_items: 0, environment: None, light: None}
 }
 
 // One entering thread: enters the wave modules it claims until none is left.
@@ -960,10 +1050,10 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
     ^work: 0
     ^scope_items: 0
     // One row per entered wave module: its environment, holding the module's
-    // prepared comptime scope as `module_scope`, and that scope's other
-    // prepared facts.
+    // prepared comptime scope as `module_scope`, and a shared read-only handle
+    // to that scope's light snapshot (copied once per claiming worker).
     ^module_environments: [shared3.ScopeEnvironment]{}
-    ^module_slots: [shared3.ComptimeModuleScope]{}
+    ^module_slots: [Shared<shared3.ComptimeModuleScope>]{}
     wave_modules: end - start
     ^enter_workers: threads_mod.compiler_threads_limit(threads)
     if enter_workers > wave_modules { enter_workers = wave_modules }
@@ -979,7 +1069,7 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
             if !entered.kept { skip }
             if entered.scope_items > scope_items { scope_items = entered.scope_items }
             module_environments.push(threads_mod.compiler_threads_slot_taken(^^entered.environment))
-            module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.slot))
+            module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.light))
             row: start + offset
             wave_module: firsts.len()
             firsts.push(positions.len())
@@ -1027,7 +1117,7 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
         }
         plan: PrecheckPlan{positions: ^^positions, modules: ^^job_modules, order: ^^order, next: 0}
         ^done: [PrecheckDone]{}
-        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, 0, workers, ^done, ^memory_plan)!
+        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, version, plan, threads, 0, workers, ^done, ^memory_plan)!
         loop done.len() > 0 {
             row: done.pop() ?? break
             checks[row.position] = Val(^^row.check)
@@ -1090,10 +1180,10 @@ PrecheckDone: struct {
 // the scope's other prepared facts join `module_slots`. None when the module
 // cannot be entered or its scope not applied (the run then checks its
 // sources at their turn); otherwise Val of the module's item count.
-enter: fn(environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, module_environments: ^[shared3.ScopeEnvironment], module_slots: ^[shared3.ComptimeModuleScope], bases: Shared<ComptimeBases>) -> Int? {
+enter: fn(environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, module_environments: ^[shared3.ScopeEnvironment], module_slots: ^[Shared<shared3.ComptimeModuleScope>], bases: Shared<ComptimeBases>) -> Int? {
     entered: enter_one(environment, program, module_identity, version, 0, bases)
     if !entered.kept { return None }
-    module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.slot))
+    module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.light))
     module_environments.push(threads_mod.compiler_threads_slot_taken(^^entered.environment))
     Val(entered.scope_items)
 }
@@ -1103,7 +1193,7 @@ enter: fn(environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables
 // small rows, with the host services lent to the thread (`services`).
 // The copied scopes are prepared for the same module and version, so a
 // check's sema_comptime_scopes_prepare keeps it as it is.
-thread_scopes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, source: shared3.ComptimeModuleScope, services: shared3.HostServices) -> shared3.ComptimeScopes {
+priv thread_scopes_from: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, source: shared3.ComptimeModuleScope, version: Int, services: shared3.HostServices) -> shared3.ComptimeScopes {
     if source.table.base_binding_count > 0 && source.table.light_types.len() == source.table.bindings.len() {
         return shared3.ComptimeScopes{
             slots: [shared3.ComptimeModuleScope]{
@@ -1113,7 +1203,7 @@ thread_scopes: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inte
                     applied: source.applied,
                     diagnostics: source.diagnostics.copy(),
                     constants: source.constants.copy(),
-                    version: source.version,
+                    version: version,
                 },
             },
             host_hooks: services,
@@ -1129,7 +1219,7 @@ thread_scopes: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inte
                     applied: source.applied,
                     diagnostics: source.diagnostics.copy(),
                     constants: source.constants.copy(),
-                    version: source.version,
+                    version: version,
                 },
             },
             host_hooks: services,
@@ -1138,15 +1228,20 @@ thread_scopes: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inte
     panic("the precheck module scope left its module environment")
 }
 
+thread_scopes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, source: Shared<shared3.ComptimeModuleScope>, version: Int, services: shared3.HostServices) -> shared3.ComptimeScopes {
+    guard: source.guard_read()
+    thread_scopes_from(type_table, ^type_delta, environment, guard.value, version, services)
+}
+
 // Runs claiming threads `from..<workers`, one task each, and moves every
 // check a thread returned into `done`. The calling thread, left waiting for
 // them, builds the function memory plan if `memory_plan` has none yet, its
 // walk on as many threads as `threads` admits. When one claimer is admitted,
 // the calling thread is that claimer and builds no plan. Nothing the threads
 // borrow is written or moved before the group joins.
-claimers2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], services: shared3.HostServices, module_environments: [shared3.ScopeEnvironment], module_slots: [shared3.ComptimeModuleScope], plan: PrecheckPlan, threads: threads_mod.CompilerThreads, from: Int, workers: Int, done: ^[PrecheckDone], memory_plan: ^[shared3.Plan]) Err! {
+claimers2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], services: shared3.HostServices, module_environments: [shared3.ScopeEnvironment], module_slots: [Shared<shared3.ComptimeModuleScope>], version: Int, plan: PrecheckPlan, threads: threads_mod.CompilerThreads, from: Int, workers: Int, done: ^[PrecheckDone], memory_plan: ^[shared3.Plan]) Err! {
     if workers <= 1 {
-        ^claimed: claimed2(program, available, sources, services, module_environments, module_slots, plan)
+        ^claimed: claimed2(program, available, sources, services, module_environments, module_slots, version, plan)
         loop claimed.len() > 0 {
             row: claimed.pop() ?? break
             done.push(row)
@@ -1160,8 +1255,8 @@ claimers2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramT
         return
     }
     sema_precheck_threads: #Task(.Group) {
-        head: #Task claimed2(program, available, sources, services, module_environments, module_slots, plan)
-        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, from + 1, workers, ^done, ^memory_plan)!
+        head: #Task claimed2(program, available, sources, services, module_environments, module_slots, version, plan)
+        claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, version, plan, threads, from + 1, workers, ^done, ^memory_plan)!
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             row: claimed.pop() ?? break
@@ -1181,7 +1276,7 @@ memory_plan2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.Progr
 // module's environment on the thread's light copy of that module's comptime
 // scope, made when the thread claims a job of a module other than its
 // previous job's, with the host services lent to the threads.
-claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], services: shared3.HostServices, module_environments: [shared3.ScopeEnvironment], module_slots: [shared3.ComptimeModuleScope], plan: PrecheckPlan) -> [PrecheckDone] {
+claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailableConstants, sources: [shared3.ComptimeItemSource], services: shared3.HostServices, module_environments: [shared3.ScopeEnvironment], module_slots: [Shared<shared3.ComptimeModuleScope>], version: Int, plan: PrecheckPlan) -> [PrecheckDone] {
     ^type_delta: [foundation.InternerDelta]{}
     ^comptime_scopes: comptime_scopes_init(shared3.host_services_unavailable())
     ^current: -1
@@ -1191,7 +1286,7 @@ claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailabl
         if claim.position < 0 { break }
         if claim.wave_module != current {
             current = claim.wave_module
-            comptime_scopes = thread_scopes(program.registration_graph.interner, ^type_delta, module_environments[current], module_slots[current], services)
+            comptime_scopes = thread_scopes(program.registration_graph.interner, ^type_delta, module_environments[current], module_slots[current], version, services)
         }
         ^check: shared3.check_comptime_item_in(program.registration_graph.modules[module_environments[current].module_row].program.tables, module_environments[current], program, ^comptime_scopes, available, sources[claim.position])
         check.folded = fold(program, check, sources[claim.position])

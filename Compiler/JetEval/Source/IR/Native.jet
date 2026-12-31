@@ -1178,9 +1178,9 @@ priv native_compiled_uses_safe: fn(m: shared3.Module, compiled: shared3.IRX64Fun
 priv native_helper_held_meta: fn(m: shared3.Module, row: Int, helper_end: Int, open: [Bool]) -> {key: String, sig: String} {
     if row < 0 || row >= helper_end || row >= m.functions.len() || open[row] { return {key: "", sig: ""} }
     f: m.functions[row]
-    if f.inline_always || f.asm || f.effect_dispatch { return {key: "", sig: ""} }
+    if f.inline_always || f.asm || f.effect_dispatch || f.host_symbol.id != U32{0} { return {key: "", sig: ""} }
     fn_key: shared3.name2(m, f.key)
-    if fn_key == "" || fn_key.contains("<") || fn_key.contains("::lambda") || fn_key.contains(".__comptime_item.") || fn_key.starts_with(PREFIX) {
+    if fn_key == "" || fn_key.starts_with("#") || fn_key.contains("\t") || fn_key.contains("\n") || fn_key.contains(".__comptime_item.") || fn_key.starts_with(PREFIX) {
         return {key: "", sig: ""}
     }
     if f.param_count < 0 || f.param_count > f.slot_type.len() || f.result >= m.types.len() {
@@ -5188,9 +5188,16 @@ forget: fn(s: ^shared.IRState) {
         return
     }
     s.pages = [[U8]]{}
+    s.page_bases = [Int]{}
+    s.page_ends = [Int]{}
     s.page_rows = [Int:Int]{}
     s.last_page = -1
+    s.last_page_base = -1
+    s.last_page_end = -1
     s.last_page_row = -1
+    s.prev_page_base = -1
+    s.prev_page_end = -1
+    s.prev_page_row = -1
 }
 
 // Command `kind`'s DONE word.
@@ -5228,25 +5235,93 @@ address2: fn(s: ^shared.IRState, pointer: Int, count: Int) -> Bool {
     false
 }
 
-// The row of the page at `page` in the read pages, read now if it isn't.
+priv page_cache_put: fn(s: ^shared.IRState, base: Int, bytes: ^^[U8], full_len: Int) -> Int {
+    row: s.pages.len()
+    end: base + full_len
+    s.pages.push(^^bytes)
+    s.page_bases.push(base)
+    s.page_ends.push(end)
+    ^p: base
+    loop p < end {
+        s.page_rows[p] = row
+        p += PAGE
+    }
+    if s.last_page_row >= 0 {
+        s.prev_page_base = s.last_page_base
+        s.prev_page_end = s.last_page_end
+        s.prev_page_row = s.last_page_row
+    }
+    s.last_page = base
+    s.last_page_base = base
+    s.last_page_end = end
+    s.last_page_row = row
+    row
+}
+
+priv page_cache_hit: fn(s: shared.IRState, pointer: Int, count: Int) -> Int {
+    if pointer >= s.last_page_base && pointer + count <= s.last_page_end { return s.last_page_row }
+    if pointer >= s.prev_page_base && pointer + count <= s.prev_page_end { return s.prev_page_row }
+    -1
+}
+
+// The row of the chunk holding `page` in the read cache, reading a contiguous
+// adaptive window (4KB -> 16KB -> 64KB -> 256KB via process_vm_readv, safely
+// truncating at unmapped boundaries) or falling back to a single 4KB read.
 page2: fn(s: ^shared.IRState, page: Int) -> Int? {
-    if s.last_page == page { return Val(s.last_page_row) }
+    if page >= s.last_page_base && page < s.last_page_end { return Val(s.last_page_row) }
+    if page >= s.prev_page_base && page < s.prev_page_end {
+        hit_row: s.prev_page_row
+        hit_base: s.prev_page_base
+        hit_end: s.prev_page_end
+        s.prev_page_base = s.last_page_base
+        s.prev_page_end = s.last_page_end
+        s.prev_page_row = s.last_page_row
+        s.last_page = page
+        s.last_page_base = hit_base
+        s.last_page_end = hit_end
+        s.last_page_row = hit_row
+        return Val(hit_row)
+    }
     found: s.page_rows.get(page) ?? -1
     if found >= 0 {
+        if s.last_page_row >= 0 {
+            s.prev_page_base = s.last_page_base
+            s.prev_page_end = s.last_page_end
+            s.prev_page_row = s.last_page_row
+        }
         s.last_page = page
+        s.last_page_base = s.page_bases[found]
+        s.last_page_end = s.page_ends[found]
         s.last_page_row = found
         return Val(found)
+    }
+    if !s.child.write_pending && s.child.vm_read_ok && s.child.pid > 0 && s.child.scratch != 0 {
+        max_avail: USER_END - page
+        ^want: if s.pages.len() == 0 {
+            PAGE
+        } else if s.pages.len() == 1 {
+            16384
+        } else if s.pages.len() < 4 {
+            65536
+        } else {
+            session_host.X64_COMPTIME_BUFFER
+        }
+        if want > session_host.X64_COMPTIME_BUFFER { want = session_host.X64_COMPTIME_BUFFER }
+        if want > max_avail { want = max_avail - max_avail % PAGE }
+        if want < PAGE { want = PAGE }
+        trace_ctx: loader.X64Trace{pid: s.child.pid, scratch: s.child.scratch, failure: "", thread: s.child.pid}
+        if loader.x64_trace_read(trace_ctx, page, want, chunk: session_host.X64_COMPTIME_BUFFER) == .Val(got) {
+            if got.len() >= PAGE {
+                full_len: got.len() - got.len() % PAGE
+                return Val(page_cache_put(^s, page, ^^got, full_len))
+            }
+        }
     }
     bytes: session_host.x64_comptime_read_memory(^s.child, page, PAGE) ?? {
         unreadable(^s, page)
         return None
     }
-    row: s.pages.len()
-    s.pages.push(bytes)
-    s.page_rows[page] = row
-    s.last_page = page
-    s.last_page_row = row
-    Val(row)
+    Val(page_cache_put(^s, page, ^^bytes, PAGE))
 }
 
 // A READ the child died on: the page is not its memory.
@@ -5340,9 +5415,16 @@ IREnumInfo: struct {
 IRState: struct {
     child: session_host.X64ComptimeChild,
     pages: [[U8]],
+    page_bases: [Int]{[Int]{}},
+    page_ends: [Int]{[Int]{}},
     page_rows: [Int:Int],
     last_page: Int{-1},
+    last_page_base: Int{-1},
+    last_page_end: Int{-1},
     last_page_row: Int{-1},
+    prev_page_base: Int{-1},
+    prev_page_end: Int{-1},
+    prev_page_row: Int{-1},
     struct_row_index: [Int:Int]{[Int:Int]{}},
     list_rows: [Int:Int]{[Int:Int]{}},
     word_rows: [Int:Int]{[Int:Int]{}},
@@ -5534,12 +5616,64 @@ alloc: fn(s: ^IRState, size: Int, align: Int) -> Int? {
     ask2(^s, comptime_wire.X64_COMPTIME_ALLOC, [Int]{if size < 8 { 8 } else { size }, align}, [U8]{})
 }
 
+// Speculatively prefetches up to one 256KB window of a known-mapped contiguous
+// array/table (`[pointer, pointer + count)`) so large structured readbacks run
+// in bulk transfers rather than 4KB per-page roundtrips. Never records fatal
+// errors: any partial/unmapped region falls back to checked per-page reads.
+ir_prefetch: fn(s: ^IRState, pointer: Int, count: Int) {
+    if count <= PAGE || pointer <= 0 || count > READ_MAX || pointer + count > USER_END { return }
+    hit: page_cache_hit(s, pointer, if count < PAGE { count } else { PAGE })
+    if hit >= 0 && pointer + count <= s.page_ends[hit] { return }
+    start: pointer - pointer % PAGE
+    last: pointer + count - 1
+    end_raw: last - last % PAGE + PAGE
+    end: if end_raw > USER_END { USER_END - USER_END % PAGE } else { end_raw }
+    can_vm: !s.child.write_pending && s.child.vm_read_ok && s.child.pid > 0 && s.child.scratch != 0
+    chunk_cap: if can_vm { session_host.X64_COMPTIME_BUFFER } else { 65536 }
+    limit: if end - start > chunk_cap { start + chunk_cap } else { end }
+    ^at: start
+    loop at < limit {
+        if s.page_rows.has_key(at) {
+            at += PAGE
+            skip
+        }
+        ^run_end: at + PAGE
+        loop run_end < limit && !s.page_rows.has_key(run_end) {
+            run_end += PAGE
+        }
+        want: run_end - at
+        if can_vm {
+            trace_ctx: loader.X64Trace{pid: s.child.pid, scratch: s.child.scratch, failure: "", thread: s.child.pid}
+            if loader.x64_trace_read(trace_ctx, at, want, chunk: session_host.X64_COMPTIME_BUFFER) == .Val(got) {
+                if got.len() >= PAGE {
+                    full_len: got.len() - got.len() % PAGE
+                    ^_: page_cache_put(^s, at, ^^got, full_len)
+                    at += full_len
+                    if full_len < want { return }
+                    skip
+                }
+            }
+            return
+        }
+        if s.child.pid <= 0 || s.child.failure != "" { return }
+        got: session_host.x64_comptime_read_memory(^s.child, at, want) ?? return
+        if got.len() != want { return }
+        ^_: page_cache_put(^s, at, ^^got, want)
+        at += want
+    }
+}
+
 // The bytes at `pointer`.
 ir_bytes: fn(s: ^IRState, pointer: Int, count: Int) -> [U8]? {
     ^bytes: [U8]{}
     if count <= 0 { return Val(bytes) }
     if !address2(^s, pointer, count) { return None }
-    if count > 64 && s.child.vm_read_ok {
+    hit: page_cache_hit(s, pointer, count)
+    if hit >= 0 {
+        off: pointer - s.page_bases[hit]
+        return Val(s.pages[hit].slice(off, off + count))
+    }
+    if count > PAGE && s.child.vm_read_ok {
         got: session_host.x64_comptime_read_memory(^s.child, pointer, count) ?? {
             unreadable(^s, pointer - pointer % PAGE)
             return None
@@ -5551,11 +5685,13 @@ ir_bytes: fn(s: ^IRState, pointer: Int, count: Int) -> [U8]? {
     loop at < end {
         page: at - at % PAGE
         row: page2(^s, page) ?? return None
-        stop: if end < page + PAGE { end } else { page + PAGE }
-        // Most String payloads fit in one cached page. Return its owned
+        chunk_base: s.page_bases[row]
+        chunk_end: s.page_ends[row]
+        stop: if end < chunk_end { end } else { chunk_end }
+        // Most String payloads fit in one cached chunk. Return its owned
         // slice directly rather than extending a second buffer with it.
-        if at == pointer && stop == end { return Val(s.pages[row].slice(at - page, stop - page)) }
-        bytes.extend(s.pages[row][(at - page)..<(stop - page)])
+        if at == pointer && stop == end { return Val(s.pages[row].slice(at - chunk_base, stop - chunk_base)) }
+        bytes.extend(s.pages[row][(at - chunk_base)..<(stop - chunk_base)])
         at = stop
     }
     Val(bytes)
@@ -5573,17 +5709,22 @@ ir_read_word: fn(s: ^IRState, pointer: Int) -> Int? {
 
 // The little-endian value of `width` bytes at `pointer`: two's complement
 // when `signed`, else unsigned. Every word of a value read back passes here,
-// so a read within one page takes its bytes from the page in place.
+// so a read within one cached chunk takes its bytes in place.
 ir_read_as: fn(s: ^IRState, pointer: Int, width: Int, signed: Bool) -> Int? {
     if width <= 0 { return Val(0) }
     if !address2(^s, pointer, width) { return None }
-    page: pointer - pointer % PAGE
-    if pointer + width > page + PAGE {
-        bytes: ir_bytes(^s, pointer, width) ?? return None
-        return Val(ir_bytes_value(bytes, 0, width, signed))
+    hit: page_cache_hit(s, pointer, width)
+    if hit >= 0 {
+        return Val(ir_bytes_value(s.pages[hit], pointer - s.page_bases[hit], width, signed))
     }
+    page: pointer - pointer % PAGE
     row: page2(^s, page) ?? return None
-    Val(ir_bytes_value(s.pages[row], pointer - page, width, signed))
+    chunk_base: s.page_bases[row]
+    if pointer + width <= s.page_ends[row] {
+        return Val(ir_bytes_value(s.pages[row], pointer - chunk_base, width, signed))
+    }
+    bytes: ir_bytes(^s, pointer, width) ?? return None
+    Val(ir_bytes_value(bytes, 0, width, signed))
 }
 
 // Writes `bytes` at `pointer` in the child.
@@ -5631,10 +5772,14 @@ ir_write: fn(s: ^IRState, pointer: Int, width: Int, value: Int) -> Bool {
 // and length words as a runtime header [data, length, cap] has them.
 ir_text: fn(s: ^IRState, header: Int) -> String? {
     if !address2(^s, header, 24) { return None }
-    page: header - header % PAGE
-    if header + 24 <= page + PAGE {
-        row: page2(^s, page) ?? return None
-        off: header - page
+    ^row: page_cache_hit(s, header, 24)
+    if row < 0 {
+        page: header - header % PAGE
+        found: page2(^s, page) ?? return None
+        if header + 24 <= s.page_ends[found] { row = found }
+    }
+    if row >= 0 {
+        off: header - s.page_bases[row]
         tag: Int{s.pages[row][off + 23]}
         if tag >= 192 && tag < 216 {
             len: tag & 31

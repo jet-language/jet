@@ -614,7 +614,7 @@ failure_recheck_plan: fn(graph: RegistrationGraph, modules: [GraphModuleResult],
         if !recheck { skip }
         selected.push(module_index_value)
         // Only owner-narrow clean non-Core modules when no union enum was minted.
-        ^full: unions.minted || names_mod.module_is_core(module_result.module_identity) || !module_result.complete || module_result.incomplete_reasons.len() > 0 || module_result.faults.len() > 0 || module_result.eval_answers.len() > 0 || module_result.exact_int_reachable || module_result.injected_function_keys.len() != module_result.tests.len() || module_result.functions.len() < 4
+        ^full: unions.minted || names_mod.module_is_core(module_result.module_identity) || !module_result.complete || module_result.incomplete_reasons.len() > 0 || module_result.faults.len() > 0 || module_result.eval_answers.len() > 0 || module_result.injected_function_keys.len() != module_result.tests.len() || module_result.functions.len() < 4
         if !full && (module_result.injected_function_keys.len() > 0 || module_result.tests.len() > 0) {
             loop test_fact in module_result.tests {
                 if !module_result.injected_function_keys.contains(test_fact.function.key) {
@@ -735,12 +735,25 @@ failure_recheck_plan: fn(graph: RegistrationGraph, modules: [GraphModuleResult],
         }
         if !full {
             slots: slots2(module_result.functions)
+            ^selected_uses_int: !module_result.exact_int_reachable
+            empty_delta: [foundation.InternerDelta]{}
             loop key in keys {
                 slot: comptime_key_row(slots, key) ?? -1
                 if slot < 0 || module_result.functions[slot].stand_in || module_result.functions[slot].tree.templates.len() > 0 || module_result.injected_function_keys.contains(key) {
                     full = true
                     break
                 }
+                if !selected_uses_int {
+                    loop et in module_result.functions[slot].tree.expr_types {
+                        if et.ty == foundation.TYPE_ID_INT || core_type_uses_default_int(graph.interner, empty_delta, et.ty) {
+                            selected_uses_int = true
+                            break
+                        }
+                    }
+                }
+            }
+            if !full && !selected_uses_int {
+                full = true
             }
         }
         if !full && (module_result.comptime_requests.len() > 0 || module_result.diagnostics.len() > 0) {

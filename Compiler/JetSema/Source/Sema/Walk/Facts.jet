@@ -590,8 +590,9 @@ CoreFacts: struct {
     // function row plus one, 0 for any other item and for Core's modules.
     item_first: [Int],
     item_row: [U32],
-    // A function row's symbol, and a constant row's.
+    // A function row's symbol, its owning module index, and a constant row's symbol.
     func_symbol: [foundation.SymbolID],
+    func_module: [Int]{[Int]{}},
     // The function row of a method written in its type, by its symbol.
     method_row: [U32:U32],
     const_symbol: [foundation.SymbolID],
@@ -609,8 +610,9 @@ CoreFacts: struct {
     const_ok: [Bool]{[Bool]{}},
     const_settled: [Bool]{[Bool]{}},
     const_number: [Int]{[Int]{}},
-    // Per-struct-field default gate matching Written/default_of and FromRows.
+    // Per-struct-field and per-function-param default gates matching Written/default_of and FromRows.
     default_ok: [Bool]{[Bool]{}},
+    param_default_ok: [Bool]{[Bool]{}},
     // Precomputed once from `program` for all workers and CoreKept.
     plain_nominal: [U8]{[U8]{}},
 }
@@ -985,7 +987,9 @@ core_target: fn(graph: RegistrationGraph, names: names_mod.NameTable, children: 
 
 // The compiler's own number for each function, constant and declared type.
 core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) {
+    if facts.program.heads.ordering != U32{0} { ^_: shared5.type_core(^facts.program, facts.program.heads.ordering, [U32]{}) }
     facts.func_symbol = [loop _ in 0..<facts.program.func_result.len() { foundation.symbol_none() }]
+    facts.func_module = [loop _ in 0..<facts.program.func_result.len() { -1 }]
     facts.const_symbol = [loop _ in 0..<facts.program.const_type.len() { foundation.symbol_none() }]
     ^settled: [loop _ in 0..<facts.program.const_type.len() { foundation.type_none() }]
     // Only looks up: what a resolved name would add is in no table.
@@ -999,7 +1003,10 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) 
             item: graph.modules[at_module].functions[at].item_index
             if item < 0 || graph.modules[at_module].functions[at].method_index >= 0 { skip }
             row: Int{facts.item_row[facts.item_first[at_module] + item]}
-            if row > 0 { facts.func_symbol[row - 1] = graph.modules[at_module].functions[at].symbol.id }
+            if row > 0 {
+                facts.func_symbol[row - 1] = graph.modules[at_module].functions[at].symbol.id
+                facts.func_module[row - 1] = at_module
+            }
         }
         loop at in 0..<graph.modules[at_module].constants.len() {
             name: names_mod.name_find(facts.names, graph.modules[at_module].constants[at].symbol.name) ?? skip
@@ -1017,14 +1024,14 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) 
                 facts.type_id[Int{decl >> 3}] = type_resolve_declared(^type_delta, graph, graph.modules[at_module].nominals[at].ty, graph.modules[at_module].module_identity)
                 facts.type_symbol[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.id
                 facts.type_name[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.name.copy()
-                core_method_symbols(decl >> 3, graph.modules[at_module].nominals[at].methods, graph.keep_direct, ^facts)
+                core_method_symbols(decl >> 3, at_module, graph.modules[at_module].nominals[at].methods, graph.keep_direct, ^facts)
             }
         }
         loop at in 0..<graph.modules[at_module].impls.len() {
             if graph.modules[at_module].impls[at].target_module_identity != graph.modules[at_module].module_identity { skip }
             name: names_mod.name_find(facts.names, graph.modules[at_module].impls[at].target_type_name) ?? skip
             decl: own[at_module].get(name.id) ?? skip
-            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(decl >> 3, graph.modules[at_module].impls[at].methods, graph.keep_direct, ^facts) }
+            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(decl >> 3, at_module, graph.modules[at_module].impls[at].methods, graph.keep_direct, ^facts) }
         }
     }
     core_type_ids(graph, ^facts)
@@ -1036,12 +1043,14 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) 
 }
 
 // A name two methods of the type share is no row the core calls.
-core_method_symbols: fn(ty: U32, methods: [RegistrationFunction], keep_direct: Bool, facts: ^CoreFacts) {
+core_method_symbols: fn(ty: U32, at_module: Int, methods: [RegistrationFunction], keep_direct: Bool, facts: ^CoreFacts) {
     loop method in methods {
         name: names_mod.name_find(facts.names, method.symbol.name) ?? skip
         function: facts.program.own_methods.get((Int{ty} << 32) | Int{name.id}) ?? skip
         if function == shared5.METHOD_OTHER { skip }
-        facts.func_symbol[Int{function & ~shared5.METHOD_OF_TYPE}] = method.symbol.id
+        fn_row: Int{function & ~shared5.METHOD_OF_TYPE}
+        facts.func_symbol[fn_row] = method.symbol.id
+        facts.func_module[fn_row] = at_module
         // What a trait asks of its method, only the full checker says, except under direct keep.
         if method.trait_block_index < 0 || keep_direct { facts.method_row[method.symbol.id.id] = function & ~shared5.METHOD_OF_TYPE }
     }
@@ -1249,6 +1258,24 @@ core_value_gates: fn(graph: RegistrationGraph, landed: [U32:foundation.TComptime
             }
         }
     }
+    np: facts.program.param_type.len()
+    facts.param_default_ok = [loop _ in 0..<np { false }]
+    loop fn_row in 0..<facts.func_module.len() {
+        m_idx: facts.func_module[fn_row]
+        if m_idx < 0 || m_idx >= graph.modules.len() || fn_row + 1 >= facts.program.func_start.len() { skip }
+        p_start: Int{facts.program.func_start[fn_row]}
+        p_end: Int{facts.program.func_start[fn_row + 1]}
+        tables: graph.modules[m_idx].program.tables
+        loop p in p_start..<p_end {
+            if p >= facts.program.param_default.len() { skip }
+            raw: facts.program.param_default[p]
+            if raw == U32{0} || (raw & shared5.DEFAULT_CALLS) != U32{0} { skip }
+            pty: facts.program.param_type[p] & shared5.PARAM_TYPE
+            if core_default_expr_safe(facts.program, facts.names, tables, raw, pty) {
+                facts.param_default_ok[p] = true
+            }
+        }
+    }
 }
 
 core_type_ids: fn(graph: RegistrationGraph, facts: ^CoreFacts) {
@@ -1259,6 +1286,7 @@ core_type_ids: fn(graph: RegistrationGraph, facts: ^CoreFacts) {
     facts.type_id[Int{shared5.TYPE_STRING}] = foundation.TYPE_ID_STRING
     facts.type_id[Int{shared5.TYPE_CHAR}] = foundation.TYPE_ID_CHAR
     facts.type_id[Int{shared5.TYPE_NEVER}] = foundation.TYPE_ID_NEVER
+    facts.type_id[Int{shared5.TYPE_ERR}] = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "Err"})
     sized: [foundation.TypeID]{foundation.TYPE_ID_U8, foundation.TYPE_ID_I8, foundation.TYPE_ID_U16, foundation.TYPE_ID_I16, foundation.TYPE_ID_U32, foundation.TYPE_ID_I32, foundation.TYPE_ID_U64, foundation.TYPE_ID_I64}
     loop at in 0..<sized.len() { facts.type_id[Int{shared5.TYPE_SIZED} + at] = sized[at] }
     // A type is made after its parts, so one pass in order finds them all.
@@ -1269,12 +1297,20 @@ core_type_ids: fn(graph: RegistrationGraph, facts: ^CoreFacts) {
             part: facts.type_id[row]
             if foundation.type_is_none(part) { skip }
             facts.type_id[ty] = type_views.type_find_view(graph.interner, if kind == shared5.KIND_LIST { foundation.TypeView.List{element: part} } else { foundation.TypeView.Option{inner: part} })
+        } else if kind == shared5.KIND_RESULT {
+            ok_id: facts.type_id[row]
+            err_ty: Int{facts.program.argument[ty]}
+            err_id: if err_ty == Int{shared5.TYPE_ERR_INFERRED} { facts.type_id[Int{shared5.TYPE_ERR}] } else { facts.type_id[err_ty] }
+            if foundation.type_is_none(ok_id) || foundation.type_is_none(err_id) { skip }
+            facts.type_id[ty] = type_views.type_find_view(graph.interner, foundation.TypeView.Result{ok: ok_id, err: err_id})
         } else if kind == shared5.KIND_CORE && facts.program.core_head[row] == facts.program.heads.map {
             start: Int{facts.program.core_start[row]}
             key: facts.type_id[Int{facts.program.core_part[start]}]
             value: facts.type_id[Int{facts.program.core_part[start + 1]}]
             if foundation.type_is_none(key) || foundation.type_is_none(value) { skip }
             facts.type_id[ty] = type_views.type_find_view(graph.interner, foundation.TypeView.Map{key: key, key_span: None, value: value})
+        } else if kind == shared5.KIND_CORE && facts.program.core_head[row] == facts.program.heads.ordering {
+            facts.type_id[ty] = type_views.type_find_view(graph.interner, foundation.TypeView.Named{name: "Ordering"})
         }
     }
 }

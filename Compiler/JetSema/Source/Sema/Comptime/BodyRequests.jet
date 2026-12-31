@@ -527,10 +527,45 @@ priv rule_prepare_run: fn(
     if need_impls { impls_out.push(shared3.trait_impl_index(graph)) }
 }
 
+// Whether any module in `graph` can observe `.documentation` on a reflected
+// `TypeInfo` record. When none does, call-site rule target materialization
+// keeps each module's `source_file` for `SourceSpan.file` without re-lexing
+// full source texts or scanning comment tokens per member.
+priv rule_graph_reads_doc: fn(graph: shared3.RegistrationGraph) -> Bool {
+    loop m in graph.modules {
+        if m.source.contains(".documentation") { return true }
+    }
+    false
+}
+
+priv rule_no_doc_source: fn(file: String) -> shared3.ComptimeReflectionSource {
+    ^src: shared3.comptime_reflection_no_source()
+    src.file = file.copy()
+    ^^src
+}
+
+priv rule_collect_type_info_nested: fn(info: foundation.TComptimeValue, seen: ^names_mod.NameTable, nested: ^[String]) {
+    if info == .Struct(st_name, fields) && st_name == "TypeInfo" {
+        loop field in fields {
+            if field.name == "name" || field.name == "path" || field.name == "module" || field.name == "span" || field.name == "location" || field.name == "documentation" || field.name == "layout" || field.name == "states" || field.name == "transitions" || field.name == "type_params" || field.name == "dimensions" || field.name == "bindings" {
+                skip
+            }
+            shared3.sema_rule_collect_type_identities_seen(field.value, ^seen, ^nested)
+        }
+        return
+    }
+    shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
+}
+
 priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
     if cache.type_info_cache[0].sources.len() != graph.modules.len() {
-        cache.type_info_cache[0].sources = [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
-        sources_built = [loop _ in 0..<graph.modules.len() { false }]
+        if !rule_graph_reads_doc(graph) {
+            cache.type_info_cache[0].sources = [loop i in 0..<graph.modules.len() { rule_no_doc_source(graph.modules[i].source_file) }]
+            sources_built = [loop _ in 0..<graph.modules.len() { true }]
+        } else {
+            cache.type_info_cache[0].sources = [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
+            sources_built = [loop _ in 0..<graph.modules.len() { false }]
+        }
     } else if sources_built.len() != graph.modules.len() {
         sources_built = [loop i in 0..<graph.modules.len() { cache.type_info_cache[0].sources[i].file != "" }]
     }
@@ -552,6 +587,14 @@ priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.Rule
             src_modules.push(m)
             src_weights.push(1 + graph.modules[m].source.count_bytes())
         }
+    }
+    if src_modules.len() > 0 && !rule_graph_reads_doc(graph) {
+        loop m in src_modules {
+            cache.type_info_cache[0].sources[m] = rule_no_doc_source(graph.modules[m].source_file)
+            sources_built[m] = true
+        }
+        src_modules = [Int]{}
+        src_weights = [Int]{}
     }
     need_impls: !cache.type_info_cache[0].impls.built
     if !need_impls && reg_modules.len() == 0 && src_modules.len() == 0 { return }
@@ -618,7 +661,7 @@ priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.
         // need only one member of this part, in a different frontier.
         ^nested: [String]{}
         if resolved == .Val(info) {
-            shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
+            rule_collect_type_info_nested(info, ^seen, ^nested)
             names_mod.name_table_truncate(^seen, 1)
         }
         out.push(RuleTypeItem{index: i, delta: ^^job_delta, info: ^^resolved, nested: ^^nested})

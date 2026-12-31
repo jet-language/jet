@@ -2493,8 +2493,8 @@ registration_attach_imported_impls: fn(type_delta: ^[foundation.InternerDelta], 
         package_identity: graph.modules[module_index_value].package_identity
         if !shared3.registration_manifest_package(package_identity) { skip }
         loop impl_index in 0..<graph.modules[module_index_value].impls.len() {
-            definition: graph.modules[module_index_value].impls[impl_index].declaration
             if !names_mod.module_is_none(graph.modules[module_index_value].impls[impl_index].target_module_identity) { skip }
+            definition: graph.modules[module_index_value].impls[impl_index].declaration
             written: shared3.graph_name_text(graph, definition.type_name)
             owner: registration_imported_impl_owner(^type_delta, graph, module_index_value, written) ?? {
                 // Qualified nonlocal heads are checked by trait coherence.
@@ -3710,8 +3710,8 @@ priv registration_remap_stream_run: fn(
             }
             slot: replace(^prepared[prepared_index], RegistrationPreparedRow?{None})
             prepared_index += 1
-            row: threads_mod.compiler_threads_slot_taken(^^slot)
-            loop diagnostic in row.diagnostics { diagnostics.push(diagnostic) }
+            ^row: threads_mod.compiler_threads_slot_taken(^^slot)
+            diagnostics.extend(^^row.diagnostics)
             ^module_row: ^^row.module_row
             module_row.settings_row = job_settings.pop() ?? -1
             identity: names_mod.module_index(module_row.module_identity)
@@ -3725,18 +3725,18 @@ priv registration_remap_stream_run: fn(
                     module_rows[identity] = slot_idx
                     symbol_ranges.push(^^row.symbols)
                     ^pending_remap: foundation.InternerRemap?{None}
-                    if row.type_delta == .Val(d) {
-                        ^mut_d: d
+                    if replace(^row.type_delta, foundation.InternerDelta?{None}) == .Val(d) {
+                        ^mut_d: ^^d
                         if type_id_ops.delta_has_rows(mut_d) {
                             remap: foundation.interner_merge_delta(^graph_interner, ^mut_d)
                             if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
-                                pending_remap = Val(remap)
+                                pending_remap = Val(^^remap)
                             }
                         }
                     }
-                    if pending_remap == .Val(remap) {
+                    if ^^pending_remap == .Val(remap) {
                         module_slots.push(None)
-                        if feed.try_send(RegistrationRemapJob{slot: slot_idx, module_row: ^^module_row, remap: remap}) == {
+                        if feed.try_send(RegistrationRemapJob{slot: slot_idx, module_row: ^^module_row, remap: ^^remap}) == {
                             .Ok(_) -> {}
                             .Err(.Full(returned)) -> {
                                 ^local_row: ^^returned.module_row
@@ -3900,7 +3900,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
         last: occupants[tail]
         occupants[slot] = last
         locations[last] = slot
-        batch_more: tail > workers && weights[position] < 16384
+        batch_more: tail > workers * 2 && weights[position] < 32768
         picks.push(RegistrationPreparePick{position: position, slot: slot, batch_more: batch_more})
     }
     queue: Shared{^^owned}
@@ -3964,7 +3964,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
         }
     } else {
         queue2: Shared{^^claims2}
-        registration_prepare_phase2_workers(type_table, ast_names, base_count, queue2, phase2_workers, ^rows)!
+        registration_prepare_phase2_workers(type_table, ast_names, base_count, queue2, phase2_workers, phase2_workers, ^rows)!
     }
     registration_trace_end(trace_sink, "register.prepare_rows.phase2", deferred)
     ^^rows
@@ -4015,7 +4015,7 @@ priv registration_prepare_phase1_workers: fn(type_table: foundation.Interner, ba
 priv registration_prepare_claim: fn(queue: Shared<[RegistrationPrepareJob]>, picks: [RegistrationPreparePick], batch: ^[RegistrationPrepareJob]) -> Int {
     ^guard: queue.guard_edit()
     first: picks.len() - guard.value.len()
-    loop batch.len() < 4 {
+    loop batch.len() < 8 {
         index: first + batch.len()
         ^job: guard.value.pop() ?? break
         slot: picks[index].slot
@@ -4032,7 +4032,7 @@ priv registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_
     ^has_local: false
     ^batch: [RegistrationPrepareJob]{}
     ^next: 0
-    batch.try_reserve(4) !! ()
+    batch.try_reserve(8) !! ()
     loop {
         if batch.len() == 0 {
             first: registration_prepare_claim(queue, picks, ^batch)
@@ -4052,7 +4052,7 @@ priv registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_
             names_mod.name_table_truncate(^prepared.names, base_count)
             prepared.deferred.push(^^p1)
         } else {
-            row: registration_prepare_phase2(type_table, prepared.names, base_count, ^^p1)
+            row: registration_prepare_phase2(type_table, base_names, base_count, ^^p1)
             prepared.ready.push(RegistrationPreparedSlot{position: position, row: ^^row})
         }
     }
@@ -4067,29 +4067,44 @@ priv registration_phase1_place: fn(prepared: ^RegistrationPhase1Part, slots: ^[R
     }
 }
 
-priv registration_prepare_phase2_claim: fn(queue: Shared<[RegistrationPhase1]>) -> RegistrationPhase1? {
+priv registration_prepare_phase2_claim_batch: fn(queue: Shared<[RegistrationPhase1]>, total_workers: Int, batch: ^[RegistrationPhase1]) {
+    batch.clear()
     ^guard: queue.guard_edit()
-    guard.value.pop()
+    remaining: guard.value.len()
+    if remaining == 0 { return }
+    ^take: if remaining > total_workers * 4 { 6 } else if remaining > total_workers * 2 { 3 } else { 1 }
+    if take > remaining { take = remaining }
+    loop _ in 0..<take {
+        item: guard.value.pop() ?? break
+        batch.push(^^item)
+    }
 }
 
-priv registration_prepare_phase2_workers: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>, workers: Int, slots: ^[RegistrationPreparedRow?]) Err! {
+priv registration_prepare_phase2_workers: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>, workers: Int, total_workers: Int, slots: ^[RegistrationPreparedRow?]) Err! {
     if workers <= 1 {
-        ^prepared: registration_prepare_phase2_part(type_table, frozen_names, base_count, queue)
+        ^prepared: registration_prepare_phase2_part(type_table, frozen_names, base_count, queue, total_workers)
         registration_prepared_place(^prepared, ^slots)
         return
     }
     sema_reg_phase2_threads: #Task(.Group) {
-        head: #Task registration_prepare_phase2_part(type_table, frozen_names, base_count, queue)
-        registration_prepare_phase2_workers(type_table, frozen_names, base_count, queue, workers - 1, ^slots)!
+        head: #Task registration_prepare_phase2_part(type_table, frozen_names, base_count, queue, total_workers)
+        registration_prepare_phase2_workers(type_table, frozen_names, base_count, queue, workers - 1, total_workers, ^slots)!
         ^prepared: threads_mod.compiler_threads_joined(head)
         registration_prepared_place(^prepared, ^slots)
     }
 }
 
-priv registration_prepare_phase2_part: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>) -> [RegistrationPreparedSlot] {
+priv registration_prepare_phase2_part: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>, total_workers: Int) -> [RegistrationPreparedSlot] {
     ^prepared: [RegistrationPreparedSlot]{}
+    ^batch: [RegistrationPhase1]{}
+    batch.try_reserve(6) !! ()
     loop {
-        item: registration_prepare_phase2_claim(queue) ?? break
+        if batch.len() == 0 {
+            registration_prepare_phase2_claim_batch(queue, total_workers, ^batch)
+            if batch.len() == 0 { break }
+            batch.reverse()
+        }
+        item: batch.pop() ?? break
         position: item.position
         row: registration_prepare_phase2(type_table, frozen_names, base_count, ^^item)
         prepared.push(RegistrationPreparedSlot{position: position, row: ^^row})
@@ -4608,6 +4623,114 @@ registration_declared_import_spans: fn(imports: [foundation.ImportDecl], items: 
         if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
             registration_declared_import_spans(code_module.imports, body, ^spans)
         }
+    }
+}
+
+priv RegistrationModuleImportsRow: struct {
+    module_index: Int,
+    decls: [foundation.ImportDecl],
+}
+
+priv RegistrationImportScanPart: struct {
+    declared_spans: [[Int:Bool]],
+    hoisted: [RegistrationModuleImportsRow],
+    aliased: [RegistrationModuleImportsRow],
+}
+
+priv registration_import_scan_range: fn(graph: shared3.RegistrationGraph, from: Int, to: Int) -> RegistrationImportScanPart {
+    ^declared_spans: [[Int:Bool]]{}
+    declared_spans.try_reserve(to - from) !! ()
+    ^hoisted: [RegistrationModuleImportsRow]{}
+    ^aliased: [RegistrationModuleImportsRow]{}
+    loop mod_idx in from..<to {
+        ^module_spans: [Int:Bool]{}
+        registration_declared_import_spans(graph.modules[mod_idx].program.imports, graph.modules[mod_idx].program.items, ^module_spans)
+        declared_spans.push(^^module_spans)
+        ^mod_hoisted: [foundation.ImportDecl]{}
+        ^mod_aliased: [foundation.ImportDecl]{}
+        loop declaration in graph.modules[mod_idx].program.imports {
+            if shared3.inline_core_alias_import(graph.interner.names, declaration) || shared3.import2(graph.interner.names, declaration) {
+                mod_hoisted.push(declaration.copy())
+            }
+            if shared3.inline_module_alias_import(graph.interner.names, declaration) {
+                mod_aliased.push(declaration.copy())
+            }
+        }
+        if mod_hoisted.len() > 0 {
+            hoisted.push(RegistrationModuleImportsRow{module_index: mod_idx, decls: ^^mod_hoisted})
+        }
+        if mod_aliased.len() > 0 {
+            aliased.push(RegistrationModuleImportsRow{module_index: mod_idx, decls: ^^mod_aliased})
+        }
+    }
+    RegistrationImportScanPart{declared_spans: ^^declared_spans, hoisted: ^^hoisted, aliased: ^^aliased}
+}
+
+priv registration_import_scan_parts: fn(graph: shared3.RegistrationGraph, bounds: [Int], part: Int, parts: ^[RegistrationImportScanPart?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_import_scan_range(graph, from, to))
+        return
+    }
+    sema_reg_import_scan_group: #Task(.Group) {
+        head: #Task registration_import_scan_range(graph, from, to)
+        registration_import_scan_parts(graph, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv RegistrationImportMissingRow: struct {
+    module_index: Int,
+    diagnostic: foundation.Diagnostic,
+}
+
+priv RegistrationImportFinishPart: struct {
+    missing: [RegistrationImportMissingRow],
+    mint_keys: [[String]],
+}
+
+priv registration_import_finish_range: fn(graph: shared3.RegistrationGraph, edge_spans: [[Int:Bool]], from: Int, to: Int) -> RegistrationImportFinishPart {
+    ^missing: [RegistrationImportMissingRow]{}
+    ^mint_keys: [[String]]{}
+    mint_keys.try_reserve(to - from) !! ()
+    loop mod_idx in from..<to {
+        has_load_errors: graph.modules[mod_idx].load_error_spans.len() > 0
+        if !has_load_errors {
+            loop declaration in graph.modules[mod_idx].program.imports {
+                found: edge_spans[mod_idx].get(registration_span_key(declaration.span)) != None
+                if !found && !shared3.import2(graph.interner.names, declaration) {
+                    missing.push(RegistrationImportMissingRow{
+                        module_index: mod_idx,
+                        diagnostic: shared3.error2("E0003", declaration.span, "an import declaration has no resolved graph edge", "semantic preparation never resolves private or dependency imports by bare name", "provide the loader-resolved target module identity"),
+                    })
+                }
+            }
+        }
+        source_text: names_mod.module_text(graph.module_table, graph.modules[mod_idx].module_identity)
+        ^keys: [String]{}
+        loop imp in graph.modules[mod_idx].imports {
+            if imp.declaration.kind == .Unqualified(_, _, _, _, _) { skip }
+            keys.push(types.symbol_key_text(types.SymbolKind.Import, source_text, names_mod.module_text(graph.module_table, imp.target_module_identity), shared3.graph_name_text(graph, imp.declaration.alias)))
+        }
+        mint_keys.push(^^keys)
+    }
+    RegistrationImportFinishPart{missing: ^^missing, mint_keys: ^^mint_keys}
+}
+
+priv registration_import_finish_parts: fn(graph: shared3.RegistrationGraph, edge_spans: [[Int:Bool]], bounds: [Int], part: Int, parts: ^[RegistrationImportFinishPart?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_import_finish_range(graph, edge_spans, from, to))
+        return
+    }
+    sema_reg_import_finish_group: #Task(.Group) {
+        head: #Task registration_import_finish_range(graph, edge_spans, from, to)
+        registration_import_finish_parts(graph, edge_spans, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
     }
 }
 
@@ -6682,7 +6805,9 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // Each prepared module's range, then the builtin range. A duplicate
     // keeps no range: its keys are its first row's, which the graph holds.
     ^symbol_ranges: [types.SymbolKeys]{}
+    symbol_ranges.try_reserve(prepared.len() + 1) !! ()
     ^module_slots: [shared3.RegistrationModule?]{}
+    module_slots.try_reserve(input_is_jci.len()) !! ()
     ^remap_jobs: [RegistrationRemapJob]{}
     ^remap_weights: [Int]{}
     ^remap_work: 0
@@ -6714,8 +6839,8 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
             }
             slot: replace(^prepared[prepared_index], RegistrationPreparedRow?{None})
             prepared_index += 1
-            row: threads_mod.compiler_threads_slot_taken(^^slot)
-            loop diagnostic in row.diagnostics { diagnostics.push(diagnostic) }
+            ^row: threads_mod.compiler_threads_slot_taken(^^slot)
+            diagnostics.extend(^^row.diagnostics)
             ^module_row: ^^row.module_row
             module_row.settings_row = job_settings.pop() ?? -1
             identity: names_mod.module_index(module_row.module_identity)
@@ -6729,20 +6854,20 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
                     module_rows[identity] = slot_idx
                     symbol_ranges.push(^^row.symbols)
                     ^pending_remap: foundation.InternerRemap?{None}
-                    if row.type_delta == .Val(d) {
-                        ^mut_d: d
+                    if replace(^row.type_delta, foundation.InternerDelta?{None}) == .Val(d) {
+                        ^mut_d: ^^d
                         if type_id_ops.delta_has_rows(mut_d) {
                             remap: foundation.interner_merge_delta(^graph_interner, ^mut_d)
                             if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
-                                pending_remap = Val(remap)
+                                pending_remap = Val(^^remap)
                             }
                         }
                     }
-                    if pending_remap == .Val(remap) {
+                    if ^^pending_remap == .Val(remap) {
                         w: registration_remap_weight(module_row)
                         remap_weights.push(w)
                         remap_work += w
-                        remap_jobs.push(RegistrationRemapJob{slot: slot_idx, module_row: ^^module_row, remap: remap})
+                        remap_jobs.push(RegistrationRemapJob{slot: slot_idx, module_row: ^^module_row, remap: ^^remap})
                         module_slots.push(None)
                     } else {
                         module_slots.push(Val(^^module_row))
@@ -6785,6 +6910,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
             }
         }
     }
+    modules.try_reserve(module_slots.len()) !! ()
     module_slots.reverse()
     loop module_slots.len() > 0 {
         slot: module_slots.pop() ?? break
@@ -6797,7 +6923,8 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         diagnostics.push(shared3.error_optional("E0003", None, "the declaration graph is missing its package or entry identity", "cross-module lookup must use one exact graph identity", "provide the loader's canonical package and entry module identities"))
     }
     ^type_delta: [foundation.InternerDelta]{}
-    ^graph: shared3.RegistrationGraph{package_identity: package_identity.copy(), entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine.copy(), build_facts: build_facts.copy(), modules: ^^modules, module_table: ^^table, module_rows: ^^module_rows, symbols: types.symbol_table_of(^^symbol_ranges), edges: edges.copy(), foreign_providers: foreign_providers.copy(), core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(), imports: [shared3.RegistrationImport]{}, unit_facts: [shared3.RegistrationUnitFact]{}, lookup_counters: lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: diagnostics.copy(), complete: diagnostics.len() == 0, nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{}, codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()}, derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()}, interner: ^^graph_interner}
+    initial_complete: diagnostics.len() == 0
+    ^graph: shared3.RegistrationGraph{package_identity: package_identity.copy(), entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine.copy(), build_facts: build_facts.copy(), modules: ^^modules, module_table: ^^table, module_rows: ^^module_rows, symbols: types.symbol_table_of(^^symbol_ranges), edges: edges.copy(), foreign_providers: foreign_providers.copy(), core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(), imports: [shared3.RegistrationImport]{}, unit_facts: [shared3.RegistrationUnitFact]{}, lookup_counters: lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: ^^diagnostics, complete: initial_complete, nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{}, codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()}, derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()}, interner: ^^graph_interner}
     graph.core_marker_laws = core_marker_laws
     graph.decode_shape = decode_shape
     graph.lazy_providers = if lazy_providers.loaded { Val(^^lazy_providers) } else { None }
@@ -6908,22 +7035,42 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     registration_trace_end(trace_sink, "register.index_markers", graph.modules.len())
     registration_trace_begin(trace_sink, "register.imports")
 
-    // Per-module packed span sets (`sema_registration_span_key`), avoiding
-    // string formatting and hashing across every import edge.
+    // Per-module packed span sets (`sema_registration_span_key`) plus hoisted
+    // and aliased inline-module imports, scanned once in parallel across
+    // compiler threads in deterministic module order.
+    import_mod_count: graph.modules.len()
+    import_scan_workers: threads_mod.compiler_threads_admit(threads, import_mod_count, import_mod_count, 32, 0, 0)
     ^declared_spans: [[Int:Bool]]{}
-    ^edge_spans: [[Int:Bool]]{}
-    loop declared_module in 0..<graph.modules.len() {
-        ^module_spans: [Int:Bool]{}
-        registration_declared_import_spans(graph.modules[declared_module].program.imports, graph.modules[declared_module].program.items, ^module_spans)
-        declared_spans.push(^^module_spans)
-        edge_spans.push([Int:Bool]{})
+    declared_spans.try_reserve(import_mod_count) !! ()
+    ^hoisted_rows_list: [RegistrationModuleImportsRow]{}
+    ^aliased_rows_list: [RegistrationModuleImportsRow]{}
+    if import_scan_workers <= 1 {
+        ^scan_one: registration_import_scan_range(graph, 0, import_mod_count)
+        declared_spans = replace(^scan_one.declared_spans, [[Int:Bool]]{})
+        hoisted_rows_list = replace(^scan_one.hoisted, [RegistrationModuleImportsRow]{})
+        aliased_rows_list = replace(^scan_one.aliased, [RegistrationModuleImportsRow]{})
+    } else {
+        scan_bounds: [loop k in 0..<(import_scan_workers + 1) { k * import_mod_count /% import_scan_workers }]
+        ^scan_parts: [RegistrationImportScanPart?]{}
+        scan_parts.try_reserve(import_scan_workers) !! ()
+        loop _ in 0..<import_scan_workers { scan_parts.push(None) }
+        registration_import_scan_parts(graph, scan_bounds, 0, ^scan_parts)!
+        loop p in 0..<scan_parts.len() {
+            ^got: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], RegistrationImportScanPart?{None}))
+            declared_spans.extend(replace(^got.declared_spans, [[Int:Bool]]{}))
+            hoisted_rows_list.extend(replace(^got.hoisted, [RegistrationModuleImportsRow]{}))
+            aliased_rows_list.extend(replace(^got.aliased, [RegistrationModuleImportsRow]{}))
+        }
     }
+    ^edge_spans: [[Int:Bool]]{}
+    edge_spans.try_reserve(import_mod_count) !! ()
+    loop _ in 0..<import_mod_count { edge_spans.push([Int:Bool]{}) }
     loop edge in edges {
         if shared3.registration_module_index2(graph, edge.source_module_identity) == .Val(edge_mod) {
             edge_spans[edge_mod][registration_span_key(edge.declaration.span)] = true
         }
     }
-    ^registered: registration_import_index(graph.modules.len())
+    ^registered: registration_import_index(import_mod_count)
     loop edge in edges {
         source_index: shared3.registration_module_index2(graph, edge.source_module_identity)
         target_index: shared3.registration_module_index2(graph, edge.target_module_identity)
@@ -6957,34 +7104,29 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // sema_inline_core_imports), and a module's Module record reads core.meta
     // through its generated alias (ModuleMeta.jet); each alias binds the
     // loaded Core module it names.
-    ^hoisted_names: names_mod.name_table_sized(2)
-    ^hoisted_rows: [Int]{-1}
-    ^hoisted_indexed: false
-    loop hoisted_module in 0..<graph.modules.len() {
-        hoisted: [loop declaration in graph.modules[hoisted_module].program.imports if shared3.inline_core_alias_import(graph.interner.names, declaration) || shared3.import2(graph.interner.names, declaration) { declaration }]
-        if hoisted.len() == 0 { skip }
-        if !hoisted_indexed {
-            hoisted_indexed = true
-            hoisted_names = names_mod.name_table_sized(graph.modules.len() * 2 + 2)
-            hoisted_rows = [Int]{-1}
-            loop candidate in 0..<graph.modules.len() {
-                id: names_mod.name_index(names_mod.name_intern(^hoisted_names, graph.modules[candidate].module_name))
-                if id == hoisted_rows.len() { hoisted_rows.push(candidate) }
-            }
+    if hoisted_rows_list.len() > 0 {
+        ^hoisted_names: names_mod.name_table_sized(import_mod_count * 2 + 2)
+        ^hoisted_rows: [Int]{-1}
+        loop candidate in 0..<import_mod_count {
+            id: names_mod.name_index(names_mod.name_intern(^hoisted_names, graph.modules[candidate].module_name))
+            if id == hoisted_rows.len() { hoisted_rows.push(candidate) }
         }
-        loop declaration in hoisted {
-            if declaration.kind == .Module(name, _) {
-                ^target: -1
-                if names_mod.name_find(hoisted_names, shared3.graph_name_text(graph, name)) == .Val(found_name) {
-                    target = hoisted_rows[names_mod.name_index(found_name)]
+        loop row in hoisted_rows_list {
+            hoisted_module: row.module_index
+            loop declaration in row.decls {
+                if declaration.kind == .Module(name, _) {
+                    ^target: -1
+                    if names_mod.name_find(hoisted_names, shared3.graph_name_text(graph, name)) == .Val(found_name) {
+                        target = hoisted_rows[names_mod.name_index(found_name)]
+                    }
+                    if target < 0 {
+                        shared3.registration_push_graph_diagnostic(^graph, hoisted_module, shared3.error2("E0003", declaration.span, "the Core module `{shared3.graph_name_text(graph, name)}` an inline module import reads is not in the declaration graph", "a lowered inline module reads its Core members through the loaded Core module", "keep the loader's edge to `{shared3.graph_name_text(graph, name)}` for the inline module's import"))
+                        skip
+                    }
+                    target_identity: graph.modules[target].module_identity
+                    target_package: graph.modules[target].package_identity
+                    registration_add_import(^graph, ^registered, hoisted_module, "", declaration, target_identity, target_package)
                 }
-                if target < 0 {
-                    shared3.registration_push_graph_diagnostic(^graph, hoisted_module, shared3.error2("E0003", declaration.span, "the Core module `{shared3.graph_name_text(graph, name)}` an inline module import reads is not in the declaration graph", "a lowered inline module reads its Core members through the loaded Core module", "keep the loader's edge to `{shared3.graph_name_text(graph, name)}` for the inline module's import"))
-                    skip
-                }
-                target_identity: graph.modules[target].module_identity
-                target_package: graph.modules[target].package_identity
-                registration_add_import(^graph, ^registered, hoisted_module, "", declaration, target_identity, target_package)
             }
         }
     }
@@ -6992,73 +7134,73 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // file-level alias that shares the scoped declaration's span
     // (InlineModules.jet sema_inline_alias_imports); the alias binds the
     // module that declaration's own edge names.
-    ^edges_by_source: [U32:[Int]]{}
-    ^edges_indexed: false
-    loop aliased_module in 0..<graph.modules.len() {
-        aliased: [loop declaration in graph.modules[aliased_module].program.imports if shared3.inline_module_alias_import(graph.interner.names, declaration) { declaration }]
-        if aliased.len() == 0 { skip }
-        if !edges_indexed {
-            edges_indexed = true
-            loop edge_index in 0..<edges.len() {
-                src: edges[edge_index].source_module_identity.id
-                if !edges_by_source.has_key(src) { edges_by_source[src] = [Int]{} }
-                edges_by_source[src].push(edge_index)
-            }
+    if aliased_rows_list.len() > 0 {
+        ^edges_by_source: [U32:[Int]]{}
+        loop edge_index in 0..<edges.len() {
+            src: edges[edge_index].source_module_identity.id
+            if !edges_by_source.has_key(src) { edges_by_source[src] = [Int]{} }
+            edges_by_source[src].push(edge_index)
         }
-        source_identity: graph.modules[aliased_module].module_identity
-        source_edges: edges_by_source.get(source_identity.id) ?? [Int]{}
-        loop declaration in aliased {
-            ^bound: false
-            loop edge_index in source_edges {
-                edge: edges[edge_index]
-                if bound { break }
-                if edge.declaration.span.start != declaration.span.start || edge.declaration.span.end != declaration.span.end {
-                    skip
+        loop row in aliased_rows_list {
+            aliased_module: row.module_index
+            source_identity: graph.modules[aliased_module].module_identity
+            source_edges: edges_by_source.get(source_identity.id) ?? [Int]{}
+            loop declaration in row.decls {
+                ^bound: false
+                loop edge_index in source_edges {
+                    edge: edges[edge_index]
+                    if bound { break }
+                    if edge.declaration.span.start != declaration.span.start || edge.declaration.span.end != declaration.span.end {
+                        skip
+                    }
+                    if edge.foreign_binding == .Val(binding) && edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
+                        expected_module: "{shared3.graph_name_text(graph, module_alias)}.{binding.alias}"
+                        if declaration.kind == .Module(lifted_name, _) && shared3.graph_name_text(graph, lifted_name) != expected_module { skip }
+                    }
+                    target_index: shared3.registration_module_index2(graph, edge.target_module_identity) ?? skip
+                    ^target_package: edge.target_package_identity.copy()
+                    if target_package == "" {
+                        target_package = graph.modules[target_index].package_identity.copy()
+                    }
+                    ^lifted: registration_foreign_import_declaration(^graph.interner.names, edge)
+                    lifted.alias = declaration.alias.copy()
+                    lifted.is_pub = false
+                    lifted.is_package_pub = false
+                    registration_add_import(^graph, ^registered, aliased_module, "", lifted, edge.target_module_identity, target_package)
+                    bound = true
                 }
-                if edge.foreign_binding == .Val(binding) && edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
-                    expected_module: "{shared3.graph_name_text(graph, module_alias)}.{binding.alias}"
-                    if declaration.kind == .Module(lifted_name, _) && shared3.graph_name_text(graph, lifted_name) != expected_module { skip }
+                if !bound && graph.modules[aliased_module].load_error_spans.len() == 0 {
+                    shared3.registration_push_graph_diagnostic(^graph, aliased_module, shared3.error2("E0003", declaration.span, "an inline module's own import has no resolved graph edge", "a lowered inline module reads its own import through the module that import's edge names", "keep the loader's scoped edge for the inline module's import"))
                 }
-                target_index: shared3.registration_module_index2(graph, edge.target_module_identity) ?? skip
-                ^target_package: edge.target_package_identity.copy()
-                if target_package == "" {
-                    target_package = graph.modules[target_index].package_identity.copy()
-                }
-                ^lifted: registration_foreign_import_declaration(^graph.interner.names, edge)
-                lifted.alias = declaration.alias.copy()
-                lifted.is_pub = false
-                lifted.is_package_pub = false
-                registration_add_import(^graph, ^registered, aliased_module, "", lifted, edge.target_module_identity, target_package)
-                bound = true
-            }
-            if !bound && graph.modules[aliased_module].load_error_spans.len() == 0 {
-                shared3.registration_push_graph_diagnostic(^graph, aliased_module, shared3.error2("E0003", declaration.span, "an inline module's own import has no resolved graph edge", "a lowered inline module reads its own import through the module that import's edge names", "keep the loader's scoped edge for the inline module's import"))
             }
         }
     }
-    ^module_index_value: 0
-    loop module_index_value < graph.modules.len() {
-        // Every source import must have one exact edge. A missing edge is not
-        // recovered by matching a module name or alias. Under keep-going a
-        // module whose loader pass already reported an error on its imports or
-        // declarations keeps those load diagnostics instead of adding E0003.
-        import_count: graph.modules[module_index_value].program.imports.len()
-        has_load_errors: graph.modules[module_index_value].load_error_spans.len() > 0
-        loop import_index in 0..<import_count {
-            declaration: graph.modules[module_index_value].program.imports[import_index]
-            found: edge_spans[module_index_value].get(registration_span_key(declaration.span)) != None
-            if !found && !has_load_errors && !shared3.import2(graph.interner.names, declaration) {
-                shared3.registration_push_graph_diagnostic(^graph, module_index_value, shared3.error2("E0003", declaration.span, "an import declaration has no resolved graph edge", "semantic preparation never resolves private or dependency imports by bare name", "provide the loader-resolved target module identity"))
+    // Check missing import edges and format each module's file/module import
+    // symbol keys in parallel, then emit diagnostics and intern symbols in
+    // exact ascending module order (`T1 == T20`).
+    if import_scan_workers <= 1 {
+        fin: registration_import_finish_range(graph, edge_spans, 0, import_mod_count)
+        loop row in fin.missing {
+            shared3.registration_push_graph_diagnostic(^graph, row.module_index, row.diagnostic.copy())
+        }
+        loop keys in fin.mint_keys {
+            loop key in keys { ^_: types.symbol_intern(^graph.symbols, key) }
+        }
+    } else {
+        fin_bounds: [loop k in 0..<(import_scan_workers + 1) { k * import_mod_count /% import_scan_workers }]
+        ^fin_parts: [RegistrationImportFinishPart?]{}
+        fin_parts.try_reserve(import_scan_workers) !! ()
+        loop _ in 0..<import_scan_workers { fin_parts.push(None) }
+        registration_import_finish_parts(graph, edge_spans, fin_bounds, 0, ^fin_parts)!
+        loop p in 0..<fin_parts.len() {
+            got: threads_mod.compiler_threads_slot_taken(replace(^fin_parts[p], RegistrationImportFinishPart?{None}))
+            loop row in got.missing {
+                shared3.registration_push_graph_diagnostic(^graph, row.module_index, row.diagnostic.copy())
+            }
+            loop keys in got.mint_keys {
+                loop key in keys { ^_: types.symbol_intern(^graph.symbols, key) }
             }
         }
-        module_index_value += 1
-    }
-    // Each module's file and module import ids first
-    // (sema_registration_mint_module_imports).
-    module_index_value = 0
-    loop module_index_value < graph.modules.len() {
-        registration_mint_module_imports(^graph, module_index_value)
-        module_index_value += 1
     }
     registration_populate_all_imports(^type_delta, ^graph, threads)!
     shared3.registration_flush_delta(^graph, ^type_delta)
@@ -7132,7 +7274,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     registration_trace_end(trace_sink, "register.post_index.impl_traits", graph.modules.len())
     if graph.complete && registration_has_associated_type_sites(graph) { shared3.type_associated_cycles_check(^type_delta, ^graph) }
     registration_trace_begin(trace_sink, "register.post_index.thunks")
-    registration_synthesize_entry_thunks(^type_delta, ^graph, package_entry)
+    registration_synthesize_entry_thunks(^type_delta, ^graph, package_entry, threads: threads)!
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_trace_end(trace_sink, "register.post_index.thunks", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.guest_budget")
@@ -7193,8 +7335,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_seed_interner(^graph)
     if registration_graph_has_view_type(graph) {
-        shared3.registration_index_nominal_views(^type_delta, ^graph)
-        shared3.registration_flush_delta(^graph, ^type_delta)
+        registration_index_nominal_views_parallel(^graph, threads)!
     } else {
         ^empty_views: [[Bool]]{}
         empty_views.try_reserve(graph.modules.len()) !! ()
@@ -7354,6 +7495,279 @@ priv registration_graph_has_view_type: fn(graph: shared3.RegistrationGraph) -> B
     false
 }
 
+priv NominalViewScanPart: struct {
+    direct_ids: [Int],
+    rev_src: [Int],
+    rev_dst: [Int],
+}
+
+priv registration_view_record_named: fn(local_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, mod_base: [Int], owner_id: Int, rev_src: ^[Int], rev_dst: ^[Int]) {
+    nominal_row: shared3.type_resolve_nominal_row(^local_delta, graph, named_id, module_identity) ?? return
+    target: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
+    if target.kind != shared3.RegistrationNominalKind.Struct && target.kind != shared3.RegistrationNominalKind.Enum {
+        return
+    }
+    target_id: mod_base[nominal_row.module_index] + nominal_row.row
+    if target_id != owner_id {
+        rev_src.push(target_id)
+        rev_dst.push(owner_id)
+    }
+}
+
+priv registration_view_collect_type_id: fn(local_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.TypeID, mod_base: [Int], owner_id: Int, rev_src: ^[Int], rev_dst: ^[Int]) -> Bool {
+    if foundation.types_view(graph.interner, local_delta, ty) == {
+        .Apply(name, args) -> {
+            if (name == "View" || name == "ViewMut" || name == "Pin") && args.len() == 1 {
+                return true
+            }
+            loop arg in args {
+                if registration_view_collect_type_id(^local_delta, graph, module_identity, arg, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+            named_id: foundation.types_make(graph.interner, ^local_delta, foundation.TypeView.Named{name: name})
+            registration_view_record_named(^local_delta, graph, module_identity, named_id, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Never -> {
+            named_id: foundation.types_make(graph.interner, ^local_delta, foundation.TypeView.Named{name: "Never"})
+            registration_view_record_named(^local_delta, graph, module_identity, named_id, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Named(_) -> {
+            registration_view_record_named(^local_delta, graph, module_identity, ty, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Option(inner) -> return registration_view_collect_type_id(^local_delta, graph, module_identity, inner, mod_base, owner_id, ^rev_src, ^rev_dst)
+        .List(element) -> return registration_view_collect_type_id(^local_delta, graph, module_identity, element, mod_base, owner_id, ^rev_src, ^rev_dst)
+        .Shared(inner) -> return registration_view_collect_type_id(^local_delta, graph, module_identity, inner, mod_base, owner_id, ^rev_src, ^rev_dst)
+        .Tagged(_, inner) -> return registration_view_collect_type_id(^local_delta, graph, module_identity, inner, mod_base, owner_id, ^rev_src, ^rev_dst)
+        .Result(ok, err) -> {
+            if registration_view_collect_type_id(^local_delta, graph, module_identity, ok, mod_base, owner_id, ^rev_src, ^rev_dst) { return true }
+            return registration_view_collect_type_id(^local_delta, graph, module_identity, err, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Map(key, _, value) -> {
+            if registration_view_collect_type_id(^local_delta, graph, module_identity, key, mod_base, owner_id, ^rev_src, ^rev_dst) { return true }
+            return registration_view_collect_type_id(^local_delta, graph, module_identity, value, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if registration_view_collect_type_id(^local_delta, graph, module_identity, field.ty, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+        }
+        .FixedList(elem, _) -> return registration_view_collect_type_id(^local_delta, graph, module_identity, elem, mod_base, owner_id, ^rev_src, ^rev_dst)
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if registration_view_collect_type_id(^local_delta, graph, module_identity, param, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+            if !foundation.type_is_none(ret) {
+                return registration_view_collect_type_id(^local_delta, graph, module_identity, ret, mod_base, owner_id, ^rev_src, ^rev_dst)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    false
+}
+
+priv registration_view_collect_syntax: fn(local_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.Type, mod_base: [Int], owner_id: Int, rev_src: ^[Int], rev_dst: ^[Int]) -> Bool {
+    if ty == {
+        .Apply(name, args) -> {
+            if (name == "View" || name == "ViewMut" || name == "Pin") && args.len() == 1 {
+                return true
+            }
+            loop arg in args {
+                if registration_view_collect_syntax(^local_delta, graph, module_identity, arg, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+            named_id: foundation.types_make(graph.interner, ^local_delta, foundation.TypeView.Named{name: name.copy()})
+            registration_view_record_named(^local_delta, graph, module_identity, named_id, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Never -> {
+            named_id: foundation.types_make(graph.interner, ^local_delta, foundation.TypeView.Named{name: "Never"})
+            registration_view_record_named(^local_delta, graph, module_identity, named_id, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Named(name) -> {
+            named_id: foundation.types_make(graph.interner, ^local_delta, foundation.TypeView.Named{name: name.copy()})
+            registration_view_record_named(^local_delta, graph, module_identity, named_id, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .FixedList(inner, _) -> {
+            return registration_view_collect_syntax(^local_delta, graph, module_identity, inner, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Result(ok, err) -> {
+            if registration_view_collect_syntax(^local_delta, graph, module_identity, ok, mod_base, owner_id, ^rev_src, ^rev_dst) { return true }
+            return registration_view_collect_syntax(^local_delta, graph, module_identity, err, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Map(key, _, value) -> {
+            if registration_view_collect_syntax(^local_delta, graph, module_identity, key, mod_base, owner_id, ^rev_src, ^rev_dst) { return true }
+            return registration_view_collect_syntax(^local_delta, graph, module_identity, value, mod_base, owner_id, ^rev_src, ^rev_dst)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if registration_view_collect_syntax(^local_delta, graph, module_identity, field.ty, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if registration_view_collect_syntax(^local_delta, graph, module_identity, param, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                    return true
+                }
+            }
+            if ret == .Val(r) {
+                return registration_view_collect_syntax(^local_delta, graph, module_identity, r, mod_base, owner_id, ^rev_src, ^rev_dst)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    false
+}
+
+priv registration_view_scan_range: fn(graph: shared3.RegistrationGraph, mod_base: [Int], from: Int, to: Int) -> NominalViewScanPart {
+    ^local_delta: [foundation.InternerDelta]{}
+    ^direct_ids: [Int]{}
+    ^rev_src: [Int]{}
+    ^rev_dst: [Int]{}
+    loop mod_idx in from..<to {
+        base_id: mod_base[mod_idx]
+        loop (row_idx, nominal) in graph.modules[mod_idx].nominals {
+            if nominal.kind != shared3.RegistrationNominalKind.Struct && nominal.kind != shared3.RegistrationNominalKind.Enum {
+                skip
+            }
+            owner_id: base_id + row_idx
+            ^is_direct: false
+            if nominal.kind == shared3.RegistrationNominalKind.Struct {
+                loop field in nominal.fields {
+                    if registration_view_collect_type_id(^local_delta, graph, nominal.symbol.module_identity, field.ty, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                        is_direct = true
+                        break
+                    }
+                }
+            } else {
+                loop variant in nominal.variants {
+                    if variant.payload == {
+                        .Unit -> {}
+                        .Single(payload_ty, _) -> {
+                            if registration_view_collect_syntax(^local_delta, graph, nominal.symbol.module_identity, payload_ty, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                                is_direct = true
+                                break
+                            }
+                        }
+                        .Named(fields) -> {
+                            loop field in fields {
+                                if registration_view_collect_syntax(^local_delta, graph, nominal.symbol.module_identity, field.ty, mod_base, owner_id, ^rev_src, ^rev_dst) {
+                                    is_direct = true
+                                    break
+                                }
+                            }
+                            if is_direct { break }
+                        }
+                    }
+                }
+            }
+            if is_direct { direct_ids.push(owner_id) }
+        }
+    }
+    NominalViewScanPart{direct_ids: ^^direct_ids, rev_src: ^^rev_src, rev_dst: ^^rev_dst}
+}
+
+priv registration_view_scan_parts: fn(graph: shared3.RegistrationGraph, mod_base: [Int], bounds: [Int], part: Int, parts: ^[NominalViewScanPart?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_view_scan_range(graph, mod_base, from, to))
+        return
+    }
+    sema_reg_views_group: #Task(.Group) {
+        head: #Task registration_view_scan_range(graph, mod_base, from, to)
+        registration_view_scan_parts(graph, mod_base, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// Parallel exact reverse-BFS equivalent of `registration_index_nominal_views`.
+// Never mutates `graph.interner`, guaranteeing bit-identical `TypeID`s and
+// `nominal_contains_view` across all thread counts (`T1 == T20`).
+priv registration_index_nominal_views_parallel: fn(graph: ^shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) Err! {
+    mod_count: graph.modules.len()
+    ^mod_base: [Int]{}
+    mod_base.try_reserve(mod_count) !! ()
+    ^weights: [Int]{}
+    weights.try_reserve(mod_count) !! ()
+    ^total_nominals: 0
+    loop mod_idx in 0..<mod_count {
+        mod_base.push(total_nominals)
+        n: graph.modules[mod_idx].nominals.len()
+        total_nominals += n
+        weights.push(1 + n)
+    }
+    ^has_view: [Bool]{}
+    has_view.try_reserve(total_nominals) !! ()
+    loop _ in 0..<total_nominals { has_view.push(false) }
+    if total_nominals > 0 {
+        workers: threads_mod.compiler_threads_admit(threads, mod_count, total_nominals, 64, 0, 0)
+        ^rev_adj: [[Int]]{}
+        rev_adj.try_reserve(total_nominals) !! ()
+        loop _ in 0..<total_nominals { rev_adj.push([Int]{}) }
+        ^queue: [Int]{}
+        if workers <= 1 {
+            part: registration_view_scan_range(graph, mod_base, 0, mod_count)
+            loop id in part.direct_ids {
+                if !has_view[id] {
+                    has_view[id] = true
+                    queue.push(id)
+                }
+            }
+            loop ei in 0..<part.rev_src.len() {
+                rev_adj[part.rev_src[ei]].push(part.rev_dst[ei])
+            }
+        } else {
+            bounds: threads_mod.compiler_threads_partition(weights, workers)
+            ^parts: [NominalViewScanPart?]{}
+            parts.try_reserve(bounds.len() - 1) !! ()
+            loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+            registration_view_scan_parts(graph, mod_base, bounds, 0, ^parts)!
+            loop p in 0..<parts.len() {
+                part: threads_mod.compiler_threads_slot_taken(replace(^parts[p], NominalViewScanPart?{None}))
+                loop id in part.direct_ids {
+                    if !has_view[id] {
+                        has_view[id] = true
+                        queue.push(id)
+                    }
+                }
+                loop ei in 0..<part.rev_src.len() {
+                    rev_adj[part.rev_src[ei]].push(part.rev_dst[ei])
+                }
+            }
+        }
+        loop queue.len() > 0 {
+            u: queue.pop() ?? break
+            loop owner in rev_adj[u] {
+                if !has_view[owner] {
+                    has_view[owner] = true
+                    queue.push(owner)
+                }
+            }
+        }
+    }
+    ^table: [[Bool]]{}
+    table.try_reserve(mod_count) !! ()
+    loop mod_idx in 0..<mod_count {
+        base_id: mod_base[mod_idx]
+        n: graph.modules[mod_idx].nominals.len()
+        ^row_flags: [Bool]{}
+        if n > 0 {
+            row_flags.try_reserve(n) !! ()
+            loop row_idx in 0..<n { row_flags.push(has_view[base_id + row_idx]) }
+        }
+        table.push(^^row_flags)
+    }
+    graph.nominal_contains_view = ^^table
+}
+
 ENTRY_RUN_NAME: "__jet_entry_run"
 
 entry_output_wrapper: fn(address: String) -> String {
@@ -7375,6 +7789,57 @@ priv EntryThunkTarget: struct {
     fallible: Bool,
 }
 
+priv EntryThunkScanPart: struct {
+    cli_mods: [Int],
+    target_mods: [Int],
+}
+
+priv registration_entry_thunk_scan_range: fn(graph: shared3.RegistrationGraph, package_entry: String, has_run: Bool, has_pkg_entry: Bool, output_ty: foundation.Type, from: Int, to: Int) -> EntryThunkScanPart {
+    ^cli_mods: [Int]{}
+    ^target_mods: [Int]{}
+    loop mod_idx in from..<to {
+        if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
+        if graph.modules[mod_idx].nominals.len() > 0 {
+            has_cli: loop item in graph.modules[mod_idx].program.items {
+                if item == .Struct(definition) && definition.cli_bindings.len() > 0 { break true }
+            } ?? false
+            if has_cli { cli_mods.push(mod_idx) }
+        }
+        ^has_target: false
+        if has_run && shared3.registration_declaration_row(graph.modules[mod_idx], "run") != None {
+            has_target = true
+        }
+        if !has_target && has_pkg_entry && shared3.registration_declaration_row(graph.modules[mod_idx], package_entry) != None {
+            has_target = true
+        }
+        if !has_target {
+            loop constant in graph.modules[mod_idx].constants {
+                if constant.declaration.ty == .Val(def_ty) && def_ty == output_ty {
+                    has_target = true
+                    break
+                }
+            }
+        }
+        if has_target { target_mods.push(mod_idx) }
+    }
+    EntryThunkScanPart{cli_mods: ^^cli_mods, target_mods: ^^target_mods}
+}
+
+priv registration_entry_thunk_scan_parts: fn(graph: shared3.RegistrationGraph, package_entry: String, has_run: Bool, has_pkg_entry: Bool, output_ty: foundation.Type, bounds: [Int], part: Int, parts: ^[EntryThunkScanPart?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_entry_thunk_scan_range(graph, package_entry, has_run, has_pkg_entry, output_ty, from, to))
+        return
+    }
+    sema_reg_thunks_scan_group: #Task(.Group) {
+        head: #Task registration_entry_thunk_scan_range(graph, package_entry, has_run, has_pkg_entry, output_ty, from, to)
+        registration_entry_thunk_scan_parts(graph, package_entry, has_run, has_pkg_entry, output_ty, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 // Generic entry-point protocol (EntryArgs / EntryDispatch):
 // 1. Marks compiler-generated EntryArgs/EntryDispatch impl methods with
 //    `toolchain_entry = true` and `__jet_entry_parse` with `is_cold = true`.
@@ -7385,7 +7850,7 @@ priv EntryThunkTarget: struct {
 //    1-param `run` or `Output.Executable` whose parameter satisfies `EntryArgs`,
 //    and `__jet_entry_fn_<name>` for the function `package_entry` that the
 //    manifest's `outputs:` starts at ("" names none).
-registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, package_entry: String) {
+registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, package_entry: String, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) Err! {
     // 1. Propagate `toolchain_entry` and `is_cold` onto compiler-generated
     //    `EntryArgs` / `EntryDispatch` impl methods across all modules.
     entry_args_opt: names_mod.name_find(graph.interner.names, "EntryArgs")
@@ -7397,6 +7862,12 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
         entry_dispatch_id: entry_dispatch_opt ?? names_mod.name_empty()
         loop mod_idx in 0..<graph.modules.len() {
             if graph.modules[mod_idx].impls.len() == 0 { skip }
+            has_entry_impl: loop imp in graph.modules[mod_idx].impls {
+                if (has_entry_args && imp.declaration.trait_name == entry_args_id) || (has_entry_dispatch && imp.declaration.trait_name == entry_dispatch_id) {
+                    break true
+                }
+            } ?? false
+            if !has_entry_impl { skip }
             loop item_idx in 0..<graph.modules[mod_idx].program.items.len() {
                 if graph.modules[mod_idx].program.items[item_idx] == .Impl(impl_def) {
                     if (has_entry_args && impl_def.trait_name == entry_args_id) || (has_entry_dispatch && impl_def.trait_name == entry_dispatch_id) {
@@ -7421,10 +7892,32 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
         }
     }
 
+    run_name_opt: names_mod.name_find(graph.interner.names, "run")
+    pkg_entry_name_opt: if package_entry != "" && package_entry != "run" { names_mod.name_find(graph.interner.names, package_entry) } else { None }
+    output_ty: foundation.Type.Named{name: "Output"}
+    mod_count: graph.modules.len()
+    scan_workers: threads_mod.compiler_threads_admit(threads, mod_count, mod_count, 32, 0, 0)
+    ^cli_mods: [Int]{}
+    ^target_mods: [Int]{}
+    if scan_workers <= 1 {
+        ^one: registration_entry_thunk_scan_range(graph, package_entry, run_name_opt != None, pkg_entry_name_opt != None, output_ty, 0, mod_count)
+        cli_mods = replace(^one.cli_mods, [Int]{})
+        target_mods = replace(^one.target_mods, [Int]{})
+    } else {
+        bounds: [loop k in 0..<(scan_workers + 1) { k * mod_count /% scan_workers }]
+        ^parts: [EntryThunkScanPart?]{}
+        parts.try_reserve(scan_workers) !! ()
+        loop _ in 0..<scan_workers { parts.push(None) }
+        registration_entry_thunk_scan_parts(graph, package_entry, run_name_opt != None, pkg_entry_name_opt != None, output_ty, bounds, 0, ^parts)!
+        loop p in 0..<parts.len() {
+            ^got: threads_mod.compiler_threads_slot_taken(replace(^parts[p], EntryThunkScanPart?{None}))
+            cli_mods.extend(replace(^got.cli_mods, [Int]{}))
+            target_mods.extend(replace(^got.target_mods, [Int]{}))
+        }
+    }
+
     // 2. Guard against callable bindings on structs without `EntryArgs`.
-    loop mod_idx in 0..<graph.modules.len() {
-        if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
-        if graph.modules[mod_idx].nominals.len() == 0 { skip }
+    loop mod_idx in cli_mods {
         mod_id: graph.modules[mod_idx].module_identity
         ^e1345s: [foundation.Diagnostic]{}
         loop item in graph.modules[mod_idx].program.items {
@@ -7448,12 +7941,8 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
     if !graph.complete { return }
 
     // 3. Synthesize entry thunks for 1-param `run` and `Output.Executable` entries.
-    run_name_opt: names_mod.name_find(graph.interner.names, "run")
-    pkg_entry_name_opt: if package_entry != "" && package_entry != "run" { names_mod.name_find(graph.interner.names, package_entry) } else { None }
-    output_ty: foundation.Type.Named{name: "Output"}
     ^added_any: false
-    loop mod_idx in 0..<graph.modules.len() {
-        if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
+    loop mod_idx in target_mods {
         targets: registration_collect_entry_targets(^type_delta, graph, mod_idx, package_entry, run_name_opt, pkg_entry_name_opt, output_ty)
         if targets.len() == 0 { skip }
         ^thunks: [foundation.Func]{}

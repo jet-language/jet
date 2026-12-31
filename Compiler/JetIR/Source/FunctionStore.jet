@@ -170,19 +170,25 @@ kept_rows: fn(m: shared3.Module, functions: [shared3.Function], threads: threads
     rows.file.try_reserve(functions.len()) !! ()
     ^weights: [Int]{}
     weights.try_reserve(functions.len()) !! ()
+    ^fn_weight_total: 0
+    empty_name: names_mod.name_empty()
     loop f in functions {
         rows.line.push(f.line)
         rows.file.push(Int{f.source_file.id})
-        weights.push(8 + f.op.len())
+        w: if f.asm || f.op.len() == 0 || f.source_file != empty_name { 1 } else { 8 + f.op.len() }
+        weights.push(w)
+        fn_weight_total += w
     }
     workers: threads_mod.compiler_threads_limit(threads)
+    name_count: names_mod.name_count(m.names)
+    data_count: m.data_len.len()
     ^parts: KeptParts{}
-    parts.names = kept_part_all(m, functions, rows, parts, 0, kept_even(names_mod.name_count(m.names), workers), 0)
-    parts.data = kept_part_all(m, functions, rows, parts, 1, threads_mod.compiler_threads_partition(m.data_len, workers), 0)
-    parts.types = kept_part_all(m, functions, rows, parts, 2, kept_even(type_count, workers), 0)
-    parts.functions = kept_part_all(m, functions, rows, parts, 3, threads_mod.compiler_threads_partition(weights, workers), 0)
+    parts.names = kept_part_all(m, functions, rows, parts, 0, kept_even(name_count, kept_workers(name_count, 256, workers)), 0)
+    parts.data = kept_part_all(m, functions, rows, parts, 1, threads_mod.compiler_threads_partition(m.data_len, kept_workers(data_count, 256, workers)), 0)
+    parts.types = kept_part_all(m, functions, rows, parts, 2, kept_even(type_count, kept_workers(type_count, 256, workers)), 0)
+    parts.functions = kept_part_all(m, functions, rows, parts, 3, threads_mod.compiler_threads_partition(weights, kept_workers(fn_weight_total, 4096, workers)), 0)
     // A type with the routines that end and copy it.
-    ^types: kept_part_all(m, functions, rows, parts, 4, kept_even(type_count, workers), 0)
+    ^types: kept_part_all(m, functions, rows, parts, 4, kept_even(type_count, kept_workers(type_count, 256, workers)), 0)
     loop range in m.field_ranges {
         ^hash: KeptHash{}
         kept_row_mix(^hash, types, range.row)
@@ -215,6 +221,12 @@ priv KeptParts: struct {
     functions: [Int]{[Int]{}},
 }
 
+priv kept_workers: fn(work: Int, min_per: Int, max_workers: Int) -> Int {
+    if max_workers <= 1 || work < 2 * min_per { return 1 }
+    w: work /% min_per
+    if w > max_workers { max_workers } else { w }
+}
+
 priv kept_even: fn(count: Int, workers: Int) -> [Int] {
     [loop at in 0..<(workers + 1) { (count * at) /% workers }]
 }
@@ -234,7 +246,9 @@ priv kept_part_all: fn(m: shared3.Module, functions: [shared3.Function], rows: K
 priv kept_part: fn(m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, kind: Int, from: Int, to: Int) -> [Int] {
     ^out: [Int]{}
     out.try_reserve(2 * (to - from)) !! ()
-    ^scratch: if kind == 3 { kept_scratch(rows.data + m.data_len.len()) } else { KeptScratch{} }
+    ^scratch: KeptScratch{}
+    scratch_size: rows.data + m.data_len.len()
+    empty_name: names_mod.name_empty()
     loop row in from..<to {
         ^hash: KeptHash{}
         kept_mix(^hash, if kind == 4 { 2 } else { kind })
@@ -242,14 +256,14 @@ priv kept_part: fn(m: shared3.Module, functions: [shared3.Function], rows: KeptR
             0 -> kept_bytes(^hash, m.names.bytes, names_mod.name_start(m.names, row), m.names.ends[row])
             1 -> kept_data(^hash, m, parts.names, row)
             2 -> kept_type(^hash, m, parts.names, row)
-            3 -> kept_function(^hash, m, functions, rows, parts, row, ^scratch)
+            3 -> kept_function(^hash, m, functions, rows, parts, row, ^scratch, scratch_size)
             else -> {
                 ty: m.types[row]
                 kept_row_mix(^hash, parts.types, row)
-                loop routine in ([names_mod.Name]{ty.drop, ty.clone}) {
-                    at: if routine == names_mod.name_empty() { -1 } else { shared3.named_function(m, routine) ?? -1 }
-                    kept_row_mix(^hash, parts.functions, if at < functions.len() { at } else { -1 })
-                }
+                drop_at: if ty.drop == empty_name { -1 } else { shared3.named_function(m, ty.drop) ?? -1 }
+                kept_row_mix(^hash, parts.functions, if drop_at < functions.len() { drop_at } else { -1 })
+                clone_at: if ty.clone == empty_name { -1 } else { shared3.named_function(m, ty.clone) ?? -1 }
+                kept_row_mix(^hash, parts.functions, if clone_at < functions.len() { clone_at } else { -1 })
                 kept_mix(^hash, if row < m.drop_frees.len() && m.drop_frees[row] { 1 } else { 0 })
             }
         }
@@ -291,9 +305,13 @@ priv kept_data: fn(hash: ^KeptHash, m: shared3.Module, names: [Int], row: Int) {
     }
 }
 
-priv kept_function: fn(hash: ^KeptHash, m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, row: Int, scratch: ^KeptScratch) {
+priv kept_function: fn(hash: ^KeptHash, m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, row: Int, scratch: ^KeptScratch, scratch_size: Int) {
     f: functions[row]
-    loop name in ([names_mod.Name]{f.key, f.name, f.symbol, f.source_file, f.host_symbol}) { kept_row_mix(^hash, parts.names, Int{name.id}) }
+    kept_row_mix(^hash, parts.names, Int{f.key.id})
+    kept_row_mix(^hash, parts.names, Int{f.name.id})
+    kept_row_mix(^hash, parts.names, Int{f.symbol.id})
+    kept_row_mix(^hash, parts.names, Int{f.source_file.id})
+    kept_row_mix(^hash, parts.names, Int{f.host_symbol.id})
     kept_mix(^hash, f.param_count)
     kept_row_mix(^hash, parts.types, f.result)
     loop param in 0..<f.param_count {
@@ -303,8 +321,12 @@ priv kept_function: fn(hash: ^KeptHash, m: shared3.Module, functions: [shared3.F
     kept_mix(^hash, (if f.asm { 1 } else { 0 }) + (if f.inline_always { 2 } else { 0 }) + (if f.unsafe_fn { 4 } else { 0 }) + (if f.effect_dispatch { 8 } else { 0 }))
     kept_mix(^hash, f.param_moved.len())
     loop moved in f.param_moved { kept_mix(^hash, if moved { 1 } else { 0 }) }
-    // Generated glue is read as a body by the check of its callers.
-    if f.asm || f.source_file != names_mod.name_empty() { return }
+    // Generated glue is read as a body by the check of its callers; 0-op
+    // extern/resident stubs have no body to hash.
+    if f.asm || f.op.len() == 0 || f.source_file != names_mod.name_empty() { return }
+    if scratch.seen.len() < scratch_size {
+        scratch = kept_scratch(scratch_size)
+    }
     kept_words(rows, ^scratch, f, row)
     loop word in scratch.words { kept_mix(^hash, word) }
     loop named in scratch.refs {

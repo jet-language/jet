@@ -373,8 +373,9 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     }
     if patterns {
         // An option or an enum is a closed set: its table names every case
-        // (E0307), and no `else` may stand for the rest (E0641).
-        if other || !cases_named(program, body.node_type[subject], seen) { return refuse(^body, 178) }
+        // (E0307), or an `else` stands for the remaining ones (E0641 if already covered).
+        covered: cases_named(program, body.node_type[subject], seen)
+        if other == covered { return refuse(^body, 178) }
     }
     if other {
         stmt_add(^body, STMT_ELSE, 0, 0)
@@ -599,8 +600,18 @@ table_arm: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         }
     }
     // The last arm. An option or an enum is a closed set: its table names
-    // every case (E0307), and no `else` may stand for the rest (E0641).
-    if tables.extra[base + 5] != U32{0} || tables.expr_tag[next] != .NoElse || !cases_named(program, body.node_type[subject], seen) { return refuse(^body, 178) }
+    // every case (E0307), or an `else` stands for the remaining ones (E0641 if already covered).
+    has_else: tables.extra[base + 5] != U32{0} || tables.expr_tag[next] != .NoElse
+    covered: cases_named(program, body.node_type[subject], seen)
+    if has_else == covered { return refuse(^body, 178) }
+    if has_else {
+        stmt_add(^body, STMT_ELSE, 0, 0)
+        hint: if tail { want } else { arm_hint(body, program, first, want) }
+        other: arm_value(^body, ^program, file, names, tables, base + 4, body.local_name.len(), hint, tail, whole)
+        if other < 0 { return -1 }
+        stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
+        return if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
+    }
     stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
     if tail { 1 } else { first }
 }

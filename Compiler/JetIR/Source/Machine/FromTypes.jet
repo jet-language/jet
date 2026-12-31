@@ -35,6 +35,9 @@ Layouts: struct {
     enum_boxed: [Bool]{[Bool]{}},
     // whether payload_offset/variant_size were computed by lay_enum (false for externally seeded enums)
     enum_payloads_known: [Bool]{[Bool]{}},
+    // Result<T, E>: 8B heap box pointer holding {selector: U64 (1=Ok, 0=Err), payload: max(sz(T), sz(E))}
+    result_boxed: [Bool]{[Bool]{}},
+    result_box_size: [Int]{[Int]{}},
     // what ends a value (machine.DROP_*, or the symbol of its GLUE_FREE)
     drop: [Int]{[Int]{}},
     // how many exact Ints it holds when they are all it owns, else -1
@@ -63,6 +66,9 @@ option_word: fn(program: check.Program, inner: U32) -> Bool {
     if program.type_kind[Int{inner}] == check.KIND_ENUM {
         row: Int{program.type_row[Int{inner}]}
         return program.payload_start[Int{program.enum_start[row]}] == program.payload_start[Int{program.enum_start[row + 1]}]
+    }
+    if program.type_kind[Int{inner}] == check.KIND_CORE && program.core_head[Int{program.type_row[Int{inner}]}] == program.heads.ordering {
+        return true
     }
     false
 }
@@ -96,6 +102,8 @@ lay_ensure: fn(l: ^Layouts, at: Int) {
         l.enum_inline.push(false)
         l.enum_boxed.push(false)
         l.enum_payloads_known.push(false)
+        l.result_boxed.push(false)
+        l.result_box_size.push(0)
         l.drop.push(machine.DROP_NONE)
         l.ints.push(0)
         l.needs_settle.push(false)
@@ -154,11 +162,19 @@ lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
         return lay_set(^l, ty, 24, 8, machine.DROP_TEXT, -1)
     }
     free: glue(l, ty, GLUE_FREE)
+    if ty == check.TYPE_ERR || ty == check.TYPE_ERR_INFERRED {
+        ok: lay_set(^l, ty, 8, 8, glue(l, check.TYPE_ERR, GLUE_FREE), -1)
+        l.needs_settle[at] = false
+        return ok
+    }
     kind: program.type_kind[at]
     row: Int{program.type_row[at]}
     if kind == check.KIND_LIST || (kind == check.KIND_CORE && program.core_head[row] == program.heads.map) {
         l.placed[at] = true
         return lay_set(^l, ty, 24, 8, free, -1)
+    }
+    if kind == check.KIND_CORE && program.core_head[row] == program.heads.ordering {
+        return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0)
     }
     if kind == check.KIND_OPTION {
         inner: program.type_row[at]
@@ -167,6 +183,24 @@ lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
             if inner == check.TYPE_INT { return lay_set(^l, ty, 8, 8, machine.DROP_INT, 1) }
             return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0)
         }
+        return lay_set(^l, ty, 8, 8, free, -1)
+    }
+    if kind == check.KIND_RESULT {
+        ok_ty: program.type_row[at]
+        err_ty: program.argument[at]
+        if err_ty == check.TYPE_NONE || err_ty == check.TYPE_NEVER || err_ty == check.TYPE_UNIT { return false }
+        ok_sz: if ok_ty == check.TYPE_UNIT {
+            0
+        } else {
+            if ok_ty == check.TYPE_NONE || !lay(^l, program, ok_ty) { return false }
+            l.size[Int{ok_ty}]
+        }
+        if !lay(^l, program, err_ty) { return false }
+        err_sz: l.size[Int{err_ty}]
+        payload: if ok_sz > err_sz { ok_sz } else { err_sz }
+        aligned: (payload + 7) /% 8 * 8
+        l.result_boxed[at] = true
+        l.result_box_size[at] = 8 + aligned
         return lay_set(^l, ty, 8, 8, free, -1)
     }
     if kind == check.KIND_ENUM { return lay_enum(^l, program, ty, row) }

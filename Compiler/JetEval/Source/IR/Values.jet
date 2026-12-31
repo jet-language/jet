@@ -122,8 +122,16 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
         if length > 0 {
             data: shared.ir_read(^s, word + 16, 8) ?? return None
             stride: shared3.list_stride(m, element_row)
+            total_bytes: length * stride
+            if total_bytes > 4096 { shared.ir_prefetch(^s, data, total_bytes) }
+            ^next_prefetch: data + 65536
             loop index in 0..<length {
-                item: ir_member_word(m, ^s, data, index * stride, element_row) ?? return None
+                off: index * stride
+                if total_bytes > 65536 && data + off >= next_prefetch {
+                    shared.ir_prefetch(^s, data + off, total_bytes - off)
+                    next_prefetch = data + off + 65536
+                }
+                item: ir_member_word(m, ^s, data, off, element_row) ?? return None
                 ^_: shared.ir_data(^m, p, ^s, item, element_row) ?? return None
             }
         }
@@ -134,8 +142,16 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
         if length > 16 { values.try_reserve(length) !! return None }
         data: shared.ir_read(^s, word + 16, 8) ?? return None
         stride: shared3.list_stride(m, element_row)
+        total_bytes: length * stride
+        if total_bytes > 4096 { shared.ir_prefetch(^s, data, total_bytes) }
+        ^next_prefetch: data + 65536
         loop index in 0..<length {
-            item: ir_member_word(m, ^s, data, index * stride, element_row) ?? return None
+            off: index * stride
+            if total_bytes > 65536 && data + off >= next_prefetch {
+                shared.ir_prefetch(^s, data + off, total_bytes - off)
+                next_prefetch = data + off + 65536
+            }
+            item: ir_member_word(m, ^s, data, off, element_row) ?? return None
             values.push(shared.ir_data(^m, p, ^s, item, element_row) ?? return None)
         }
     }
@@ -281,6 +297,7 @@ ir_err_rows: fn(s: ^shared.IRState, list: Int, stride: Int, record: String, text
     count: shared.ir_read_word(^s, list) ?? return None
     data: shared.ir_read_word(^s, list + 16) ?? return None
     ^rows: [foundation.TComptimeValue]{}
+    if count > 0 && count * stride > 4096 { shared.ir_prefetch(^s, data, count * stride) }
     loop index in 0..<count {
         row: data + index * stride
         ^fields: [comptime_mod.TComptimeField]{}
@@ -842,8 +859,16 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 // An inline `[T#N]` holds its N elements in place.
                 ^values: [foundation.TComptimeValue]{}
                 if shape.count > 16 { values.try_reserve(shape.count) !! return None }
+                total_bytes: shape.count * shape.stride
+                if total_bytes > 4096 { ir_prefetch(^s, word, total_bytes) }
+                ^next_prefetch: word + 65536
                 loop index in 0..<shape.count {
-                    item: ir_member_word(m, ^s, word, index * shape.stride, shape.element) ?? return None
+                    off: index * shape.stride
+                    if total_bytes > 65536 && word + off >= next_prefetch {
+                        ir_prefetch(^s, word + off, total_bytes - off)
+                        next_prefetch = word + off + 65536
+                    }
+                    item: ir_member_word(m, ^s, word, off, shape.element) ?? return None
                     values.push(ir_data(^m, p, ^s, item, shape.element) ?? return None)
                 }
                 return Val(foundation.TComptimeValue.List{values: ^^values})
@@ -869,8 +894,16 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                         block: ir_read(^s, buf_ptr + layout.block_offset, 8) ?? return None
                         slots_off: ir_read(^s, buf_ptr + layout.slots_offset, 8) ?? return None
                         data: block + slots_off
+                        total_bytes: length * layout.stride
+                        if total_bytes > 4096 { ir_prefetch(^s, data, total_bytes) }
+                        ^next_prefetch: data + 65536
                         loop index in 0..<length {
-                            entry: ir_member_word(m, ^s, data, index * layout.stride, layout.entry_row) ?? return None
+                            off: index * layout.stride
+                            if total_bytes > 65536 && data + off >= next_prefetch {
+                                ir_prefetch(^s, data + off, total_bytes - off)
+                                next_prefetch = data + off + 65536
+                            }
+                            entry: ir_member_word(m, ^s, data, off, layout.entry_row) ?? return None
                             key_value: ir_member_value(^m, p, ^s, entry, layout.key) ?? return None
                             key: ir_key(^m, p, key_value, layout.key_ty) ?? return ir_transport_fail(m, p, ^s, checked)
                             value: ir_member_value(^m, p, ^s, entry, layout.value) ?? return None

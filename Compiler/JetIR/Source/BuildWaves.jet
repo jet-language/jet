@@ -183,6 +183,11 @@ WaveRound: struct {
 WaveGlued: struct {
     modules: [shared3.Module],
     preps: [shared3.MergePrep],
+    helpers: [Int]{[Int]{}},
+}
+
+priv is_kept_helper_key: fn(key: String) -> Bool {
+    key.starts_with("#copy<") || key.starts_with("#clone<") || key.starts_with("#unique<") || key.starts_with("#settle<") || key.starts_with("#settle.val<")
 }
 
 // Each part replicates helper and glue tables. The previous static
@@ -191,7 +196,7 @@ WaveGlued: struct {
 // reachable rows per part to widen a large build.
 BUILD_MAX_PARTS: 24
 
-finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?, has_core_kept: Bool{false}, base_types: Int{0}, base_names: Int{0}) -> shared3.Result2 {
+finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?, has_core_kept: Bool{false}, base_types: Int{0}, base_names: Int{0}, part_helpers: ^^[[Int]]{[[Int]]{}}) -> shared3.Result2 {
     if trace_sink == .Val(sink) { sink.begin("ir.build.order", "", -1, -1) }
     ^jobs: ^^owned_jobs
     ^built_parts: ^^owned_built
@@ -224,25 +229,50 @@ finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned
         failures.extend(foundation.compiler_take_rows<shared3.Failure>(^failed[index]))
     }
     failures.extend(^^entry_failures)
+    helpers_in: ^^part_helpers
     if has_core_kept {
         ^extra_helpers: [{key: String, part: Int, local: Int}]{}
-        loop part in 0..<parts.len() {
-            texts: parts[part].names.texts
-            loop (local, f) in parts[part].functions {
-                if f.op.len() == 0 && !f.asm { skip }
-                key: texts[Int{f.key.id}]
-                is_helper: (f.op.len() > 0 && key.starts_with("#") && (key.starts_with("#copy<") || key.starts_with("#clone<") || key.starts_with("#unique<") || key.starts_with("#settle<") || key.starts_with("#drop<"))) || (f.asm && shared3.stop_key(key))
-                if !is_helper { skip }
-                if (shared3.named_function(parts[part], f.key) ?? -1) != local { skip }
-                extra_helpers.push({key: key.copy(), part: part, local: local})
+        loop skey in [String]{shared3.STOP_POLL_KEY, shared3.STOP_TRAP_KEY, shared3.STOP_TURN_KEY} {
+            loop part in 0..<parts.len() {
+                if shared3.keyed_function(parts[part], skey) == .Val(local) && parts[part].functions[local].asm {
+                    extra_helpers.push({key: skey.copy(), part: part, local: local})
+                    break
+                }
+            }
+        }
+        ^seen_helper: [String:Bool]{}
+        if helpers_in.len() == parts.len() {
+            loop part in 0..<parts.len() {
+                loop local in helpers_in[part] {
+                    key_id: parts[part].functions[local].key
+                    k_str: parts[part].names.texts[Int{key_id.id}]
+                    if seen_helper.has_key(k_str) { skip }
+                    k_own: k_str.copy()
+                    seen_helper[k_own.copy()] = true
+                    extra_helpers.push({key: ^^k_own, part: part, local: local})
+                }
+            }
+        } else {
+            loop part in 0..<parts.len() {
+                loop local in 0..<parts[part].functions.len() {
+                    is_core_stub: parts[part].functions[local].host_symbol.id != U32{0}
+                    if !is_core_stub && parts[part].functions[local].op.len() == 0 { skip }
+                    key_id: parts[part].functions[local].key
+                    k_str: parts[part].names.texts[Int{key_id.id}]
+                    if !is_core_stub && !is_kept_helper_key(k_str) { skip }
+                    if seen_helper.has_key(k_str) { skip }
+                    if (shared3.named_function(parts[part], key_id) ?? -1) != local { skip }
+                    k_own: k_str.copy()
+                    seen_helper[k_own.copy()] = true
+                    extra_helpers.push({key: ^^k_own, part: part, local: local})
+                }
             }
         }
         if extra_helpers.len() > 0 {
-            extra_helpers.sort_by(fn(left: {key: String, part: Int, local: Int}, right: {key: String, part: Int, local: Int}) { left.key <=> right.key })
-            ^last_key: ""
+            extra_helpers.sort_by(fn(left: {key: String, part: Int, local: Int}, right: {key: String, part: Int, local: Int}) {
+                left.key <=> right.key
+            })
             loop h in extra_helpers {
-                if h.key == last_key { skip }
-                last_key = h.key.copy()
                 roots_merged.push(shared3.MergeRoot{part: h.part, local: h.local})
             }
         }
@@ -746,16 +776,16 @@ priv clone_base_slots: fn(p: shared3.Program, base: shared3.Module, shared_p: Sh
 // drop glue (ir_drop_glues), then the part's merge input
 // (ir_merge_prepare). Launch from the back so each join appends directly
 // in slot order, without moving the growing prefix through every frame.
-waves_glues: fn(p: shared3.Program, slots: ^[[shared3.Module]], count: Int, tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], done: ^[WaveGlued], base_types: Int{0}) {
+waves_glues: fn(p: shared3.Program, slots: ^[[shared3.Module]], count: Int, tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], done: ^[WaveGlued], base_types: Int{0}, collect_helpers: Bool{false}) {
     if count == 0 { return }
     head_modules: foundation.compiler_take_rows<shared3.Module>(^slots[count - 1])
     if count == 1 {
-        done.push(wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types))
+        done.push(wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types, collect_helpers: collect_helpers))
         return
     }
     ir_build_threads: #Task(.Group) {
-        head: #Task ^^head_modules { wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types) }
-        waves_glues(p, ^slots, count - 1, tokens, drops, ^done, base_types: base_types)
+        head: #Task ^^head_modules { wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types, collect_helpers: collect_helpers) }
+        waves_glues(p, ^slots, count - 1, tokens, drops, ^done, base_types: base_types, collect_helpers: collect_helpers)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -774,7 +804,7 @@ priv wave_claim_drop: fn(drops: [Shared<names.NameTable>], key: String) -> Bool 
     Int{name.id} == next
 }
 
-wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], base_types: Int{0}) -> WaveGlued {
+wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], base_types: Int{0}, collect_helpers: Bool{false}) -> WaveGlued {
     ^modules: ^^owned
     loop at in 0..<modules.len() { shared3.type_display_fill(^modules[at], p, tokens) }
     if base_types == 0 || modules[0].types.len() > base_types {
@@ -840,10 +870,21 @@ wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.T
             }
         }
     }
+    ^helpers: [Int]{}
+    if collect_helpers {
+        loop local in 0..<modules[0].functions.len() {
+            is_core_stub: modules[0].functions[local].host_symbol.id != U32{0}
+            if !is_core_stub && modules[0].functions[local].op.len() == 0 { skip }
+            key_id: modules[0].functions[local].key
+            if !is_core_stub && !is_kept_helper_key(modules[0].names.texts[Int{key_id.id}]) { skip }
+            if (shared3.named_function(modules[0], key_id) ?? -1) != local { skip }
+            helpers.push(local)
+        }
+    }
     ^preps: [shared3.MergePrep]{}
     preps.push(shared3.merge_prepare(modules[0]))
     shared3.module_drop_build_memos(^modules[0])
-    WaveGlued{modules: ^^modules, preps: ^^preps}
+    WaveGlued{modules: ^^modules, preps: ^^preps, helpers: ^^helpers}
 }
 
 #Test("workers share completed helpers and relocate every live reference in first-use order") {
@@ -930,10 +971,24 @@ build_stop_test_run: fn(count: Int) -> String {
     assert(stop.contains("position 0 doesn't exist") && !stop.contains("the IR build of"), stop)
 }
 
-// Wave reachability over `p` when `p.core_kept.len() > 0`: expands both
-// ordinary checked ASTs and direct-core retained walk bodies (`FACT_CALLS` /
-// `FACT_ROW`) while still skipping Core-seal stand-ins.
-priv wave_reach_kept: fn(p: shared3.Program, roots: [Int]) -> shared3.WaveReach {
+priv wave_reach_kept_body: fn(p: shared3.Program, kept: shared3_mod.CoreKept, given: shared3_mod.CoreKeptBody, stand_in: [Bool], slots: ^[Int], rows: ^[Int]) {
+    loop k in 0..<given.body.fact_kind.len() {
+        target: Int{given.body.fact_a[k]}
+        called: given.body.fact_kind[k] == walk.FACT_CALLS && target < kept.key.len()
+        if !called && (given.body.fact_kind[k] != walk.FACT_ROW || target >= kept.method.len()) { skip }
+        callee: if called {
+            if kept.key[target] == "" { -1 } else { shared3.function_row2(p, kept.key[target]) ?? -1 }
+        } else {
+            if kept.method[target] == "" { -1 } else { shared3.function_row2(p, kept.method[target]) ?? -1 }
+        }
+        if callee >= 0 && callee < slots.len() && slots[callee] < 0 && !stand_in[callee] {
+            slots[callee] = rows.len()
+            rows.push(callee)
+        }
+    }
+}
+
+priv wave_reach_kept_in: fn(p: shared3.Program, kept: shared3_mod.CoreKept, roots: [Int]) -> shared3.WaveReach {
     stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
     ^slots: [loop _ in 0..<p.functions.len() { -1 }]
     ^rows: [Int]{}
@@ -944,26 +999,13 @@ priv wave_reach_kept: fn(p: shared3.Program, roots: [Int]) -> shared3.WaveReach 
             rows.push(root)
         }
     }
-    kept: p.core_kept[0]
     ^edges: [Int]{}
     ^at: 0
     loop at < rows.len() {
         row: rows[at]
         at += 1
         if shared3.is_kept_direct(p, row) {
-            given: kept.parts[p.kept_part[row]].bodies[p.kept_body[row]]
-            loop k in 0..<given.body.fact_kind.len() {
-                target: Int{given.body.fact_a[k]}
-                called: given.body.fact_kind[k] == walk.FACT_CALLS && target < kept.key.len()
-                if !called && (given.body.fact_kind[k] != walk.FACT_ROW || target >= kept.method.len()) { skip }
-                callee_key: if called { kept.key[target].copy() } else { kept.method[target].copy() }
-                if callee_key == "" { skip }
-                callee: shared3.function_row2(p, callee_key) ?? skip
-                if callee >= 0 && callee < slots.len() && slots[callee] < 0 && !stand_in[callee] {
-                    slots[callee] = rows.len()
-                    rows.push(callee)
-                }
-            }
+            wave_reach_kept_body(p, kept, kept.parts[p.kept_part[row]].bodies[p.kept_body[row]], stand_in, ^slots, ^rows)
         } else {
             edges.clear()
             loop node in p.functions[row].tree.nodes { ^_: shared3.wave_node(p, p.functions[row].tree, node, ^edges) }
@@ -989,6 +1031,13 @@ priv wave_reach_kept: fn(p: shared3.Program, roots: [Int]) -> shared3.WaveReach 
         }
     }
     shared3.WaveReach{slots: slots, count: rows.len()}
+}
+
+// Wave reachability over `p` when `p.core_kept.len() > 0`: expands both
+// ordinary checked ASTs and direct-core retained walk bodies (`FACT_CALLS` /
+// `FACT_ROW`) while still skipping Core-seal stand-ins.
+priv wave_reach_kept: fn(p: shared3.Program, roots: [Int]) -> shared3.WaveReach {
+    wave_reach_kept_in(p, p.core_kept[0], roots)
 }
 
 shared3: module {
@@ -1103,6 +1152,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     ^entry_failures: [Failure]{}
     ^parts: [Module]{}
     ^preps: [MergePrep]{}
+    ^part_helpers: [[Int]]{}
     if true {
         p_read: shared_p.guard_read()
         ^buffers: [Scratch]{}
@@ -1167,11 +1217,12 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
         drops: [loop _ in 0..<count { Shared.new(names.name_column_table()) }]
         ^glued: [WaveGlued]{}
         glued.try_reserve(count) !! ()
-        waves_glues(p_read.value[0], ^slots, count, type_tokens, drops, ^glued, base_types: base_types)
+        waves_glues(p_read.value[0], ^slots, count, type_tokens, drops, ^glued, base_types: base_types, collect_helpers: p_read.value[0].core_kept.len() > 0)
         if trace_sink == .Val(sink) { sink.end("ir.build.glues", glued.len()) }
         loop at in 0..<glued.len() {
             parts.extend(foundation.compiler_take_rows<Module>(^glued[at].modules))
             preps.extend(foundation.compiler_take_rows<MergePrep>(^glued[at].preps))
+            part_helpers.push(foundation.compiler_take_rows<Int>(^glued[at].helpers))
         }
         loop part in 0..<slots.len() {
             loop at in 0..<slots[part].len() { slots[part][at].shared_program = None }
@@ -1214,7 +1265,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
             d2: #Task ^^q1 { q1.len() }
             d3: #Task ^^q2 { q2.len() }
             d4: #Task ^^q3 { q3.len() }
-            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names))
+            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names, part_helpers: ^^part_helpers))
             _: threads_mod.compiler_threads_joined(d0)
             _: threads_mod.compiler_threads_joined(d1)
             _: threads_mod.compiler_threads_joined(d2)
@@ -1228,7 +1279,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     program_out.wave = WaveReach{}
     base_interner: ^^program_out.interner
     program_out.interner = type_i_ds.interner_empty()
-    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names)
+    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names, part_helpers: ^^part_helpers)
     Kept{result: ^^finished, program: ^^program_out}
 }
 }

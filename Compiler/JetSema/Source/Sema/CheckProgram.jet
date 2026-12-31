@@ -423,6 +423,39 @@ stage_declaration_modules: fn(modules: ^^[shared3.GraphModuleResult]) -> [shared
     kept
 }
 
+priv check_single_module_top_jobs: fn(graph: shared3.RegistrationGraph, module_index_value: Int, weights: ^[Int]) -> [shared3.BodyJob] {
+    source_module: graph.modules[module_index_value]
+    core_wave: shared3.core_wave_size(graph.core_wave_rows) > 0
+    ^jobs: [shared3.BodyJob]{}
+    if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || shared3.held5(graph, source_module) || shared3.inc_bodies_held(graph, source_module) {
+        return jobs
+    }
+    ^item_index: 0
+    module_name: graph.module_table.identities.texts[names.module_index(source_module.module_identity)]
+    loop item in source_module.program.items {
+        if item == .Func(func) {
+            name: shared3.graph_name_text(graph, func.name)
+            key: shared3.check_top_level_key(module_name, name)
+            waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { shared3.deferred2(graph, key) }
+            if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, source_module.program.tables, func) && !waiting && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
+                jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
+                weights.push(func.span.end - func.span.start)
+            }
+        }
+        item_index += 1
+    }
+    jobs
+}
+
+priv check_module_scope_restore: fn(environment: ^shared3.ScopeEnvironment) -> shared3.ScopeTable {
+    restored: replace(^environment.module_scope, None)
+    if restored == .Val(shared_scope) {
+        ^guard: shared_scope.guard_edit()
+        return replace(^guard.value, shared3.scope_init(names.module_none()))
+    }
+    panic("the pass environment gave back no module scope")
+}
+
 shared3: module {
 check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, module_name: String, source_file: String, source_segments: [SourceSegment]) -> Result4 {
     ^diagnostics: [foundation.Diagnostic]{}
@@ -618,7 +651,34 @@ check_registered_module_item_count: fn(environment: ScopeEnvironment, program: P
 // copy `body_program` holds; the wave makes that copy only if
 // `body_program` holds none yet.
 check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], check_bodies: Bool, pending_obligations: Bool, prepared: ^^PreparedBodies, threads: threads_mod.CompilerThreads?, body_program: ^Shared<SemaBodyProgramShared>?, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult Err! {
-    ^run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, check_bodies, pending_obligations, prepared, threads, ^hoisted_core, counter_phase, trace_sink)
+    ^ready: ^^prepared
+    trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
+    if check_bodies && ready.bodies.len() == 0 && ready.scopes.len() == 0 && !trace_functions {
+        if threads == .Val(pool) {
+            ^top_weights: [Int]{}
+            top_jobs: check_single_module_top_jobs(program.registration_graph, module_index_value, ^top_weights)
+            ^top_work: 0
+            loop w in top_weights { top_work += w }
+            scope_rows: check_registered_module_scope_rows(environment, program, module_index_value).rows
+            top_workers: threads_mod.compiler_threads_admit(pool, top_jobs.len(), top_work, BODY_MIN_BYTES_PER_THREAD, scope_rows * BODY_SCOPE_BYTES_PER_BINDING, 0)
+            if top_workers > 1 {
+                started_held: replace(^ready.started, None)
+                ^view_jobs: [Int]?{None}
+                ^rebuilt_started: DeclarationCheck?{None}
+                if ^^started_held == .Val(check) {
+                    ^taken_check: check
+                    view_jobs = ^^taken_check.view_summary_jobs
+                    taken_check.view_summary_jobs = None
+                    rebuilt_started = Val(taken_check)
+                }
+                ^summary_checked: 0
+                top_scopes: check_module_summary_scopes(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, module_index_value, view_jobs, counter_phase, trace_sink, ^summary_checked)
+                ready = check_bodies_parallel(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, ^body_program, module_index_value, top_scopes, ^^top_jobs, top_weights, top_workers, trace_sink)!
+                ready.started = ^^rebuilt_started
+            }
+        }
+    }
+    ^run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, check_bodies, pending_obligations, ^^ready, threads, ^hoisted_core, counter_phase, trace_sink)
     if run.wave_workers > 1 {
         if threads == .Val(_) {
             if run.hoisted_core && run.scopes.scratch.core.len() == 1 { swap(^hoisted_core, ^run.scopes.scratch.core) }
@@ -635,9 +695,56 @@ check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environme
 // sema_check_registration_module on a body stream's lead thread
 // (sema_check_body_stream_lead): the program tables and memory plan stay with
 // the stream's threads and are read in place, so the module starts no method
-// wave of its own; a method body the stream did not check is checked here.
-check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult {
-    run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, true, pending_obligations, prepared, None, ^hoisted_core, counter_phase, trace_sink)
+// wave of its own unless `threads` is provided; a method body the stream did
+// not check is checked here (in parallel when `threads` admits a wave).
+check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?, threads: threads_mod.CompilerThreads?{None}) -> GraphModuleResult {
+    ^ready: ^^prepared
+    ^body_program: Shared<SemaBodyProgramShared>?{None}
+    trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
+    if ready.bodies.len() == 0 && ready.scopes.len() == 0 && !trace_functions {
+        if threads == .Val(pool) {
+            ^top_weights: [Int]{}
+            top_jobs: check_single_module_top_jobs(program.registration_graph, module_index_value, ^top_weights)
+            ^top_work: 0
+            loop w in top_weights { top_work += w }
+            scope_rows: check_registered_module_scope_rows(environment, program, module_index_value).rows
+            top_workers: threads_mod.compiler_threads_admit(pool, top_jobs.len(), top_work, BODY_MIN_BYTES_PER_THREAD, scope_rows * BODY_SCOPE_BYTES_PER_BINDING, 0)
+            if top_workers > 1 {
+                started_held: replace(^ready.started, None)
+                ^view_jobs: [Int]?{None}
+                ^rebuilt_started: DeclarationCheck?{None}
+                if ^^started_held == .Val(check) {
+                    ^taken_check: check
+                    view_jobs = ^^taken_check.view_summary_jobs
+                    taken_check.view_summary_jobs = None
+                    rebuilt_started = Val(taken_check)
+                }
+                ^summary_checked: 0
+                top_scopes: check_module_summary_scopes(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, module_index_value, view_jobs, counter_phase, trace_sink, ^summary_checked)
+                if check_bodies_parallel(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, ^body_program, module_index_value, top_scopes, ^^top_jobs, top_weights, top_workers, trace_sink) == .Ok(prepped) {
+                    ready = ^^prepped
+                } else {
+                    ready.scopes.push(check_module_scope_restore(^environment))
+                }
+                ready.started = ^^rebuilt_started
+            }
+        }
+    }
+    ^run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, true, pending_obligations, ^^ready, threads, ^hoisted_core, counter_phase, trace_sink)
+    if run.wave_workers > 1 {
+        if threads == .Val(_) {
+            if run.hoisted_core && run.scopes.scratch.core.len() == 1 { swap(^hoisted_core, ^run.scopes.scratch.core) }
+            lent: ^^run.scopes
+            run.scopes = scope_init(names.module_none())
+            if check_bodies_parallel(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, ^body_program, module_index_value, lent, foundation.compiler_take_rows<BodyJob>(^run.wave_jobs), run.wave_weights, run.wave_workers, trace_sink) == .Ok(ready_methods) {
+                run.method_ready = ^^ready_methods
+                run.scopes = threads_mod.compiler_threads_taken(^run.method_ready.scopes)
+            } else {
+                run.scopes = check_module_scope_restore(^environment)
+            }
+            if run.hoisted_core && hoisted_core.len() == 1 { swap(^run.scopes.scratch.core, ^hoisted_core) }
+        }
+    }
     check_registration_module_tail(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, pending_obligations, ^hoisted_core, counter_phase, trace_sink)
 }
 
