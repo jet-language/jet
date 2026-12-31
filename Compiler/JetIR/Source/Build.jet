@@ -10,7 +10,10 @@ use {
 }
 use {
     body_mod: jet_foundation.body
+    build_core
     build_own
+    build_routes
+    build_types
     builtin_carriers: jet_foundation.builtin_carriers
     constants_mod: constants
     declarations_mod: jet_foundation.declarations_mod
@@ -2510,7 +2513,315 @@ roots_in: fn(program: ^^shared3.Program, root_keys: [String], threads: threads_m
 // evaluation runs each root itself. The program comes back with the build.
 root_rows: fn(program: ^^shared3.Program, rows: [Int], threads: threads_mod.CompilerThreads) -> shared3.Kept {
     roots: root_jobs2(program, rows)
-    shared3.kept2(program, roots, false, threads, None)
+    ^kept: shared3.kept2(program, roots, false, threads, None)
+    if kept.program.checks.core == .Val(image) { shared3.core_cells_bind(^kept.result.program, image) }
+    kept
+}
+
+// Whether Core package `pkg` (from module `mod_name`) may contain ambient,
+// effectful, or phase-sensitive operations whose runtime `jet_core.o` code
+// differs from compile-time evaluation.
+priv comptime_core_package_unsafe: fn(pkg: String, mod_name: String) -> Bool {
+    if pkg == "env" || pkg == "sys" || pkg == "io" || pkg == "files" || pkg == "process" || pkg == "net" || pkg == "http" || pkg == "time" || pkg == "term" || pkg == "compute" || pkg == "db" || pkg == "web" || pkg == "ui" || pkg == "rand" || pkg == "compiler" || pkg == "reflect" || pkg == "build" || pkg == "meta" || pkg == "debug" || pkg == "plugin" || pkg == "events" || pkg == "tasks" || pkg == "sync" || pkg == "reactive" || pkg == "states" || pkg == "watcher" || pkg == "perf" || pkg == "cli" || pkg == "args" || pkg == "app" || pkg == "service" || pkg == "browser" || pkg == "game" || pkg == "tui" || pkg == "log" || pkg == "git" || pkg == "auth" || pkg == "jobs" || pkg == "package" {
+        return true
+    }
+    mod_name.contains("rand") || mod_name.contains("vault") || mod_name.contains("timing")
+}
+
+priv comptime_core_def_divergent: fn(p: shared3.Program, row: Int, seen: ^[String]) -> Bool {
+    if p.types[row].kind == {
+        .Struct(fields, _) -> {
+            loop field in fields {
+                if field.computed { skip }
+                if comptime_core_type_divergent(p, field.ty, ^seen) { return true }
+            }
+        }
+        .Enum(variants, _) -> {
+            loop field in p.types[row].enum_fields {
+                if field.computed { skip }
+                if comptime_core_type_divergent(p, field.ty, ^seen) { return true }
+            }
+            loop variant in variants {
+                if variant.payload == {
+                    .Unit -> {}
+                    .Single(inner) -> {
+                        if comptime_core_type_divergent(p, inner, ^seen) { return true }
+                    }
+                    .Named(fields) -> {
+                        loop field in fields {
+                            if field.computed { skip }
+                            if comptime_core_type_divergent(p, field.ty, ^seen) { return true }
+                        }
+                    }
+                }
+            }
+        }
+        .Distinct(base, _) -> return comptime_core_type_divergent(p, base, ^seen)
+        .Alias(target) -> return comptime_core_type_divergent(p, target, ^seen)
+        .UnitFamily(_, _) -> {}
+    }
+    false
+}
+
+// Whether `ty` embeds `Type` (which is a token in `jet_core.o` vs a handle in
+// comptime) or a compiler host value type anywhere in its layout.
+priv comptime_core_type_divergent: fn(p: shared3.Program, ty: foundation.TypeID, seen: ^[String]) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    plain: shared3.interner_untag(p.interner, ty)
+    view: type_views.type_view(p.interner, plain)
+    if view == {
+        .Never -> return build_types.host_value_type(p, "Never") != None
+        .Named(name) -> {
+            if name == "Type" {
+                if shared3.type_def(p, name) == .Val(row) && p.types[row].key == name { return true }
+            }
+            if build_types.host_value_type(p, name) != None { return true }
+            row: shared3.type_def(p, name) ?? return false
+            key: p.types[row].key
+            if seen.contains(key) { return false }
+            seen.push(key.copy())
+            return comptime_core_def_divergent(p, row, ^seen)
+        }
+        .Apply(name, args) -> {
+            loop arg in args {
+                if comptime_core_type_divergent(p, arg, ^seen) { return true }
+            }
+            row: shared3.type_def(p, name) ?? return false
+            key: p.types[row].key
+            if seen.contains(key) { return false }
+            seen.push(key.copy())
+            return comptime_core_def_divergent(p, row, ^seen)
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> {
+            return comptime_core_type_divergent(p, inner, ^seen)
+        }
+        .Result(ok, err) -> {
+            return comptime_core_type_divergent(p, ok, ^seen) || comptime_core_type_divergent(p, err, ^seen)
+        }
+        .Map(k, _, v) -> {
+            return comptime_core_type_divergent(p, k, ^seen) || comptime_core_type_divergent(p, v, ^seen)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if comptime_core_type_divergent(p, field.ty, ^seen) { return true }
+            }
+        }
+        .Union(members) -> {
+            loop member in members {
+                if comptime_core_type_divergent(p, member, ^seen) { return true }
+            }
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if comptime_core_type_divergent(p, param, ^seen) { return true }
+            }
+            return comptime_core_type_divergent(p, ret, ^seen)
+        }
+        .Int | .Float | .Float32 | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    false
+}
+
+priv comptime_core_type_check: fn(p: shared3.Program, ty: foundation.TypeID, cache: ^[U32:Bool]) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    if cache.get(ty.id) == .Val(known) { return known }
+    ^seen: [String]{}
+    result: comptime_core_type_divergent(p, ty, ^seen)
+    cache[ty.id] = result
+    result
+}
+
+// Filters runtime-compiled `jet_core_fn_*` bindings on `p` when building
+// compile-time code: any Core function that uses `Type`/host values, phase or
+// lineage ops, `#FFI`/service calls, ambient-refused runtime routes, `debug`,
+// comptime inputs, `#Impure`, open dispatch, or transitively calls one is
+// unbound so comptime lowers it with `p.comptime_values` / `p.invocation`.
+// Non-`jet_core_fn_*` exact resident symbols (already compiled for comptime)
+// stay bound.
+priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
+    n: p.functions.len()
+    if p.core_bound_symbol.len() != n { return }
+    ^has_core_fn: false
+    loop sym in p.core_bound_symbol {
+        if sym.starts_with(build_core.CORE_FUNCTION_PREFIX) {
+            has_core_fn = true
+            break
+        }
+    }
+    if !has_core_fn { return }
+    ^unsafe: [Bool]{}
+    ^callers: [[Int]]{}
+    unsafe.try_reserve(n) !! ()
+    callers.try_reserve(n) !! ()
+    loop _ in 0..<n {
+        unsafe.push(false)
+        callers.push([Int]{})
+    }
+    ^ty_cache: [U32:Bool]{}
+    loop row in 0..<n {
+        f: p.functions[row]
+        if f.stand_in || comptime_core_package_unsafe(build_core.core_package(f.module_name), f.module_name) {
+            unsafe[row] = true
+            skip
+        }
+        ^divergent: false
+        if comptime_core_type_check(p, f.ret, ^ty_cache) { divergent = true }
+        if !divergent {
+            loop param in f.params {
+                if comptime_core_type_check(p, param.ty, ^ty_cache) {
+                    divergent = true
+                    break
+                }
+            }
+        }
+        if !divergent {
+            loop entry in f.tree.expr_types {
+                if comptime_core_type_check(p, entry.ty, ^ty_cache) {
+                    divergent = true
+                    break
+                }
+            }
+        }
+        if !divergent {
+            loop stmt in f.tree.stmts {
+                if stmt == .Impure(_, _) {
+                    divergent = true
+                    break
+                }
+            }
+        }
+        if !divergent {
+            loop node in f.tree.nodes {
+                if node.kind == .CopyPhase(_, _, _, _) {
+                    divergent = true
+                    break
+                } else if node.kind == .ConstRef(symbol) {
+                    if shared3.function_symbol_row(p, f.tree, symbol) == .Val(callee) && callee >= 0 && callee < n {
+                        callers[callee].push(row)
+                    }
+                } else if node.kind == .Wide(slot) {
+                    kind: f.tree.wide_nodes[slot]
+                    if kind == .PoolSlot(_, _, _, _, _, _) {
+                        divergent = true
+                        break
+                    } else if kind == .HostCall(call) {
+                        if call == .DebugTrace(_) || call == .ComptimeInput(_, _, _) {
+                            divergent = true
+                            break
+                        }
+                    } else if kind == .Call(id, _, _) {
+                        fi: shared3.decl_foreign(p, id)
+                        if fi >= 0 && fi < p.foreign_rows.len() {
+                            foreign: p.foreign_rows[fi]
+                            if foreign.language != "jet.runtime" || build_routes.comptime_ambient_refusal(foreign.symbol) != None || (p.invocation && build_routes.invocation_ambient_refusal(foreign.symbol) != None) {
+                                divergent = true
+                                break
+                            }
+                        } else {
+                            callee: shared3.decl_row(p, id)
+                            if callee >= 0 && callee < n {
+                                callers[callee].push(row)
+                            } else {
+                                divergent = true
+                                break
+                            }
+                        }
+                    } else if kind == .MethodCall(_, method, _, _) {
+                        if method.trait_owner != None {
+                            divergent = true
+                            break
+                        }
+                        if shared3.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
+                            callers[callee].push(row)
+                        } else {
+                            divergent = true
+                            break
+                        }
+                    } else if kind == .StaticCall(_, _, method, _, _) {
+                        if method.trait_owner != None {
+                            divergent = true
+                            break
+                        }
+                        if shared3.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
+                            callers[callee].push(row)
+                        } else {
+                            divergent = true
+                            break
+                        }
+                    } else if kind == .FnValue(fn_kind) {
+                        if fn_kind == .NamedFn(target, _) && target == .Val(id) {
+                            callee: shared3.decl_row(p, id)
+                            if callee >= 0 && callee < n {
+                                callers[callee].push(row)
+                            } else {
+                                divergent = true
+                                break
+                            }
+                        }
+                    } else if kind == .GlobalShared(id, _) {
+                        callee: shared3.decl_row(p, id)
+                        if callee >= 0 && callee < n {
+                            callers[callee].push(row)
+                        } else {
+                            divergent = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if divergent { unsafe[row] = true }
+    }
+    ^queue: [Int]{}
+    loop row in 0..<n {
+        if unsafe[row] { queue.push(row) }
+    }
+    ^head: 0
+    loop head < queue.len() {
+        u: queue[head]
+        head += 1
+        loop caller in callers[u] {
+            if !unsafe[caller] {
+                unsafe[caller] = true
+                queue.push(caller)
+            }
+        }
+    }
+    loop row in 0..<n {
+        if unsafe[row] && p.core_bound_symbol[row].starts_with(build_core.CORE_FUNCTION_PREFIX) {
+            p.core_bound_symbol[row] = ""
+            p.core_bound_sig[row] = ""
+        }
+    }
+}
+
+// Wires persistent Core exports (`core`) and previously lowered/resident
+// comptime symbols (`held_symbols`, either `symbol\tkey\tsignature` export
+// rows or plain function keys) into `p.checks` and pre-indexes `p` for
+// `core_bound` / `held_bound`. Passing `core == None` preserves any Core
+// exports already persisted on `p.checks.core`.
+comptime_bind_checks: fn(p: ^shared3.Program, core: shared3.CoreImage?{None}, held_rows: [String]{[String]{}}) {
+    if core == .Val(image) {
+        p.checks.core = Val(image.copy())
+    }
+    if held_rows.len() > 0 {
+        loop entry in held_rows {
+            p.checks.extra_held_symbols.push(entry.copy())
+        }
+    }
+    if p.checks.extra_held_symbols.len() > 0 {
+        apply_extra_held_symbols(^p)
+        p.checks.extra_held_symbols = [String]{}
+    }
+    if p.checks.core != None {
+        shared3.core_image_index_exact(^p)
+        if p.comptime_values || p.invocation {
+            comptime_filter_core_bound(^p)
+        }
+    } else {
+        p.core_bound_symbol = [String]{}
+        p.core_bound_sig = [String]{}
+    }
 }
 
 // The build jobs of the functions at `rows` of `program`, roots of a build.
@@ -2589,8 +2900,9 @@ held_root: fn(program: ^^shared3.Program, root: ^^foundation.FnBody, text: Strin
         }
     }
     // An in-place replacement keeps p.functions.len() unchanged, so mark the
-    // cached implementer table stale instead of rescanning the whole program.
+    // cached implementer table and reactive facts stale instead of rescanning.
     p.trait_implementers.ready = false
+    p.reactive_known = false
     // A build that binds the image's functions (ir_held_symbols) builds the
     // root and the few functions it reaches that the image doesn't hold: on
     // this thread, not on the threads the program's size admits
@@ -2673,6 +2985,7 @@ held_append: fn(program: ^shared3.Program, function: ^^foundation.FnBody, decl: 
     loop program.decl_rows.len() <= index { program.decl_rows.push(-1) }
     program.decl_rows[index] = row
     program.functions.push(^^appended)
+    program.reactive_known = false
     row
 }
 
@@ -5267,6 +5580,9 @@ Program: struct {
     // The ID index width of each element type a store of the program names
     // (BuildLineage.jet ir_lineage_facts); known only for a build with an entry.
     pools: PoolFacts{shared3.lineage_facts_none()},
+    // Whether reactive tracking facts (`pools.has_reactive`, `pools.reactive_open`,
+    // `pools.reactive_types`) are already cached independently of `pools.known`.
+    reactive_known: Bool{false},
     // By function row, whether its Lineage sites count at each of its calls
     // (BuildLineage.jet ir_lineage_transparent, read by ir_lineage_marked).
     lineage_transparent: [Bool]{[Bool]{}},

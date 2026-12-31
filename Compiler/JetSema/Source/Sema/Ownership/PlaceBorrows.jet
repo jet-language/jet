@@ -209,12 +209,14 @@ place_borrow_payload_root: fn(type_delta: [foundation.InternerDelta], init: shar
 
 // sema_place_borrow_payload_root of node row `index` of `tree`.
 place_borrow_row_payload_root: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, context: shared3.CheckContext, index: Int) -> PlaceBorrowRoot {
-    if body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base) == .OrFallback(value, fallback, ambient) {
-        if fallback == .Value(_) || ambient != None {
-            return PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
-        }
-        if place_borrow_row_place(type_delta, program, context, value, false) {
-            return place_borrow_row_root(context.arena.tree, value)
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .Wide(slot) {
+        if context.arena.tree.wide_nodes[slot] == .OrFallback(value, fallback, ambient) {
+            if fallback == .Value(_) || ambient != None {
+                return PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
+            }
+            if place_borrow_row_place(type_delta, program, context, value, false) {
+                return place_borrow_row_root(context.arena.tree, value)
+            }
         }
     }
     PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
@@ -223,28 +225,31 @@ place_borrow_row_payload_root: fn(type_delta: [foundation.InternerDelta], progra
 // sema_place_borrow_piece_root of node row `index` of `tree`.
 place_borrow_row_piece_root: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, context: shared3.CheckContext, index: Int, let_ty: foundation.TLetTy) -> PlaceBorrowRoot {
     none: PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
-    row_kind: body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base)
-    if let_ty == .StrView {
-        if row_kind == .BuiltinMethod(receiver, _, _) {
-            return place_borrow_row_view_root(type_delta, program, context, receiver)
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .Wide(slot) {
+        if let_ty == .StrView {
+            if context.arena.tree.wide_nodes[slot] == .BuiltinMethod(receiver, _, _) {
+                return place_borrow_row_view_root(type_delta, program, context, receiver)
+            }
+            if context.arena.tree.wide_nodes[slot] == .Slice(base, _, _, _, _) {
+                return place_borrow_row_view_root(type_delta, program, context, base)
+            }
+            return none
         }
-        if row_kind == .Slice(base, _, _, _, _) {
-            return place_borrow_row_view_root(type_delta, program, context, base)
+        if context.arena.tree.wide_nodes[slot] == .OrFallback(value, fallback, _) {
+            if fallback == .Value(_) { return none }
+            return place_borrow_row_cut_root(type_delta, program, context, value)
         }
-        return none
-    }
-    if row_kind == .OrFallback(value, fallback, _) {
-        if fallback == .Value(_) { return none }
-        return place_borrow_row_cut_root(type_delta, program, context, value)
     }
     none
 }
 
 // The root of the text a `split_once`/`cut_last` row cuts, or a none id.
 place_borrow_row_cut_root: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, context: shared3.CheckContext, index: Int) -> PlaceBorrowRoot {
-    if body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base) == .BuiltinMethod(receiver, operation, _) {
-        if operation == .StringSplitOnce || operation == .StringCutLast {
-            return place_borrow_row_text_root(type_delta, program, context, receiver)
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .Wide(slot) {
+        if context.arena.tree.wide_nodes[slot] == .BuiltinMethod(receiver, operation, _) {
+            if operation == .StringSplitOnce || operation == .StringCutLast {
+                return place_borrow_row_text_root(type_delta, program, context, receiver)
+            }
         }
     }
     PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
@@ -281,7 +286,9 @@ place_borrow_view_root: fn(type_delta: [foundation.InternerDelta], text: shared3
 place_borrow_row_view_root: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, context: shared3.CheckContext, index: Int) -> PlaceBorrowRoot {
     root: place_borrow_row_text_root(type_delta, program, context, index)
     if !types.symbol_is_none(root.key) { return root }
-    if body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base) == .Local(local) { return place_borrow_view_local(local) }
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .Wide(slot) {
+        if context.arena.tree.wide_nodes[slot] == .Local(local) { return place_borrow_view_local(local) }
+    }
     root
 }
 
@@ -308,18 +315,27 @@ place_borrow_place: fn(type_delta: [foundation.InternerDelta], place: shared3.TE
 
 // sema_place_borrow_place of node row `index` of `tree`.
 place_borrow_row_place: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, context: shared3.CheckContext, index: Int, stepped: Bool) -> Bool {
-    if body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base) == {
-        .Local(local) -> stepped && !local.mutable && !local.deref && local.symbol_id != None
-        .Field(receiver, _) -> place_borrow_row_place(type_delta, program, context, receiver, true)
-        .Index(base, _, kind, access, _, _) -> {
-            if kind != foundation.TIndexKind.List || access != foundation.AccessConvention.Read { return false }
-            base_row: base - context.arena.tree.node_base
-            base_tid: context.arena.tree.expr_types[base_row].ty
-            is_list: if base_tid.id != 0 { foundation.types_kind(program.registration_graph.interner, type_delta, base_tid) == foundation.TypeKind.List } else { foundation.types_view(program.registration_graph.interner, type_delta, context.arena.arena_syntax[base_row]) == .List(_) }
-            if !is_list { return false }
-            place_borrow_row_place(type_delta, program, context, base, true)
+    ^current: index
+    ^has_stepped: stepped
+    loop {
+        slot: if context.arena.tree.nodes[current - context.arena.tree.node_base].kind == .Wide(s) { s } else { return false }
+        if context.arena.tree.wide_nodes[slot] == {
+            .Local(local) -> return has_stepped && !local.mutable && !local.deref && local.symbol_id != None
+            .Field(receiver, _) -> {
+                current = receiver
+                has_stepped = true
+            }
+            .Index(base, _, kind, access, _, _) -> {
+                if kind != foundation.TIndexKind.List || access != foundation.AccessConvention.Read { return false }
+                base_row: base - context.arena.tree.node_base
+                base_tid: context.arena.tree.expr_types[base_row].ty
+                is_list: if base_tid.id != 0 { foundation.types_kind(program.registration_graph.interner, type_delta, base_tid) == foundation.TypeKind.List } else { foundation.types_view(program.registration_graph.interner, type_delta, context.arena.arena_syntax[base_row]) == .List(_) }
+                if !is_list { return false }
+                current = base
+                has_stepped = true
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
         }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> false
     }
 }
 
@@ -342,12 +358,21 @@ place_borrow_root: fn(place: shared3.TExpr, arena: foundation.Tree) -> PlaceBorr
 
 // sema_place_borrow_root of node row `index` of `tree`.
 place_borrow_row_root: fn(tree: foundation.Tree, index: Int) -> PlaceBorrowRoot {
-    if body_mod.kind_at(tree, index - tree.node_base) == {
-        .Local(local) -> PlaceBorrowRoot{key: local.symbol_id.copy() ?? foundation.symbol_none(), name: local.name.copy()}
-        .Field(receiver, _) -> place_borrow_row_root(tree, receiver)
-        .Index(base, _, _, _, _, _) | .Slice(base, _, _, _, _) | .OptField(base, _, _) -> place_borrow_row_root(tree, base)
-        .Borrow(inner, _) | .Deref(inner) | .Move(inner) | .SharedGuardValue(inner) -> place_borrow_row_root(tree, inner)
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
+    ^current: index
+    loop {
+        if tree.nodes[current - tree.node_base].kind == {
+            .OptField(base, _, _) -> { current = base }
+            .Borrow(inner, _) | .Deref(inner) | .Move(inner) | .SharedGuardValue(inner) -> { current = inner }
+            .Wide(slot) -> {
+                if tree.wide_nodes[slot] == {
+                    .Local(local) -> return PlaceBorrowRoot{key: local.symbol_id.copy() ?? foundation.symbol_none(), name: local.name.copy()}
+                    .Field(receiver, _) -> { current = receiver }
+                    .Index(base, _, _, _, _, _) | .Slice(base, _, _, _, _) -> { current = base }
+                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
+        }
     }
 }
 
@@ -624,26 +649,55 @@ place_borrow_census_row_optional_list: fn(tree: foundation.Tree, body: [Int]?, c
 }
 
 place_borrow_census_row_stmt: fn(tree: foundation.Tree, item: Int, census: ^PlaceBorrowCensus) {
-    statement: body_mod.stmt2(tree, item)
+    if tree.stmts[item - tree.stmt_base] == {
+        .ExprStmt(value, _) | .DeferClose(value, _, _) | .BreakValue(_, value, _) -> place_borrow_census_row(tree, value, ^census)
+        .Return(value, _) -> {
+            if value == .Val(inner) { place_borrow_census_row(tree, inner, ^census) }
+        }
+        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) -> place_borrow_census_row_list(tree, body, ^census)
+        .While(_, condition, body, _) -> {
+            place_borrow_census_row(tree, condition, ^census)
+            place_borrow_census_row_list(tree, body, ^census)
+        }
+        .Match(subject, arms, _, _) -> {
+            place_borrow_note_pattern_subject(^census, place_borrow_row_root(tree, subject))
+            place_borrow_census_row(tree, subject, ^census)
+            loop arm in arms {
+                place_borrow_census_row_pattern(tree, arm.pattern, ^census)
+                place_borrow_census_row_list(tree, arm.body, ^census)
+            }
+        }
+        .Break(_, _) | .Continue(_, _) -> {}
+        .Wide(slot) -> place_borrow_census_wide_stmt(tree, tree.wide_stmts[slot], ^census)
+    }
+}
+
+priv place_borrow_census_wide_stmt: fn(tree: foundation.Tree, statement: foundation.StmtKind, census: ^PlaceBorrowCensus) {
     if statement == {
-        .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) -> place_borrow_note_root(^census, place_borrow_row_root(tree, init))
+        .Let(_, _, init, _) -> return place_borrow_census_row(tree, init, ^census)
+        .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) -> {
+            place_borrow_note_root(^census, place_borrow_row_root(tree, init))
+            return place_borrow_census_row(tree, init, ^census)
+        }
         .RefutableBind(pattern, init, fallback, _) -> {
             place_borrow_note_root(^census, place_borrow_row_root(tree, init))
             place_borrow_census_row(tree, init, ^census)
             place_borrow_census_row_pattern(tree, pattern, ^census)
             return place_borrow_census_row_list(tree, fallback, ^census)
         }
-        .Assign(place, _, _, _, _) -> {
+        .Assign(place, _, value, _, _) -> {
             if place == {
                 .Local(local) -> { place_borrow_note_local(^census, local) }
-                .Expr(value) -> {
-                    place_borrow_note_root(^census, place_borrow_row_root(tree, value))
+                .Expr(place_expr) -> {
+                    place_borrow_note_root(^census, place_borrow_row_root(tree, place_expr))
+                    place_borrow_census_row(tree, place_expr, ^census)
                 }
             }
+            return place_borrow_census_row(tree, value, ^census)
         }
         .Transact(snapshots, _, body, _) -> {
             loop snapshot in snapshots { place_borrow_note_local(^census, snapshot.local) }
-            place_borrow_census_row_list(tree, body, ^census)
+            return place_borrow_census_row_list(tree, body, ^census)
         }
         .Reactive(executable, _) -> return place_borrow_census_row_lambda(tree, executable, ^census)
         .If(condition, then_body, else_body, _, _) -> {
@@ -712,7 +766,7 @@ place_borrow_census_row_stmt: fn(tree: foundation.Tree, item: Int, census: ^Plac
             return place_borrow_census_row_optional_list(tree, else_body, ^census)
         }
         .ContractScope(_, body, _, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .TaskGroup(_, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) -> place_borrow_census_row_list(tree, body, ^census)
-        .Contract(_) | .Let(_, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
+        .Contract(_) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
     ^walk_children_696: [Int]{}
     body_mod.each_stmt_child(tree, statement, fn(^walk_children_696, child: Int) { walk_children_696.push(child) })
@@ -741,28 +795,136 @@ place_borrow_census_row_pattern: fn(tree: foundation.Tree, pattern: foundation.P
 }
 
 place_borrow_census_row: fn(tree: foundation.Tree, index: Int, census: ^PlaceBorrowCensus) {
-    row_kind: body_mod.kind_at(tree, index - tree.node_base)
-    if row_kind == {
+    if tree.nodes[index - tree.node_base].kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
         .Move(moved) -> {
             place_borrow_note_root(^census, place_borrow_row_root(tree, moved))
             // `p.move()` of a match payload takes it out of its subject's storage.
-            if body_mod.kind_at(tree, moved - tree.node_base) == .Local(local) {
-                if local.payload_take { census.any = true }
+            if tree.nodes[moved - tree.node_base].kind == .Wide(mslot) {
+                if tree.wide_nodes[mslot] == .Local(local) {
+                    if local.payload_take { census.any = true }
+                }
             }
+            place_borrow_census_row(tree, moved, ^census)
         }
-        .Drop(dropped) | .Close(dropped) -> place_borrow_note_root(^census, place_borrow_row_root(tree, dropped))
+        .Drop(dropped) | .Close(dropped) -> {
+            place_borrow_note_root(^census, place_borrow_row_root(tree, dropped))
+            place_borrow_census_row(tree, dropped, ^census)
+        }
         .Borrow(place, access) -> {
             if access != foundation.AccessConvention.Read {
                 place_borrow_note_root(^census, place_borrow_row_root(tree, place))
             }
+            place_borrow_census_row(tree, place, ^census)
         }
-        .PatternMatches(subject, _) -> {
+        .InlineBlock(body) -> place_borrow_census_row_list(tree, body, ^census)
+        .DistinctCtor(c) | .TraitBox(c, _) | .Print(c) | .Unary(_, c) | .Deref(c) | .PtrFromAddr(c, _) | .LayoutLiteral(c) | .SharedGuardValue(c) | .SharedGuardMap(c, _, _) | .ConditionNotify(c, _) | .Clone(c, _) | .ExplicitCopy(c) | .MaterializeView(c) | .RawOf(c) | .DistinctRaw(c) | .Present(c) | .Ok(c) | .Err(c) | .OptField(c, _, _) | .TaskGroupAll(c) | .TaskGroupRace(c) | .TaskGroupAny(c) | .SelectWait(c, _) -> place_borrow_census_row(tree, c, ^census)
+        .Binary(_, _, _, a, b) | .Range(a, b, _) | .LayoutCompare(_, a, b) | .DecodeUnder(a, b) | .SelectRecv(a, b) -> {
+            place_borrow_census_row(tree, a, ^census)
+            place_borrow_census_row(tree, b, ^census)
+        }
+        .OptionLift2(a, b, c) -> {
+            place_borrow_census_row(tree, a, ^census)
+            place_borrow_census_row(tree, b, ^census)
+            place_borrow_census_row(tree, c, ^census)
+        }
+        .SelectAfter(a, b, opt) -> {
+            place_borrow_census_row(tree, a, ^census)
+            place_borrow_census_row(tree, b, ^census)
+            if opt == .Val(inner) { place_borrow_census_row(tree, inner, ^census) }
+        }
+        .JSONLit(_, arg, _) -> {
+            if arg == .Val(inner) { place_borrow_census_row(tree, inner, ^census) }
+        }
+        .Tuple(values) | .List(values, _) | .ListLit(values) -> {
+            loop v in values { place_borrow_census_row(tree, v, ^census) }
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            place_borrow_census_row(tree, receiver, ^census)
+            loop a in args { place_borrow_census_row(tree, a, ^census) }
+        }
+        .StructLit(fields) -> {
+            loop f in fields { place_borrow_census_row(tree, f.value, ^census) }
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            loop e in entries {
+                place_borrow_census_row(tree, e.key, ^census)
+                place_borrow_census_row(tree, e.value, ^census)
+            }
+        }
+        .ListSpread(parts) -> {
+            loop part in parts {
+                if part == {
+                    .Element(v) -> place_borrow_census_row(tree, v, ^census)
+                    .Spread(v) -> place_borrow_census_row(tree, v, ^census)
+                }
+            }
+        }
+        .StrLit(parts) -> {
+            loop part in parts {
+                if part == .Interpolation(v, _) { place_borrow_census_row(tree, v, ^census) }
+            }
+        }
+        .Wide(slot) -> place_borrow_census_wide(tree, index, tree.wide_nodes[slot], ^census)
+    }
+}
+
+priv place_borrow_census_wide: fn(tree: foundation.Tree, index: Int, row_kind: foundation.NodeKind, census: ^PlaceBorrowCensus) {
+    if row_kind == {
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) -> return
+        .Field(c, _) | .DistinctConvert(_, c, _, _, _) | .Try(c, _, _) | .SharedGuardSplit(c, _, _, _) | .NumericMethod(c, _) -> return place_borrow_census_row(tree, c, ^census)
+        .Index(a, b, _, _, _, _) | .OptMethodCall(a, _, b, _) | .NumericBinaryMethod(a, _, b) | .OverflowOpt(_, _, _, a, b) | .PoolSlot(a, b, _, _, _, _) -> {
+            place_borrow_census_row(tree, a, ^census)
+            return place_borrow_census_row(tree, b, ^census)
+        }
+        .Call(_, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
+            loop a in args { place_borrow_census_row(tree, a.value, ^census) }
+            return
+        }
+        .MethodCall(r, _, _, args) | .IndirectCall(r, _, args, _) -> {
+            place_borrow_census_row(tree, r, ^census)
+            loop a in args { place_borrow_census_row(tree, a.value, ^census) }
+            return
+        }
+        .BuiltinMethod(r, _, args) | .HandleMethod(r, _, args) -> {
+            place_borrow_census_row(tree, r, ^census)
+            loop a in args { place_borrow_census_row(tree, a, ^census) }
+            return
+        }
+        .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) | .CompareChain(args, _, _) -> {
+            loop a in args { place_borrow_census_row(tree, a, ^census) }
+            return
+        }
+        .TryWithContext(a, opt, _, _, _, _) -> {
+            place_borrow_census_row(tree, a, ^census)
+            if opt == .Val(inner) { place_borrow_census_row(tree, inner, ^census) }
+            return
+        }
+        .Slice(a, b, c, opt, _) -> {
+            place_borrow_census_row(tree, a, ^census)
+            place_borrow_census_row(tree, b, ^census)
+            place_borrow_census_row(tree, c, ^census)
+            if opt == .Val(inner) { place_borrow_census_row(tree, inner, ^census) }
+            return
+        }
+        .OrFallback(value, fallback, _) -> {
+            place_borrow_census_row(tree, value, ^census)
+            if fallback == {
+                .Value(v) -> place_borrow_census_row(tree, v, ^census)
+                .Return(opt) -> { if opt == .Val(v) { place_borrow_census_row(tree, v, ^census) } }
+                .Panic(msg, _) -> place_borrow_census_row(tree, msg, ^census)
+                .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
+            }
+            return
+        }
+        .PatternMatches(subject, pat) -> {
             place_borrow_note_pattern_subject(^census, place_borrow_row_root(tree, subject))
+            place_borrow_census_row(tree, subject, ^census)
+            return place_borrow_census_row_pattern(tree, pat, ^census)
         }
         .Lambda(lambda) -> return place_borrow_census_row_lambda(tree, lambda, ^census)
         // Any other closure carrier: a name it reads is captured.
         .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return place_borrow_census_row_names(tree, index, ^census)
-        .InlineBlock(body) -> return place_borrow_census_row_list(tree, body, ^census)
         .IfExpr(condition, then_body, then_value, else_body, else_value) -> {
             place_borrow_census_row_cond(tree, condition, ^census)
             place_borrow_census_row_list(tree, then_body, ^census)
@@ -770,7 +932,7 @@ place_borrow_census_row: fn(tree: foundation.Tree, index: Int, census: ^PlaceBor
             place_borrow_census_row_list(tree, else_body, ^census)
             return place_borrow_census_row(tree, else_value, ^census)
         }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     ^walk_children_745: [Int]{}
     body_mod.each_node_kind_child(tree, row_kind, fn(^walk_children_745, child: Int) { walk_children_745.push(child) })
@@ -789,10 +951,90 @@ place_borrow_census_row_lambda: fn(tree: foundation.Tree, lambda: foundation.Lam
 }
 
 place_borrow_census_row_names: fn(tree: foundation.Tree, index: Int, census: ^PlaceBorrowCensus) {
-    row_kind: body_mod.kind_at(tree, index - tree.node_base)
+    if tree.nodes[index - tree.node_base].kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+        .DistinctCtor(c) | .TraitBox(c, _) | .Print(c) | .Drop(c) | .Close(c) | .Move(c) | .Unary(_, c) | .Borrow(c, _) | .Deref(c) | .PtrFromAddr(c, _) | .LayoutLiteral(c) | .SharedGuardValue(c) | .SharedGuardMap(c, _, _) | .ConditionNotify(c, _) | .Clone(c, _) | .ExplicitCopy(c) | .MaterializeView(c) | .RawOf(c) | .DistinctRaw(c) | .Present(c) | .Ok(c) | .Err(c) | .OptField(c, _, _) | .TaskGroupAll(c) | .TaskGroupRace(c) | .TaskGroupAny(c) | .SelectWait(c, _) -> place_borrow_census_row_names(tree, c, ^census)
+        .Binary(_, _, _, a, b) | .Range(a, b, _) | .LayoutCompare(_, a, b) | .DecodeUnder(a, b) | .SelectRecv(a, b) -> {
+            place_borrow_census_row_names(tree, a, ^census)
+            place_borrow_census_row_names(tree, b, ^census)
+        }
+        .OptionLift2(a, b, c) -> {
+            place_borrow_census_row_names(tree, a, ^census)
+            place_borrow_census_row_names(tree, b, ^census)
+            place_borrow_census_row_names(tree, c, ^census)
+        }
+        .SelectAfter(a, b, opt) -> {
+            place_borrow_census_row_names(tree, a, ^census)
+            place_borrow_census_row_names(tree, b, ^census)
+            if opt == .Val(inner) { place_borrow_census_row_names(tree, inner, ^census) }
+        }
+        .JSONLit(_, arg, _) -> {
+            if arg == .Val(inner) { place_borrow_census_row_names(tree, inner, ^census) }
+        }
+        .Tuple(values) | .List(values, _) | .ListLit(values) -> {
+            loop v in values { place_borrow_census_row_names(tree, v, ^census) }
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            place_borrow_census_row_names(tree, receiver, ^census)
+            loop a in args { place_borrow_census_row_names(tree, a, ^census) }
+        }
+        .StructLit(fields) -> {
+            loop f in fields { place_borrow_census_row_names(tree, f.value, ^census) }
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            loop e in entries {
+                place_borrow_census_row_names(tree, e.key, ^census)
+                place_borrow_census_row_names(tree, e.value, ^census)
+            }
+        }
+        .ListSpread(parts) -> {
+            loop part in parts {
+                if part == {
+                    .Element(v) -> place_borrow_census_row_names(tree, v, ^census)
+                    .Spread(v) -> place_borrow_census_row_names(tree, v, ^census)
+                }
+            }
+        }
+        .StrLit(parts) -> {
+            loop part in parts {
+                if part == .Interpolation(v, _) { place_borrow_census_row_names(tree, v, ^census) }
+            }
+        }
+        .InlineBlock(body) -> {
+            ^walk_children_block: [Int]{}
+            loop item in body {
+                body_mod.each_stmt_index_child(tree, item, fn(^walk_children_block, child: Int) { walk_children_block.push(child) })
+            }
+            loop child in walk_children_block { place_borrow_census_row_names(tree, child, ^census) }
+        }
+        .Wide(slot) -> place_borrow_census_wide_names(tree, tree.wide_nodes[slot], ^census)
+    }
+}
+
+priv place_borrow_census_wide_names: fn(tree: foundation.Tree, row_kind: foundation.NodeKind, census: ^PlaceBorrowCensus) {
     if row_kind == {
         .Local(local) -> {
             if local.name != "" { ^_: names.name_intern(^census.names, local.name) }
+            return
+        }
+        .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) -> return
+        .Field(c, _) | .DistinctConvert(_, c, _, _, _) | .Try(c, _, _) | .SharedGuardSplit(c, _, _, _) | .NumericMethod(c, _) -> return place_borrow_census_row_names(tree, c, ^census)
+        .Index(a, b, _, _, _, _) | .OptMethodCall(a, _, b, _) | .NumericBinaryMethod(a, _, b) | .OverflowOpt(_, _, _, a, b) | .PoolSlot(a, b, _, _, _, _) -> {
+            place_borrow_census_row_names(tree, a, ^census)
+            return place_borrow_census_row_names(tree, b, ^census)
+        }
+        .Call(_, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
+            loop a in args { place_borrow_census_row_names(tree, a.value, ^census) }
+            return
+        }
+        .MethodCall(r, _, _, args) | .IndirectCall(r, _, args, _) -> {
+            place_borrow_census_row_names(tree, r, ^census)
+            loop a in args { place_borrow_census_row_names(tree, a.value, ^census) }
+            return
+        }
+        .BuiltinMethod(r, _, args) | .HandleMethod(r, _, args) -> {
+            place_borrow_census_row_names(tree, r, ^census)
+            loop a in args { place_borrow_census_row_names(tree, a, ^census) }
             return
         }
         .Lambda(lambda) -> {
@@ -800,7 +1042,7 @@ place_borrow_census_row_names: fn(tree: foundation.Tree, index: Int, census: ^Pl
                 if capture.source != "" { ^_: names.name_intern(^census.names, capture.source) }
             }
         }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     ^walk_children_770: [Int]{}
     body_mod.each_node_kind_child(tree, row_kind, fn(^walk_children_770, child: Int) { walk_children_770.push(child) })
@@ -1139,31 +1381,220 @@ priv place_borrow_row_statements: fn(type_delta: [foundation.InternerDelta], ite
     }
 }
 
-priv place_borrow_walk_row: fn(type_delta: [foundation.InternerDelta], index: Int, census: PlaceBorrowCensus, program: shared3.ProgramTables, context: ^shared3.CheckContext, table: ^PlaceBorrowRoots) {
-    node_row: index - context.arena.tree.node_base
-    row_kind: body_mod.kind_at(context.arena.tree, node_row)
-    if row_kind == {
-        .Lambda(_) | .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return
-        .InlineBlock(body) -> {
-            copied: body.copy()
-            place_borrow_row_statements(type_delta, copied, census, program, ^context, ^table)
-            return
+priv PlaceBorrowWalkStep: struct {
+    // 0: done (leaf/skipped), 1: follow `next`, 2: InlineBlock, 3: IfExpr, 4: pop from stack
+    tag: Int,
+    next: Int{0},
+}
+
+priv PlaceBorrowIfParts: struct {
+    then_body: [Int],
+    then_value: Int,
+    else_body: [Int],
+    else_value: Int,
+}
+
+priv place_borrow_inline_block_body: fn(tree: foundation.Tree, index: Int) -> [Int] {
+    if tree.nodes[index - tree.node_base].kind == .InlineBlock(body) { return body.copy() }
+    [Int]{}
+}
+
+priv place_borrow_if_expr_parts: fn(tree: foundation.Tree, index: Int) -> PlaceBorrowIfParts {
+    if tree.nodes[index - tree.node_base].kind == .Wide(slot) {
+        if tree.wide_nodes[slot] == .IfExpr(_, then_body, then_value, else_body, else_value) {
+            return PlaceBorrowIfParts{then_body: then_body.copy(), then_value: then_value, else_body: else_body.copy(), else_value: else_value}
         }
-        .IfExpr(_, then_body, then_value, else_body, else_value) -> {
-            then_copied: then_body.copy()
-            else_copied: else_body.copy()
-            place_borrow_row_statements(type_delta, then_copied, census, program, ^context, ^table)
-            place_borrow_walk_row(type_delta, then_value, census, program, ^context, ^table)
-            place_borrow_row_statements(type_delta, else_copied, census, program, ^context, ^table)
-            place_borrow_walk_row(type_delta, else_value, census, program, ^context, ^table)
-            return
-        }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    ^walk_children_expr: [Int]{}
-    body_mod.each_node_kind_child(context.arena.tree, row_kind, fn(^walk_children_expr, child: Int) { walk_children_expr.push(child) })
-    loop child in walk_children_expr {
-        place_borrow_walk_row(type_delta, child, census, program, ^context, ^table)
+    PlaceBorrowIfParts{then_body: [Int]{}, then_value: 0, else_body: [Int]{}, else_value: 0}
+}
+
+priv place_borrow_reverse_tail: fn(stack: ^[Int], from: Int) {
+    ^lo: from
+    ^hi: stack.len() - 1
+    loop lo < hi {
+        tmp: stack[lo]
+        stack[lo] = stack[hi]
+        stack[hi] = tmp
+        lo += 1
+        hi -= 1
+    }
+}
+
+priv place_borrow_walk_wide_step: fn(tree: foundation.Tree, row_kind: foundation.NodeKind, stack: ^[Int]) -> PlaceBorrowWalkStep {
+    if row_kind == {
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Lambda(_) | .SharedGuardWait(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> return PlaceBorrowWalkStep{tag: 0}
+        .IfExpr(_, _, _, _, _) -> return PlaceBorrowWalkStep{tag: 3}
+        .Field(c, _) | .DistinctConvert(_, c, _, _, _) | .Try(c, _, _) | .SharedGuardSplit(c, _, _, _) | .NumericMethod(c, _) -> return PlaceBorrowWalkStep{tag: 1, next: c}
+        .Index(a, b, _, _, _, _) | .OptMethodCall(a, _, b, _) | .NumericBinaryMethod(a, _, b) | .OverflowOpt(_, _, _, a, b) | .PoolSlot(a, b, _, _, _, _) -> {
+            stack.push(b)
+            return PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .Call(_, _, args) | .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
+            if args.len() == 0 { return PlaceBorrowWalkStep{tag: 0} }
+            ^i: args.len() - 1
+            loop i > 0 {
+                stack.push(args[i].value)
+                i -= 1
+            }
+            return PlaceBorrowWalkStep{tag: 1, next: args[0].value}
+        }
+        .MethodCall(r, _, _, args) | .IndirectCall(r, _, args, _) -> {
+            ^i: args.len()
+            loop i > 0 {
+                i -= 1
+                stack.push(args[i].value)
+            }
+            return PlaceBorrowWalkStep{tag: 1, next: r}
+        }
+        .BuiltinMethod(r, _, args) | .HandleMethod(r, _, args) -> {
+            ^i: args.len()
+            loop i > 0 {
+                i -= 1
+                stack.push(args[i])
+            }
+            return PlaceBorrowWalkStep{tag: 1, next: r}
+        }
+        .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) | .CompareChain(args, _, _) -> {
+            if args.len() == 0 { return PlaceBorrowWalkStep{tag: 0} }
+            ^i: args.len() - 1
+            loop i > 0 {
+                stack.push(args[i])
+                i -= 1
+            }
+            return PlaceBorrowWalkStep{tag: 1, next: args[0]}
+        }
+        .TryWithContext(a, opt, _, _, _, _) -> {
+            if opt == .Val(inner) { stack.push(inner) }
+            return PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .Slice(a, b, c, opt, _) -> {
+            if opt == .Val(inner) { stack.push(inner) }
+            stack.push(c)
+            stack.push(b)
+            return PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .OrFallback(value, fallback, _) -> {
+            if fallback == {
+                .Value(v) -> stack.push(v)
+                .Return(opt) -> { if opt == .Val(v) { stack.push(v) } }
+                .Panic(msg, _) -> stack.push(msg)
+                .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
+            }
+            return PlaceBorrowWalkStep{tag: 1, next: value}
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+    mark: stack.len()
+    body_mod.each_node_kind_child(tree, row_kind, fn(^stack, child: Int) { stack.push(child) })
+    if stack.len() == mark { return PlaceBorrowWalkStep{tag: 0} }
+    place_borrow_reverse_tail(^stack, mark)
+    PlaceBorrowWalkStep{tag: 4}
+}
+
+priv place_borrow_walk_step: fn(tree: foundation.Tree, index: Int, stack: ^[Int]) -> PlaceBorrowWalkStep {
+    if tree.nodes[index - tree.node_base].kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> PlaceBorrowWalkStep{tag: 0}
+        .InlineBlock(_) -> PlaceBorrowWalkStep{tag: 2}
+        .DistinctCtor(c) | .TraitBox(c, _) | .Print(c) | .Drop(c) | .Close(c) | .Move(c) | .Unary(_, c) | .Borrow(c, _) | .Deref(c) | .PtrFromAddr(c, _) | .LayoutLiteral(c) | .SharedGuardValue(c) | .SharedGuardMap(c, _, _) | .ConditionNotify(c, _) | .Clone(c, _) | .ExplicitCopy(c) | .MaterializeView(c) | .RawOf(c) | .DistinctRaw(c) | .Present(c) | .Ok(c) | .Err(c) | .OptField(c, _, _) | .TaskGroupAll(c) | .TaskGroupRace(c) | .TaskGroupAny(c) | .SelectWait(c, _) -> PlaceBorrowWalkStep{tag: 1, next: c}
+        .Binary(_, _, _, a, b) | .Range(a, b, _) | .LayoutCompare(_, a, b) | .DecodeUnder(a, b) | .SelectRecv(a, b) -> {
+            stack.push(b)
+            PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .OptionLift2(a, b, c) -> {
+            stack.push(c)
+            stack.push(b)
+            PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .SelectAfter(a, b, opt) -> {
+            if opt == .Val(inner) { stack.push(inner) }
+            stack.push(b)
+            PlaceBorrowWalkStep{tag: 1, next: a}
+        }
+        .JSONLit(_, arg, _) -> {
+            if arg == .Val(inner) { PlaceBorrowWalkStep{tag: 1, next: inner} } else { PlaceBorrowWalkStep{tag: 0} }
+        }
+        .Tuple(values) | .List(values, _) | .ListLit(values) -> {
+            if values.len() == 0 { return PlaceBorrowWalkStep{tag: 0} }
+            ^i: values.len() - 1
+            loop i > 0 {
+                stack.push(values[i])
+                i -= 1
+            }
+            PlaceBorrowWalkStep{tag: 1, next: values[0]}
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            ^i: args.len()
+            loop i > 0 {
+                i -= 1
+                stack.push(args[i])
+            }
+            PlaceBorrowWalkStep{tag: 1, next: receiver}
+        }
+        .StructLit(fields) -> {
+            if fields.len() == 0 { return PlaceBorrowWalkStep{tag: 0} }
+            ^i: fields.len() - 1
+            loop i > 0 {
+                stack.push(fields[i].value)
+                i -= 1
+            }
+            PlaceBorrowWalkStep{tag: 1, next: fields[0].value}
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            if entries.len() == 0 { return PlaceBorrowWalkStep{tag: 0} }
+            ^i: entries.len() - 1
+            loop i > 0 {
+                stack.push(entries[i].value)
+                stack.push(entries[i].key)
+                i -= 1
+            }
+            stack.push(entries[0].value)
+            PlaceBorrowWalkStep{tag: 1, next: entries[0].key}
+        }
+        .ListSpread(parts) -> {
+            mark: stack.len()
+            loop part in parts {
+                if part == {
+                    .Element(v) -> stack.push(v)
+                    .Spread(v) -> stack.push(v)
+                }
+            }
+            if stack.len() == mark { return PlaceBorrowWalkStep{tag: 0} }
+            place_borrow_reverse_tail(^stack, mark)
+            PlaceBorrowWalkStep{tag: 4}
+        }
+        .StrLit(parts) -> {
+            mark: stack.len()
+            loop part in parts {
+                if part == .Interpolation(v, _) { stack.push(v) }
+            }
+            if stack.len() == mark { return PlaceBorrowWalkStep{tag: 0} }
+            place_borrow_reverse_tail(^stack, mark)
+            PlaceBorrowWalkStep{tag: 4}
+        }
+        .Wide(slot) -> place_borrow_walk_wide_step(tree, tree.wide_nodes[slot], ^stack)
+    }
+}
+
+priv place_borrow_walk_row: fn(type_delta: [foundation.InternerDelta], index: Int, census: PlaceBorrowCensus, program: shared3.ProgramTables, context: ^shared3.CheckContext, table: ^PlaceBorrowRoots) {
+    ^stack: [Int]{}
+    ^current: index
+    loop {
+        step: place_borrow_walk_step(context.arena.tree, current, ^stack)
+        if step.tag == 1 {
+            current = step.next
+            skip
+        }
+        if step.tag == 2 {
+            copied: place_borrow_inline_block_body(context.arena.tree, current)
+            place_borrow_row_statements(type_delta, copied, census, program, ^context, ^table)
+        } else if step.tag == 3 {
+            parts: place_borrow_if_expr_parts(context.arena.tree, current)
+            place_borrow_row_statements(type_delta, parts.then_body, census, program, ^context, ^table)
+            place_borrow_walk_row(type_delta, parts.then_value, census, program, ^context, ^table)
+            place_borrow_row_statements(type_delta, parts.else_body, census, program, ^context, ^table)
+            place_borrow_walk_row(type_delta, parts.else_value, census, program, ^context, ^table)
+        }
+        current = stack.pop() ?? return
     }
 }
 
@@ -1189,13 +1620,15 @@ place_borrow_loop_root: fn(variable: foundation.TLocal, census: PlaceBorrowCensu
 // no copy of its own.
 place_borrow_text_walk: fn(type_delta: [foundation.InternerDelta], collection: shared3.TExpr, census: PlaceBorrowCensus, program: shared3.ProgramTables, context: shared3.CheckContext, table: PlaceBorrowRoots) -> Bool {
     if collection.kind == .Flat(index) {
-        if body_mod.kind_at(context.arena.tree, index - context.arena.tree.node_base) == .BuiltinMethod(receiver, operation, args) {
-            if !place_borrow_walk_operation(operation, args.len()) { return false }
-            if !place_borrow_row_walk_input(type_delta, receiver, census, program, context, table) { return false }
-            loop arg in args {
-                if !place_borrow_row_walk_input(type_delta, arg, census, program, context, table) { return false }
+        if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .Wide(slot) {
+            if context.arena.tree.wide_nodes[slot] == .BuiltinMethod(receiver, operation, args) {
+                if !place_borrow_walk_operation(operation, args.len()) { return false }
+                if !place_borrow_row_walk_input(type_delta, receiver, census, program, context, table) { return false }
+                loop arg in args {
+                    if !place_borrow_row_walk_input(type_delta, arg, census, program, context, table) { return false }
+                }
+                return true
             }
-            return true
         }
         return false
     }

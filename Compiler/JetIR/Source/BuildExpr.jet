@@ -3712,8 +3712,10 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
         }
         .CtLit(value) -> {
             // A literal that freezes is static data, read as a constant is;
-            // any other is built in place.
-            if !shared3.host_value_held(m, p, expression_ty) {
+            // any other is built in place (or bulk-packed via one host_literal
+            // for non-empty host-carrying comptime lists like `[Type]` and
+            // `[FunctionInfo]`).
+            if !shared3.host_value_held(m, p, expression_ty) && !shared3.comptime_host_list_eligible(m, p, expression_ty, value) {
                 borrowed: shared3.static_literal_read(^m, p, ^b, expression_ty, value)
                 if borrowed >= 0 { return borrowed }
             }
@@ -11087,7 +11089,7 @@ comptime_struct: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 // A part of a constant of type `ty`: a read of the frozen static object it
 // borrows when it has one (ir_static_literal_read), else built in code.
 comptime_part: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, value: foundation.TComptimeValue, span: foundation.Span) -> Int {
-    if !shared3.host_value_held(m, p, ty) && comptime_freeze_candidate(value) {
+    if !shared3.host_value_held(m, p, ty) && !shared3.comptime_host_list_eligible(m, p, ty, value) && comptime_freeze_candidate(value) {
         read: shared3.static_literal_read(^m, p, ^b, ty, value)
         if read >= 0 { return read }
     }
@@ -14748,7 +14750,8 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         // A Core function the image carries is called there and not built, as
         // a direct call of it is (call_row_emit).
         moves: [loop param in p.functions[function_row].params { param.convention == .Move }]
-        bound: core_bound(^m, p, a, function_row, [foundation.TypeID]{}, arguments, span)
+        ^bound: core_bound(^m, p, a, function_row, [foundation.TypeID]{}, arguments, span)
+        if bound == "" { bound = held_bound(^m, p, a, function_row, [foundation.TypeID]{}, span) }
         target: if bound != "" { -1 } else { function_row_id(^m, p, function_row, [foundation.TypeID]{}) ?? -1 }
         if bound == "" && target < 0 { fail(^a, span, "named function {p.functions[function_row].name} as a value") }
         dst: if callee_row >= 0 { fresh_temp(m, ^a, callee_row) } else { -1 }
@@ -14788,6 +14791,23 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
     closure_constant(^m, p, ^b, row, adapter)
 }
 
+// Whether a non-empty compile-time list literal (`__jet_call_types: [Type]`,
+// `__jet_call_functions: [FunctionInfo]`, `[ExprInfo]`, etc.) embeds Type
+// handles or compiler host values and should be bulk-packed via a single
+// `host_literal` op (O(1) IR ops, packed in one allocation/write by
+// `Native.jet:native_pack_value_impl`) instead of lowering N inline elements.
+comptime_host_list_eligible: fn(m: Module, p: Program, ty: foundation.TypeID, value: foundation.TComptimeValue) -> Bool {
+    if !p.comptime_values && !p.invocation { return false }
+    if value == .List(items) {
+        if items.len() == 0 { return false }
+        if !(type_view2(m, p, untag2(m, p, ty)) == .List(_)) { return false }
+        if !host_constant_eligible(m, p, ty) { return false }
+        if host_value_held(m, p, ty) || items.len() >= 3 { return true }
+        if items[0] == .Struct(_, fields) && fields.len() >= 6 { return true }
+    }
+    false
+}
+
 comptime: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value: foundation.TComptimeValue, span: foundation.Span) -> Int {
     if value == .Unit { return -1 }
     if type_view2(m, p, untag2(m, p, ty)) == .Union(members) {
@@ -14817,6 +14837,14 @@ comptime: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value: 
     if !foundation.type_is_none(lineage_id_inner(m, p, ty)) { return slots_id_comptime(^m, p, ^b, ty, value, span) }
     row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
     if host_value_row(m, p, row) != None || type_handle_row(m, p, row) {
+        return host_literal(p, ^m, ^b, row, value)
+    }
+    if comptime_host_list_eligible(m, p, ty, value) {
+        if !p.pools.known && type_view2(m, p, untag2(m, p, ty)) == .List(elem_ty) && type_view2(m, p, untag2(m, p, elem_ty)) == (foundation.TypeView.Named{name: "TypeInfo"}) && value == .List(items) {
+            loop item in items {
+                if item == .Struct(_, fields) { _: lineage_reflect_row(^m, p, fields) }
+            }
+        }
         return host_literal(p, ^m, ^b, row, value)
     }
     if type_token_row(m, p, row) {

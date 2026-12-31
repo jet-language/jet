@@ -900,23 +900,42 @@ priv ReasonSpliceJob: struct {
     keys: [String],
 }
 
-priv reason_splice_chunk: fn(failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, jobs: ^^[ReasonSpliceJob]) -> [ReasonSpliceJob] {
+priv reason_splice_chunk: fn(
+    interner: foundation.Interner,
+    site_values: [Int:Int],
+    values: [shared3.ComptimeItemValue],
+    landed: shared3.ComptimeKeySet,
+    host_sites: shared3.ComptimeKeySet,
+    allow_value_splice: Bool,
+    changed_rules: shared3.ComptimeKeySet,
+    jobs: ^^[ReasonSpliceJob],
+) -> [ReasonSpliceJob] {
     ^owned: ^^jobs
     loop i in 0..<owned.len() {
-        local_splice.landed_splice_reasons(^owned[i].checked, ^owned[i].keys, failures, values, landed, host_sites)
+        local_splice.landed_splice_sites(interner, ^owned[i].checked, ^owned[i].keys, site_values, values, landed, host_sites, allow_value_splice, changed_rules)
     }
     owned
 }
 
-priv reason_splice_parts: fn(failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, buckets: ^[[ReasonSpliceJob]], done: ^[[ReasonSpliceJob]]) {
+priv reason_splice_parts: fn(
+    interner: foundation.Interner,
+    site_values: [Int:Int],
+    values: [shared3.ComptimeItemValue],
+    landed: shared3.ComptimeKeySet,
+    host_sites: shared3.ComptimeKeySet,
+    allow_value_splice: Bool,
+    changed_rules: shared3.ComptimeKeySet,
+    buckets: ^[[ReasonSpliceJob]],
+    done: ^[[ReasonSpliceJob]],
+) {
     bucket: buckets.pop() ?? return
     if buckets.len() == 0 {
-        done.push(reason_splice_chunk(failures, values, landed, host_sites, ^^bucket))
+        done.push(reason_splice_chunk(interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^^bucket))
         return
     }
     reason_splice_group: #Task(.Group) {
-        head: #Task reason_splice_chunk(failures, values, landed, host_sites, ^^bucket)
-        reason_splice_parts(failures, values, landed, host_sites, ^buckets, ^done)
+        head: #Task reason_splice_chunk(interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^^bucket)
+        reason_splice_parts(interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^buckets, ^done)
         done.push(threads.compiler_threads_joined(head))
     }
 }
@@ -978,9 +997,10 @@ priv recheck_landed: fn(
         ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 1, 0, 0)
         dirty_parts(graph, bodies, ordered, 0, ways, landed, host_sites, changed_rules, ^parts)!
     }
-    failures: if declarations.len() == 0 && !tracing {
-        shared3.landed_local_failures(values, earlier_count, landed)
+    site_values: if declarations.len() == 0 && !tracing {
+        shared3.landed_site_values(values, earlier_count, landed)
     } else { [Int:Int]{} }
+    allow_value_splice: !request.recheck_verify
     // Collect ordered dirty candidates, compacting accepted rule sites first.
     ^pending_modules: [Int]{}
     ^pending_keys: [[String]]{}
@@ -1005,7 +1025,7 @@ priv recheck_landed: fn(
                 slot: pending_modules.len()
                 pending_modules.push(m)
                 pending_keys.push(replace(^row.keys, [String]{}))
-                if failures.len() > 0 && !local_splice.landed_capturing(graph, m) {
+                if site_values.len() > 0 && !local_splice.landed_capturing(graph, m) {
                     reason_slots.push(slot)
                 }
             }
@@ -1016,7 +1036,7 @@ priv recheck_landed: fn(
         if reason_ways <= 1 {
             loop slot in reason_slots {
                 m: pending_modules[slot]
-                local_splice.landed_splice_reasons(^bodies.modules[m], ^pending_keys[slot], failures, values, landed, host_sites)
+                local_splice.landed_splice_sites(graph.interner, ^bodies.modules[m], ^pending_keys[slot], site_values, values, landed, host_sites, allow_value_splice, changed_rules)
             }
         } else {
             ^buckets: [loop _ in 0..<reason_ways { [ReasonSpliceJob]{} }]
@@ -1027,7 +1047,7 @@ priv recheck_landed: fn(
                 buckets[i % reason_ways].push(ReasonSpliceJob{slot: slot, module_row: m, checked: ^^checked_row, keys: ^^keys_row})
             }
             ^done_reasons: [[ReasonSpliceJob]]{}
-            reason_splice_parts(failures, values, landed, host_sites, ^buckets, ^done_reasons)
+            reason_splice_parts(graph.interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^buckets, ^done_reasons)
             loop {
                 ^chunk: done_reasons.pop() ?? break
                 loop {
@@ -1329,12 +1349,63 @@ validate_dsl: fn(
     comptime_body_returning(comptime_body_result(checked_graph, ^^run.values, ^^run.functions, ^^trace, true, false), registration)
 }
 
+FromLiteralPrimary: struct {
+    module_identity: names_mod.ModuleID,
+    key: String,
+}
+
+priv FromLiteralAlias: struct {
+    primary_module: names_mod.ModuleID,
+    primary_key: String,
+    module_identity: names_mod.ModuleID,
+    key: String,
+    destination_key: String,
+    place: shared3.ComptimeBodyPlace,
+}
+
+priv from_literal_cache_key: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String? {
+    if source.name != "from_literal" || source.rule != None || source.impure || source.local_value || source.local_binding || source.eval_module != None || source.site_owner != None || source.prepared.len() > 0 || source.runtime_locals.len() > 0 || foundation.type_is_none(source.expected_type) {
+        return None
+    }
+    mod_idx: shared3.registration_module_index2(graph, source.module_identity) ?? return None
+    literal_text: shared3.stmt_source_text(graph.modules[mod_idx].source_bytes, source.span) ?? return None
+    Val("{source.expected_type.id}\n{literal_text.trim()}")
+}
+
+priv from_literal_aliases_land: fn(aliases: [FromLiteralAlias], values: ^[shared3.ComptimeItemValue]) -> Int {
+    if aliases.len() == 0 { return 0 }
+    existing_count: values.len()
+    ^by_key: [String:Int]{}
+    loop index in 0..<existing_count {
+        k: "{names_mod.module_index(values[index].module_identity)}:{values[index].key}"
+        if !by_key.has_key(k) { by_key[k] = index }
+    }
+    ^landed: 0
+    loop alias in aliases {
+        lookup: "{names_mod.module_index(alias.primary_module)}:{alias.primary_key}"
+        row: by_key.get(lookup) ?? skip
+        values.push(shared3.ComptimeItemValue{
+            module_identity: alias.module_identity,
+            key: "{alias.key}",
+            destination_key: "{alias.destination_key}",
+            kind: shared3.ComptimeItemKind.BodyExpression,
+            value: values[row].value.copy(),
+            ty: values[row].ty,
+            place: Val(alias.place.copy()),
+            reads: values[row].reads,
+        })
+        landed += 1
+    }
+    landed
+}
+
 // The same publication frontier spans user bodies, generated bodies and
 // Core demand. Batch keys must stay distinct across those boundaries.
 Landing: struct {
     stopped: Bool{false},
     passes: Int{0},
     defaults: param_defaults.RunDefaultCache{param_defaults.RunDefaultCache{}},
+    from_literals: [String:FromLiteralPrimary]{[String:FromLiteralPrimary]{}},
     staging: [ComptimeStaging]{[ComptimeStaging]{}},
     // Only committed answers survive generated/demand waves. Site and
     // module ordinals belong to the current splice index, never this cache.
@@ -1369,7 +1440,7 @@ land_body_comptime: fn(
     trace_step_end(request.trace_sink, "comptime.land.body.open", if is_open { 1 } else { 0 })
     if !is_open { return registration }
     ^tried: shared3.ComptimeKeySet{}
-    index: local_splice.index4(bodies.modules)
+    ^index: local_splice.index4(bodies.modules)
     // Only a recheck can change declarations, and it ends this wave.
     // An error already reported explains a value that never arrives.
     body_failed: loop checked in bodies.modules { if shared3.local_values_blocked(checked.diagnostics) { break true } } ?? false
@@ -1411,6 +1482,11 @@ land_body_comptime: fn(
         ^known: shared3.ComptimeKeySet{}
         ^batch_primaries: param_defaults.RunDefaultCache{}
         ^default_aliases: [param_defaults.RunDefaultAlias]{}
+        ^batch_from_literals: [String:FromLiteralPrimary]{}
+        ^from_literal_aliases: [FromLiteralAlias]{}
+        // Coalesce all independent `local_value`, `local_binding`, `from_literal`,
+        // `default`, and rule sites into one combined evaluation wave, deduplicating
+        // pure `from_literal` and `#run` default sites across modules.
         loop pi in 0..<pending.len() {
             if pending[pi].rule != None { skip }
             if pending[pi].local_value || pending[pi].local_binding || ahead.covered[pi] {
@@ -1418,6 +1494,39 @@ land_body_comptime: fn(
                 if shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) && !ahead.covered[pi] {
                     run_sources.push(shared3.comptime_body_item_source(pending[pi]))
                 }
+                skip
+            }
+            if from_literal_cache_key(registration, pending[pi]) == .Val(fl_key) {
+                if !shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) { skip }
+                if landing.from_literals.has_key(fl_key) {
+                    primary: landing.from_literals[fl_key]
+                    from_literal_aliases.push(FromLiteralAlias{
+                        primary_module: primary.module_identity,
+                        primary_key: primary.key.copy(),
+                        module_identity: pending[pi].module_identity,
+                        key: "{pending[pi].key}",
+                        destination_key: "{pending[pi].destination_key}",
+                        place: shared3.comptime_body_source_place(pending[pi]),
+                    })
+                    skip
+                }
+                if batch_from_literals.has_key(fl_key) {
+                    primary: batch_from_literals[fl_key]
+                    from_literal_aliases.push(FromLiteralAlias{
+                        primary_module: primary.module_identity,
+                        primary_key: primary.key.copy(),
+                        module_identity: pending[pi].module_identity,
+                        key: "{pending[pi].key}",
+                        destination_key: "{pending[pi].destination_key}",
+                        place: shared3.comptime_body_source_place(pending[pi]),
+                    })
+                    skip
+                }
+                batch_from_literals[fl_key.copy()] = FromLiteralPrimary{
+                    module_identity: pending[pi].module_identity,
+                    key: "{pending[pi].key}",
+                }
+                run_sources.push(shared3.comptime_body_item_source(pending[pi]))
                 skip
             }
             ^td_prep: [foundation.InternerDelta]{}
@@ -1443,18 +1552,27 @@ land_body_comptime: fn(
         old_values_len: values.len()
         old_fn_len: functions.len()
         if run_sources.len() == 0 {
-            // No evaluator or staging needed for ahead values and aliases.
-            if ahead.values.len() == 0 && default_aliases.len() == 0 { break }
+            // No evaluator or staging needed for ahead values and cached aliases.
+            if ahead.values.len() == 0 && default_aliases.len() == 0 && from_literal_aliases.len() == 0 { break }
             ^landed: foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
             landed.extend(^^ahead.values)
             ^_: param_defaults.run_default_aliases_land(default_aliases, ^landed)
+            ^_: from_literal_aliases_land(from_literal_aliases, ^landed)
             if landed.len() == old_values_len {
                 values = ^^landed
                 break
             }
-            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
+            ^pass_dirtied: false
+            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
             values = ^^landed
-            if dirtied { break }
+            if pass_dirtied {
+                if !post_demand && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+                    index = local_splice.index4(bodies.modules)
+                    skip
+                }
+                dirtied = true
+                break
+            }
             skip
         }
         ^run_diagnostics: [foundation.Diagnostic]{}
@@ -1510,21 +1628,36 @@ land_body_comptime: fn(
         ^next_values: ^^run.values
         ^next_functions: ^^run.functions
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
+        ^_: from_literal_aliases_land(from_literal_aliases, ^next_values)
         ^_: land_rules(^registration, batches, ^next_values, old_values_len)
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
+        loop (fl_key, fl_primary) in batch_from_literals {
+            if !landing.from_literals.has_key(fl_key) {
+                landing.from_literals[fl_key.copy()] = fl_primary.copy()
+            }
+        }
         comptime_diagnostics_add(^landed_diagnostics, run_diagnostics)
         loop fi in old_fn_len..<next_functions.len() {
             next_functions[fi].demand_round = bodies.core_tally.rounds
         }
         trace_step_end(request.trace_sink, "comptime.body.answers", next_values.len() - old_values_len)
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
-        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
+        ^pass_dirtied: false
+        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
         values = ^^next_values
         functions = ^^next_functions
         comptime_trace_append(^trace, ^run.trace)
-        // Run generated waves before examining any replacement's new sites.
-        if dirtied { break }
+        // Stay inside the landing loop when no generated codec/derive wave or
+        // post-demand Core rescan is needed, avoiding redundant round-trips.
+        if pass_dirtied {
+            if !post_demand && !declarations_changed && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+                index = local_splice.index4(bodies.modules)
+                skip
+            }
+            dirtied = true
+            break
+        }
     }
     registration
 }

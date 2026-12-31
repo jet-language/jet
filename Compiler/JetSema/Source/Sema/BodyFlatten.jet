@@ -7,63 +7,65 @@ use {
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
     names: jet_foundation.names
+    types: jet_foundation.types
 }
 
-priv body_flat_func_flags: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, span: foundation.Span) -> {is_cold: Bool, toolchain_entry: Bool} {
+// Late `is_cold` / `toolchain_entry` propagation (`registration_synthesize_entry_thunks`)
+// updates only `Item.Impl` methods of `EntryArgs` and `EntryDispatch` in
+// `program.items`. Every other synthetic function's flags already live on
+// `func` itself, so skip the item scan in O(1) unless this is a matching
+// trait method.
+priv body_flat_func_flags: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, kind: foundation.TFuncKind, name: String, span: foundation.Span) -> {is_cold: Bool, toolchain_entry: Bool} {
+    if kind == .TraitMethod(_, _, _, trait_id, _) {
+        if !types.symbol_is_none(trait_id) && !types.symbol_is_local(trait_id) {
+            owned_trait: types.symbol_owned_trait_name(trait_id)
+            if owned_trait != "" {
+                if owned_trait != "EntryArgs" && owned_trait != "EntryDispatch" {
+                    return {is_cold: false, toolchain_entry: false}
+                }
+            } else {
+                trait_key: types.symbol_table_key(graph.symbols, trait_id)
+                if !foundation.symbol_key_names(trait_key, "EntryArgs") && !foundation.symbol_key_names(trait_key, "EntryDispatch") {
+                    return {is_cold: false, toolchain_entry: false}
+                }
+            }
+        }
+    } else {
+        return {is_cold: false, toolchain_entry: false}
+    }
+    entry_args_opt: names.name_find(graph.interner.names, "EntryArgs")
+    entry_dispatch_opt: names.name_find(graph.interner.names, "EntryDispatch")
+    if entry_args_opt == None && entry_dispatch_opt == None {
+        return {is_cold: false, toolchain_entry: false}
+    }
     module_index: shared3.registration_module_index2(graph, module_identity) ?? return {is_cold: false, toolchain_entry: false}
-    body_flat_items_func_flags(graph, graph.modules[module_index].program.items, name, span) ?? {is_cold: false, toolchain_entry: false}
+    has_entry_args: entry_args_opt != None
+    entry_args_id: entry_args_opt ?? names.name_empty()
+    has_entry_dispatch: entry_dispatch_opt != None
+    entry_dispatch_id: entry_dispatch_opt ?? names.name_empty()
+    body_flat_items_func_flags(graph, graph.modules[module_index].program.items, has_entry_args, entry_args_id, has_entry_dispatch, entry_dispatch_id, name, span) ?? {is_cold: false, toolchain_entry: false}
 }
 
-priv body_flat_items_func_flags: fn(graph: shared3.RegistrationGraph, items: [foundation.Item], name: String, span: foundation.Span) -> {is_cold: Bool, toolchain_entry: Bool}? {
+priv body_flat_items_func_flags: fn(graph: shared3.RegistrationGraph, items: [foundation.Item], has_entry_args: Bool, entry_args_id: names.Name, has_entry_dispatch: Bool, entry_dispatch_id: names.Name, name: String, span: foundation.Span) -> {is_cold: Bool, toolchain_entry: Bool}? {
     loop item in items {
         if item == {
-            .Func(function) -> {
-                if shared3.graph_name_text(graph, function.name) == name && function.span.start == span.start && function.span.end == span.end {
-                    return Val({is_cold: function.is_cold, toolchain_entry: function.toolchain_entry})
-                }
-            }
-            .Struct(definition) -> {
-                loop method in definition.methods {
-                    if shared3.graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
-                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
-                    }
-                }
-                loop impl_block in definition.trait_impls {
-                    loop method in impl_block.methods {
-                        if shared3.graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
-                            return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
-                        }
-                    }
-                }
-            }
-            .Enum(definition) -> {
-                loop method in definition.methods {
-                    if shared3.graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
-                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
-                    }
-                }
-                loop impl_block in definition.trait_impls {
-                    loop method in impl_block.methods {
-                        if shared3.graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
-                            return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
-                        }
-                    }
-                }
-            }
             .Impl(definition) -> {
+                if !((has_entry_args && definition.trait_name == entry_args_id) || (has_entry_dispatch && definition.trait_name == entry_dispatch_id)) {
+                    skip
+                }
                 loop method in definition.methods {
-                    if shared3.graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                    if method.span.start == span.start && method.span.end == span.end && shared3.graph_name_text(graph, method.name) == name {
                         return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
                     }
                 }
             }
             .Module(code_module) -> {
                 if items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
-                    found: body_flat_items_func_flags(graph, body, name, span)
+                    found: body_flat_items_func_flags(graph, body, has_entry_args, entry_args_id, has_entry_dispatch, entry_dispatch_id, name, span)
                     if found != None { return found }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -92,21 +94,21 @@ body_tree_sort_order: fn(nodes: [foundation.TExprType], order: ^[Int]) {
 
 // Select the same first occurrence of each ID as the original postorder
 // sort. Only scalar columns participate, never the owning row payloads.
-body_tree_order: fn(types: [foundation.TExprType], order: ^[Int]) -> Int {
-    count: types.len()
+body_tree_order: fn(expr_types: [foundation.TExprType], order: ^[Int]) -> Int {
+    count: expr_types.len()
     order.clear()
     order.try_reserve(count) !! ()
     ^sorted: true
     loop i in 0..<count {
         order.push(i)
-        if i > 0 && types[i - 1].id >= types[i].id { sorted = false }
+        if i > 0 && expr_types[i - 1].id >= expr_types[i].id { sorted = false }
     }
     if sorted { return count }
-    body_tree_sort_order(types, ^order)
+    body_tree_sort_order(expr_types, ^order)
     ^kept: 1
     loop index in 1..<count {
         row: order[index]
-        if types[row].id == types[order[kept - 1]].id { skip }
+        if expr_types[row].id == expr_types[order[kept - 1]].id { skip }
         order[kept] = row
         kept += 1
     }
@@ -1782,12 +1784,12 @@ body_flat_type: fn(flat: ^BodyFlat, id: Int, ty: foundation.TypeID) {
 }
 
 // The FnBody of checked function `value`, whose Flat nodes are rows of `arena`.
-body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, arena: ^^foundation.Tree, program: ProgramTables, context: ^CheckContext) -> foundation.FnBody {
+body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, arena: ^^foundation.Tree, program: ProgramTables, context: ^CheckContext, is_cold: Bool{false}, toolchain_entry: Bool{false}) -> foundation.FnBody {
     owned_value: ^^value
     ^flat: BodyFlat{tree: ^^arena, arena: body_mod.tree_new(), into_arena: false, publishing: true}
     // The check's local lookup chains die with the checker. Lend their
     // worker-owned buffers to the child remap and the ordinal sort.
-    context.arena.local_first = [Int:Int]{}
+    if context.arena.local_first.len() > 0 { context.arena.local_first.clear() }
     function_scratch_reset<Int>(^context.arena.local_rows)
     function_scratch_reset<Int>(^context.arena.local_next)
     swap(^flat.plan.edges.values, ^context.arena.local_rows)
@@ -1808,7 +1810,13 @@ body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, a
     precise_bind(^tree, program)
     loop_facts(type_delta, ^tree, owned_value.is_scalar, program, context)
     tree = body_mod.tree_sealed(tree, true, stmts_fitted)
-    flags: if owned_value.synthetic { body_flat_func_flags(program.registration_graph, owned_value.module_identity, owned_value.name, owned_value.source_span) } else { {is_cold: false, toolchain_entry: false} }
+    flags: if is_cold || toolchain_entry {
+        {is_cold: is_cold, toolchain_entry: toolchain_entry}
+    } else if owned_value.synthetic {
+        body_flat_func_flags(program.registration_graph, owned_value.module_identity, owned_value.kind, owned_value.name, owned_value.source_span)
+    } else {
+        {is_cold: false, toolchain_entry: false}
+    }
     foundation.FnBody{
         name: ^^owned_value.name,
         module_name: ^^owned_value.module_name,
@@ -1981,5 +1989,404 @@ body_flat_list_struct_field_value: fn(type_table: foundation.Interner, type_delt
 body_flat_list_list_spread_part: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TListSpreadPart], flat: ^BodyFlat) -> [body_mod.ListSpreadPart] {
     result: [loop value in values { body_flat_list_spread_part(type_table, type_delta, value, ^flat) }]
     result
+}
+
+priv body_type_id_uses_delta: fn(ty: foundation.TypeID, base_types: Int) -> Bool {
+    Int{ty.id} >= base_types
+}
+
+priv body_type_list_uses_delta: fn(items: [foundation.TypeID], base_types: Int) -> Bool {
+    loop ty in items {
+        if Int{ty.id} >= base_types { return true }
+    }
+    false
+}
+
+priv body_local_uses_delta: fn(local: foundation.TLocal, base_types: Int) -> Bool {
+    if Int{local.ty.id} >= base_types || Int{local.persist_ty.id} >= base_types { return true }
+    if local.string_bytes_source == .Val(src) {
+        return body_local_uses_delta(src, base_types)
+    }
+    false
+}
+
+priv body_call_args_uses_delta: fn(args: [foundation.CallArg2], base_types: Int) -> Bool {
+    loop arg in args {
+        if arg.fn_coerce == .Val(coerce) && Int{coerce.ty.id} >= base_types { return true }
+        if Int{arg.widen_to_union.id} >= base_types || Int{arg.box_as_trait.id} >= base_types { return true }
+    }
+    false
+}
+
+priv body_try_convert_uses_delta: fn(conv: foundation.TTryConvert, base_types: Int) -> Bool {
+    if conv == {
+        .Typed(_, source, target) -> Int{source.id} >= base_types || Int{target.id} >= base_types
+        .TypedIntoUnion(_, source, target, _, _) -> Int{source.id} >= base_types || Int{target.id} >= base_types
+        .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> false
+    }
+}
+
+priv body_failure_carrier_uses_delta: fn(carrier: foundation.TFailureCarrier, base_types: Int) -> Bool {
+    if carrier == {
+        .Result(success, error) -> Int{success.id} >= base_types || Int{error.id} >= base_types
+        .Optional(value) -> Int{value.id} >= base_types
+        .Diverges(value) -> Int{value.id} >= base_types
+        .Infallible -> false
+    }
+}
+
+priv body_lambda_uses_delta: fn(lambda: foundation.Lambda2, base_types: Int) -> Bool {
+    if body_failure_carrier_uses_delta(lambda.failure_carrier, base_types) { return true }
+    if Int{lambda.ret.id} >= base_types || body_type_list_uses_delta(lambda.param_types, base_types) { return true }
+    loop capture in lambda.captures {
+        if Int{capture.ty.id} >= base_types || body_local_uses_delta(capture.local, base_types) { return true }
+    }
+    false
+}
+
+priv body_pattern_shape_uses_delta: fn(shape: foundation.PatternShape, base_types: Int) -> Bool {
+    if shape == {
+        .Variant(_, bindings, _, _) -> {
+            loop binding in bindings {
+                if body_pattern_binding_uses_delta(binding, base_types) { return true }
+            }
+            false
+        }
+        .Present(_, _, inner, _) -> if inner == .Val(nested) { body_pattern_shape_uses_delta(nested.shape, base_types) } else { false }
+        .Ok(_, _, inner, _) -> if inner == .Val(nested) { body_pattern_shape_uses_delta(nested.shape, base_types) } else { false }
+        .Err(_, _, inner, _) -> if inner == .Val(nested) { body_pattern_shape_uses_delta(nested.shape, base_types) } else { false }
+        .Or(alternatives, _) -> {
+            loop alt in alternatives {
+                if body_pattern_shape_uses_delta(alt, base_types) { return true }
+            }
+            false
+        }
+        .Struct(fields, _) -> {
+            loop field in fields {
+                if field == .Nested(_, nested, _) && body_pattern_shape_uses_delta(nested.shape, base_types) { return true }
+            }
+            false
+        }
+        .List(items, _, _) -> {
+            loop binding in items {
+                if body_pattern_binding_uses_delta(binding, base_types) { return true }
+            }
+            false
+        }
+        .Map(entries, _, _) -> {
+            loop entry in entries {
+                if body_pattern_binding_uses_delta(entry.slot, base_types) { return true }
+            }
+            false
+        }
+        .Text(parts, _) -> {
+            loop part in parts {
+                if part == .Hole(_, ty, _) && Int{ty.id} >= base_types { return true }
+            }
+            false
+        }
+        .Binary(parts, _) -> {
+            loop part in parts {
+                if part == {
+                    .Bits(_, _, _, ty, _) -> if Int{ty.id} >= base_types { return true }
+                    .Rest(_, ty, _) -> if Int{ty.id} >= base_types { return true }
+                    .Literal(_) -> {}
+                }
+            }
+            false
+        }
+        .Absent(_) | .Range(_, _, _) -> false
+    }
+}
+
+priv body_pattern_binding_uses_delta: fn(binding: foundation.PatternBinding, base_types: Int) -> Bool {
+    if binding == .Nested(nested) { return body_pattern_shape_uses_delta(nested.shape, base_types) }
+    false
+}
+
+priv body_pattern_uses_delta: fn(pattern: foundation.Pattern, base_types: Int) -> Bool {
+    if body_pattern_shape_uses_delta(pattern.shape, base_types) { return true }
+    loop binding in pattern.bindings {
+        if Int{binding.ty.id} >= base_types { return true }
+    }
+    false
+}
+
+priv body_if_cond_uses_delta: fn(cond: foundation.IfCond, base_types: Int) -> Bool {
+    if cond == {
+        .And(left, right) -> body_if_cond_uses_delta(left, base_types) || body_if_cond_uses_delta(right, base_types)
+        .IfLet(pattern, _) -> body_pattern_uses_delta(pattern, base_types)
+        .Plain(_) -> false
+    }
+}
+
+priv body_host_call_uses_delta: fn(call: foundation.BodyHostCall, base_types: Int) -> Bool {
+    if call == {
+        .NumericBounds(ty, _) -> Int{ty.id} >= base_types
+        .EffectCall(_, _, _, _, _, type_args, args) -> body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types)
+        .Method(_, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) -> false
+    }
+}
+
+priv body_handle_op_uses_delta: fn(op: foundation.HandleOp, base_types: Int, base_names: Int) -> Bool {
+    if op == .DynDecode(ty, _) {
+        return Int{ty.id} >= base_types
+    } else if op == .CursorTakePattern(parts, canonical) {
+        loop part in parts {
+            if part == {
+                .Lit(text) -> if Int{text.id} >= base_names { return true }
+                .Hole(name, _, _) -> if Int{name.id} >= base_names { return true }
+            }
+        }
+        loop item in canonical {
+            if Int{item.ty.id} >= base_types { return true }
+        }
+    } else if op == .ReaderTakePattern(parts, canonical) {
+        loop part in parts {
+            if part == .Hole(name, _, _) && Int{name.id} >= base_names { return true }
+        }
+        loop item in canonical {
+            if Int{item.ty.id} >= base_types { return true }
+        }
+    }
+    false
+}
+
+priv body_core_closure_uses_delta: fn(kind: foundation.CoreClosureKind, base_types: Int) -> Bool {
+    if kind == {
+        .Spawn(_, _, _, executable) -> body_lambda_uses_delta(executable, base_types)
+        .UIClickSlot(executable) -> body_lambda_uses_delta(executable, base_types)
+        .UIDropSlot(executable) -> body_lambda_uses_delta(executable, base_types)
+        .ReactiveDerived(executable) -> body_lambda_uses_delta(executable, base_types)
+        .ReactiveEffect(executable) -> body_lambda_uses_delta(executable, base_types)
+        .UIReactiveRender(executable) -> body_lambda_uses_delta(executable, base_types)
+    }
+}
+
+priv body_fn_value_uses_delta: fn(kind: foundation.FnValueKind, base_types: Int) -> Bool {
+    if kind == {
+        .NamedFn(_, lambda) -> if lambda == .Val(lam) { body_lambda_uses_delta(lam, base_types) } else { false }
+        .Call(_, args) -> body_call_args_uses_delta(args, base_types)
+        .Send(_) -> false
+    }
+}
+
+priv body_node_kind_uses_delta: fn(kind: foundation.NodeKind, base_types: Int, base_names: Int) -> Bool {
+    if kind == {
+        .Local(local) -> body_local_uses_delta(local, base_types)
+        .CtLit(_) -> true
+        .TraitConst(owner, _, _) -> Int{owner.id} >= base_types
+        .NumberParam(param) -> Int{param.id} >= base_types
+        .Call(_, type_args, args) -> body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types)
+        .IndirectCall(_, type_args, args, signature) -> Int{signature.id} >= base_types || body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types)
+        .MethodCall(_, _, type_args, args) -> body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types)
+        .TraitBox(_, target) -> Int{target.id} >= base_types
+        .Field(_, field) -> Int{field.ty.id} >= base_types
+        .StructLit(fields) -> {
+            loop item in fields {
+                if Int{item.field.ty.id} >= base_types { return true }
+            }
+            false
+        }
+        .List(_, trait_coercion) -> Int{trait_coercion.id} >= base_types
+        .Try(_, conversion, failure) -> body_try_convert_uses_delta(conversion, base_types) || body_failure_carrier_uses_delta(failure, base_types)
+        .TryWithContext(_, _, convert, _, _, _) -> body_try_convert_uses_delta(convert, base_types)
+        .Lambda(value) -> body_lambda_uses_delta(value, base_types)
+        .RawAddressOf(place) -> if place == .Local(local) { body_local_uses_delta(local, base_types) } else { false }
+        .PtrFromAddr(_, element) -> Int{element.id} >= base_types
+        .SharedGuardMap(_, path, _) -> {
+            loop field in path {
+                if Int{field.ty.id} >= base_types { return true }
+            }
+            false
+        }
+        .SharedGuardSplit(_, first, second, _) -> {
+            loop field in first {
+                if Int{field.ty.id} >= base_types { return true }
+            }
+            loop field in second {
+                if Int{field.ty.id} >= base_types { return true }
+            }
+            false
+        }
+        .SharedGuardWait(_, _, predicate) -> body_lambda_uses_delta(predicate, base_types)
+        .HostCall(call) -> body_host_call_uses_delta(call, base_types)
+        .AllocNew(_, args) -> body_call_args_uses_delta(args, base_types)
+        .StaticCall(owner, owner_type, _, type_args, args) -> {
+            if Int{owner_type.id} >= base_types || body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types) { return true }
+            if owner == .Prelude(_, _, generics) {
+                loop item in generics {
+                    if item == .Jet(ty) && Int{ty.id} >= base_types { return true }
+                }
+            }
+            false
+        }
+        .BuiltinMethod(_, operation, _) -> if operation == .OptionZip(elem_ty) { Int{elem_ty.id} >= base_types } else { false }
+        .IfExpr(cond, _, _, _, _) -> body_if_cond_uses_delta(cond, base_types)
+        .OrFallback(_, _, ambient_err) -> if ambient_err == .Val(local) { body_local_uses_delta(local, base_types) } else { false }
+        .OptMethodCall(_, binding, _, _) -> body_local_uses_delta(binding, base_types)
+        .PatternMatches(_, pattern) -> body_pattern_uses_delta(pattern, base_types)
+        .HandleMethod(_, operation, _) -> body_handle_op_uses_delta(operation, base_types, base_names)
+        .CoreClosureCall(ckind) -> body_core_closure_uses_delta(ckind, base_types)
+        .FnValue(fkind) -> body_fn_value_uses_delta(fkind, base_types)
+        .TypeTest(subject, target) -> Int{subject.id} >= base_types || Int{target.id} >= base_types
+        .TypePath(ty) -> Int{ty.id} >= base_types
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .Deref(_) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) -> false
+    }
+}
+
+priv body_stmt_kind_uses_delta: fn(stmt: foundation.StmtKind, base_types: Int) -> Bool {
+    if stmt == {
+        .ContractScope(_, _, _, result, _) -> Int{result.carrier_ty.id} >= base_types || Int{result.binding_ty.id} >= base_types || body_local_uses_delta(result.carrier_local, base_types) || body_local_uses_delta(result.binding_local, base_types)
+        .Let(local, let_ty, _, _) -> {
+            if body_local_uses_delta(local, base_types) { return true }
+            if let_ty == .Annotated(ty, _) && Int{ty.id} >= base_types { return true }
+            false
+        }
+        .RefutableBind(pattern, _, _, _) -> body_pattern_uses_delta(pattern, base_types)
+        .TupleDestructure(temp, _, _, binds, _) -> {
+            if body_local_uses_delta(temp, base_types) { return true }
+            loop bind in binds {
+                if body_local_uses_delta(bind.local, base_types) { return true }
+            }
+            false
+        }
+        .StructDestructure(temp, _, _, binds, _) -> {
+            if body_local_uses_delta(temp, base_types) { return true }
+            loop bind in binds {
+                if body_local_uses_delta(bind.local, base_types) { return true }
+            }
+            false
+        }
+        .ListDestructure(temp, _, _, _, elements, _) -> {
+            if body_local_uses_delta(temp, base_types) { return true }
+            loop element in elements {
+                if body_local_uses_delta(element, base_types) { return true }
+            }
+            false
+        }
+        .Assign(place, _, _, _, _) -> if place == .Local(local) { body_local_uses_delta(local, base_types) } else { false }
+        .ForRange(_, local, _, _, _, _, _, _, _) -> body_local_uses_delta(local, base_types)
+        .Range(_, variable, _, _, _, _, _, _, _, _) -> body_local_uses_delta(variable, base_types)
+        .TaskGroup(group, _, _, _) -> body_local_uses_delta(group, base_types)
+        .If(condition, _, _, _, _) -> body_if_cond_uses_delta(condition, base_types)
+        .Match(_, arms, _, _) -> {
+            loop arm in arms {
+                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+            }
+            false
+        }
+        .EnumMatch(_, arms, _, _, _) -> {
+            loop arm in arms {
+                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+            }
+            false
+        }
+        .ForIn(_, variable, variable_two, _, _, _, method_kind, _, _, _, _, _) -> {
+            if body_local_uses_delta(variable, base_types) { return true }
+            if variable_two == .Val(v2) && body_local_uses_delta(v2, base_types) { return true }
+            if method_kind == .Val(.Iterable(_, _, _, _, item_type, failure)) {
+                if Int{item_type.id} >= base_types || body_try_convert_uses_delta(failure, base_types) { return true }
+            }
+            false
+        }
+        .Reactive(executable, _) -> body_lambda_uses_delta(executable, base_types)
+        .Layout(handle, _, _, _) -> body_local_uses_delta(handle, base_types)
+        .ContextBlock(guards, _, _) -> {
+            loop guard in guards {
+                if Int{guard.concrete_type.id} >= base_types { return true }
+            }
+            false
+        }
+        .Transact(snapshots, stm, _, _) -> {
+            loop snapshot in snapshots {
+                if body_local_uses_delta(snapshot.local, base_types) { return true }
+            }
+            if stm == .Val(s) && body_local_uses_delta(s, base_types) { return true }
+            false
+        }
+        .Defer(spec, _, _) -> {
+            loop handover in spec.handovers {
+                if Int{handover.ty.id} >= base_types || body_local_uses_delta(handover.local, base_types) { return true }
+            }
+            false
+        }
+        .Contract(_) | .CountedLoop(_, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Region(_, _) | .Live(_, _) | .Shield(_, _) | .ScopeMember(_, _, _) -> false
+    }
+}
+
+priv body_tree_uses_delta: fn(tree: foundation.Tree, base_types: Int, base_names: Int) -> Bool {
+    if tree.computed.len() > 0 { return true }
+    loop et in tree.expr_types {
+        if Int{et.ty.id} >= base_types { return true }
+    }
+    loop node in tree.wide_nodes {
+        if body_node_kind_uses_delta(node, base_types, base_names) { return true }
+    }
+    loop stmt in tree.wide_stmts {
+        if body_stmt_kind_uses_delta(stmt, base_types) { return true }
+    }
+    loop row in tree.nodes {
+        used: if row.kind == {
+            .NumberParam(param) -> Int{param.id} >= base_types
+            .TraitBox(_, target) -> Int{target.id} >= base_types
+            .StructLit(fields) -> {
+                ^hit: false
+                loop item in fields {
+                    if Int{item.field.ty.id} >= base_types {
+                        hit = true
+                        break
+                    }
+                }
+                hit
+            }
+            .List(_, trait_coercion) -> Int{trait_coercion.id} >= base_types
+            .PtrFromAddr(_, element) -> Int{element.id} >= base_types
+            .SharedGuardMap(_, path, _) -> {
+                ^hit: false
+                loop field in path {
+                    if Int{field.ty.id} >= base_types {
+                        hit = true
+                        break
+                    }
+                }
+                hit
+            }
+            .TypeTest(subject, target) -> Int{subject.id} >= base_types || Int{target.id} >= base_types
+            .TypePath(ty) -> Int{ty.id} >= base_types
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .CopyPhase(_, _, _, _) -> false
+            .DistinctCtor(_) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) -> false
+            .Borrow(_, _) | .Deref(_) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .ConditionNotify(_, _) | .JSONLit(_, _, _) -> false
+            .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) -> false
+            .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) -> false
+            .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .Wide(_) -> false
+        }
+        if used { return true }
+    }
+    loop row in tree.stmts {
+        if row == .Match(_, arms, _, _) {
+            loop arm in arms {
+                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+            }
+        }
+    }
+    false
+}
+
+// True when `body` holds any delta-local TypeID (>= `base_types`) or Name
+// (>= `base_names`) that `fn_body_remap_types` would need a body delta for.
+fn_body_uses_delta: fn(body: foundation.FnBody, base_types: Int, base_names: Int) -> Bool {
+    if body_type_id_uses_delta(body.ret, base_types) { return true }
+    if body_failure_carrier_uses_delta(body.failure_carrier, base_types) { return true }
+    if body.origin_facts.len() > 0 || body.web_param_reconstructions.len() > 0 { return true }
+    if body.kind == {
+        .Method(_, owner_type) -> if Int{owner_type.id} >= base_types { return true }
+        .TraitMethod(_, _, owner_type, _, _) -> if Int{owner_type.id} >= base_types { return true }
+        .TopLevel -> {}
+    }
+    loop param in body.params {
+        if Int{param.ty.id} >= base_types || body_local_uses_delta(param.local, base_types) { return true }
+    }
+    body_tree_uses_delta(body.tree, base_types, base_names)
 }
 }

@@ -12,7 +12,6 @@ use {
     migrations
     names_mod: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
-    prelude_derives
     prelude_rows
     prelude_rows.[LAZY_DERIVE_TABLES]
     remap_mod: jet_foundation.remap
@@ -1205,8 +1204,9 @@ lazy_derive_register_module_with: fn(type_table: foundation.Interner, type_delta
             auto_tables.push(names_mod.name_table_sized(4))
         }
     }
-    heads: lazy_local_heads(type_table, ^type_delta, ast_names, items)
-    traits_index: lazy_traits_index_build(ast_names, items)
+    ^heads: [shared3.TypeIDHead]{}
+    ^heads_built: false
+    ^traits_index: LazyTraitsIndex{names: names_mod.name_table_sized(4), rows: [[String]]{}}
     ^shared_constants: [foundation.CtValue]{}
     ^constants_built: false
     ^shared_module_structs: [foundation.CtValue]{}
@@ -1230,6 +1230,11 @@ lazy_derive_register_module_with: fn(type_table: foundation.Interner, type_delta
             matched_providers.push(p_idx)
         }
         if matched_providers.len() == 0 { skip }
+        if !heads_built {
+            heads = lazy_local_heads(type_table, ^type_delta, ast_names, items)
+            traits_index = lazy_traits_index_build(ast_names, items)
+            heads_built = true
+        }
         if !constants_built {
             shared_constants = lazy_module_constants(ast_names, tables, items)
             constants_built = true
@@ -1519,6 +1524,7 @@ codec_fill_demanded: fn(type_delta: ^[foundation.InternerDelta], graph: ^Registr
     ^positions: [CodecItemKey:Int]{}
     ^indexed: [Int:Bool]{}
     ^providers: replace(^graph.lazy_providers, None)
+    ^local_types_opt: foundation.Interner?{None}
     loop {
         wants: codec_demand_take(^graph.codec_demand[0])
         if wants.len() == 0 { break }
@@ -1541,17 +1547,19 @@ codec_fill_demanded: fn(type_delta: ^[foundation.InternerDelta], graph: ^Registr
                 }
                 type_name_value: "{graph.modules[module_index].impls[row].target_type_name}"
                 declaration: codec_position(position_names, positions, module_index, type_name_value, "") ?? skip
-                local_types: foundation.interner()
-                ^local_delta: [foundation.InternerDelta]{}
-                input: lazy_demand_input(local_types, ^local_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration) ?? skip
-                generated: (if providers == .Val(embedded) { lazy_expand_demanded(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, graph.modules[module_index].program.items, declaration, trait_name, ^^input) } else { None }) ?? skip
-                codec_set_body(^graph, module_index, row, generated, codec_position(position_names, positions, module_index, type_name_value, trait_name))
-                trail.entries.push(GraphUndo{kind: GraphUndoKind.CodecBody, a: module_index, b: row})
-                if !modules.contains(module_index) { modules.push(module_index) }
-                wave[codec_wave_slot(module_index, row)] = true
-                loop ty in generated.wire {
-                    wire_id: foundation.types_intern_syntax(graph.interner, ^type_delta, foundation.types_syntax(local_types, local_delta, ty))
-                    codec_demand_type(graph, type_delta, trait_name, wire_id)
+                if local_types_opt == None { local_types_opt = Val(foundation.interner()) }
+                if local_types_opt == .Val(local_types) {
+                    ^local_delta: [foundation.InternerDelta]{}
+                    input: lazy_demand_input(local_types, ^local_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, declaration) ?? skip
+                    generated: (if providers == .Val(embedded) { lazy_expand_demanded(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^graph.modules[module_index].derive_imports, embedded, graph.modules[module_index].program.items, declaration, trait_name, ^^input) } else { None }) ?? skip
+                    codec_set_body(^graph, module_index, row, generated, codec_position(position_names, positions, module_index, type_name_value, trait_name))
+                    trail.entries.push(GraphUndo{kind: GraphUndoKind.CodecBody, a: module_index, b: row})
+                    if !modules.contains(module_index) { modules.push(module_index) }
+                    wave[codec_wave_slot(module_index, row)] = true
+                    loop ty in generated.wire {
+                        wire_id: foundation.types_intern_syntax(graph.interner, ^type_delta, foundation.types_syntax(local_types, local_delta, ty))
+                        codec_demand_type(graph, type_delta, trait_name, wire_id)
+                    }
                 }
             }
         }
@@ -1573,12 +1581,14 @@ codec_undo_body: fn(graph: ^RegistrationGraph, module_index: Int, row: Int) {
 }
 
 derive_index_methods: fn(graph: ^RegistrationGraph) {
+    if graph.core_seal && !graph.every_core_body {
+        graph.derive_method_rows = [U32:DeriveMethodRow]{}
+        graph.derive_type_methods = DeriveTypeMethods{leaves: names_mod.name_table_sized(4), keys: [[String]]{[String]{}}}
+        return
+    }
     ^rows: [U32:DeriveMethodRow]{}
-    ^types: DeriveTypeMethods{leaves: names_mod.name_table_sized(64), keys: [[String]]{[String]{}}}
+    ^types: DeriveTypeMethods{leaves: names_mod.name_table_sized(graph.modules.len() * 4 + 64), keys: [[String]]{[String]{}}}
     loop module_index in 0..<graph.modules.len() {
-        if graph.modules[module_index].source_file != prelude_derives.PRELUDE_ERROR_SOURCE_PATH && !names_mod.module_is_core(graph.modules[module_index].module_identity) {
-            skip
-        }
         loop nominal in 0..<graph.modules[module_index].nominals.len() {
             loop method in 0..<graph.modules[module_index].nominals[nominal].methods.len() {
                 declaration: graph.modules[module_index].nominals[nominal].methods[method].declaration
@@ -1662,6 +1672,7 @@ derive_demand_type: fn(graph: RegistrationGraph, type_delta: [foundation.Interne
     if graph.derive_type_methods.keys.len() <= 1 { return }
     ^names: [String]{}
     codec_type_names(graph.interner, type_delta, ty, ^names)
+    if names.len() == 0 { return }
     log: derive_demand_log(graph)
     loop name in names {
         leaf: names_mod.name_find(graph.derive_type_methods.leaves, name) ?? skip

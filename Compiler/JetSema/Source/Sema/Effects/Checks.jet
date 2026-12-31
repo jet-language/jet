@@ -1311,17 +1311,22 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
     ranks: [loop g in 0..<num_globals { effect_rank(global_table.texts[g + 1]) }]
     order.sort_by(fn(left: Int, right: Int) { (ranks[left] <=> ranks[right]).then(global_table.texts[left + 1] <=> global_table.texts[right + 1]) })
     words: (count + 57) /% 58
-    bfs_workers: if num_globals >= 2 && count >= 256 && num_globals * words <= 4194304 {
-        threads_mod.compiler_threads_admit(threads, num_globals, num_globals * count, 4096, 0, 0)
-    } else { 1 }
-    if bfs_workers > 1 {
-        ^g_bounds: [Int]{}
-        loop p in 0..<(bfs_workers + 1) { g_bounds.push((num_globals * p) /% bfs_workers) }
-        ^bfs_parts: [loop _ in 0..<bfs_workers { [[I64]]{} }]
-        effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
+    use_bitset: num_globals >= 1 && count >= 256 && num_globals * words <= 4194304 && threads_mod.compiler_threads_limit(threads) > 1
+    if use_bitset {
+        bfs_workers: if num_globals >= 2 {
+            threads_mod.compiler_threads_admit(threads, num_globals, num_globals * count, 4096, 0, 0)
+        } else { 1 }
         ^bits: [[I64]]{}
-        bits.try_reserve(num_globals) !! ()
-        loop part in ^^bfs_parts { bits.extend(^^part) }
+        if bfs_workers > 1 {
+            ^g_bounds: [Int]{}
+            loop p in 0..<(bfs_workers + 1) { g_bounds.push((num_globals * p) /% bfs_workers) }
+            ^bfs_parts: [loop _ in 0..<bfs_workers { [[I64]]{} }]
+            effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
+            bits.try_reserve(num_globals) !! ()
+            loop part in ^^bfs_parts { bits.extend(^^part) }
+        } else {
+            bits = effect_solve_touches_bfs_range(count, words, callers, extra_callers, global_seeds, order, 0, num_globals)
+        }
         gnames: [loop k in 0..<num_globals { global_table.texts[order[k] + 1].copy() }]
         fill_workers: threads_mod.compiler_threads_admit(threads, count, count * num_globals, 4096, 0, 0)
         if fill_workers > 1 {
@@ -1416,24 +1421,81 @@ effect_startup_barrier: fn(tree: foundation.Tree, nodes: [shared3.EffectNode], c
     false
 }
 
+priv effect_startup_barrier_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, blocked: [Bool], runtime_indices: [Int], from: Int, to: Int) -> [Int] {
+    ^hits: [Int]{}
+    loop pos in from..<to {
+        input_index: runtime_indices[pos]
+        input: inputs[input_index]
+        loop (fn_index, function) in modules[input.module_index].functions {
+            owner: function_nodes[input_index][fn_index]
+            if owner < 0 { skip }
+            erased: if nodes[owner].rare == .Val(rare) { rare.erased_calls.len() > 0 } else { false }
+            if blocked[owner] || erased || effect_startup_barrier(function.tree, nodes, calls) {
+                hits.push(owner)
+            }
+        }
+    }
+    hits
+}
+
+priv effect_startup_barrier_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, blocked: [Bool], runtime_indices: [Int], bounds: [Int], at: Int, parts: ^[[Int]]) {
+    last: bounds.len() - 2
+    if at > last { return }
+    if at == last {
+        parts[at] = effect_startup_barrier_range(modules, inputs, function_nodes, nodes, calls, blocked, runtime_indices, bounds[at], bounds[at + 1])
+        return
+    }
+    sema_effect_startup_wave: #Task(.Group) {
+        head: #Task effect_startup_barrier_range(modules, inputs, function_nodes, nodes, calls, blocked, runtime_indices, bounds[at], bounds[at + 1])
+        effect_startup_barrier_parts(modules, inputs, function_nodes, nodes, calls, blocked, runtime_indices, bounds, at + 1, ^parts)
+        parts[at] = threads_mod.compiler_threads_joined(head)
+    }
+}
+
 // Least fixed point: a root needs its runtime marker and C entry; a helper
 // needs at least one incoming edge. In either case *all* incoming edges
 // must be direct and authorized. A reference as a value, another foreign
 // entry, a public helper or an unrooted cycle cannot acquire authority.
-effect_startup_writers: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, callers: [[Int]], extra: [[Int]]) -> [Bool] {
+effect_startup_writers: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, callers: [[Int]], extra: [[Int]], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [Bool] {
     runtime: ([loop input in inputs { shared3.runtime_package(modules[input.module_index].package_identity) }])
     if !runtime.contains(true) { return [Bool]{} }
     ^blocked: ([loop node in nodes { node.context_open || node.dispatches.len() > 0 }])
     ^pending: [Int]{}
-    loop (input_index, input) in inputs {
-        if !runtime[input_index] { skip }
-        loop (fn_index, function) in modules[input.module_index].functions {
-            owner: function_nodes[input_index][fn_index]
-            if owner < 0 { skip }
-            if nodes[owner].rare == .Val(rare) && rare.erased_calls.len() > 0 { blocked[owner] = true }
-            if blocked[owner] || effect_startup_barrier(function.tree, nodes, calls) {
+    ^runtime_indices: [Int]{}
+    ^runtime_weights: [Int]{}
+    ^runtime_work: 0
+    loop (input_index, is_rt) in runtime {
+        if !is_rt { skip }
+        runtime_indices.push(input_index)
+        ^w: 1
+        loop function in modules[inputs[input_index].module_index].functions {
+            w += function.tree.nodes.len()
+        }
+        runtime_weights.push(w)
+        runtime_work += w
+    }
+    rt_workers: threads_mod.compiler_threads_admit(threads, runtime_indices.len(), runtime_work, 512, 0, 0)
+    if rt_workers > 1 {
+        bounds: threads_mod.compiler_threads_partition(runtime_weights, rt_workers)
+        ^parts: [loop _ in 0..<(bounds.len() - 1) { [Int]{} }]
+        effect_startup_barrier_parts(modules, inputs, function_nodes, nodes, calls, blocked, runtime_indices, bounds, 0, ^parts)
+        loop part in ^^parts {
+            loop owner in part {
                 blocked[owner] = true
                 pending.push(owner)
+            }
+        }
+    } else {
+        loop input_index in runtime_indices {
+            input: inputs[input_index]
+            loop (fn_index, function) in modules[input.module_index].functions {
+                owner: function_nodes[input_index][fn_index]
+                if owner < 0 { skip }
+                if nodes[owner].rare == .Val(rare) && rare.erased_calls.len() > 0 { blocked[owner] = true }
+                if blocked[owner] || effect_startup_barrier(function.tree, nodes, calls) {
+                    blocked[owner] = true
+                    pending.push(owner)
+                }
             }
         }
     }
@@ -1731,20 +1793,30 @@ priv effect_reverse_bfs_3: fn(callers: [[Int]], extra: [[Int]], implicit_callers
     }
 }
 
-priv effect_build_storage_reach_index: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra: [[Int]], raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable) -> EffectStorageReachIndex {
+priv effect_reverse_bfs_3_owned: fn(count: Int, callers: [[Int]], extra: [[Int]], implicit_callers: [[Int]], seeds: [Int]) -> [Bool] {
+    ^flags: [loop _ in 0..<count { false }]
+    ^queue: [Int]{}
+    queue.try_reserve(seeds.len()) !! ()
+    loop s in seeds {
+        if !flags[s] {
+            flags[s] = true
+            queue.push(s)
+        }
+    }
+    effect_reverse_bfs_3(callers, extra, implicit_callers, ^flags, ^queue)
+    flags
+}
+
+priv effect_build_storage_reach_index: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra: [[Int]], raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> EffectStorageReachIndex {
     count: nodes.len()
     tracked_count: names_mod.name_count(tracked_names)
     ^implicit_callers: [loop _ in 0..<count { [Int]{} }]
     ^node_tracked_writes: [loop _ in 0..<count { [Int]{} }]
     ^node_tracked_reads: [loop _ in 0..<count { [Int]{} }]
-    ^can_reach_tracked_touch: [loop _ in 0..<count { false }]
-    ^can_reach_tracked_write: [loop _ in 0..<count { false }]
-    ^can_reach_erased: [loop _ in 0..<count { false }]
-    ^can_reach_any_write: [loop _ in 0..<count { false }]
-    ^touch_q: [Int]{}
-    ^write_q: [Int]{}
-    ^erased_q: [Int]{}
-    ^any_write_q: [Int]{}
+    ^touch_seeds: [Int]{}
+    ^write_seeds: [Int]{}
+    ^erased_seeds: [Int]{}
+    ^any_write_seeds: [Int]{}
     loop index in 0..<count {
         rare: nodes[index].rare ?? skip
         loop implicit in rare.implicit_calls {
@@ -1769,18 +1841,14 @@ priv effect_build_storage_reach_index: fn(nodes: [shared3.EffectNode], callers: 
             }
         }
         if node_tracked_writes[index].len() > 0 {
-            can_reach_tracked_write[index] = true
-            write_q.push(index)
-            can_reach_tracked_touch[index] = true
-            touch_q.push(index)
+            write_seeds.push(index)
+            touch_seeds.push(index)
         } else if node_tracked_reads[index].len() > 0 {
-            can_reach_tracked_touch[index] = true
-            touch_q.push(index)
+            touch_seeds.push(index)
         }
         ^has_erased_write: false
         if rare.erased_calls.len() > 0 {
-            can_reach_erased[index] = true
-            erased_q.push(index)
+            erased_seeds.push(index)
             loop erased in rare.erased_calls {
                 if erased.any_write || erased.writes.len() > 0 {
                     has_erased_write = true
@@ -1789,47 +1857,102 @@ priv effect_build_storage_reach_index: fn(nodes: [shared3.EffectNode], callers: 
             }
         }
         if has_storage_write || has_erased_write {
-            can_reach_any_write[index] = true
-            any_write_q.push(index)
+            any_write_seeds.push(index)
         }
     }
-    effect_reverse_bfs_3(callers, extra, implicit_callers, ^can_reach_tracked_touch, ^touch_q)
-    effect_reverse_bfs_3(callers, extra, implicit_callers, ^can_reach_tracked_write, ^write_q)
-    effect_reverse_bfs_3(callers, extra, implicit_callers, ^can_reach_erased, ^erased_q)
-    effect_reverse_bfs_3(callers, extra, implicit_callers, ^can_reach_any_write, ^any_write_q)
-    ^can_reach_ns_via_path: [loop _ in 0..<count { false }]
-    ^ns_q: [Int]{}
-    loop index in 0..<count {
-        ^seed: effect_node_tracked_non_sendable_touch(nodes[index], raw_words) != None
-        if !seed && nodes[index].rare == .Val(rare) {
-            loop implicit in rare.implicit_calls {
-                if !implicit.dormant_lambda && implicit.target_node >= 0 && can_reach_tracked_touch[implicit.target_node] {
-                    seed = true
-                    break
+    ^can_reach_tracked_touch: [Bool]{}
+    ^can_reach_tracked_write: [Bool]{}
+    ^can_reach_erased: [Bool]{}
+    ^can_reach_any_write: [Bool]{}
+    ^can_reach_ns_via_path: [Bool]{}
+    bfs_ways: threads_mod.compiler_threads_admit(threads, 4, count, 256, 0, 0)
+    if bfs_ways >= 2 {
+        // Run the 4 independent reverse BFSes in parallel; run touch + ns_via_path
+        // on the caller thread while write, erased, and any_write run concurrently.
+        sema_effect_reach_bfs: #Task(.Group) {
+            write_task: #Task effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, write_seeds)
+            erased_task: #Task effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, erased_seeds)
+            any_write_task: #Task effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, any_write_seeds)
+            can_reach_tracked_touch = effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, touch_seeds)
+            ^ns_flags: [loop _ in 0..<count { false }]
+            ^ns_q: [Int]{}
+            loop index in 0..<count {
+                ^seed: effect_node_tracked_non_sendable_touch(nodes[index], raw_words) != None
+                if !seed && nodes[index].rare == .Val(rare) {
+                    loop implicit in rare.implicit_calls {
+                        if !implicit.dormant_lambda && implicit.target_node >= 0 && can_reach_tracked_touch[implicit.target_node] {
+                            seed = true
+                            break
+                        }
+                    }
+                }
+                if seed {
+                    ns_flags[index] = true
+                    ns_q.push(index)
+                }
+            }
+            ^ns_cursor: 0
+            loop ns_cursor < ns_q.len() {
+                node: ns_q[ns_cursor]
+                ns_cursor += 1
+                loop caller in callers[node] {
+                    if !ns_flags[caller] {
+                        ns_flags[caller] = true
+                        ns_q.push(caller)
+                    }
+                }
+                loop caller in extra[node] {
+                    if !ns_flags[caller] {
+                        ns_flags[caller] = true
+                        ns_q.push(caller)
+                    }
+                }
+            }
+            can_reach_ns_via_path = ^^ns_flags
+            can_reach_tracked_write = threads_mod.compiler_threads_joined(write_task)
+            can_reach_erased = threads_mod.compiler_threads_joined(erased_task)
+            can_reach_any_write = threads_mod.compiler_threads_joined(any_write_task)
+        }
+    } else {
+        can_reach_tracked_touch = effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, touch_seeds)
+        can_reach_tracked_write = effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, write_seeds)
+        can_reach_erased = effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, erased_seeds)
+        can_reach_any_write = effect_reverse_bfs_3_owned(count, callers, extra, implicit_callers, any_write_seeds)
+        ^ns_flags: [loop _ in 0..<count { false }]
+        ^ns_q: [Int]{}
+        loop index in 0..<count {
+            ^seed: effect_node_tracked_non_sendable_touch(nodes[index], raw_words) != None
+            if !seed && nodes[index].rare == .Val(rare) {
+                loop implicit in rare.implicit_calls {
+                    if !implicit.dormant_lambda && implicit.target_node >= 0 && can_reach_tracked_touch[implicit.target_node] {
+                        seed = true
+                        break
+                    }
+                }
+            }
+            if seed {
+                ns_flags[index] = true
+                ns_q.push(index)
+            }
+        }
+        ^ns_cursor: 0
+        loop ns_cursor < ns_q.len() {
+            node: ns_q[ns_cursor]
+            ns_cursor += 1
+            loop caller in callers[node] {
+                if !ns_flags[caller] {
+                    ns_flags[caller] = true
+                    ns_q.push(caller)
+                }
+            }
+            loop caller in extra[node] {
+                if !ns_flags[caller] {
+                    ns_flags[caller] = true
+                    ns_q.push(caller)
                 }
             }
         }
-        if seed {
-            can_reach_ns_via_path[index] = true
-            ns_q.push(index)
-        }
-    }
-    ^ns_cursor: 0
-    loop ns_cursor < ns_q.len() {
-        node: ns_q[ns_cursor]
-        ns_cursor += 1
-        loop caller in callers[node] {
-            if !can_reach_ns_via_path[caller] {
-                can_reach_ns_via_path[caller] = true
-                ns_q.push(caller)
-            }
-        }
-        loop caller in extra[node] {
-            if !can_reach_ns_via_path[caller] {
-                can_reach_ns_via_path[caller] = true
-                ns_q.push(caller)
-            }
-        }
+        can_reach_ns_via_path = ^^ns_flags
     }
     EffectStorageReachIndex{
         enabled: true,
@@ -4160,7 +4283,7 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
     tracked_names: effect_tracked_names(nodes, raw_words)
     if names_mod.name_count(tracked_names) == 0 { return }
     reach_idx: if callers.len() == nodes.len() && extra.len() == nodes.len() {
-        effect_build_storage_reach_index(nodes, callers, extra, raw_words, tracked_names)
+        effect_build_storage_reach_index(nodes, callers, extra, raw_words, tracked_names, threads)
     } else {
         EffectStorageReachIndex{}
     }
@@ -4168,6 +4291,7 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
     // touching any non-raw-word storage global (directly or transitively) is E3219.
     loop node_index in 0..<nodes.len() {
         if !nodes[node_index].is_guest_export { skip }
+        if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
         touch_path: effect_tracked_storage_touch_path_in(nodes, node_index, raw_words, reach_idx, ^state_seen, ^state_visited)
         loop row in state_visited { state_seen[row] = false }
         state_visited.clear()
@@ -4190,6 +4314,7 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
     }
     workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 512, nodes.len() * 17, 0)
     if workers <= 1 {
+        if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
         effect_storage_range_with(modules, inputs, function_nodes, nodes, calls, raw_words, tracked_names, reach_idx, 0, inputs.len(), ^state_seen, ^state_visited, ^diagnostics)
         return
     }
@@ -6227,12 +6352,40 @@ effect_context_reach: fn(nodes: [shared3.EffectNode], root: Int, facts: ^foundat
 // An unexported function that only compile-time sites or prep code name
 // is prep code. A `Type` member read (`type_members`) is held to the
 // program's own roots, `run`, `main` and a guest export, and what they call
+priv effect_runtime_edges_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], targets: [U32:Int], comptime_callees: names_mod.NameTable, from: Int, to: Int) -> [String] {
+    ^out: [String]{}
+    loop i in from..<to {
+        module_row: inputs[i]
+        loop fact in modules[module_row.module_index].call_facts {
+            if fact.compile_time { skip }
+            callee: fact.callee ?? skip
+            index: targets.get(callee.id) ?? skip
+            out.push("{fact.caller_key}\n{comptime_callees.texts[index]}")
+        }
+    }
+    out
+}
+
+priv effect_runtime_edges_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], targets: [U32:Int], comptime_callees: names_mod.NameTable, bounds: [Int], at: Int, parts: ^[[String]]) {
+    last: bounds.len() - 2
+    if at > last { return }
+    if at == last {
+        parts[at] = effect_runtime_edges_range(modules, inputs, targets, comptime_callees, bounds[at], bounds[at + 1])
+        return
+    }
+    sema_effect_runtime_edges_wave: #Task(.Group) {
+        head: #Task effect_runtime_edges_range(modules, inputs, targets, comptime_callees, bounds[at], bounds[at + 1])
+        effect_runtime_edges_parts(modules, inputs, targets, comptime_callees, bounds, at + 1, ^parts)
+        parts[at] = threads_mod.compiler_threads_joined(head)
+    }
+}
+
 // or take as values: a library function nothing names, a marker's `check`
 // the compiler runs while checking, and a helper only a `#run` default
 // calls are never built into the running program. The result holds, for
 // each function the entries reach that makes an input of that kind, the
 // call path from an entry to it, entry first (E0956).
-priv effect_runtime_input_paths_shared: fn(nodes: [shared3.EffectNode], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], symbols: types_mod.SymbolTable, comptime_callees: names_mod.NameTable, named: [Bool], type_members: Bool) -> [[Int]] {
+priv effect_runtime_input_paths_shared: fn(nodes: [shared3.EffectNode], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], symbols: types_mod.SymbolTable, comptime_callees: names_mod.NameTable, named: [Bool], type_members: Bool, precomputed_ct: [Bool]{[Bool]{}}, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [[Int]] {
     ^paths: [[Int]]{}
     ^runtime_edges: names_mod.name_table()
     if type_members {
@@ -6243,24 +6396,45 @@ priv effect_runtime_input_paths_shared: fn(nodes: [shared3.EffectNode], modules:
             id: types_mod.symbol_find(symbols, key) ?? skip
             targets[id.id] = index
         }
-        loop module_row in inputs {
-            loop fact in modules[module_row.module_index].call_facts {
-                if fact.compile_time { skip }
-                callee: fact.callee ?? skip
-                index: targets.get(callee.id) ?? skip
-                ^_: names_mod.name_intern(^runtime_edges, "{fact.caller_key}\n{comptime_callees.texts[index]}")
+        if targets.len() > 0 {
+            ^cf_weights: [Int]{}
+            cf_weights.try_reserve(inputs.len()) !! ()
+            ^cf_total: 0
+            loop module_row in inputs {
+                w: 1 + modules[module_row.module_index].call_facts.len()
+                cf_weights.push(w)
+                cf_total += w
+            }
+            edge_workers: threads_mod.compiler_threads_admit(threads, inputs.len(), cf_total, 2048, 0, 0)
+            if edge_workers > 1 {
+                bounds: threads_mod.compiler_threads_partition(cf_weights, edge_workers)
+                ^edge_parts: [loop _ in 0..<(bounds.len() - 1) { [String]{} }]
+                effect_runtime_edges_parts(modules, inputs, targets, comptime_callees, bounds, 0, ^edge_parts)
+                loop part in ^^edge_parts {
+                    loop edge_key in part { ^_: names_mod.name_intern(^runtime_edges, edge_key) }
+                }
+            } else {
+                loop module_row in inputs {
+                    loop fact in modules[module_row.module_index].call_facts {
+                        if fact.compile_time { skip }
+                        callee: fact.callee ?? skip
+                        index: targets.get(callee.id) ?? skip
+                        ^_: names_mod.name_intern(^runtime_edges, "{fact.caller_key}\n{comptime_callees.texts[index]}")
+                    }
+                }
             }
         }
     }
     // -2: not reached; -1: an entry; else the caller it was reached from.
-    node_is_comptime: if type_members {
+    use_precomputed_ct: precomputed_ct.len() == nodes.len()
+    computed_ct: if !use_precomputed_ct && type_members {
         [loop node in nodes { names_mod.name_find(comptime_callees, node.key) != None }]
     } else { [Bool]{} }
     ^parent: ([loop _ in nodes { -2 }])
     ^queue: [Int]{}
     loop (index, node) in nodes {
         if !node.is_guest_export {
-            is_ct: if type_members { node_is_comptime[index] } else { names_mod.name_find(comptime_callees, node.key) != None }
+            is_ct: if use_precomputed_ct { precomputed_ct[index] } else if type_members { computed_ct[index] } else { names_mod.name_find(comptime_callees, node.key) != None }
             if named[index] || is_ct || node.chain_name == "build" { skip }
             if type_members && node.chain_name != "run" && node.chain_name != "main" { skip }
         }
@@ -6275,7 +6449,8 @@ priv effect_runtime_input_paths_shared: fn(nodes: [shared3.EffectNode], modules:
         loop position in 0..<(calls + effect_node_value_count(nodes[index])) {
             target: if position < calls { nodes[index].call_targets[position] } else { effect_node_value_target(nodes[index], position - calls) }
             if target < 0 { skip }
-            if type_members && position < calls && node_is_comptime[target] && names_mod.name_find(runtime_edges, "{nodes[index].key}\n{nodes[target].key}") == None {
+            target_is_ct: if !type_members { false } else if use_precomputed_ct { precomputed_ct[target] } else { computed_ct[target] }
+            if type_members && position < calls && target_is_ct && names_mod.name_find(runtime_edges, "{nodes[index].key}\n{nodes[target].key}") == None {
                 skip
             }
             if parent[target] != -2 { skip }
@@ -16354,9 +16529,54 @@ priv effect_check_nodes_parallel: fn(nodes: [shared3.EffectNode], inputs: [share
     routes
 }
 
+priv effect_comptime_callees_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], from: Int, to: Int) -> [foundation.SymbolID] {
+    ^out: [foundation.SymbolID]{}
+    loop i in from..<to {
+        module_row: inputs[i]
+        loop fact in modules[module_row.module_index].call_facts {
+            if !fact.compile_time { skip }
+            callee: fact.callee ?? skip
+            out.push(callee)
+        }
+    }
+    out
+}
+
+priv effect_comptime_callees_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], bounds: [Int], at: Int, parts: ^[[foundation.SymbolID]]) {
+    last: bounds.len() - 2
+    if at > last { return }
+    if at == last {
+        parts[at] = effect_comptime_callees_range(modules, inputs, bounds[at], bounds[at + 1])
+        return
+    }
+    sema_effect_ct_callees_wave: #Task(.Group) {
+        head: #Task effect_comptime_callees_range(modules, inputs, bounds[at], bounds[at + 1])
+        effect_comptime_callees_parts(modules, inputs, bounds, at + 1, ^parts)
+        parts[at] = threads_mod.compiler_threads_joined(head)
+    }
+}
+
+priv effect_node_is_comptime_range: fn(nodes: [shared3.EffectNode], comptime_callees: names_mod.NameTable, from: Int, to: Int) -> [Bool] {
+    [loop i in from..<to { names_mod.name_find(comptime_callees, nodes[i].key) != None }]
+}
+
+priv effect_node_is_comptime_parts: fn(nodes: [shared3.EffectNode], comptime_callees: names_mod.NameTable, bounds: [Int], at: Int, parts: ^[[Bool]]) {
+    last: bounds.len() - 2
+    if at > last { return }
+    if at == last {
+        parts[at] = effect_node_is_comptime_range(nodes, comptime_callees, bounds[at], bounds[at + 1])
+        return
+    }
+    sema_effect_node_ct_wave: #Task(.Group) {
+        head: #Task effect_node_is_comptime_range(nodes, comptime_callees, bounds[at], bounds[at + 1])
+        effect_node_is_comptime_parts(nodes, comptime_callees, bounds, at + 1, ^parts)
+        parts[at] = threads_mod.compiler_threads_joined(head)
+    }
+}
+
 // The runtime paths to each kind of comptime input: effects first, then the
 // `Type` member reads (effect_runtime_input_paths).
-priv effect_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], prep_functions: names_mod.NameTable, symbols: types_mod.SymbolTable) -> [[[Int]]] {
+priv effect_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], prep_functions: names_mod.NameTable, symbols: types_mod.SymbolTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [[[Int]]] {
     ^any_regular: false
     ^any_type_members: false
     loop node in nodes {
@@ -16368,12 +16588,33 @@ priv effect_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.Graph
     }
     if !any_regular && !any_type_members { return [[[Int]]]{[[Int]]{}, [[Int]]{}} }
     ^comptime_callees: prep_functions.copy()
+    ^cf_weights: [Int]{}
+    cf_weights.try_reserve(inputs.len()) !! ()
+    ^cf_total: 0
     loop module_row in inputs {
-        loop fact in modules[module_row.module_index].call_facts {
-            if !fact.compile_time { skip }
-            callee: fact.callee ?? skip
-            key: effect_run_key(symbols, callee) ?? skip
-            ^_: names_mod.name_intern(^comptime_callees, key)
+        w: 1 + modules[module_row.module_index].call_facts.len()
+        cf_weights.push(w)
+        cf_total += w
+    }
+    ct_workers: threads_mod.compiler_threads_admit(threads, inputs.len(), cf_total, 2048, 0, 0)
+    if ct_workers > 1 {
+        bounds: threads_mod.compiler_threads_partition(cf_weights, ct_workers)
+        ^ct_parts: [loop _ in 0..<(bounds.len() - 1) { [foundation.SymbolID]{} }]
+        effect_comptime_callees_parts(modules, inputs, bounds, 0, ^ct_parts)
+        loop part in ^^ct_parts {
+            loop callee in part {
+                key: effect_run_key(symbols, callee) ?? skip
+                ^_: names_mod.name_intern(^comptime_callees, key)
+            }
+        }
+    } else {
+        loop module_row in inputs {
+            loop fact in modules[module_row.module_index].call_facts {
+                if !fact.compile_time { skip }
+                callee: fact.callee ?? skip
+                key: effect_run_key(symbols, callee) ?? skip
+                ^_: names_mod.name_intern(^comptime_callees, key)
+            }
         }
     }
     ^named: ([loop _ in nodes { false }])
@@ -16385,15 +16626,38 @@ priv effect_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.Graph
             if target != index { named[target] = true }
         }
     }
-    regular: if any_regular { effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, false) } else { [[Int]]{} }
-    type_members: if any_type_members { effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, true) } else { [[Int]]{} }
+    ^node_is_comptime: [Bool]{}
+    node_workers: threads_mod.compiler_threads_admit(threads, nodes.len(), nodes.len(), 2048, 0, 0)
+    if node_workers > 1 {
+        ^n_bounds: [Int]{}
+        loop p in 0..<(node_workers + 1) { n_bounds.push((nodes.len() * p) /% node_workers) }
+        ^ct_flags: [loop _ in 0..<node_workers { [Bool]{} }]
+        effect_node_is_comptime_parts(nodes, comptime_callees, n_bounds, 0, ^ct_flags)
+        node_is_comptime.try_reserve(nodes.len()) !! ()
+        loop part in ^^ct_flags { node_is_comptime.extend(^^part) }
+    } else {
+        node_is_comptime = [loop node in nodes { names_mod.name_find(comptime_callees, node.key) != None }]
+    }
+    if any_regular && any_type_members && threads_mod.compiler_threads_admit(threads, 2, nodes.len(), 512, 0, 0) >= 2 {
+        ^regular: [[Int]]{}
+        ^type_members: [[Int]]{}
+        beside: threads_mod.compiler_threads_beside(threads, 1)
+        sema_effect_input_bfs: #Task(.Group) {
+            reg_task: #Task effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, false, node_is_comptime, threads_mod.compiler_threads_single())
+            type_members = effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, true, node_is_comptime, beside)
+            regular = threads_mod.compiler_threads_joined(reg_task)
+        }
+        return [[[Int]]]{regular, type_members}
+    }
+    regular: if any_regular { effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, false, node_is_comptime, threads) } else { [[Int]]{} }
+    type_members: if any_type_members { effect_runtime_input_paths_shared(nodes, modules, inputs, symbols, comptime_callees, named, true, node_is_comptime, threads) } else { [[Int]]{} }
     [[[Int]]]{regular, type_members}
 }
 
 // The two storage closures read the same reverse edges, not one another
 // or the diagnostic walk's visited set. Borrow all three indexes in place.
 priv effect_storage_and_touches: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, callers: [[Int]], extra: [[Int]], raw_words: names_mod.NameTable, touches: ^[[String]], unknown: ^[Int], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
-    ^seen: [loop _ in nodes { false }]
+    ^seen: [Bool]{}
     ^visited: [Int]{}
     if threads_mod.compiler_threads_admit(threads, 3, nodes.len(), 512, 0, 0) < 3 {
         touches = effect_solve_touches(nodes, callers, extra, raw_words, threads)
@@ -23075,17 +23339,19 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         effect_collect_implicit_calls_with(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls, shared_nominals, threads)
         effect_trace_step(trace_sink, "sema.effects.nodes.implicit", "sema.effects.nodes.storage_touches")
         if any_comptime_inputs && threads_mod.compiler_threads_admit(threads, 2, nodes.len(), 512, 0, 0) > 1 {
+            input_threads: threads_mod.compiler_threads_capped(threads, 4)
+            storage_threads: threads_mod.compiler_threads_beside(threads, 1)
             sema_effect_inputs_wave: #Task(.Group) {
-                paths: #Task effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols)
+                paths: #Task effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols, input_threads)
                 state_extra_callers: effect_state_extra_callers(nodes, table)
-                startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers)
+                startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, storage_threads)
                 raw_words: effect_concurrent_storage_words(nodes, startup, inputs, ^diagnostics)
-                effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
+                effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, storage_threads)
                 input_paths.push(threads_mod.compiler_threads_joined(paths))
             }
         } else {
             state_extra_callers: effect_state_extra_callers(nodes, table)
-            startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers)
+            startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, threads)
             raw_words: effect_concurrent_storage_words(nodes, startup, inputs, ^diagnostics)
             effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
         }
@@ -23093,7 +23359,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     }
     // No function a runtime entry reaches may make a comptime input.
     if any_comptime_inputs {
-        if input_paths.len() == 0 { input_paths.push(effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols)) }
+        if input_paths.len() == 0 { input_paths.push(effect_input_paths(nodes, modules, inputs, prep_functions, calls.symbols, threads)) }
         loop (kind, found_paths) in input_paths[0] {
             type_members: kind == 1
             loop path in found_paths {
@@ -23246,7 +23512,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // retain the direct-use check even for a dependency's expert use that
     // doesn't escape into the solved row. `direct_spans` names each effect once.
     if expert_modules.len() > 0 {
-        effect_check_expert_parallel(nodes, inputs, solved, expert_modules, package_policies, package_denials, organization_denials, main_package, co_root_packages, threads_mod.compiler_threads_single(), ^diagnostics)
+        effect_check_expert_parallel(nodes, inputs, solved, expert_modules, package_policies, package_denials, organization_denials, main_package, co_root_packages, threads, ^diagnostics)
     }
     // A module's `#FX(…)` caps bind every function inside it: a file
     // module's from the module graph, an inline module's from the function.
@@ -23256,7 +23522,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // function's own (FnBody.effect_scope).
     effect_trace_step(trace_sink, "sema.effects.denials", "sema.effects.caps")
     ^cap_frames: [String]{}
-    capped_nodes: effect_collect_capped_nodes_parallel(nodes, inputs, file_caps, calls, threads_mod.compiler_threads_single())
+    capped_nodes: effect_collect_capped_nodes_parallel(nodes, inputs, file_caps, calls, threads)
     if capped_nodes.len() > 0 {
         cap_frames = [loop _ in nodes { "" }]
         loop node_index in capped_nodes {
@@ -23315,18 +23581,27 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         if !names_mod.module_is_core(nodes[node_index].module_identity) { exact_errors += 1 }
         effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, pure_diagnostics)
     }
+    ^provider_non_empty: 0
+    loop row in provider_solved {
+        if row.len() > 0 { provider_non_empty += 1 }
+    }
     ^provider_effects: [String:[String]]{}
-    ^provider_index: provider_solved.len()
-    loop {
-        row: provider_solved.pop() ?? break
-        provider_index -= 1
-        if row.len() > 0 { provider_effects["{nodes[provider_index].key}"] = row }
+    if provider_non_empty > 0 {
+        ^provider_index: provider_solved.len()
+        loop {
+            row: provider_solved.pop() ?? break
+            provider_index -= 1
+            if row.len() > 0 {
+                key: if seal { nodes[provider_index].key.copy() } else { replace(^nodes[provider_index].key, "") }
+                provider_effects[^^key] = ^^row
+            }
+        }
     }
     out_symbols: replace(^calls.symbols, types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}})
     core_seal: if seal {
         effect_core_seal_rows(^^nodes, solved, table)
     } else {
-        effect_release(^^nodes, threads)
+        effect_release_bag(EffectDropBag{nodes: ^^nodes, calls: ^^calls, callers: ^^callers, solved: ^^solved, solved_touches: ^^solved_touches, shared_nominals: ^^shared_nominals, provider_solved: ^^provider_solved, stack: ^^stack, library_reach: ^^library_reach, legacy_solved: ^^legacy_solved, frames: ^^frames, source_indices: ^^source_indices}, threads)
         [Effects]{}
     }
     effect_trace_step(trace_sink, "sema.effects.pure", "")
@@ -23520,9 +23795,31 @@ priv effect_check_caps_parallel: fn(ast_names: names_mod.NameTable, nodes: [Effe
 // Drops the solved graph's nodes on a detached task when the compiler may
 // use a second thread, else here: nothing reads them any more.
 priv effect_release: fn(nodes: ^^[EffectNode], threads: threads_mod.CompilerThreads) {
-    held: nodes
+    held: ^^nodes
     if threads_mod.compiler_threads_admit(threads, 2, held.len(), 512, 0, 0) < 2 { return }
     released: #Task ^^held { held.len() }
+    released.detach()
+}
+
+priv EffectDropBag: struct {
+    nodes: [EffectNode],
+    calls: EffectCallIndex,
+    callers: [[Int]],
+    solved: EffectSolved,
+    solved_touches: [[String]],
+    shared_nominals: EffectNominalIndex,
+    provider_solved: [[String]],
+    stack: StackWalk,
+    library_reach: EffectReach,
+    legacy_solved: [[String]],
+    frames: StackFrames,
+    source_indices: [EffectSourceIndex],
+}
+
+priv effect_release_bag: fn(bag: ^^EffectDropBag, threads: threads_mod.CompilerThreads) {
+    held: ^^bag
+    if threads_mod.compiler_threads_admit(threads, 2, held.nodes.len(), 512, 0, 0) < 2 { return }
+    released: #Task ^^held { held.nodes.len() }
     released.detach()
 }
 

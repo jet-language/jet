@@ -159,6 +159,12 @@ FunctionScratch: struct {
     key_facts: [shared3.OwnershipKeyFacts]{[shared3.OwnershipKeyFacts]{}},
     declaration_previous: [Int]{[Int]{}},
     tails: [StatementTailBody]{[StatementTailBody]{}},
+    // Worker-local warm InternerDelta and BodyCheck parts reused across functions.
+    spare_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
+    reusable_state: [shared3.OwnershipState]{[shared3.OwnershipState]{}},
+    reusable_tails: [shared3.StatementTailStore]{[shared3.StatementTailStore]{}},
+    reusable_context: [shared3.CheckContext]{[shared3.CheckContext]{}},
+    reusable_tables_own: [foundation.ASTTables]{[foundation.ASTTables]{}},
 }
 
 #Test("nested checks borrow disjoint scratch and return empty columns") {
@@ -2560,6 +2566,10 @@ ScopeTable: struct {
     light_types: [Bool]{[Bool]{}},
     // Only signatures added after registration need a worker-local prefix.
     type_seed: Shared<ScopeTypeSeed>?{None},
+    // Worker-local warm copy of `type_seed.delta` reused across functions of
+    // this module without re-locking or re-copying `type_seed.delta`.
+    seed_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
+    seed_marks: foundation.InternerMarks{foundation.InternerMarks{}},
     // A contract condition is written above the parameters it reads and is
     // checked again at each call site, whose spans name another place, so
     // its names resolve without the declared-before-use position rule.
@@ -3294,6 +3304,339 @@ body_check_set_program_marks: fn(check: ^BodyCheck, program: ProgramTables) {
 
 body_check_init: fn(tables: foundation.ASTTables, root_frame: Bool{true}) -> BodyCheck {
     BodyCheck{state: ownership_state_init(), tail_store: statement_tail_store_init(), context: check_context_init(), diagnostics: [foundation.Diagnostic]{}, scopes: scope_init(names_mod.module_none(), root_frame), tables_own: overlay.ast_tables_over(tables)}
+}
+
+priv body_tree_reset: fn(tree: ^foundation.Tree) {
+    tree.nodes.clear()
+    tree.stmts.clear()
+    tree.wide_nodes.clear()
+    tree.wide_stmts.clear()
+    tree.expr_types.clear()
+    tree.node_base = 0
+    tree.stmt_base = 0
+    if tree.symbols.ends.len() != 1 || tree.symbols.bytes.len() > 0 || tree.symbols.slots.len() > 0 || tree.symbols.mask != 0 {
+        tree.symbols.bytes.clear()
+        tree.symbols.ends.clear()
+        tree.symbols.ends.push(0)
+        tree.symbols.hashes.clear()
+        tree.symbols.hashes.push(names_mod.NAME_EMPTY_HASH)
+        tree.symbols.slots.clear()
+        tree.symbols.mask = 0
+    }
+    tree.templates.clear()
+    tree.computed.clear()
+}
+
+priv ast_tables_clear_rows: fn(own: ^foundation.ASTTables) {
+    own.expr_tag.clear()
+    own.expr_span_start.clear()
+    own.expr_span_end.clear()
+    own.expr_fact_id.clear()
+    own.expr_a.clear()
+    own.expr_b.clear()
+    own.stmt_tag.clear()
+    own.stmt_a.clear()
+    own.stmt_b.clear()
+    own.pattern_tag.clear()
+    own.pattern_a.clear()
+    own.pattern_b.clear()
+    own.extra.clear()
+    own.ints.clear()
+    own.floats.clear()
+    own.strings.clear()
+    own.list_expr.clear()
+    own.list_stmt.clear()
+    own.list_pattern.clear()
+    own.list_type.clear()
+    own.list_call_arg.clear()
+    own.list_str_part.clear()
+    own.list_str_match_part.clear()
+    own.list_bin_match_part.clear()
+    own.list_expr_member.clear()
+    own.list_expr_pair.clear()
+    own.list_bin_op.clear()
+    own.list_bool.clear()
+    own.list_expr_field.clear()
+    own.list_enum_lit_arg.clear()
+    own.list_tuple_field.clear()
+    own.list_pipe_step.clear()
+    own.list_switch_arm.clear()
+    own.list_named_span.clear()
+    own.list_pat_slot.clear()
+    own.list_struct_pat_field.clear()
+    own.list_map_pat_entry.clear()
+    own.index_kinds.clear()
+    own.calls.clear()
+    own.typed_lit_bodies.clear()
+    own.try_converts.clear()
+    own.or_fallbacks.clear()
+    own.lambdas.clear()
+    own.ct_values.clear()
+    own.bindings.clear()
+    own.loop_heads.clear()
+    own.marked_kinds.clear()
+    own.markers.clear()
+    own.task_group_args.clear()
+    own.pattern_type_heads.clear()
+    own.list_pat_rests.clear()
+    own.call_closes.clear()
+    own.package_naming.clear()
+    own.delta_name_base = 0
+    own.delta_names.clear()
+}
+
+priv ast_tables_set_base: fn(own: ^foundation.ASTTables, base: foundation.ASTTables) {
+    own.expr_base = base.expr_base + U32{base.expr_tag.len()}
+    own.stmt_base = base.stmt_base + U32{base.stmt_tag.len()}
+    own.pattern_base = base.pattern_base + U32{base.pattern_tag.len()}
+}
+
+// Resets every field of `context` back to `check_context_init()` while keeping
+// backing vector/map storage warm across functions on one worker thread.
+check_context_reset: fn(context: ^CheckContext) {
+    loop i in 0..<context.call_buffers.len() { context.call_buffers[i].clear() }
+    loop i in 0..<context.param_buffers.len() {
+        context.param_buffers[i].offset = -1
+        context.param_buffers[i].rows.clear()
+    }
+    loop i in 0..<context.method_buffers.len() {
+        context.method_buffers[i].shapes.clear()
+        context.method_buffers[i].receivers.clear()
+    }
+    context.exact_int_reachable = false
+    context.unsafe_depth = 0
+    context.duty_scope_depth = 0
+    context.borrow_ctx = false
+    context.allow_string_view_read = false
+    context.suppress_partial_move_root_read = false
+    context.allow_fixed_constructor = false
+    context.generic_params.clear()
+    context.lambda_escapes = Val(true)
+    context.lambda_lending_views = false
+    context.lending_view_parameter_ids.clear()
+    context.lambda_statement_tails.clear()
+    context.statement_return_floor = 0
+    context.call_facts.clear()
+    context.marker_check_call = None
+    context.settled_hook = false
+    context.link_write_end = None
+    context.rule_identities.keys.clear()
+    context.rule_identities.identities.clear()
+    context.compiler_records = false
+    context.rule_tables.heard.clear()
+    context.rule_tables.assigned.clear()
+    context.rule_tables.assigned_at.clear()
+    context.rule_tables.joined.clear()
+    context.rule_tables.joined_tables.clear()
+    context.rule_tables.calls_at.clear()
+    context.rule_tables.call_tables.clear()
+    context.rule_tables.passed.clear()
+    context.call_return_views.clear()
+    context.local_view_provenance.clear()
+    context.return_view_receiver_id = foundation.symbol_none()
+    context.return_view_parameter_ids.clear()
+    context.return_view_provenance = None
+    context.name_references.clear()
+    context.comptime_requests.clear()
+    context.comptime_body_sources.clear()
+    context.recorded_calls.clear()
+    context.derivations.clear()
+    context.comptime_body_values = ComptimeBodyValues{}
+    context.comptime_body_source_modules.clear()
+    context.comptime_body_source_rows.clear()
+    context.generic_reflections.clear()
+    context.generic_site = false
+    context.generic_crossings.clear()
+    context.generic_calls.clear()
+    context.generic_duties.clear()
+    context.crossing_walks.clear()
+    context.autodiff_safe_panic = false
+    context.autodiff_unsafe_panic = false
+    context.autodiff_safe_panic_context = false
+    context.copy_events.clear()
+    context.loop_value_frames.clear()
+    context.loop_break_flows.clear()
+    context.pending_loop_value = None
+    context.collect_item_types.clear()
+    context.declared_emit_types.clear()
+    context.collect_item_if = None
+    context.last_loop_result_type = foundation.type_none()
+    context.arrow_loop_body = false
+    context.reactive_upgrades.clear()
+    context.reactive_upgrade_names.clear()
+    context.reactive_local_ids.clear()
+    context.reactive_shared_ids.clear()
+    context.taskgroups.stack.clear()
+    context.taskgroups.in_spawn = false
+    context.taskgroups.spawn_group_floor = 0
+    context.taskgroups.scoped_loan_read_reported = false
+    context.taskgroups.time_effects.clear()
+    context.taskgroups.binding_name = None
+    context.taskgroups.spawn_binding = None
+    context.taskgroups.detach_view_tasks.clear()
+    context.taskgroups.detach_unsound_tasks.clear()
+    context.taskgroups.last_spawn_detach_view = false
+    context.taskgroups.last_spawn_detach_unsound = false
+    context.taskgroups.last_spawn_site = None
+    context.taskgroups.spawn_body = false
+    context.taskgroups.combinator_branch = false
+    context.taskgroups.spawn_scoped = false
+    context.taskgroups.spawn_target_outer = false
+    context.taskgroups.global_accesses.clear()
+    context.failure_carrier_root = false
+    context.failure_success_view = false
+    context.failure_mark_written = -1
+    context.failure_mark_written_span = None
+    context.failure_mark_receiver = -1
+    context.failure_mark_callee = -1
+    context.failure_mark_consumed = -1
+    context.failure_carrier_outer = false
+    context.discarded_recovery = -1
+    context.failure_inference = false
+    context.inferred_failure_carrier = None
+    context.callback_return_open = false
+    context.callback_return_row = foundation.type_none()
+    context.callback_return_closed = false
+    context.callback_failure_open = false
+    context.defer_frame = None
+    context.defers.loops.clear()
+    context.defers.transacts.clear()
+    context.defers.regions.clear()
+    context.defers.fn_depth = 0
+    context.defers.next_site = 0
+    context.defers.next_slot = 0
+    context.defers.handovers.clear()
+    context.failure_contract_source = "no declared failure contract"
+    context.failure_repair = None
+    context.unwritten_failure_at = -1
+    context.function_name = ""
+    context.return_alias = None
+    context.module_state.writes.clear()
+    context.module_state.reads.clear()
+    context.fallback_err_denial = None
+    context.noelse_chain_starts.clear()
+    context.fallback_tables.clear()
+    context.lost_tail_span = None
+    context.value_tail_span = None
+    context.returned_if_span = None
+    context.return_type_poisoned = false
+    context.failure_edges.clear()
+    context.failure_direct_source = false
+    context.failure_union_members.clear()
+    context.failure_union_cases.clear()
+    context.failure_union_edges.clear()
+    context.failure_union_general = false
+    context.failure_union_inferable = false
+    context.task_body_propagates = false
+    context.iter_borrowed.clear()
+    context.binding_initializer = false
+    context.source_nesting = 0
+    context.implicit_loop_subject_depth = 0
+    context.subject_shorthand_depth = 0
+    context.incomplete_reasons.clear()
+    context.fault = None
+    context.origin_facts.clear()
+    context.typed_goals.clear()
+    context.catch_alls.clear()
+    context.index_proofs.clear()
+    context.unchecked_bounds.clear()
+    context.local_obligations.clear()
+    context.local_obligations_truncated = false
+    context.filed_expr_ids.clear()
+    context.filed_word_base = 0
+    context.filed_words.clear()
+    if context.filed_expr_id_set.len() > 0 { context.filed_expr_id_set.clear() }
+    context.next_expr_id = checked_mod.TEXPR_FIRST_LOCAL_ID
+    context.fresh_expr_ids = false
+    context.host_hooks = shared3.host_services_unavailable()
+    context.eval_walk.function = ""
+    context.eval_walk.rows.clear()
+    context.eval_walk.offsets.clear()
+    context.eval_walk.exact.clear()
+    context.eval_walk.answers.clear()
+    context.runtime_policy = None
+    context.overflow_word = None
+    context.compiler_generated = false
+    context.generated_by_package = false
+    context.refinement_guards.clear()
+    context.return_view_declared = false
+    context.bare_generic_signature = false
+    body_tree_reset(^context.arena.tree)
+    body_tree_reset(^context.arena.arena)
+    context.arena.into_arena = true
+    context.arena.publishing = false
+    context.arena.plan.nodes.clear()
+    context.arena.plan.types.clear()
+    context.arena.plan.stmts.clear()
+    context.arena.plan.arena_stmts = 0
+    context.arena.plan.stack.clear()
+    context.arena.plan.edges.values.clear()
+    context.arena.plan.edges.cursor = -1
+    context.arena.plan.may_demand_conversion = false
+    context.arena.local_rows.clear()
+    context.arena.local_next.clear()
+    if context.arena.local_first.len() > 0 { context.arena.local_first.clear() }
+    context.arena.arena_syntax.clear()
+    context.arena.out_arena_rows.clear()
+    context.arena.may_demand_conversion = false
+    context.arena.pending = -1
+    if context.struct_field_fact_rows.len() > 0 { context.struct_field_fact_rows.clear() }
+    context.struct_field_facts.clear()
+    context.view_field_values.clear()
+    context.number_retypes_known.clear()
+    context.number_retypes_found.clear()
+    context.escaped_copies.clear()
+    context.type_delta.clear()
+    context.interner_marks = foundation.InternerMarks{}
+    context.is_snapshot = false
+    context.requested_lints.clear()
+    context.suppress_positional_bool_lint = false
+}
+
+// Resets a reusable `BodyCheck` to its fresh-constructor state over `tables`
+// while preserving backing heap capacity on all reusable vectors and maps.
+body_check_reset: fn(check: ^BodyCheck, tables: foundation.ASTTables) {
+    check.read_argument = None
+    check.lambda_lender = ""
+    ownership_state_reset(^check.state)
+    check.tail_store.bodies.clear()
+    check_context_reset(^check.context)
+    check.diagnostics.clear()
+    ast_tables_clear_rows(^check.tables_own)
+    ast_tables_set_base(^check.tables_own, tables)
+    check.default_owners.clear()
+}
+
+// Takes a warm `BodyCheck` from `scratch` (already cleanly reset on return)
+// and retargets its AST overlay bases to `tables`, or initializes a fresh one.
+body_check_take: fn(scratch: ^FunctionScratch, tables: foundation.ASTTables, root_frame: Bool{false}) -> BodyCheck {
+    if scratch.reusable_context.len() > 0 && scratch.reusable_state.len() > 0 && scratch.reusable_tails.len() > 0 && scratch.reusable_tables_own.len() > 0 {
+        state: scratch.reusable_state.pop() ?? ownership_state_init()
+        tails: scratch.reusable_tails.pop() ?? statement_tail_store_init()
+        context: scratch.reusable_context.pop() ?? check_context_init()
+        ^own: scratch.reusable_tables_own.pop() ?? overlay.ast_tables_over(tables)
+        ast_tables_set_base(^own, tables)
+        return BodyCheck{state: ^^state, tail_store: ^^tails, context: ^^context, diagnostics: [foundation.Diagnostic]{}, scopes: scope_init(names_mod.module_none(), root_frame), tables_own: ^^own}
+    }
+    body_check_init(tables, root_frame)
+}
+
+// Resets and returns `check`'s reusable parts to `scratch` unless `oversized`
+// or `scratch` already holds a warm check (e.g. nested check returning).
+body_check_return: fn(scratch: ^FunctionScratch, check: ^^BodyCheck, oversized: Bool) {
+    ^taken: ^^check
+    if oversized || scratch.reusable_context.len() > 0 { return }
+    if taken.state.declarations.len() > FUNCTION_SCRATCH_LIMIT || taken.state.references.len() > FUNCTION_SCRATCH_LIMIT || taken.tables_own.expr_tag.len() > FUNCTION_SCRATCH_LIMIT || taken.tables_own.stmt_tag.len() > FUNCTION_SCRATCH_LIMIT {
+        return
+    }
+    ownership_state_reset(^taken.state)
+    taken.tail_store.bodies.clear()
+    check_context_reset(^taken.context)
+    ast_tables_clear_rows(^taken.tables_own)
+    scratch.reusable_state.push(^^taken.state)
+    scratch.reusable_tails.push(^^taken.tail_store)
+    scratch.reusable_context.push(^^taken.context)
+    scratch.reusable_tables_own.push(^^taken.tables_own)
 }
 
 // A check on another ownership state (a snapshot, a lambda's, a default's

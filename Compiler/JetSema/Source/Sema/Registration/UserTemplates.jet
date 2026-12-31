@@ -550,16 +550,186 @@ priv user_rule_module_reports: fn(graph: shared3.RegistrationGraph, index: Int) 
     reports
 }
 
-priv user_marker_matches_set: fn(graph: shared3.RegistrationGraph, marker: foundation.Marker, allowed: names.NameTable) -> Bool {
-    if names.name_count(allowed) <= 1 || marker.declaration_module != None { return true }
-    raw: shared3.graph_name_text(graph, marker.name)
-    leaf: if !raw.contains(".") {
-        raw
-    } else {
-        ^parts: raw.split(".").to_list()
-        parts.pop() ?? ""
+priv UserMarkerFilter: struct {
+    allowed: names.NameTable,
+    allowed_ids: [U32:Bool],
+    decl_modules: [Bool],
+    active: Bool,
+}
+
+priv user_marker_filter_empty: fn() -> UserMarkerFilter {
+    UserMarkerFilter{allowed: names.name_table_sized(0), allowed_ids: [U32:Bool]{}, decl_modules: [Bool]{}, active: false}
+}
+
+priv user_marker_filter_new: fn(graph: shared3.RegistrationGraph, allowed: ^^names.NameTable, decl_modules: [Bool]) -> UserMarkerFilter {
+    count: names.name_count(allowed)
+    ^ids: [U32:Bool]{}
+    loop id in 1..<count {
+        if names.name_find(graph.interner.names, allowed.texts[id]) == .Val(found) {
+            ids[found.id] = true
+        }
     }
-    names.name_find(allowed, leaf) != None
+    UserMarkerFilter{allowed: ^^allowed, allowed_ids: ^^ids, decl_modules: decl_modules.copy(), active: count > 1}
+}
+
+priv user_name_matches_filter: fn(graph: shared3.RegistrationGraph, name: names.Name, filter: UserMarkerFilter) -> Bool {
+    if !filter.active { return true }
+    if filter.allowed_ids.has_key(name.id) { return true }
+    idx: names.name_index(name)
+    if idx <= 0 || idx >= graph.interner.names.texts.len() { return false }
+    if !graph.interner.names.texts[idx].contains(".") { return false }
+    names.name_find(filter.allowed, graph.interner.names.texts[idx].rpartition(".").tail) != None
+}
+
+priv user_marker_matches_filter: fn(graph: shared3.RegistrationGraph, marker: foundation.Marker, filter: UserMarkerFilter) -> Bool {
+    if !filter.active { return true }
+    if marker.declaration_module == .Val(identity) && marker.declaration_span != None {
+        decl_idx: shared3.registration_module_index2(graph, identity) ?? return false
+        return decl_idx >= 0 && decl_idx < filter.decl_modules.len() && filter.decl_modules[decl_idx]
+    }
+    user_name_matches_filter(graph, marker.name, filter)
+}
+
+priv user_markers_match_filter: fn(graph: shared3.RegistrationGraph, markers: [foundation.Marker], filter: UserMarkerFilter) -> Bool {
+    loop marker in markers {
+        if !marker.negated && user_marker_matches_filter(graph, marker, filter) { return true }
+    }
+    false
+}
+
+priv user_module_has_matching_dsl_block: fn(graph: shared3.RegistrationGraph, module_index: Int, filter: UserMarkerFilter) -> Bool {
+    if !graph.modules[module_index].program.has_scope_member || graph.modules[module_index].program.block_spans.len() == 0 {
+        return false
+    }
+    stmt_count: graph.modules[module_index].program.tables.stmt_tag.len()
+    stmt_base: graph.modules[module_index].program.tables.stmt_base
+    loop row in 0..<stmt_count {
+        if graph.modules[module_index].program.tables.stmt_tag[row] != foundation.ASTStmtKind.ScopeMember { skip }
+        view: foundation.ast_stmt_scope_member(graph.modules[module_index].program.tables, foundation.StmtNode{id: stmt_base + U32{row}})
+        if view.dsl && user_name_matches_filter(graph, view.name, filter) { return true }
+    }
+    false
+}
+
+priv user_module_has_rule_work: fn(graph: shared3.RegistrationGraph, module_index: Int, filter: UserMarkerFilter) -> Bool {
+    if graph.modules[module_index].marker_rows.len() > 0 { return true }
+    loop item in graph.modules[module_index].program.items {
+        if item == {
+            .Struct(definition) -> {
+                if user_markers_match_filter(graph, definition.type_markers, filter) { return true }
+                loop field in definition.fields {
+                    if field.serde_markers.len() > 0 && user_markers_match_filter(graph, field.serde_markers, filter) { return true }
+                }
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+                loop block in definition.trait_impls {
+                    if block.markers.len() > 0 && user_markers_match_filter(graph, block.markers, filter) { return true }
+                    loop method in block.methods {
+                        if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                if user_markers_match_filter(graph, definition.type_markers, filter) { return true }
+                loop field in definition.fields {
+                    if field.serde_markers.len() > 0 && user_markers_match_filter(graph, field.serde_markers, filter) { return true }
+                }
+                loop variant in definition.variants {
+                    if variant.serde_markers.len() > 0 && user_markers_match_filter(graph, variant.serde_markers, filter) { return true }
+                }
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+                loop block in definition.trait_impls {
+                    if block.markers.len() > 0 && user_markers_match_filter(graph, block.markers, filter) { return true }
+                    loop method in block.methods {
+                        if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                    }
+                }
+            }
+            .Impl(implementation) -> {
+                if implementation.markers.len() > 0 && user_markers_match_filter(graph, implementation.markers, filter) { return true }
+                loop method in implementation.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+            }
+            .Distinct(definition) -> {
+                if definition.type_markers.len() > 0 && user_markers_match_filter(graph, definition.type_markers, filter) { return true }
+            }
+            .Func(function) -> {
+                if function.markers.len() > 0 && user_markers_match_filter(graph, function.markers, filter) { return true }
+            }
+            .Module(code_module) -> {
+                if items_mod.ast_module_is_code(code_module) && code_module.markers.len() > 0 && user_markers_match_filter(graph, code_module.markers, filter) { return true }
+            }
+            .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+    loop fact in graph.modules[module_index].program.rule_facts {
+        if fact.site == (Val(items_mod.RuleSite.Impl)) && !fact.marker.negated && user_marker_matches_filter(graph, fact.marker, filter) {
+            return true
+        }
+    }
+    user_module_has_matching_dsl_block(graph, module_index, filter)
+}
+
+priv user_module_has_wrap_work: fn(graph: shared3.RegistrationGraph, module_index: Int, filter: UserMarkerFilter) -> Bool {
+    loop application in graph.modules[module_index].program.applied_rules {
+        if application.site == .Val(site) && (site == items_mod.RuleSite.Expression || site == items_mod.RuleSite.Block || site == items_mod.RuleSite.Method) {
+            if application.target != None && !application.marker.negated && user_marker_matches_filter(graph, application.marker, filter) {
+                return true
+            }
+        }
+    }
+    loop item in graph.modules[module_index].program.items {
+        if item == {
+            .Func(function) -> {
+                if function.markers.len() > 0 && user_markers_match_filter(graph, function.markers, filter) { return true }
+            }
+            .Struct(definition) -> {
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+                loop block in definition.trait_impls {
+                    loop method in block.methods {
+                        if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+                loop block in definition.trait_impls {
+                    loop method in block.methods {
+                        if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                    }
+                }
+            }
+            .Impl(definition) -> {
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+            }
+            .Trait(definition) -> {
+                loop method in definition.methods {
+                    if method.markers.len() > 0 && user_markers_match_filter(graph, method.markers, filter) { return true }
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    expr_count: graph.modules[module_index].program.tables.expr_tag.len()
+    expr_base: graph.modules[module_index].program.tables.expr_base
+    loop row in 0..<expr_count {
+        if graph.modules[module_index].program.tables.expr_tag[row] != foundation.ASTExprKind.Tainted { skip }
+        tainted_view: foundation.ast_expr_tainted(graph.modules[module_index].program.tables, foundation.ExprNode{id: expr_base + U32{row}})
+        tag: tainted_view.tag
+        if tag == names.name_empty() { skip }
+        if user_name_matches_filter(graph, tag, filter) { return true }
+    }
+    false
 }
 
 priv user_rule_ensure_names: fn(graph: shared3.RegistrationGraph, ast_names: ^names.NameTable, has_local: ^Bool) {
@@ -569,8 +739,8 @@ priv user_rule_ensure_names: fn(graph: shared3.RegistrationGraph, ast_names: ^na
     }
 }
 
-priv user_rule_body_in: fn(tables: foundation.ASTTables, graph: shared3.RegistrationGraph, module_identity: names.ModuleID, marker: foundation.Marker, reports_by_module: [[shared3.DeriveReport]], rule_names: names.NameTable) -> UserRule? {
-    if !user_marker_matches_set(graph, marker, rule_names) { return None }
+priv user_rule_body_in: fn(tables: foundation.ASTTables, graph: shared3.RegistrationGraph, module_identity: names.ModuleID, marker: foundation.Marker, reports_by_module: [[shared3.DeriveReport]], rule_filter: UserMarkerFilter) -> UserRule? {
+    if !user_marker_matches_filter(graph, marker, rule_filter) { return None }
     user_rule_body(tables, graph, module_identity, marker, reports_by_module)
 }
 
@@ -773,61 +943,95 @@ user_rule_existing_span: fn(ast_names: names.NameTable, items: [foundation.Item]
     None
 }
 
-priv user_rule_collect_fields: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, fields: [foundation.Field], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+priv user_rule_collect_fields: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, fields: [foundation.Field], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     loop field in fields {
-        if field.serde_markers.len() == 0 { skip }
-        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, owner, "fields", shared3.graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
+        if field.serde_markers.len() == 0 || !user_markers_match_filter(graph, field.serde_markers, rule_filter) { skip }
+        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, owner, "fields", shared3.graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
     }
 }
 
 // The rules the items of module `module_index` apply, each expanded in
 // `tables`, the module's chunk, which `imports` copies each rule's template
 // into once (sema_user_rule_expand); the generated items join `generated`.
-user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Struct(definition) -> {
                 ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
-                user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                if definition.type_markers.len() > 0 && user_markers_match_filter(graph, definition.type_markers, rule_filter) {
+                    user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                }
+                if definition.fields.len() > 0 {
+                    ^has_field_rule: false
+                    loop field in definition.fields {
+                        if field.serde_markers.len() > 0 && user_markers_match_filter(graph, field.serde_markers, rule_filter) {
+                            has_field_rule = true
+                            break
+                        }
+                    }
+                    if has_field_rule {
+                        user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                    }
+                }
                 loop method in definition.methods {
-                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    if method.markers.len() == 0 || !user_markers_match_filter(graph, method.markers, rule_filter) { skip }
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        if method.markers.len() == 0 || !user_markers_match_filter(graph, method.markers, rule_filter) { skip }
+                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Enum(definition) -> {
                 ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
-                user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                if definition.type_markers.len() > 0 && user_markers_match_filter(graph, definition.type_markers, rule_filter) {
+                    user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                }
+                if definition.fields.len() > 0 {
+                    ^has_field_rule: false
+                    loop field in definition.fields {
+                        if field.serde_markers.len() > 0 && user_markers_match_filter(graph, field.serde_markers, rule_filter) {
+                            has_field_rule = true
+                            break
+                        }
+                    }
+                    if has_field_rule {
+                        user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                    }
+                }
                 loop (index, variant) in definition.variants {
-                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "cases", shared3.graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
+                    if variant.serde_markers.len() == 0 || !user_markers_match_filter(graph, variant.serde_markers, rule_filter) { skip }
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "cases", shared3.graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop method in definition.methods {
-                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    if method.markers.len() == 0 || !user_markers_match_filter(graph, method.markers, rule_filter) { skip }
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        if method.markers.len() == 0 || !user_markers_match_filter(graph, method.markers, rule_filter) { skip }
+                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Impl(implementation) -> {
                 ^type_info: foundation.CtValue?{None}
                 loop method in implementation.methods {
-                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    if method.markers.len() == 0 || !user_markers_match_filter(graph, method.markers, rule_filter) { skip }
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
             }
             .Distinct(definition) -> {
-                ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                if definition.type_markers.len() > 0 && user_markers_match_filter(graph, definition.type_markers, rule_filter) {
+                    ^type_info: foundation.CtValue?{None}
+                    user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                }
             }
             .Module(code_module) -> {
-                if items_mod.ast_module_is_code(code_module) {
-                    user_rule_collect_code_module(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
+                if items_mod.ast_module_is_code(code_module) && code_module.markers.len() > 0 && user_markers_match_filter(graph, code_module.markers, rule_filter) {
+                    user_rule_collect_code_module(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
                 }
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -837,9 +1041,10 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
     ^registry: shared3.MarkerRegistry?{None}
     loop item in graph.modules[module_index].program.items {
         if item == .Func(function) {
+            if function.markers.len() == 0 { skip }
             loop marker in function.markers {
                 if marker.negated { skip }
-                rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
+                rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? skip
                 markers: user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? skip
                 info: user_template_function_info(graph, module_index, function, markers) ?? skip
                 user_rule_ensure_names(graph, ^ast_names, ^has_local)
@@ -856,16 +1061,20 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Impl(implementation) -> {
-                user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
+                if implementation.markers.len() > 0 && user_markers_match_filter(graph, implementation.markers, rule_filter) {
+                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
+                }
             }
             .Struct(definition) -> {
                 loop block in definition.trait_impls {
-                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
+                    if block.markers.len() == 0 || !user_markers_match_filter(graph, block.markers, rule_filter) { skip }
+                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop block in definition.trait_impls {
-                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
+                    if block.markers.len() == 0 || !user_markers_match_filter(graph, block.markers, rule_filter) { skip }
+                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -875,28 +1084,37 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
     // checked routine and kept the conversion's markers as Impl-site facts
     // on its source type's span (FailureLaw.jet), the only Impl-site facts.
     if graph.modules[module_index].program.rule_facts.len() > 0 {
-        source_bytes: graph.modules[module_index].source.bytes()
+        ^has_fact_rule: false
         loop fact in graph.modules[module_index].program.rule_facts {
-            if fact.site != (Val(items_mod.RuleSite.Impl)) || fact.marker.negated { skip }
-            span: fact.target ?? skip
-            if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
-            from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
-            ^type_info: foundation.CtValue?{None}
-            user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+            if fact.site == (Val(items_mod.RuleSite.Impl)) && !fact.marker.negated && user_marker_matches_filter(graph, fact.marker, rule_filter) {
+                has_fact_rule = true
+                break
+            }
+        }
+        if has_fact_rule {
+            source_bytes: graph.modules[module_index].source.bytes()
+            loop fact in graph.modules[module_index].program.rule_facts {
+                if fact.site != (Val(items_mod.RuleSite.Impl)) || fact.marker.negated { skip }
+                span: fact.target ?? skip
+                if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
+                from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
+                ^type_info: foundation.CtValue?{None}
+                user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+            }
         }
     }
     // A `.Block` rule receives the text inside Jet's closed braces as its
     // `target` value. The rule body can check that text and emit ordinary Jet
     // items through the same typed path as a type or function rule (declared
-    // text blocks). Only modules with a parsed `.ScopeMember` statement can
-    // hold a declared text block.
-    if graph.modules[module_index].program.has_scope_member && graph.modules[module_index].program.block_spans.len() > 0 {
+    // text blocks). Only modules with a parsed `.ScopeMember` statement whose
+    // name matches an active rule can hold a declared text block.
+    if user_module_has_matching_dsl_block(graph, module_index, rule_filter) {
         ^blocks: [UserTextBlock]{}
         loop item in graph.modules[module_index].program.items { user_text_blocks_in_item(graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].source, graph.modules[module_index].program.block_spans, ^blocks) }
         loop block in blocks {
             block_name_id: names.name_find(graph.interner.names, block.name) ?? skip
             marker: foundation.Marker{name: block_name_id, negated: false, name_span: block.span.copy(), args: [foundation.MarkerCallArg]{}, arg_labels: [foundation.CallLabel?]{}, span: block.span.copy(), ct: None}
-            rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
+            rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? skip
             user_rule_ensure_names(graph, ^ast_names, ^has_local)
             expanded: user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, foundation.CtValue.Str{value: block.text.copy()}, block.site, ^diagnostics) ?? skip
             if !user_rule_row_admits(rule, block.name, block.site, expanded, ^diagnostics) { skip }
@@ -908,12 +1126,12 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
 // A struct's or enum's own rules see its TypeInfo, built once for the type
 // and the rules on its members (`type_info`); a function written directly
 // in such a rule is a member of `owner` (written at `owner_span`).
-user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, owner_span: foundation.Span, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, owner_span: foundation.Span, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if markers.len() == 0 { return }
     ^reflections: [foundation.NamedCtValue]{}
     loop marker in markers {
         if marker.negated { skip }
-        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
+        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? skip
         if type_info == None { type_info = user_template_target_info(graph, module_index, owner, engine, ^reads, ^registries, true, ^reflections) }
         info: type_info.copy() ?? skip
         user_rule_ensure_names(graph, ^ast_names, ^has_local)
@@ -928,11 +1146,11 @@ user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.Targ
 // field, a CaseInfo for a case (found at `at`), a MethodInfo for a method. A
 // member the TypeInfo leaves out (a computed field, a method of a trait impl)
 // sees a handle naming it.
-user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if markers.len() == 0 { return }
     loop marker in markers {
         if marker.negated { skip }
-        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
+        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? skip
         if type_info == None { type_info = user_template_type_info_with_engine(graph, module_index, owner, engine, ^reads, ^registries) }
         info: user_template_member_info(type_info, list, member, at) ?? user_template_handle(graph.interner.names, kind, member)
         user_rule_ensure_names(graph, ^ast_names, ^has_local)
@@ -946,12 +1164,12 @@ user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
 // for each of its modules: its name and identity, the TypeInfo of each struct
 // and enum, the FunctionInfo of each function written in its body, the
 // module's own written markers and the comments written in it.
-user_rule_collect_code_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, code_module: foundation.ModuleDef, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_code_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, code_module: foundation.ModuleDef, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if code_module.markers.len() == 0 { return }
     ^module_info: foundation.CtValue?{None}
     loop marker in code_module.markers {
         if marker.negated { skip }
-        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
+        rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? skip
         if module_info == None {
             module_info = user_template_module_info(graph, engine, ^reads, ^registries, module_index, code_module)
         }
@@ -1163,9 +1381,9 @@ user_template_handle: fn(ast_names: names.NameTable, kind: String, name: String)
     foundation.CtValue.Struct{type_name: "{kind}", fields: [foundation.NamedCtValue]{foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: "{name}"}}}}
 }
 
-priv user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, marker: foundation.Marker, type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+priv user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, marker: foundation.Marker, type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if marker.negated { return }
-    rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? return
+    rule: user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_filter) ?? return
     if type_info == None {
         type_info = user_template_type_info_with_engine(graph, module_index, type_name_value, engine, ^reads, ^registries)
         if type_info == None {
@@ -1182,10 +1400,10 @@ priv user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, engine:
 // One impl's markers: each rule body runs over the implementing type's
 // TypeInfo, or over a handle naming the type when the type has no
 // registered declaration here (`impl Err.From(String)`, by its source).
-user_rule_collect_impl: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, markers: [foundation.Marker], generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_impl: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_filter: UserMarkerFilter, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, markers: [foundation.Marker], generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     ^type_info: foundation.CtValue?{None}
     loop marker in markers {
-        user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
+        user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_filter, reports_by_module, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
     }
 }
 
@@ -1520,7 +1738,7 @@ priv user_tier_scan_parts: fn(graph: shared3.RegistrationGraph, bounds: [Int], a
     done
 }
 
-priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], local_names: ^names.NameTable, has_local: ^Bool, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], module_index: Int) -> UserRuleModulePlan {
+priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], local_names: ^names.NameTable, has_local: ^Bool, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], module_index: Int) -> UserRuleModulePlan {
     if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] {
         return UserRuleModulePlan{module_index: module_index, chunk: nodes.ast_tables(), imports: shared3.DeriveImports{}, generated: [foundation.Item]{}, diagnostics: [foundation.Diagnostic]{}, late_names: [String]{}}
     }
@@ -1534,7 +1752,7 @@ priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: 
             user_rule_local_check(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
         }
     }
-    user_rule_collect_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, rule_names, reports_by_module, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
+    user_rule_collect_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, rule_filter, reports_by_module, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
     ^late_names: [String]{}
     if has_local && names.name_count(local_names) > base_count {
         late_names = names.name_table_slice_texts(local_names, base_count)
@@ -1543,7 +1761,7 @@ priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: 
     UserRuleModulePlan{module_index: module_index, chunk: ^^chunk, imports: ^^imports, generated: ^^generated, diagnostics: ^^diagnostics, late_names: ^^late_names}
 }
 
-priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, indices: ^^[Int]) -> [UserRuleModulePlan] {
+priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, indices: ^^[Int]) -> [UserRuleModulePlan] {
     ^owned: ^^indices
     ^done: [UserRuleModulePlan]{}
     ^local_names: ^^kept
@@ -1552,7 +1770,7 @@ priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: la
     ^registries: [shared3.MarkerRegistry?]{}
     loop owned.len() > 0 {
         mod_idx: owned.pop() ?? break
-        done.push(user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, mod_idx))
+        done.push(user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_filter, rule_body_modules, reports_by_module, mod_idx))
     }
     done
 }
@@ -1565,17 +1783,17 @@ priv user_rule_plan_place: fn(done: ^[UserRuleModulePlan], slots: ^[UserRuleModu
     }
 }
 
-priv user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], parts: ^[[Int]], spare: ^[names.NameTable], slots: ^[UserRuleModulePlan?]) Err! {
+priv user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], parts: ^[[Int]], spare: ^[names.NameTable], slots: ^[UserRuleModulePlan?]) Err! {
     part: parts.pop() ?? return
     kept: spare.pop() ?? names.name_table_sized(4)
     if parts.len() == 0 {
-        ^done: user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^kept, ^^part)
+        ^done: user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, ^^part)
         user_rule_plan_place(^done, ^slots)
         return
     }
     sema_user_rule_group: #Task(.Group) {
-        head: #Task user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^kept, ^^part)
-        user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^parts, ^spare, ^slots)!
+        head: #Task user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, ^^part)
+        user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^parts, ^spare, ^slots)!
         ^done: threads_mod.compiler_threads_joined(head)
         user_rule_plan_place(^done, ^slots)
     }
@@ -1605,12 +1823,12 @@ priv user_rule_commit_plan: fn(type_delta: ^[foundation.InternerDelta], graph: ^
     user_template_register(^type_delta, ^graph, module_index, chunk, imports, generated, diagnostics)
 }
 
-priv user_wrap_plan_part: fn(graph: shared3.RegistrationGraph, wrap_names: names.NameTable, indices: ^^[Int]) -> [UserWrapModulePlan] {
+priv user_wrap_plan_part: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, indices: ^^[Int]) -> [UserWrapModulePlan] {
     ^owned: ^^indices
     ^done: [UserWrapModulePlan]{}
     loop owned.len() > 0 {
         mod_idx: owned.pop() ?? break
-        done.push(user_wrap_plan_module_with(graph, mod_idx, wrap_names))
+        done.push(user_wrap_plan_module_with(graph, mod_idx, wrap_filter))
     }
     done
 }
@@ -1623,16 +1841,16 @@ priv user_wrap_plan_place: fn(done: ^[UserWrapModulePlan], slots: ^[UserWrapModu
     }
 }
 
-priv user_wrap_plan_workers: fn(graph: shared3.RegistrationGraph, wrap_names: names.NameTable, parts: ^[[Int]], slots: ^[UserWrapModulePlan?]) Err! {
+priv user_wrap_plan_workers: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, parts: ^[[Int]], slots: ^[UserWrapModulePlan?]) Err! {
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        ^done: user_wrap_plan_part(graph, wrap_names, ^^part)
+        ^done: user_wrap_plan_part(graph, wrap_filter, ^^part)
         user_wrap_plan_place(^done, ^slots)
         return
     }
     sema_user_wrap_group: #Task(.Group) {
-        head: #Task user_wrap_plan_part(graph, wrap_names, ^^part)
-        user_wrap_plan_workers(graph, wrap_names, ^parts, ^slots)!
+        head: #Task user_wrap_plan_part(graph, wrap_filter, ^^part)
+        user_wrap_plan_workers(graph, wrap_filter, ^parts, ^slots)!
         ^done: threads_mod.compiler_threads_joined(head)
         user_wrap_plan_place(^done, ^slots)
     }
@@ -1677,14 +1895,14 @@ UserWrapExpression: struct {
 }
 
 priv user_wrap_plan_module: fn(graph: shared3.RegistrationGraph, module_index: Int) -> UserWrapModulePlan {
-    user_wrap_plan_module_with(graph, module_index, names.name_table_sized(0))
+    user_wrap_plan_module_with(graph, module_index, user_marker_filter_empty())
 }
 
-priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_index: Int, wrap_names: names.NameTable) -> UserWrapModulePlan {
+priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_index: Int, wrap_filter: UserMarkerFilter) -> UserWrapModulePlan {
     if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] {
         return UserWrapModulePlan{module_index: module_index, exprs: UserWrapExprPlan{scratch: nodes.ast_tables(), problems: [foundation.Diagnostic]{}, planned: [UserWrapExpression]{}, planned_tainted: [UserWrapTainted]{}}, site_scratch: nodes.ast_tables(), site_problems: [foundation.Diagnostic]{}, sites: [UserWrapSite]{}}
     }
-    exprs: user_wrap_plan_expressions_with(graph, module_index, wrap_names)
+    exprs: user_wrap_plan_expressions_with(graph, module_index, wrap_filter)
     ^wrap_delta: [foundation.InternerDelta]{}
     ^sites: [UserWrapSite]{}
     ^scratch: nodes.ast_tables()
@@ -1693,30 +1911,30 @@ priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_ind
     // the target's module like any marker use.
     loop item_index in 0..<graph.modules[module_index].program.items.len() {
         if graph.modules[module_index].program.items[item_index] == {
-            .Func(function) -> user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, function, item_index, ^scratch, ^sites, ^problems)
+            .Func(function) -> user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, function, item_index, ^scratch, ^sites, ^problems)
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, method, item_index, ^scratch, ^sites, ^problems)
+                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, method, item_index, ^scratch, ^sites, ^problems)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, method, item_index, ^scratch, ^sites, ^problems)
+                        user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, method, item_index, ^scratch, ^sites, ^problems)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, method, item_index, ^scratch, ^sites, ^problems)
+                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, method, item_index, ^scratch, ^sites, ^problems)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, method, item_index, ^scratch, ^sites, ^problems)
+                        user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, method, item_index, ^scratch, ^sites, ^problems)
                     }
                 }
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_names, method, item_index, ^scratch, ^sites, ^problems)
+                    user_wrap_plan_with(^wrap_delta, graph, module_index, wrap_filter, method, item_index, ^scratch, ^sites, ^problems)
                 }
             }
             .Trait(definition) -> {
@@ -1724,7 +1942,7 @@ priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_ind
                 // declares with its own body (or inherits the default as
                 // its own); the wrap goes on those bodies.
                 loop method in definition.methods {
-                    user_wrap_refuse_bodiless_with(^wrap_delta, graph, module_index, wrap_names, method.markers, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
+                    user_wrap_refuse_bodiless_with(^wrap_delta, graph, module_index, wrap_filter, method.markers, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
                 }
                 // A package marker before a requirement is a method-site
                 // applied-rule row whose target is the marker itself; it
@@ -1735,7 +1953,7 @@ priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_ind
                     if target.start < definition.span.start || target.end > definition.span.end { skip }
                     loop method in definition.methods {
                         if method.span.start < target.end { skip }
-                        user_wrap_refuse_bodiless_marker_with(^wrap_delta, graph, module_index, wrap_names, application.marker, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
+                        user_wrap_refuse_bodiless_marker_with(^wrap_delta, graph, module_index, wrap_filter, application.marker, method.name, method.span, "a trait method, which each implementation declares with its own body", ^scratch, ^problems)
                         break
                     }
                 }
@@ -1776,14 +1994,14 @@ user_wrap_lower_module: fn(graph: ^shared3.RegistrationGraph, module_index: Int)
 // The wrap uses `function`'s markers name, as SemaUserWrapSite `sites`
 // rows; a foreign function has no body to wrap.
 user_wrap_plan: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, function: foundation.Func, item: Int, scratch: ^foundation.ASTTables, sites: ^[UserWrapSite], diagnostics: ^[foundation.Diagnostic]) {
-    user_wrap_plan_with(^type_delta, graph, module_index, names.name_table_sized(0), function, item, ^scratch, ^sites, ^diagnostics)
+    user_wrap_plan_with(^type_delta, graph, module_index, user_marker_filter_empty(), function, item, ^scratch, ^sites, ^diagnostics)
 }
 
-priv user_wrap_plan_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_names: names.NameTable, function: foundation.Func, item: Int, scratch: ^foundation.ASTTables, sites: ^[UserWrapSite], diagnostics: ^[foundation.Diagnostic]) {
+priv user_wrap_plan_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_filter: UserMarkerFilter, function: foundation.Func, item: Int, scratch: ^foundation.ASTTables, sites: ^[UserWrapSite], diagnostics: ^[foundation.Diagnostic]) {
     if function.markers.len() == 0 { return }
     ^uses: [UserWrapUse]{}
     loop marker in function.markers {
-        user_wrap_collect_with(^type_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_names, marker, ^scratch, ^uses, ^diagnostics, 0)
+        user_wrap_collect_with(^type_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_filter, marker, ^scratch, ^uses, ^diagnostics, 0)
     }
     if uses.len() == 0 { return }
     if function.inline_foreign != None {
@@ -1794,23 +2012,23 @@ priv user_wrap_plan_with: fn(type_delta: ^[foundation.InternerDelta], graph: sha
 }
 
 user_wrap_refuse_bodiless: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, markers: [foundation.Marker], name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
-    user_wrap_refuse_bodiless_with(^type_delta, graph, module_index, names.name_table_sized(0), markers, name, span, kind, ^scratch, ^diagnostics)
+    user_wrap_refuse_bodiless_with(^type_delta, graph, module_index, user_marker_filter_empty(), markers, name, span, kind, ^scratch, ^diagnostics)
 }
 
-priv user_wrap_refuse_bodiless_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_names: names.NameTable, markers: [foundation.Marker], name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
+priv user_wrap_refuse_bodiless_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_filter: UserMarkerFilter, markers: [foundation.Marker], name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
     loop marker in markers {
-        user_wrap_refuse_bodiless_marker_with(^type_delta, graph, module_index, wrap_names, marker, name, span, kind, ^scratch, ^diagnostics)
+        user_wrap_refuse_bodiless_marker_with(^type_delta, graph, module_index, wrap_filter, marker, name, span, kind, ^scratch, ^diagnostics)
     }
 }
 
 // One marker's refusals for sema_user_wrap_refuse_bodiless.
 user_wrap_refuse_bodiless_marker: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, marker: foundation.Marker, name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
-    user_wrap_refuse_bodiless_marker_with(^type_delta, graph, module_index, names.name_table_sized(0), marker, name, span, kind, ^scratch, ^diagnostics)
+    user_wrap_refuse_bodiless_marker_with(^type_delta, graph, module_index, user_marker_filter_empty(), marker, name, span, kind, ^scratch, ^diagnostics)
 }
 
-priv user_wrap_refuse_bodiless_marker_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_names: names.NameTable, marker: foundation.Marker, name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
+priv user_wrap_refuse_bodiless_marker_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, wrap_filter: UserMarkerFilter, marker: foundation.Marker, name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
     ^uses: [UserWrapUse]{}
-    user_wrap_collect_with(^type_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_names, marker, ^scratch, ^uses, ^diagnostics, 0)
+    user_wrap_collect_with(^type_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_filter, marker, ^scratch, ^uses, ^diagnostics, 0)
     loop each in uses {
         diagnostics.push(shared3.wrap_bodiless_error(each.application.marker, shared3.graph_name_text(graph, name), kind, each.application.span))
     }
@@ -1823,17 +2041,17 @@ priv user_wrap_refuse_bodiless_marker_with: fn(type_delta: ^[foundation.Interner
 // argument nodes copied into `scratch`, which the lowering copies on into
 // the target's tables.
 user_wrap_collect: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, target_index: Int, scope_identity: names.ModuleID, marker: foundation.Marker, scratch: ^foundation.ASTTables, uses: ^[UserWrapUse], diagnostics: ^[foundation.Diagnostic], depth: Int) {
-    user_wrap_collect_with(^type_delta, graph, target_index, scope_identity, names.name_table_sized(0), marker, ^scratch, ^uses, ^diagnostics, depth)
+    user_wrap_collect_with(^type_delta, graph, target_index, scope_identity, user_marker_filter_empty(), marker, ^scratch, ^uses, ^diagnostics, depth)
 }
 
-priv user_wrap_collect_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, target_index: Int, scope_identity: names.ModuleID, wrap_names: names.NameTable, marker: foundation.Marker, scratch: ^foundation.ASTTables, uses: ^[UserWrapUse], diagnostics: ^[foundation.Diagnostic], depth: Int) {
+priv user_wrap_collect_with: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, target_index: Int, scope_identity: names.ModuleID, wrap_filter: UserMarkerFilter, marker: foundation.Marker, scratch: ^foundation.ASTTables, uses: ^[UserWrapUse], diagnostics: ^[foundation.Diagnostic], depth: Int) {
     if marker.negated || depth > shared3.USER_WRAP_GROUP_DEPTH { return }
-    if depth == 0 && !user_marker_matches_set(graph, marker, wrap_names) { return }
+    if depth == 0 && !user_marker_matches_filter(graph, marker, wrap_filter) { return }
     resolved: shared3.marker_module_resolve_application(graph, scope_identity, marker)
     declaration: resolved.declaration ?? return
     if declaration.group == .Val(members) {
         loop member in members {
-            user_wrap_collect_with(^type_delta, graph, target_index, resolved.declaring_module_identity, wrap_names, member, ^scratch, ^uses, ^diagnostics, depth + 1)
+            user_wrap_collect_with(^type_delta, graph, target_index, resolved.declaring_module_identity, wrap_filter, member, ^scratch, ^uses, ^diagnostics, depth + 1)
         }
         return
     }
@@ -1923,10 +2141,10 @@ user_wrap_place_uses: fn(graph: ^shared3.RegistrationGraph, module_index: Int, s
 // its block the same kind of closure. Both kinds of block yield their last
 // value, and their jumps are the body check's E0983.
 priv user_wrap_plan_expressions: fn(graph: shared3.RegistrationGraph, module_index: Int) -> UserWrapExprPlan {
-    user_wrap_plan_expressions_with(graph, module_index, names.name_table_sized(0))
+    user_wrap_plan_expressions_with(graph, module_index, user_marker_filter_empty())
 }
 
-priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, module_index: Int, wrap_names: names.NameTable) -> UserWrapExprPlan {
+priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, module_index: Int, wrap_filter: UserMarkerFilter) -> UserWrapExprPlan {
     ^wrap_delta: [foundation.InternerDelta]{}
     ^scratch: nodes.ast_tables()
     ^problems: [foundation.Diagnostic]{}
@@ -1935,7 +2153,7 @@ priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, modul
         if application.site == .Val(site) && (site == items_mod.RuleSite.Expression || site == items_mod.RuleSite.Block) {
             if application.target == .Val(target) {
                 ^uses: [UserWrapUse]{}
-                user_wrap_collect_with(^wrap_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_names, application.marker, ^scratch, ^uses, ^problems, 0)
+                user_wrap_collect_with(^wrap_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_filter, application.marker, ^scratch, ^uses, ^problems, 0)
                 if uses.len() > 0 { planned.push(UserWrapExpression{target: target, marker: shared3.graph_name_text(graph, application.marker.name), block: site == items_mod.RuleSite.Block, uses: ^^uses}) }
             }
         }
@@ -1944,23 +2162,15 @@ priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, modul
     module_identity: graph.modules[module_index].module_identity
     expr_count: graph.modules[module_index].program.tables.expr_tag.len()
     expr_base: graph.modules[module_index].program.tables.expr_base
-    has_wrap_filter: names.name_count(wrap_names) > 1
     loop row in 0..<expr_count {
         if graph.modules[module_index].program.tables.expr_tag[row] != foundation.ASTExprKind.Tainted { skip }
         node: foundation.ExprNode{id: expr_base + U32{row}}
         tainted_view: foundation.ast_expr_tainted(graph.modules[module_index].program.tables, node)
         tag: tainted_view.tag
         if tag == names.name_empty() { skip }
+        if !user_name_matches_filter(graph, tag, wrap_filter) { skip }
         tag_text: shared3.graph_name_text(graph, tag)
         if tag_text == expressions.AST_TAG_DIR_REFUSED || tag_text == expressions.AST_TAG_DIR_READ || tag_text == marker_names.MARKER_DIR { skip }
-        if has_wrap_filter {
-            if !tag_text.contains(".") {
-                if names.name_find(wrap_names, tag_text) == None { skip }
-            } else {
-                ^parts: tag_text.split(".").to_list()
-                if names.name_find(wrap_names, parts.pop() ?? "") == None { skip }
-            }
-        }
         if shared3.tag_exists_in_graph(tag_text, module_identity, graph) { skip }
         span: tainted_view.span
         bare_marker: foundation.Marker{name: tag, negated: false, name_span: span, args: [foundation.MarkerCallArg]{}, arg_labels: [foundation.CallLabel?]{}, span: span, ct: None}
@@ -1976,7 +2186,7 @@ priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, modul
         }
         if !allows_expr { skip }
         ^uses: [UserWrapUse]{}
-        user_wrap_collect_with(^wrap_delta, graph, module_index, module_identity, wrap_names, bare_marker, ^scratch, ^uses, ^problems, 0)
+        user_wrap_collect_with(^wrap_delta, graph, module_index, module_identity, wrap_filter, bare_marker, ^scratch, ^uses, ^problems, 0)
         if uses.len() > 0 {
             planned_tainted.push(UserWrapTainted{node: node, target: span, uses: ^^uses})
         }
@@ -2694,11 +2904,12 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                 rule_eligible[source_idx] = true
             }
         }
+        rule_filter: user_marker_filter_new(graph, ^^rule_names, rule_body_modules)
         ^eligible_rule_mods: [Int]{}
         ^eligible_rule_weights: [Int]{}
         ^eligible_rule_work: 0
         loop mod_idx in 0..<module_count_value {
-            if !rule_eligible[mod_idx] { skip }
+            if !rule_eligible[mod_idx] || !user_module_has_rule_work(graph, mod_idx, rule_filter) { skip }
             eligible_rule_mods.push(mod_idx)
             w: tier_weights[mod_idx]
             eligible_rule_weights.push(w)
@@ -2715,7 +2926,7 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                 ^reads: shared3.ComptimeReflectionReads{}
                 ^registries: [MarkerRegistry?]{}
                 loop module_index in eligible_rule_mods {
-                    plan: user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, module_index)
+                    plan: user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_filter, rule_body_modules, reports_by_module, module_index)
                     if plan.generated.len() > 0 { rule_generated[module_index] = true }
                     user_rule_commit_plan(^type_delta, ^graph, base_count, ^^plan)
                 }
@@ -2739,7 +2950,7 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                 // The graph stands still until the plans are committed, so the
                 // workers share the root names their types show.
                 #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
-                    user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^rule_parts, ^spare, ^plan_slots)!
+                    user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^rule_parts, ^spare, ^plan_slots)!
                 }
                 loop module_index in eligible_rule_mods {
                     slot: replace(^plan_slots[module_index], UserRuleModulePlan?{None})
@@ -2771,11 +2982,12 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                 wrap_eligible[source_idx] = true
             }
         }
+        wrap_filter: user_marker_filter_new(graph, ^^wrap_names, wrap_or_group_modules)
         ^eligible_wrap_mods: [Int]{}
         ^wrap_weights: [Int]{}
         ^wrap_work: 0
         loop mod_idx in 0..<module_count_value {
-            if !wrap_eligible[mod_idx] { skip }
+            if !wrap_eligible[mod_idx] || !user_module_has_wrap_work(graph, mod_idx, wrap_filter) { skip }
             w: graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.expr_tag.len() + 1
             eligible_wrap_mods.push(mod_idx)
             wrap_weights.push(w)
@@ -2785,7 +2997,7 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
             wrap_workers: threads_mod.compiler_threads_admit(threads, eligible_wrap_mods.len(), wrap_work, USER_WRAP_MIN_WORK_PER_THREAD, 0, 0)
             if wrap_workers <= 1 {
                 loop module_index in eligible_wrap_mods {
-                    plan: user_wrap_plan_module_with(graph, module_index, wrap_names)
+                    plan: user_wrap_plan_module_with(graph, module_index, wrap_filter)
                     user_wrap_apply_module(^graph, ^^plan)
                 }
             } else {
@@ -2805,7 +3017,7 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                 ^wrap_slots: [UserWrapModulePlan?]{}
                 wrap_slots.try_reserve(module_count_value) !! ()
                 loop _ in 0..<module_count_value { wrap_slots.push(None) }
-                user_wrap_plan_workers(graph, wrap_names, ^wrap_parts, ^wrap_slots)!
+                user_wrap_plan_workers(graph, wrap_filter, ^wrap_parts, ^wrap_slots)!
                 loop module_index in eligible_wrap_mods {
                     slot: replace(^wrap_slots[module_index], UserWrapModulePlan?{None})
                     plan: threads_mod.compiler_threads_slot_taken(^^slot)

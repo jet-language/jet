@@ -635,14 +635,70 @@ priv stream_claim: fn(state: ^StreamReady) -> StreamTicket? {
     Val(state.tickets[index].copy())
 }
 
-priv stream_next: fn(queue: StreamQueue) -> StreamTicket? {
+priv STREAM_CLAIM_BATCH_MAX: 8
+priv STREAM_CLAIM_NODE_BUDGET: 512
+
+// Claim up to STREAM_CLAIM_BATCH_MAX small/medium body tickets (capped at
+// STREAM_CLAIM_NODE_BUDGET AST nodes) per ready-lock acquisition. Declarations,
+// module preparations, and large bodies are always claimed one at a time.
+priv stream_claim_batch: fn(state: ^StreamReady, out: ^[StreamTicket]) -> Bool {
+    out.clear()
+    if shared3.sema_module_body_ready(state.schedule, state.module_count, state.admitted.len()) {
+        node: state.schedule.ready[0]
+        declaration: node < state.module_count
+        slot: if declaration { node } else { node - state.module_count }
+        ^ticket: state.admitted[slot].copy()
+        if state.heap.len() == 0 || ticket.claim.size > state.weights[state.heap[0]] {
+            ticket.start = task_graph.compiler_task_schedule_next(^state.schedule)
+            ticket.declaration = declaration
+            out.push(^^ticket)
+            return true
+        }
+    }
+    if state.heap.len() == 0 { return false }
+    first_index: task_graph.compiler_task_heap_pop(^state.heap, state.weights)
+    first: state.tickets[first_index].copy()
+    ^nodes: state.weights[first_index] /% 2
+    can_batch: first.claim.position >= 0 && !first.declaration
+    out.push(^^first)
+    if !can_batch { return true }
+    loop out.len() < STREAM_CLAIM_BATCH_MAX && nodes < STREAM_CLAIM_NODE_BUDGET && state.heap.len() > 0 {
+        if state.waiters > 0 && state.heap.len() <= state.waiters { break }
+        if shared3.sema_module_body_ready(state.schedule, state.module_count, state.admitted.len()) {
+            node: state.schedule.ready[0]
+            slot: if node < state.module_count { node } else { node - state.module_count }
+            if state.admitted[slot].claim.size > state.weights[state.heap[0]] { break }
+        }
+        next_index: state.heap[0]
+        if state.tickets[next_index].claim.position < 0 || state.tickets[next_index].declaration { break }
+        next_nodes: state.weights[next_index] /% 2
+        if nodes + next_nodes > STREAM_CLAIM_NODE_BUDGET { break }
+        popped: task_graph.compiler_task_heap_pop(^state.heap, state.weights)
+        out.push(state.tickets[popped].copy())
+        nodes += next_nodes
+    }
+    true
+}
+
+priv stream_next_batch: fn(queue: StreamQueue, out: ^[StreamTicket]) -> Bool {
     ^guard: queue.ready.guard_edit()
     if !stream_runnable(guard.value) {
         guard.value.waiters += 1
         guard.wait(queue.changed, fn(state) { stream_runnable(state) }) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         guard.value.waiters -= 1
     }
-    stream_claim(^guard.value)
+    stream_claim_batch(^guard.value, ^out)
+}
+
+priv stream_repush: fn(queue: StreamQueue, tickets: ^^[StreamTicket]) {
+    ^rows: ^^tickets
+    if rows.len() == 0 { return }
+    ^guard: queue.ready.guard_edit()
+    loop {
+        ticket: rows.pop() ?? break
+        stream_push(^guard.value, ticket, ticket.claim.size * 2 + 1)
+    }
+    if guard.value.waiters > 0 && stream_runnable(guard.value) { queue.changed.notify_all() }
 }
 
 priv stream_release: fn(queue: StreamQueue, work: StreamModuleWork, methods: [shared3.BodyJob], prepared: Bool, start: task_graph.CompilerTaskStart?) {
@@ -961,20 +1017,26 @@ priv StreamInFlight: struct {
     module_index: Int{-1},
     claim: shared3.BodyClaim{shared3.BodyClaim{position: -1, job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel}}},
     checked: Int{0},
+    pending: [StreamTicket]{[StreamTicket]{}},
 }
 
-priv stream_in_flight_set: fn(in_flight: Shared<StreamInFlight>, ticket: StreamTicket, checked: Int) {
+priv stream_in_flight_set: fn(in_flight: Shared<StreamInFlight>, ticket: StreamTicket, pending: [StreamTicket], from: Int, checked: Int) {
     ^guard: in_flight.guard_edit()
     guard.value.active = true
     guard.value.slot = ticket.slot
     guard.value.module_index = ticket.module_index
     guard.value.claim = ticket.claim
     guard.value.checked = checked
+    guard.value.pending.clear()
+    loop idx in from..<pending.len() {
+        guard.value.pending.push(pending[idx].copy())
+    }
 }
 
 priv stream_in_flight_clear: fn(in_flight: Shared<StreamInFlight>) {
     ^guard: in_flight.guard_edit()
     guard.value.active = false
+    guard.value.pending.clear()
 }
 
 priv stream_in_flight_take: fn(in_flight: Shared<StreamInFlight>) -> StreamInFlight {
@@ -982,12 +1044,12 @@ priv stream_in_flight_take: fn(in_flight: Shared<StreamInFlight>) -> StreamInFli
     replace(^guard.value, StreamInFlight{})
 }
 
-priv stream_check: fn(prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, slot: Shared<StreamSlot>, ticket: StreamTicket, part: ^BodyPart, in_flight: Shared<StreamInFlight>, checked: Int) -> [StreamActive] {
+priv stream_check: fn(prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, slot: Shared<StreamSlot>, ticket: StreamTicket, batch: [StreamTicket], next_index: Int, part: ^BodyPart, in_flight: Shared<StreamInFlight>, checked: Int) -> [StreamActive] {
     lease: stream_checkout(slot)
     ^scope: ^^lease.scopes ?? stream_light_cold(prog, ^^lease.light ?? panic("cold stream checkout missing light scope"))
     swap(^scope.scratch, ^part.scopes.scratch)
     swap(^scope, ^part.scopes)
-    if part.keep_going { stream_in_flight_set(in_flight, ticket, checked) }
+    if part.keep_going { stream_in_flight_set(in_flight, ticket, batch, next_index, checked) }
     check_body_item_into_in_context(lease.environment, prog, ^part, ticket.claim, ticket.module_index, services)
     if part.keep_going { stream_in_flight_clear(in_flight) }
     swap(^scope, ^part.scopes)
@@ -995,6 +1057,43 @@ priv stream_check: fn(prog: Shared<shared3.SemaBodyProgramShared>, services: sha
     queue_claim(^part)
     ^guard: slot.guard_edit()
     stream_publish(^guard.value.active[0], ^^scope, ^part.queued)
+    if guard.value.active[0].remaining == 0 {
+        return foundation.compiler_take_rows<StreamActive>(^guard.value.active)
+    }
+    [StreamActive]{}
+}
+
+// Check a contiguous run of same-slot body tickets under one slot checkout and
+// one slot publish (normal non-keep-going mode only).
+priv stream_check_slot_run: fn(prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, slot: Shared<StreamSlot>, queue: StreamQueue, notes: Sender<StreamNote>, batch: [StreamTicket], from: Int, to: Int, part: ^BodyPart, stats: ^StreamNote) -> [StreamActive] {
+    lease: stream_checkout(slot)
+    ^scope: ^^lease.scopes ?? stream_light_cold(prog, ^^lease.light ?? panic("cold stream checkout missing light scope"))
+    swap(^scope.scratch, ^part.scopes.scratch)
+    swap(^scope, ^part.scopes)
+    slot_id: batch[from].slot
+    loop k in from..<to {
+        ticket: batch[k]
+        clock: task_graph.compiler_task_clock_start(queue.clock)
+        check_body_item_into_in_context(lease.environment, prog, ^part, ticket.claim, ticket.module_index, services)
+        queue_claim(^part)
+        if clock.on { stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
+        stats.checked += 1
+        if stats.checked == shared3.CHECK_PROGRESS_STRIDE {
+            check_body_stream_tell(notes, StreamNote{slot: slot_id, checked: stats.checked}) !! ()
+            stats.checked = 0
+        }
+    }
+    swap(^scope, ^part.scopes)
+    swap(^scope.scratch, ^part.scopes.scratch)
+    ^guard: slot.guard_edit()
+    loop {
+        packet: part.queued.pop() ?? break
+        stream_place_claim(^guard.value.active[0], ^^packet)
+    }
+    guard.value.active[0].remaining -= (to - from)
+    if guard.value.active[0].idle.len() < guard.value.active[0].remaining {
+        guard.value.active[0].idle.push(^^scope)
+    }
     if guard.value.active[0].remaining == 0 {
         return foundation.compiler_take_rows<StreamActive>(^guard.value.active)
     }
@@ -1054,19 +1153,26 @@ priv body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: trace.
     }
 }
 
-priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, ticket: StreamTicket, part: ^BodyPart, stats: ^StreamNote, in_flight: Shared<StreamInFlight>) {
+priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, ticket: StreamTicket, batch: [StreamTicket], next_index: Int, part: ^BodyPart, stats: ^StreamNote, in_flight: Shared<StreamInFlight>) {
     if ticket.claim.position < 0 {
         stream_prepare(shared, values, kind, queue, notes, ticket.slot, ticket.start)
         return
     }
     clock: task_graph.compiler_task_clock_start(queue.clock)
-    ^completed: stream_check(prog, services, queue.slots[ticket.slot], ticket, ^part, in_flight, stats.checked)
+    ^completed: stream_check(prog, services, queue.slots[ticket.slot], ticket, batch, next_index, ^part, in_flight, stats.checked)
     if clock.on { stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
     stats.checked += 1
     if stats.checked == shared3.CHECK_PROGRESS_STRIDE {
         check_body_stream_tell(notes, StreamNote{slot: ticket.slot, checked: stats.checked}) !! ()
         stats.checked = 0
     }
+    if completed.len() > 0 {
+        stream_complete(shared, values, notes, threads_mod.compiler_threads_taken(^completed))
+    }
+}
+
+priv stream_run_slot_batch: fn(shared: Shared<StreamSharedInputs>, prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, values: [shared3.ComptimeItemValue], queue: StreamQueue, notes: Sender<StreamNote>, batch: [StreamTicket], from: Int, to: Int, part: ^BodyPart, stats: ^StreamNote) {
+    ^completed: stream_check_slot_run(prog, services, queue.slots[batch[from].slot], queue, notes, batch, from, to, ^part, ^stats)
     if completed.len() > 0 {
         stream_complete(shared, values, notes, threads_mod.compiler_threads_taken(^completed))
     }
@@ -1091,25 +1197,50 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
     services: ctx.services
     ^stats: StreamNote{slot: -1, worker: id, checked: initial_checked}
     ^pending: ^^pending_complete
+    ^batch: [StreamTicket]{}
     #Context(reflection_root_names: Val(^^roots), crossing_sendable: Val(^^sendable)) {
         if pending.len() > 0 {
             stream_complete_ticket(shared, values, queue, notes, threads_mod.compiler_threads_taken(^pending))
         }
         loop {
-            ticket: stream_next(queue) ?? break
-            // Declaration checks use the pass demand context, never the
-            // disposable per-body capture installed below.
-            if ticket.declaration {
-                stream_declare(shared, values, queue, ticket)
-                skip
-            }
-            part.apart = queue.apart[ticket.slot]
-            if part.apart {
-                #Context(thread_demand: Val(shared3.thread_demand_new())) {
-                    stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, ^part, ^stats, in_flight)
+            if !stream_next_batch(queue, ^batch) { break }
+            ^index: 0
+            loop index < batch.len() {
+                ticket: batch[index]
+                // Declaration checks use the pass demand context, never the
+                // disposable per-body capture installed below.
+                if ticket.declaration {
+                    stream_declare(shared, values, queue, ticket)
+                    index += 1
+                    skip
                 }
-            } else {
-                stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, ^part, ^stats, in_flight)
+                if !part.keep_going && ticket.claim.position >= 0 {
+                    ^run_end: index + 1
+                    loop run_end < batch.len() && batch[run_end].slot == ticket.slot && batch[run_end].claim.position >= 0 && !batch[run_end].declaration {
+                        run_end += 1
+                    }
+                    if run_end - index > 1 {
+                        part.apart = queue.apart[ticket.slot]
+                        if part.apart {
+                            #Context(thread_demand: Val(shared3.thread_demand_new())) {
+                                stream_run_slot_batch(shared, prog, services, values, queue, notes, batch, index, run_end, ^part, ^stats)
+                            }
+                        } else {
+                            stream_run_slot_batch(shared, prog, services, values, queue, notes, batch, index, run_end, ^part, ^stats)
+                        }
+                        index = run_end
+                        skip
+                    }
+                }
+                part.apart = queue.apart[ticket.slot]
+                if part.apart {
+                    #Context(thread_demand: Val(shared3.thread_demand_new())) {
+                        stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, batch, index + 1, ^part, ^stats, in_flight)
+                    }
+                } else {
+                    stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, batch, index + 1, ^part, ^stats, in_flight)
+                }
+                index += 1
             }
         }
     }
@@ -1158,6 +1289,9 @@ priv stream_worker_guard: fn(shared: Shared<StreamSharedInputs>, values: [shared
         if !keep_going || failure == .Canceled || !stopped.active {
             check_body_stream_tell(notes, StreamNote{slot: -1, done: true, failure: Val(failure)}) !! ()
             return
+        }
+        if stopped.pending.len() > 0 {
+            stream_repush(queue, ^^stopped.pending)
         }
         packet: stream_stop_packet(shared, stopped.module_index, stopped.claim, failure)
         pending_complete = stream_publish_stop(queue.slots[stopped.slot], ^^packet)

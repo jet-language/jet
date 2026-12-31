@@ -3944,7 +3944,7 @@ derive_type_id_value: fn(heads: [shared3.TypeIDHead], ty: foundation.TypeID, tab
         return derive_type_id_value(heads, foundation.types_make(table, ^types, foundation.TypeView.Named{name: name}), table, ^types)
     }
     ^value: shared3.comptime_reflection_type_id_headed(heads, ty, table, ^types)
-    comptime_mod.value_drop_type_id_handles(^value, table.types.kind.len())
+    comptime_mod.value_drop_type_id_handles(^value, foundation.type_row(foundation.TYPE_ID_POINTER) + 1)
     value
 }
 
@@ -4632,52 +4632,83 @@ priv derive_codec_collect_range: fn(type_table: foundation.Interner, ast_names: 
     ^candidates: [DeriveCodecCandidateRow]{}
     loop module_index in from..<to {
         input: inputs[module_index]
+        if input.program.items.len() == 0 { skip }
         mod_index: indexes[module_index]
         loop (position, item) in input.program.items {
-            ^name: ""
-            ^requested: false
-            ^asked: false
             if item == {
                 .Struct(definition) -> {
-                    name = names_mod.ast_name_text(ast_names, definition.name)
-                    asked = shared3.derive_has_name(ast_names, definition.derives, trait_name)
-                    requested = type_metadata.struct_auto_ok(type_table, ^type_delta, definition) && (owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default)
+                    name: names_mod.ast_name_text(ast_names, definition.name)
+                    if shared3.derive_has_name(ast_names, definition.derives, trait_name) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written.push(name)
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                        skip
+                    }
+                    if !type_metadata.struct_auto_ok(type_table, ^type_delta, definition) { skip }
+                    candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
                 }
                 .Enum(definition) -> {
-                    name = names_mod.ast_name_text(ast_names, definition.name)
-                    asked = shared3.derive_has_name(ast_names, definition.derives, trait_name)
-                    requested = type_metadata.enum_auto_ok(type_table, ^type_delta, definition) && (owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default)
+                    name: names_mod.ast_name_text(ast_names, definition.name)
+                    if shared3.derive_has_name(ast_names, definition.derives, trait_name) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written.push(name)
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                        skip
+                    }
+                    if !type_metadata.enum_auto_ok(type_table, ^type_delta, definition) { skip }
+                    candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
                 }
                 .Distinct(definition) -> {
-                    name = names_mod.ast_name_text(ast_names, definition.name)
-                    asked = shared3.derive_has_name(ast_names, definition.derives, trait_name)
-                    requested = owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default
+                    name: names_mod.ast_name_text(ast_names, definition.name)
+                    if shared3.derive_has_name(ast_names, definition.derives, trait_name) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written.push(name)
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                        skip
+                    }
+                    candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
                 }
                 .TypeAlias(definition) -> {
-                    name = names_mod.ast_name_text(ast_names, definition.name)
-                    requested = true
+                    name: names_mod.ast_name_text(ast_names, definition.name)
+                    if derive_has_trait_impl(mod_index, name, trait_name) {
+                        written.push(name)
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
                 }
                 .Impl(definition) -> {
                     if (names_mod.ast_name_text(ast_names, definition.trait_name)) == trait_name {
                         written.push(foundation.symbol_key_leaf(names_mod.ast_name_text(ast_names, definition.type_name)))
                     }
-                    skip
                 }
-                .Func(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
-                    skip
-                }
+                .Func(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
-            if asked || derive_has_trait_impl(mod_index, name, trait_name) {
-                written.push(name)
-                skip
-            }
-            if !requested || derive_has_codec_method(mod_index, name, trait_name) {
-                skip
-            }
-            candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
         }
     }
     DeriveCodecCollectPart{written: written, candidates: candidates}
+}
+
+priv derive_codec_collect_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], inputs: [shared3.RegistrationModuleInput], trait_name: String, bounds: [Int], at: Int) -> [DeriveCodecCollectPart] {
+    ^done: [DeriveCodecCollectPart]{}
+    if at + 1 >= bounds.len() { return done }
+    if at + 2 == bounds.len() {
+        done.push(derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, bounds[at], bounds[at + 1]))
+        return done
+    }
+    sema_derive_codec_collect: #Task(.Group) {
+        head: #Task derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, bounds[at], bounds[at + 1])
+        rest: derive_codec_collect_parts(type_table, ast_names, indexes, inputs, trait_name, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
 }
 
 // One codec's graph-wide fixed point, into `ready`: a type has it when it
@@ -4694,35 +4725,56 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
     ^names: [String]{}
     ^node_modules: [Int]{}
     ^node_positions: [Int]{}
-    ^part: derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, 0, inputs.len())
-    written = replace(^part.written, [String]{})
-    loop i in 0..<part.candidates.len() {
-        if derive_candidate(readiness, part.candidates[i].name) != None { skip }
-        derive_candidate_add(^readiness, part.candidates[i].name, names.len())
-        names.push(replace(^part.candidates[i].name, ""))
-        node_modules.push(part.candidates[i].module_index)
-        node_positions.push(part.candidates[i].position)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
+    if workers <= 1 {
+        ^part: derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, 0, inputs.len())
+        written = replace(^part.written, [String]{})
+        loop i in 0..<part.candidates.len() {
+            if derive_candidate(readiness, part.candidates[i].name) != None { skip }
+            derive_candidate_add(^readiness, part.candidates[i].name, names.len())
+            names.push(replace(^part.candidates[i].name, ""))
+            node_modules.push(part.candidates[i].module_index)
+            node_positions.push(part.candidates[i].position)
+        }
+    } else {
+        ^weights: [Int]{}
+        weights.try_reserve(inputs.len()) !! ()
+        loop input in inputs { weights.push(1 + input.program.items.len()) }
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        ^parts: derive_codec_collect_parts(type_table, ast_names, indexes, inputs, trait_name, bounds, 0)
+        loop p in 0..<parts.len() {
+            written.extend(replace(^parts[p].written, [String]{}))
+            loop i in 0..<parts[p].candidates.len() {
+                if derive_candidate(readiness, parts[p].candidates[i].name) != None { skip }
+                derive_candidate_add(^readiness, parts[p].candidates[i].name, names.len())
+                names.push(replace(^parts[p].candidates[i].name, ""))
+                node_modules.push(parts[p].candidates[i].module_index)
+                node_positions.push(parts[p].candidates[i].position)
+            }
+        }
     }
     loop leaf in written { shared3.codec_names_add(^readiness.foreign, trait_name, leaf) }
-    ^failed: [Bool]{}
-    ^dependents: [[Int]]{}
-    failed.try_reserve(names.len()) !! ()
-    dependents.try_reserve(names.len()) !! ()
-    loop _ in names {
-        failed.push(false)
-        dependents.push([Int]{})
-    }
-    loop (node, module_index) in node_modules {
-        ^relied_on: [Int]{}
-        if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
-            loop dependency in relied_on {
-                if dependency != node { dependents[dependency].push(node) }
-            }
-        } else { failed[node] = true }
-    }
-    derive_fail_dependents(^failed, dependents)
-    loop (node, name) in names {
-        if !failed[node] { shared3.codec_names_add(^ready, trait_name, name) }
+    if names.len() > 0 {
+        ^failed: [Bool]{}
+        ^dependents: [[Int]]{}
+        failed.try_reserve(names.len()) !! ()
+        dependents.try_reserve(names.len()) !! ()
+        loop _ in names {
+            failed.push(false)
+            dependents.push([Int]{})
+        }
+        loop (node, module_index) in node_modules {
+            ^relied_on: [Int]{}
+            if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
+                loop dependency in relied_on {
+                    if dependency != node { dependents[dependency].push(node) }
+                }
+            } else { failed[node] = true }
+        }
+        derive_fail_dependents(^failed, dependents)
+        loop (node, name) in names {
+            if !failed[node] { shared3.codec_names_add(^ready, trait_name, name) }
+        }
     }
     loop leaf in written { shared3.codec_names_add(^ready, trait_name, leaf) }
 }
@@ -5178,9 +5230,95 @@ computed_field_param: fn(type_table: foundation.Interner, type_delta: [foundatio
     }
 }
 
+// Header-only built-in derive block for `Equatable` / `Comparable`: emits the
+// exact same trait impl and method signature as `derive_expand_builtin_provider`
+// with an empty method body, skipping reflection `CtValue` construction and
+// template body expansion until the method is demanded (`derive_fill_demanded_rows`
+// or `derive_generated_body`).
+derive_builtin_header_block: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, providers: [foundation.RoleImpl], trait_name: String, target_name: String, target_span: foundation.Span, owner_type: foundation.TypeID) -> foundation.TraitImplBlock? {
+    provider: derive_provider(ast_names, providers, trait_name) ?? return None
+    body_items: provider.body ?? return None
+    owner_syntax: foundation.types_syntax(type_table, type_delta, owner_type)
+    ^methods: [foundation.Func]{}
+    loop item in body_items {
+        if item == .Item(inner) {
+            if inner == .Impl(definition) && names_mod.ast_name_text(ast_names, definition.trait_name) == trait_name {
+                loop function in definition.methods {
+                    ^method: function.copy()
+                    method.body = [foundation.StmtNode]{}
+                    loop param_index in 0..<method.params.len() {
+                        if method.params[param_index].ty == .Named(pname) && pname == "#{{name}}" {
+                            method.params[param_index].ty = owner_syntax.copy()
+                        } else {
+                            ty_id: foundation.types_intern_syntax(type_table, ^type_delta, method.params[param_index].ty)
+                            hoisted_val_2: shared3.derive_replace_provider_type(type_table, ^type_delta, ty_id, target_name, owner_type)
+                            method.params[param_index].ty = foundation.types_syntax(type_table, type_delta, hoisted_val_2)
+                        }
+                        method.params[param_index].ty_span = target_span
+                    }
+                    if function.return_type == .Val(return_type) {
+                        if return_type == .Named(rname) && rname == "#{{name}}" {
+                            method.return_type = Val(owner_syntax.copy())
+                        } else {
+                            return_type_id: foundation.types_intern_syntax(type_table, ^type_delta, return_type)
+                            hoisted_val: shared3.derive_replace_provider_type(type_table, ^type_delta, return_type_id, target_name, owner_type)
+                            method.return_type = Val(foundation.types_syntax(type_table, type_delta, hoisted_val))
+                        }
+                        method.return_type_span = Val(target_span)
+                    }
+                    method.compiler_generated = true
+                    methods.push(^^method)
+                }
+            }
+        }
+    }
+    if methods.len() == 0 { return None }
+    Val(foundation.TraitImplBlock{trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: target_span, operator_rhs: None, operator_marker: None, methods: ^^methods, compiler_generated: true, assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}})
+}
+
+DeriveBuiltinDemandInput: struct {
+    decl_name: String,
+    name_span: foundation.Span,
+    owner_type: foundation.TypeID,
+    type_info: foundation.CtValue,
+}
+
+derive_builtin_demand_input: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, original_tables: foundation.ASTTables, items: [foundation.Item], facts: shared3.DeriveItemIndex, item_index: Int) -> DeriveBuiltinDemandInput? {
+    if item_index < 0 || item_index >= items.len() { return None }
+    if items[item_index] == {
+        .Struct(definition) -> {
+            decl_name: names_mod.ast_name_text(ast_names, definition.name)
+            keyed: derive_has_trait_impl(facts, decl_name, "KeyBy")
+            owner_type: shared3.derive_owner_type(type_table, ^type_delta, ast_names, decl_name, definition.type_params)
+            type_info: if keyed { derive_key_type_info(decl_name, "Struct", type_table, ^type_delta) } else { derive_struct_type_info(ast_names, original_tables, definition, type_table, ^type_delta) }
+            Val(DeriveBuiltinDemandInput{decl_name: decl_name, name_span: definition.name_span, owner_type: owner_type, type_info: type_info})
+        }
+        .Enum(definition) -> {
+            decl_name: names_mod.ast_name_text(ast_names, definition.name)
+            keyed: derive_has_trait_impl(facts, decl_name, "KeyBy")
+            owner_type: shared3.derive_owner_type(type_table, ^type_delta, ast_names, decl_name, definition.type_params)
+            type_info: if keyed { derive_key_type_info(decl_name, "Enum", type_table, ^type_delta) } else { derive_enum_type_info(ast_names, original_tables, definition, type_table, ^type_delta) }
+            Val(DeriveBuiltinDemandInput{decl_name: decl_name, name_span: definition.name_span, owner_type: owner_type, type_info: type_info})
+        }
+        .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
+    }
+}
+
+derive_builtin_expand_body_for: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, trait_name: String, method_name: String, input: DeriveBuiltinDemandInput) -> [foundation.StmtNode]? {
+    ^memo: shared3.DeriveMemo{}
+    ^ignored: [foundation.Diagnostic]{}
+    block: derive_expand_builtin_provider(type_table, ^type_delta, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, input.decl_name, input.name_span, input.owner_type, input.type_info, ^memo, ^imports, ^ignored) ?? return None
+    loop method in block.methods {
+        if names_mod.ast_name_text(ast_names, method.name) == method_name {
+            return Val(method.body.copy())
+        }
+    }
+    None
+}
+
 // The derived trait impls of a struct or enum `item`, in trait order. A
 // distinct's impls join `generated` as separate impl items instead.
-derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, item: foundation.Item, facts: shared3.DeriveItemIndex, auto_equatable: names_mod.NameTable, auto_comparable: names_mod.NameTable, table: foundation.Interner, types: ^[foundation.InternerDelta], generated: ^[foundation.Item], memo: ^shared3.DeriveMemo, imports: ^shared3.DeriveImports, diagnostics: ^[foundation.Diagnostic]) -> [foundation.TraitImplBlock] {
+derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, item: foundation.Item, facts: shared3.DeriveItemIndex, auto_equatable: names_mod.NameTable, auto_comparable: names_mod.NameTable, table: foundation.Interner, types: ^[foundation.InternerDelta], generated: ^[foundation.Item], memo: ^shared3.DeriveMemo, imports: ^shared3.DeriveImports, diagnostics: ^[foundation.Diagnostic], headers_only: Bool{false}) -> [foundation.TraitImplBlock] {
     ^blocks: [foundation.TraitImplBlock]{}
     if item == {
         .Struct(definition) -> {
@@ -5189,12 +5327,22 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
             equatable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Equatable") || names_mod.name_find(auto_equatable, names_mod.ast_name_text(ast_names, definition.name)) != None
             comparable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Comparable") || names_mod.name_find(auto_comparable, names_mod.ast_name_text(ast_names, definition.name)) != None
             if !equatable && !comparable { return ^^blocks }
-            owner_type: shared3.derive_owner_type(table, ^types, ast_names, names_mod.ast_name_text(ast_names, definition.name), definition.type_params)
-            type_info: if keyed { derive_key_type_info(names_mod.ast_name_text(ast_names, definition.name), "Struct", table, ^types) } else { derive_struct_type_info(ast_names, tables, definition, table, ^types) }
+            decl_name: names_mod.ast_name_text(ast_names, definition.name)
+            owner_type: shared3.derive_owner_type(table, ^types, ast_names, decl_name, definition.type_params)
+            if headers_only {
+                loop trait_name in owned_traits.owned_trait_structural_names() {
+                    wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
+                    if !wanted || derive_has_trait_impl(facts, decl_name, trait_name) { skip }
+                    block: derive_builtin_header_block(table, ^types, ^ast_names, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, decl_name, definition.name_span, owner_type) ?? skip
+                    blocks.push(block)
+                }
+                return ^^blocks
+            }
+            type_info: if keyed { derive_key_type_info(decl_name, "Struct", table, ^types) } else { derive_struct_type_info(ast_names, tables, definition, table, ^types) }
             loop trait_name in owned_traits.owned_trait_structural_names() {
                 wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
-                if !wanted || derive_has_trait_impl(facts, names_mod.ast_name_text(ast_names, definition.name), trait_name) { skip }
-                block: derive_expand_builtin_provider(table, ^types, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, names_mod.ast_name_text(ast_names, definition.name), definition.name_span, owner_type, type_info, ^memo, ^imports, ^diagnostics) ?? skip
+                if !wanted || derive_has_trait_impl(facts, decl_name, trait_name) { skip }
+                block: derive_expand_builtin_provider(table, ^types, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, decl_name, definition.name_span, owner_type, type_info, ^memo, ^imports, ^diagnostics) ?? skip
                 blocks.push(block)
             }
         }
@@ -5203,12 +5351,22 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
             equatable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Equatable") || names_mod.name_find(auto_equatable, names_mod.ast_name_text(ast_names, definition.name)) != None
             comparable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Comparable") || names_mod.name_find(auto_comparable, names_mod.ast_name_text(ast_names, definition.name)) != None
             if !equatable && !comparable { return ^^blocks }
-            owner_type: shared3.derive_owner_type(table, ^types, ast_names, names_mod.ast_name_text(ast_names, definition.name), definition.type_params)
-            type_info: if keyed { derive_key_type_info(names_mod.ast_name_text(ast_names, definition.name), "Enum", table, ^types) } else { derive_enum_type_info(ast_names, tables, definition, table, ^types) }
+            decl_name: names_mod.ast_name_text(ast_names, definition.name)
+            owner_type: shared3.derive_owner_type(table, ^types, ast_names, decl_name, definition.type_params)
+            if headers_only {
+                loop trait_name in owned_traits.owned_trait_structural_names() {
+                    wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
+                    if !wanted || derive_has_trait_impl(facts, decl_name, trait_name) { skip }
+                    block: derive_builtin_header_block(table, ^types, ^ast_names, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, decl_name, definition.name_span, owner_type) ?? skip
+                    blocks.push(block)
+                }
+                return ^^blocks
+            }
+            type_info: if keyed { derive_key_type_info(decl_name, "Enum", table, ^types) } else { derive_enum_type_info(ast_names, tables, definition, table, ^types) }
             loop trait_name in owned_traits.owned_trait_structural_names() {
                 wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
-                if !wanted || derive_has_trait_impl(facts, names_mod.ast_name_text(ast_names, definition.name), trait_name) { skip }
-                block: derive_expand_builtin_provider(table, ^types, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, names_mod.ast_name_text(ast_names, definition.name), definition.name_span, owner_type, type_info, ^memo, ^imports, ^diagnostics) ?? skip
+                if !wanted || derive_has_trait_impl(facts, decl_name, trait_name) { skip }
+                block: derive_expand_builtin_provider(table, ^types, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, decl_name, definition.name_span, owner_type, type_info, ^memo, ^imports, ^diagnostics) ?? skip
                 blocks.push(block)
             }
         }
@@ -6024,33 +6182,50 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
     ^names: [String]{}
     ^node_positions: [Int]{}
     loop (position, item) in items {
-        ^name: ""
-        ^requested: false
         if item == {
             .Struct(definition) -> {
-                name = names_mod.ast_name_text(ast_names, definition.name)
-                requested = type_metadata.struct_auto_ok(type_table, ^type_delta, definition) && (owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default)
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
+                    skip
+                }
+                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                    skip
+                }
+                if !type_metadata.struct_auto_ok(type_table, ^type_delta, definition) { skip }
+                derive_candidate_add(^readiness, name, names.len())
+                names.push(name)
+                node_positions.push(position)
             }
             .Enum(definition) -> {
-                name = names_mod.ast_name_text(ast_names, definition.name)
-                requested = type_metadata.enum_auto_ok(type_table, ^type_delta, definition) && (owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default)
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
+                    skip
+                }
+                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                    skip
+                }
+                if !type_metadata.enum_auto_ok(type_table, ^type_delta, definition) { skip }
+                derive_candidate_add(^readiness, name, names.len())
+                names.push(name)
+                node_positions.push(position)
             }
             .Distinct(definition) -> {
                 if !derive_is_codec_trait(trait_name) { skip }
-                name = names_mod.ast_name_text(ast_names, definition.name)
-                requested = owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
+                    skip
+                }
+                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                    skip
+                }
+                derive_candidate_add(^readiness, name, names.len())
+                names.push(name)
+                node_positions.push(position)
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
-                skip
-            }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
-        if !requested || derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
-            skip
-        }
-        derive_candidate_add(^readiness, name, names.len())
-        names.push(name)
-        node_positions.push(position)
     }
+    if names.len() == 0 { return names_mod.name_table_sized(4) }
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
     loop _ in names {
@@ -6171,7 +6346,7 @@ derive_expand_builtin_items: fn(type_table: foundation.Interner, type_delta: ^[f
 // sema_derive_expand_builtin_items, its template expansions taken from or
 // kept in `memo`. `tables` are the module's whose `items` these are, and
 // `imports` the templates copied into them (SemaDeriveImports).
-derive_expand_builtin_items_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, known_facts: DeriveItemIndex?{None}) {
+derive_expand_builtin_items_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, known_facts: DeriveItemIndex?{None}, headers_only: Bool{false}) {
     ^has_nominal: false
     loop item in items {
         if item == {
@@ -6184,20 +6359,20 @@ derive_expand_builtin_items_with: fn(type_table: foundation.Interner, type_delta
     }
     if !has_nominal { return }
     if known_facts == .Val(kf) {
-        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, kf)
+        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, kf, headers_only)
     } else {
         facts: derive_item_index(ast_names, items)
-        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, facts)
+        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, facts, headers_only)
     }
 }
 
-priv derive_expand_builtin_items_indexed: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, facts: DeriveItemIndex) {
+priv derive_expand_builtin_items_indexed: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, facts: DeriveItemIndex, headers_only: Bool) {
     auto_equatable: derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Equatable", CodecNames{})
     auto_comparable: derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Comparable", CodecNames{})
     ^generated: [foundation.Item]{}
-    // The providers' Types intern past the well-known types alone
-    // (sema_derive_type_id_value).
-    table: foundation.interner()
+    // The providers' Types drop handles past the well-known types
+    // (sema_derive_type_id_value), so reuse `type_table` with a local delta
+    // instead of allocating a fresh `foundation.interner()` per module.
     ^types: [foundation.InternerDelta]{}
     // Each item is read in place; an expanded declaration gains its derived
     // trait impls in place.
@@ -6206,7 +6381,7 @@ priv derive_expand_builtin_items_indexed: fn(type_table: foundation.Interner, ty
         // the marker; its derived bodies are not expanded, so no `<` error
         // follows from inside them.
         if derive_unordered_comparable(type_table, ^type_delta, items[index], ^diagnostics) { skip }
-        blocks: derive_builtin_blocks(^ast_names, ^tables, items[index], facts, auto_equatable, auto_comparable, table, ^types, ^generated, ^memo, ^imports, ^diagnostics)
+        blocks: derive_builtin_blocks(^ast_names, ^tables, items[index], facts, auto_equatable, auto_comparable, type_table, ^types, ^generated, ^memo, ^imports, ^diagnostics, headers_only: headers_only)
         if blocks.len() == 0 { skip }
         if items[index].in_place() == .Struct(definition) {
             loop block in blocks { definition.trait_impls.push(block) }
@@ -6216,6 +6391,102 @@ priv derive_expand_builtin_items_indexed: fn(type_table: foundation.Interner, ty
         }
     }
     loop item in generated { items.push(item) }
+}
+
+// Expands AST bodies on demand for header-only derived `Equatable`/`Comparable`
+// nominal methods right before a derive wave checks them. Already-populated
+// methods (e.g. from Core JCI or an earlier wave) are skipped in O(1).
+derive_fill_demanded_rows: fn(graph: ^RegistrationGraph, rows: [DeriveMethodRow]) {
+    if rows.len() == 0 { return }
+    ^need: [DeriveMethodRow]{}
+    loop row in rows {
+        if registration_function_body(graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.nominal].methods[row.method]).len() == 0 {
+            need.push(row)
+        }
+    }
+    if need.len() == 0 { return }
+    ^own_names: graph.interner.names.copy()
+    base_len: own_names.texts.len()
+    ^facts_by_mod: [Int:DeriveItemIndex]{}
+    loop row in need {
+        m_idx: row.module_index
+        nom_idx: row.nominal
+        meth_idx: row.method
+        method_name: names_mod.ast_name_text(own_names, graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration.name)
+        trait_name: if method_name == "equal" { "Equatable" } else if method_name == "compare" { "Comparable" } else { skip }
+        if facts_by_mod.get(m_idx) == None {
+            facts_by_mod[m_idx] = derive_item_index(own_names, graph.modules[m_idx].program.items)
+        }
+        facts: facts_by_mod.get(m_idx) ?? skip
+        raw_item_idx: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].item_index
+        item_index: if raw_item_idx >= 0 { raw_item_idx } else { derive_nominal_row(facts, graph.modules[m_idx].nominals[nom_idx].symbol.name) ?? skip }
+        ^local_types: [foundation.InternerDelta]{}
+        input: derive_builtin_demand_input(graph.interner, ^local_types, own_names, graph.modules[m_idx].program.tables, graph.modules[m_idx].program.items, facts, item_index) ?? skip
+        body: derive_builtin_expand_body_for(graph.interner, ^local_types, ^own_names, ^graph.modules[m_idx].program.tables, ^graph.modules[m_idx].derive_imports, trait_name, method_name, input) ?? skip
+        graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration.body = body.copy()
+        tb_idx: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].trait_block_index
+        m_pos: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].method_index
+        if item_index >= 0 && item_index < graph.modules[m_idx].program.items.len() && tb_idx >= 0 && m_pos >= 0 {
+            if graph.modules[m_idx].program.items[item_index].in_place() == .Struct(def) {
+                if tb_idx < def.trait_impls.len() && m_pos < def.trait_impls[tb_idx].methods.len() {
+                    def.trait_impls[tb_idx].methods[m_pos].body = ^^body
+                }
+            } else if graph.modules[m_idx].program.items[item_index].in_place() == .Enum(def) {
+                if tb_idx < def.trait_impls.len() && m_pos < def.trait_impls[tb_idx].methods.len() {
+                    def.trait_impls[tb_idx].methods[m_pos].body = ^^body
+                }
+            }
+        }
+    }
+    if own_names.texts.len() > base_len {
+        loop idx in base_len..<own_names.texts.len() {
+            ^_: names_mod.name_intern(^graph.interner.names, own_names.texts[idx])
+        }
+    }
+}
+
+// Safety net when a compile checks all nominal methods directly without
+// `derive_method_rows` (e.g. a `core_seal` build without derive-memo capture).
+derive_fill_all_pending: fn(graph: ^RegistrationGraph) {
+    ^pending: [DeriveMethodRow]{}
+    loop m_idx in 0..<graph.modules.len() {
+        loop nom_idx in 0..<graph.modules[m_idx].nominals.len() {
+            loop meth_idx in 0..<graph.modules[m_idx].nominals[nom_idx].methods.len() {
+                decl: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration
+                if !decl.compiler_generated || (decl.name != names_mod.Name{id: U32{331}} && decl.name != names_mod.Name{id: U32{352}}) {
+                    skip
+                }
+                if registration_function_body(graph.modules[m_idx], graph.modules[m_idx].nominals[nom_idx].methods[meth_idx]).len() == 0 {
+                    pending.push(DeriveMethodRow{module_index: m_idx, nominal: nom_idx, method: meth_idx})
+                }
+            }
+        }
+    }
+    if pending.len() > 0 { derive_fill_demanded_rows(^graph, pending) }
+}
+
+// On-demand read-only expansion of one header-only derived `Equatable` or
+// `Comparable` nominal method into a comptime overlay table (analogous to
+// `codec_generated_body` in `LazyDerives.jet`).
+derive_generated_body: fn(tables: ^foundation.ASTTables, delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index: Int, nominal: Int, method: Int) -> [foundation.StmtNode]? {
+    decl: graph.modules[module_index].nominals[nominal].methods[method].declaration
+    if !decl.compiler_generated { return None }
+    method_name: names_mod.ast_name_text(graph.interner.names, decl.name)
+    trait_name: if method_name == "equal" { "Equatable" } else if method_name == "compare" { "Comparable" } else { return None }
+    ^own_names: graph.interner.names.copy()
+    base_len: own_names.texts.len()
+    facts: derive_item_index(own_names, graph.modules[module_index].program.items)
+    raw_item_idx: graph.modules[module_index].nominals[nominal].methods[method].item_index
+    item_index: if raw_item_idx >= 0 { raw_item_idx } else { derive_nominal_row(facts, graph.modules[module_index].nominals[nominal].symbol.name) ?? return None }
+    ^local_types: [foundation.InternerDelta]{}
+    input: derive_builtin_demand_input(graph.interner, ^local_types, own_names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, facts, item_index) ?? return None
+    ^imports: DeriveImports{}
+    body: derive_builtin_expand_body_for(graph.interner, ^local_types, ^own_names, ^tables, ^imports, trait_name, method_name, input) ?? return None
+    if own_names.texts.len() > base_len {
+        if delta.len() == 0 { delta.push(foundation.interner_fork_delta(graph.interner)) }
+        loop idx in base_len..<own_names.texts.len() { ^_: foundation.delta_name_intern(graph.interner, ^delta[0], own_names.texts[idx]) }
+    }
+    Val(^^body)
 }
 
 // The derive templates' expansions of one module's registration

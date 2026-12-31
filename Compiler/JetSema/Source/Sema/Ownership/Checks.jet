@@ -16,7 +16,6 @@ use {
     body_mod: jet_foundation.body
     diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
-    flow: sema.flow
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
     patterns: jet_foundation.patterns
@@ -308,6 +307,11 @@ ownership_state_restore: fn(state: ^shared3.OwnershipState, saved: ^^shared3.Own
     state.references = ^^saved.references
     state.uninit = ^^saved.uninit
     state.freeze_sites = ^^saved.freeze_sites
+    state.moved_gen += 1
+    state.loans_gen += 1
+    state.views_gen += 1
+    state.uninit_gen += 1
+    state.freeze_gen += 1
     state.id_slots = ^^saved.id_slots
     state.key_ids = ^^saved.key_ids
     state.key_facts = ^^saved.key_facts
@@ -344,6 +348,11 @@ ownership_state_restore_path: fn(state: ^shared3.OwnershipState, saved: shared3.
     state.references = saved.references.copy()
     state.uninit = saved.uninit.copy()
     state.freeze_sites = saved.freeze_sites.copy()
+    state.moved_gen += 1
+    state.loans_gen += 1
+    state.views_gen += 1
+    state.uninit_gen += 1
+    state.freeze_gen += 1
     state.id_slots = saved.id_slots.copy()
     state.key_ids = saved.key_ids.copy()
     state.key_facts = saved.key_facts.copy()
@@ -742,7 +751,7 @@ ownership_recompute_reference_counts: fn(state: ^shared3.OwnershipState) {
         state.declarations[row].writes = canonical.writes
     }
     if state.forks == 0 {
-        state.dirty_rows = [Int]{}
+        state.dirty_rows.clear()
         state.dirty_clean = 0
     }
 }
@@ -1133,6 +1142,7 @@ ownership_record_pattern_view: fn(ast_names: names_mod.NameTable, tables: founda
     if parent >= 0 { check.state.views[index].reborrow_parent = parent }
     check.state.views[index].lexical = access == foundation.AccessConvention.Write
     check.state.views[index].pattern = true
+    check.state.views_gen += 1
     true
 }
 
@@ -1500,6 +1510,7 @@ ownership_open_write_reference: fn(type_table: foundation.Interner, type_delta: 
         if !ownership_exact_write_carrier(ast_names, tables, own, state, expr, place, scopes) {
             loan_seq: shared3.ownership_next_sequence(^state)
             state.loans.push(shared3.OwnershipLoan{place: place.copy(), access: foundation.AccessConvention.Write, span: span, scope_depth: state.scope_depth, seq: loan_seq, carrier_fact_seq: -1, carrier_id: foundation.symbol_none()})
+            state.loans_gen += 1
         }
         shared3.ownership_note_place_reference(ast_names, tables, own, ^state, expr, place, span, scopes, foundation.AccessConvention.Write)
         index += 1
@@ -1537,6 +1548,7 @@ ownership_release_backing_views: fn(state: ^shared3.OwnershipState, root_id: fou
             seq: state.views[index].seq
             carrier_id: state.views[index].carrier_id
             state.views[index].active = false
+            state.views_gen += 1
             shared3.ownership_release_view_loans(^state, seq, carrier_id)
         }
     }
@@ -1547,11 +1559,13 @@ ownership_release_backing_views: fn(state: ^shared3.OwnershipState, root_id: fou
 ownership_defer_moves_at: fn(state: ^shared3.OwnershipState, moved_before: Int, target_depth: Int) {
     loop index in moved_before..<state.moved.len() {
         state.moved[index].origin.deferred_depth = Val(target_depth)
+        state.moved_gen += 1
         if state.moved[index].place.projections.len() == 0 {
             root_id: state.moved[index].place.root_id
             loop view_index in 0..<state.views.len() {
                 if !state.views[view_index].active && !state.views[view_index].invalidated && state.views[view_index].lexical && state.views[view_index].carrier_id == root_id && state.views[view_index].output_path.len() == 1 && state.views[view_index].output_path[0] == "[backing]" {
                     state.views[view_index].active = true
+                    state.views_gen += 1
                 }
             }
         }
@@ -2192,6 +2206,7 @@ ownership_clear_moved: fn(state: ^shared3.OwnershipState, place: shared3.Ownersh
         index -= 1
         if ownership_place_extends(place, state.moved[index].place) {
             ^_: state.moved.remove(index, .Slot)
+            state.moved_gen += 1
         }
     }
 }
@@ -2372,6 +2387,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
         if opens_borrowed_gap {
             loop gap_index in before_count..<state.moved.len() {
                 state.moved[gap_index].borrowed_gap = true
+                state.moved_gen += 1
             }
         }
         detach_span: overlay.ast_over_expr_span(tables, own, expr)
@@ -2383,6 +2399,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
                     if place.root_id.id == holder_raw {
                         state.moved[gap_index].holder_id = None
                         state.moved[gap_index].detached_span = Val(detach_span)
+                        state.moved_gen += 1
                         break
                     }
                 }
@@ -2429,6 +2446,7 @@ ownership_label_moves: fn(state: ^shared3.OwnershipState, origin_span: foundatio
     loop index in 0..<state.moved.len() {
         if shared3.ownership_span_same(state.moved[index].origin.span, origin_span) {
             state.moved[index].origin.label_span = Val(label_span)
+            state.moved_gen += 1
         }
     }
 }
@@ -2455,6 +2473,7 @@ ownership_note_take_mark: fn(tables: foundation.ASTTables, own: foundation.ASTTa
             state.moved[index].origin.take_copy_edit = copy_edit
             state.moved[index].origin.implicit_take = None
             state.moved[index].origin.label_span = Val(label)
+            state.moved_gen += 1
             found = true
         }
     }
@@ -2890,6 +2909,7 @@ ownership_mark_implicit_take: fn(type_delta: ^[foundation.InternerDelta], tables
     loop index in 0..<state.moved.len() {
         if shared3.ownership_span_same(state.moved[index].origin.span, span) {
             state.moved[index].origin.implicit_take = Val(callee)
+            state.moved_gen += 1
         }
     }
     ownership_note_take_mark(tables, own, program, ^state, arg, scopes, callee, false, false, foundation.TYPE_ID_UNIT)
@@ -5911,6 +5931,7 @@ ownership_mark_capture_move: fn(type_table: foundation.Interner, type_delta: ^[f
     }
     copied: if !foundation.type_is_none(ty) { shared3.ownership_type_cloneable(type_table, ^type_delta, ty) == (Val(true)) } else { false }
     state.moved.push(shared3.OwnershipMovedPlace{place: shared3.ownership_place_snapshot(place), origin: OwnershipMoveOrigin{span: span, consumer: "a lambda that captures it", retained_ty: foundation.type_none(), copies_each_pass: copied}})
+    state.moved_gen += 1
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -6091,12 +6112,17 @@ ownership_state_fork: fn(state: shared3.OwnershipState) -> shared3.OwnershipFork
         dirty: state.dirty_rows.len(),
         dirty_clean: state.dirty_clean,
         linear: state.linear_rows.len(),
-        moved: state.moved.copy(),
-        loans: state.loans.copy(),
-        views: state.views.copy(),
-        uninit: state.uninit.copy(),
-        receiver_frames: state.receiver_frames.copy(),
-        freeze_sites: state.freeze_sites.copy(),
+        moved: if state.moved.len() == 0 { [shared3.OwnershipMovedPlace]{} } else { state.moved.copy() },
+        loans: if state.loans.len() == 0 { [shared3.OwnershipLoan]{} } else { state.loans.copy() },
+        views: if state.views.len() == 0 { [shared3.OwnershipViewFact]{} } else { state.views.copy() },
+        uninit: if state.uninit.len() == 0 { [shared3.OwnershipUninitFact]{} } else { state.uninit.copy() },
+        receiver_frames: if state.receiver_frames.len() == 0 { [shared3.ReceiverMarkFrame]{} } else { state.receiver_frames.copy() },
+        freeze_sites: if state.freeze_sites.len() == 0 { [shared3.OwnershipFreezeSite]{} } else { state.freeze_sites.copy() },
+        moved_gen: state.moved_gen,
+        loans_gen: state.loans_gen,
+        views_gen: state.views_gen,
+        uninit_gen: state.uninit_gen,
+        freeze_gen: state.freeze_gen,
     }
 }
 
@@ -6256,6 +6282,7 @@ ownership_record_assignment_view: fn(ast_names: names_mod.NameTable, tables: fou
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == carrier_id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ^valid: true
@@ -6446,6 +6473,8 @@ ownership_check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: f
             }
             state.moved = joined.moved.copy()
             state.loans = joined.loans.copy()
+            state.moved_gen += 1
+            state.loans_gen += 1
             shared3.ownership_keep_mutations(^state, joined)
             OwnershipFlowResult{complete: valid, falls_through: true}
         }
@@ -7057,6 +7086,12 @@ OwnershipState: struct {
     // Binding-time derived view facts kept across `sema_ownership_record_call_view_batch`
     // so a mixed-arm `if` does not drop a generic-call arm's views.
     binding_derived_views: [U32:OwnershipBindingDerivedViews]{[U32:OwnershipBindingDerivedViews]{}},
+    // Monotonic mutation counters for O(1) unchanged-branch detection on fork rollback/join.
+    moved_gen: Int{0},
+    loans_gen: Int{0},
+    views_gen: Int{0},
+    uninit_gen: Int{0},
+    freeze_gen: Int{0},
 }
 
 // The allocator a `#Context(allocator: a)` block allocates from: `name` as
@@ -7196,6 +7231,11 @@ OwnershipFork: struct {
     uninit: [OwnershipUninitFact],
     receiver_frames: [ReceiverMarkFrame],
     freeze_sites: [OwnershipFreezeSite],
+    moved_gen: Int{0},
+    loans_gen: Int{0},
+    views_gen: Int{0},
+    uninit_gen: Int{0},
+    freeze_gen: Int{0},
 }
 
 // Rows added after a fork, and that path's small facts at its end.
@@ -7212,6 +7252,16 @@ OwnershipPath: struct {
     // snapshot paths include every binding because they have no undo trail.
     frozen: OwnershipFrozenRows,
     freeze_sites: [OwnershipFreezeSite],
+    moved_unchanged: Bool{false},
+    loans_unchanged: Bool{false},
+    views_unchanged: Bool{false},
+    uninit_unchanged: Bool{false},
+    freeze_unchanged: Bool{false},
+    moved_gen: Int{0},
+    loans_gen: Int{0},
+    views_gen: Int{0},
+    uninit_gen: Int{0},
+    freeze_gen: Int{0},
 }
 
 OwnershipFreezeSite: struct {
@@ -7272,6 +7322,80 @@ ownership_state_init: fn() -> OwnershipState {
         forks: 0,
         trail: [OwnershipUndo]{},
     }
+}
+
+// Resets every field of `state` back to `ownership_state_init()` while keeping
+// backing vector/map storage warm across functions on one worker thread.
+// `fixed_length_write_params` is overwritten by the caller on function entry.
+ownership_state_reset: fn(state: ^OwnershipState) {
+    state.scope_depth = 0
+    state.next_seq = 0
+    state.declarations.clear()
+    state.moved.clear()
+    state.loans.clear()
+    state.views.clear()
+    state.references.clear()
+    state.receiver_frames.clear()
+    state.implicit_take_ok.clear()
+    state.implicit_take_twice.clear()
+    state.exact_field_takes.clear()
+    state.promoted_take_spans.clear()
+    state.carried_view_takes.clear()
+    state.once_lambdas.clear()
+    state.defer_reads.clear()
+    state.exit_moves.clear()
+    state.closure_writes.clear()
+    state.direct_call_lambdas.clear()
+    state.closure_captures.clear()
+    state.closure_bodies.clear()
+    state.reactive_bodies.clear()
+    state.denies_panic = false
+    state.walk_paused_loops = 0
+    state.walk_pause_floor = 0
+    state.uninit.clear()
+    state.static_roots.clear()
+    state.changeable_roots.clear()
+    state.close_owners.clear()
+    state.close_receiver_id = foundation.symbol_none()
+    if state.id_slots.len() > 0 { state.id_slots.clear() }
+    state.key_ids.clear()
+    state.key_facts.clear()
+    state.declaration_previous.clear()
+    state.active_rows.clear()
+    state.linear_rows.clear()
+    state.dirty_rows.clear()
+    state.dirty_clean = 0
+    if state.anchors.slots.len() > 0 { state.anchors.slots.clear() }
+    state.anchors.rows.clear()
+    state.forks = 0
+    state.trail.clear()
+    state.freeze_sites.clear()
+    if state.pattern_sources.len() > 0 { state.pattern_sources.clear() }
+    state.deferred_view_opens.clear()
+    if state.lambda_facts.len() > 0 { state.lambda_facts.clear() }
+    if state.receiver_accesses.len() > 0 { state.receiver_accesses.clear() }
+    if state.place_types.len() > 0 { state.place_types.clear() }
+    if state.call_views.len() > 0 { state.call_views.clear() }
+    if state.used_ids.len() > 0 { state.used_ids.clear() }
+    state.mutable_bindings.clear()
+    if state.mutable_sigils.len() > 0 { state.mutable_sigils.clear() }
+    if state.mutated_starts.len() > 0 { state.mutated_starts.clear() }
+    state.group_loans.clear()
+    state.block_allocators.clear()
+    state.context_views.clear()
+    state.context_borrows.clear()
+    state.copy_generics.clear()
+    if state.view_carrier_types.len() > 0 { state.view_carrier_types.clear() }
+    if state.call_value_callees.len() > 0 { state.call_value_callees.clear() }
+    if state.erased_view_carrier_spans.len() > 0 { state.erased_view_carrier_spans.clear() }
+    if state.erased_view_carrier_ids.len() > 0 { state.erased_view_carrier_ids.clear() }
+    if state.pending_binding_views.len() > 0 { state.pending_binding_views.clear() }
+    if state.binding_derived_views.len() > 0 { state.binding_derived_views.clear() }
+    state.moved_gen = 0
+    state.loans_gen = 0
+    state.views_gen = 0
+    state.uninit_gen = 0
+    state.freeze_gen = 0
 }
 
 ownership_place_snapshot: fn(source: OwnershipPlace) -> OwnershipPlace {
@@ -7342,6 +7466,11 @@ ownership_state_snapshot: fn(source: OwnershipState) -> OwnershipState {
     loop moved in source.exit_moves { snapshot.exit_moves.push(ownership_moved_snapshot(moved)) }
     snapshot.walk_paused_loops = source.walk_paused_loops
     snapshot.walk_pause_floor = source.walk_pause_floor
+    snapshot.moved_gen = source.moved_gen
+    snapshot.loans_gen = source.loans_gen
+    snapshot.views_gen = source.views_gen
+    snapshot.uninit_gen = source.uninit_gen
+    snapshot.freeze_gen = source.freeze_gen
     snapshot
 }
 
@@ -7566,11 +7695,13 @@ ownership_leave_scope: fn(state: ^OwnershipState) {
         index -= 1
         if ownership_key_declared_from(state, state.moved[index].place.root_id, depth) {
             ^_: state.moved.remove(index, .Slot)
+            state.moved_gen += 1
             skip
         }
         // A deferred `close` of this scope has now taken its value.
         if state.moved[index].origin.deferred_depth == .Val(deferred) && deferred >= depth {
             state.moved[index].origin.deferred_depth = None
+            state.moved_gen += 1
         }
     }
     ownership_release_loans_from(^state, depth)
@@ -7579,6 +7710,7 @@ ownership_leave_scope: fn(state: ^OwnershipState) {
         index -= 1
         if !state.views[index].active || state.views[index].scope_depth >= depth {
             ^_: state.views.remove(index, .Slot)
+            state.views_gen += 1
         }
     }
     ownership_drop_defer_reads_from(^state, depth)
@@ -7592,7 +7724,10 @@ ownership_release_loans_from: fn(state: ^OwnershipState, depth: Int) {
     ^index: state.loans.len()
     loop index > 0 {
         index -= 1
-        if state.loans[index].scope_depth >= depth { ^_: state.loans.remove(index, .Slot) }
+        if state.loans[index].scope_depth >= depth {
+            ^_: state.loans.remove(index, .Slot)
+            state.loans_gen += 1
+        }
     }
 }
 
@@ -7619,6 +7754,7 @@ ownership_release_dead_views: fn(type_table: foundation.Interner, type_delta: ^[
         }
         if descendant_live { skip }
         check.state.views[index].active = false
+        check.state.views_gen += 1
         ownership_release_view_loans(^check.state, fact.seq, fact.carrier_id)
     }
     ^loan_index: check.state.loans.len()
@@ -7626,6 +7762,7 @@ ownership_release_dead_views: fn(type_table: foundation.Interner, type_delta: ^[
         loan_index -= 1
         if check.state.loans[loan_index].statement_window && check.state.loans[loan_index].carrier_fact_seq < 0 {
             ^_: check.state.loans.remove(loan_index, .Slot)
+            check.state.loans_gen += 1
         }
     }
 }
@@ -7633,11 +7770,15 @@ ownership_release_dead_views: fn(type_table: foundation.Interner, type_delta: ^[
 // Drops the loans the view `seq` of `carrier_id` holds, in place from the
 // back, so the other loans are never copied.
 ownership_release_view_loans: fn(state: ^OwnershipState, seq: Int, carrier_id: foundation.SymbolID) {
+    // External callers (Statements/Bindings.jet) deactivate a view right before
+    // calling here, so bump views_gen unconditionally.
+    state.views_gen += 1
     ^index: state.loans.len()
     loop index > 0 {
         index -= 1
         if state.loans[index].carrier_fact_seq == seq && state.loans[index].carrier_id == carrier_id {
             ^_: state.loans.remove(index, .Slot)
+            state.loans_gen += 1
         }
     }
 }
@@ -7664,6 +7805,7 @@ ownership_release_value_only_views: fn(type_table: foundation.Interner, type_del
         }
         if descendant_live { skip }
         check.state.views[index].active = false
+        check.state.views_gen += 1
         ownership_release_view_loans(^check.state, fact.seq, fact.carrier_id)
     }
 }
@@ -8117,12 +8259,14 @@ ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, ca
             invalidated_verb: "",
         },
     )
+    state.views_gen += 1
     if loan_seq >= 0 {
         loop index in 0..<state.loans.len() {
             loan: state.loans[index]
             if loan.seq == loan_seq && loan.access == foundation.AccessConvention.Write && loan.carrier_fact_seq < 0 && ownership_span_same(loan.span, associated_loan_span) && ownership_place_exact(loan.place, source) {
                 state.loans[index].carrier_fact_seq = fact_seq
                 state.loans[index].carrier_id = id
+                state.loans_gen += 1
                 break
             }
         }
@@ -8135,6 +8279,7 @@ ownership_record_view_fact: fn(state: ^OwnershipState, carrier: String, carrier_
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ownership_record_view_fact_inner(^state, carrier, carrier_span, source, output_path, access, scopes, loan_seq)
@@ -8145,6 +8290,7 @@ ownership_record_pattern_views: fn(type_table: foundation.Interner, type_delta: 
     loop index in 0..<check.state.views.len() {
         if check.state.views[index].carrier_id == id && check.state.views[index].active {
             check.state.views[index].active = false
+            check.state.views_gen += 1
         }
     }
     if access == foundation.AccessConvention.Read {
@@ -8181,6 +8327,7 @@ ownership_record_pattern_views: fn(type_table: foundation.Interner, type_delta: 
                     if ownership_record_pattern_view(ast_names, tables, ^check, carrier, span, source, place, fact_access) {
                         recorded = true
                         check.state.views[check.state.views.len() - 1].lexical = access == foundation.AccessConvention.Write
+                        check.state.views_gen += 1
                     }
                 }
             }
@@ -8254,6 +8401,7 @@ ownership_record_owner_loans: fn(check: ^BodyCheck, carrier: String, span: found
         check.state.views[index].holder_id = holder
         check.state.views[index].pattern = pattern
         check.state.views[index].loop_item = loop_item
+        check.state.views_gen += 1
     }
 }
 
@@ -8311,12 +8459,16 @@ ownership_move_pattern_payload: fn(type_delta: ^[foundation.InternerDelta], tabl
     loop index in 0..<check.state.views.len() {
         if check.state.views[index].active && check.state.views[index].holder_id == root.symbol.id {
             check.state.views[index].active = false
+            check.state.views_gen += 1
             paused.push(index)
         }
     }
     taken: ownership_take_pattern_sources(^type_delta, tables, program, environment, ^check, expr, mark_span, root, sources)
     if foundation.ast_over_expr_kind(tables, check.tables_own, expr) != .Ident {
-        loop index in paused { check.state.views[index].active = true }
+        loop index in paused {
+            check.state.views[index].active = true
+            check.state.views_gen += 1
+        }
     }
     if taken >= 0 { check.state.pattern_sources[key] = sources }
     taken
@@ -8371,6 +8523,7 @@ ownership_record_binding_view: fn(ast_names: names_mod.NameTable, tables: founda
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ^valid: true
@@ -8383,6 +8536,7 @@ ownership_record_binding_view: fn(ast_names: names_mod.NameTable, tables: founda
         }
         recorded: state.views.len() - 1
         state.views[recorded].reborrow_parent = parent
+        state.views_gen += 1
     }
     valid
 }
@@ -8433,6 +8587,7 @@ ownership_record_call_view_batch: fn(state: ^OwnershipState, carrier: String, ca
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ^valid: true
@@ -8473,6 +8628,7 @@ ownership_record_fresh_view_fact: fn(ast_names: names_mod.NameTable, tables: fou
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ^valid: true
@@ -8496,6 +8652,7 @@ ownership_invalidate_view_owner: fn(state: ^OwnershipState, owner: OwnershipPlac
             state.views[index].invalidated = true
             state.views[index].invalidated_span = span
             state.views[index].invalidated_verb = verb.copy()
+            state.views_gen += 1
         }
     }
 }
@@ -8605,6 +8762,7 @@ ownership_open_reference_for_expr: fn(ast_names: names_mod.NameTable, tables: fo
         if !ownership_exact_view_carrier_for_place(ast_names, tables, own, state, expr, place, scopes) {
             loan_seq: ownership_next_sequence(^state)
             state.loans.push(OwnershipLoan{place: place.copy(), access: access, span: span, scope_depth: state.scope_depth, seq: loan_seq, carrier_fact_seq: -1, carrier_id: foundation.symbol_none()})
+            state.loans_gen += 1
         }
         ownership_note_place_reference(ast_names, tables, own, ^state, expr, place, span, scopes, kind)
         index += 1
@@ -8775,6 +8933,7 @@ ownership_record_handover: fn(state: ^OwnershipState, symbol: types.Symbol, ty: 
             moved_ty: ty,
         },
     })
+    state.moved_gen += 1
 }
 
 // A `#Defer` body at `span` was just checked, its ownership reads from row
@@ -9161,6 +9320,7 @@ ownership_record_scratch_view_fact: fn(state: ^OwnershipState, name: String, nam
     loop index in 0..<state.views.len() {
         if state.views[index].carrier_id == id && state.views[index].active {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     ^place: ownership_scratch_place(name_span)
@@ -9305,7 +9465,10 @@ ownership_check_root_base_use: fn(type_table: foundation.Interner, type_delta: [
 }
 
 ownership_mark_views_contested: fn(state: ^OwnershipState, first: Int) {
-    loop index in first..<state.views.len() { state.views[index].contested = true }
+    if first < state.views.len() {
+        loop index in first..<state.views.len() { state.views[index].contested = true }
+        state.views_gen += 1
+    }
 }
 
 // The access a move of `expr` really makes on `place`: a plain name that stands
@@ -9548,8 +9711,10 @@ ownership_retire_view_mut_source: fn(type_table: foundation.Interner, type_delta
         if !state.views[index].active { skip }
         if state.views[index].carrier_id == root.symbol.id {
             state.views[index].active = false
+            state.views_gen += 1
         } else if extracted_carrier == .Val(carrier_id) && state.views[index].carrier_id == carrier_id && state.views[index].source.root_id == root.symbol.id {
             state.views[index].active = false
+            state.views_gen += 1
         }
     }
     whole_place: OwnershipPlace{
@@ -9571,14 +9736,17 @@ ownership_retire_view_mut_source: fn(type_table: foundation.Interner, type_delta
 ownership_record_moved_places: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, expr: foundation.ExprNode, places: [OwnershipPlace], scopes: ScopeTable, unmarked: Bool, origin: ^^OwnershipMoveOrigin) {
     if ownership_moved_record_override(ast_names, tables, own, expr, scopes, unmarked) == .Val(own_value) {
         state.moved.push(OwnershipMovedPlace{place: own_value, origin: origin})
+        state.moved_gen += 1
         return
     }
     if places.len() == 1 {
         state.moved.push(OwnershipMovedPlace{place: ownership_place_snapshot(places[0]), origin: origin})
+        state.moved_gen += 1
         return
     }
     loop place in places {
         state.moved.push(OwnershipMovedPlace{place: ownership_place_snapshot(place), origin: origin.copy()})
+        state.moved_gen += 1
     }
 }
 
@@ -9851,11 +10019,13 @@ ownership_attach_gap_holder: fn(ast_names: names_mod.NameTable, context: CheckCo
             if whole_ident && (ownership_span_same(ds, inner_span) || ownership_span_same(ds, outer_span)) {
                 state.moved[index].holder_id = Val(foundation.SymbolID{id: holder.id})
                 state.moved[index].detached_span = None
+                state.moved_gen += 1
             }
         } else if is_take {
             label: ownership_origin_span(state.moved[index].origin)
             if ownership_span_same(label, outer_span) || ownership_span_same(state.moved[index].origin.span, inner_span) {
                 state.moved[index].holder_id = Val(foundation.SymbolID{id: holder.id})
+                state.moved_gen += 1
             }
         }
     }
@@ -9868,6 +10038,7 @@ ownership_detach_gap_holder: fn(state: ^OwnershipState, holder: foundation.Symbo
         if state.moved[index].holder_id == .Val(current) && current.id == holder.id {
             state.moved[index].holder_id = None
             state.moved[index].detached_span = Val(span)
+            state.moved_gen += 1
             detached = true
         }
     }
@@ -9960,6 +10131,7 @@ ownership_check_unbalanced_gaps: fn(state: ^OwnershipState, scopes: ScopeTable, 
             diagnostics.push(ownership_diag_borrowed_gap(ownership_place_name(state.moved[index].place), move_span, move_span, "branches merge", scopes))
         }
         state.moved[index].unbalanced_gap = false
+        state.moved_gen += 1
     }
 }
 
@@ -10250,6 +10422,7 @@ ownership_call_once_lambda: fn(ast_names: names_mod.NameTable, tables: foundatio
         }
         loop place in places {
             check.state.moved.push(OwnershipMovedPlace{place: place, origin: OwnershipMoveOrigin{span: span, consumer: "its first call", retained_ty: foundation.type_none(), once_capture: capture.copy()}})
+            check.state.moved_gen += 1
         }
     }
 }
@@ -10279,6 +10452,7 @@ ownership_call_once_fn: fn(type_table: foundation.Interner, type_delta: [foundat
     }
     loop place in places {
         check.state.moved.push(OwnershipMovedPlace{place: place, origin: OwnershipMoveOrigin{span: span, consumer: "its first call", retained_ty: foundation.type_none(), once_fn: true, moved_ty: signature}})
+        check.state.moved_gen += 1
     }
     true
 }
@@ -10309,6 +10483,7 @@ ownership_forward_once_fn: fn(type_table: foundation.Interner, type_delta: [foun
     consumer: ownership_callee_text(callee)
     loop place in places {
         check.state.moved.push(OwnershipMovedPlace{place: place, origin: OwnershipMoveOrigin{span: span, consumer: consumer.copy(), retained_ty: foundation.type_none(), moved_ty: ty}})
+        check.state.moved_gen += 1
     }
     true
 }
@@ -11852,7 +12027,10 @@ ownership_check_expression: fn(type_delta: ^[foundation.InternerDelta], tables: 
             first_seq: state.next_seq
             opened: if access == foundation.PlaceAccess.Write { ownership_open_write_reference(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, ^state, value, overlay.ast_over_expr_span(tables, own, expr), scopes, ^diagnostics) } else { ownership_open_reference_for_expr(program.registration_graph.interner.names, tables, own, ^state, value, foundation.AccessConvention.Read, overlay.ast_over_expr_span(tables, own, expr), scopes, ^diagnostics) }
             loop index in 0..<state.loans.len() {
-                if state.loans[index].seq >= first_seq { state.loans[index].statement_window = true }
+                if state.loans[index].seq >= first_seq {
+                    state.loans[index].statement_window = true
+                    state.loans_gen += 1
+                }
             }
             opened
         }
@@ -12166,10 +12344,17 @@ ownership_mark: fn(state: ^OwnershipState) -> OwnershipFork {
     fork
 }
 
+priv ownership_views_all_active: fn(view_facts: [OwnershipViewFact]) -> Bool {
+    loop view in view_facts {
+        if !view.active { return false }
+    }
+    true
+}
+
 // What `state` added since `fork`, and its small facts now.
 ownership_fork_path: fn(state: OwnershipState, fork: OwnershipFork) -> OwnershipPath {
-    declarations: [loop row in fork.declarations..<state.declarations.len() { state.declarations[row].copy() }]
-    references: [loop row in fork.references..<state.references.len() { state.references[row].copy() }]
+    declarations: if fork.declarations == state.declarations.len() { [OwnershipBindingFact]{} } else { [loop row in fork.declarations..<state.declarations.len() { state.declarations[row].copy() }] }
+    references: if fork.references == state.references.len() { [OwnershipReference]{} } else { [loop row in fork.references..<state.references.len() { state.references[row].copy() }] }
     ^frozen: ownership_frozen_rows()
     if state.forks == 0 {
         loop fact in state.declarations {
@@ -12184,17 +12369,32 @@ ownership_fork_path: fn(state: OwnershipState, fork: OwnershipFork) -> Ownership
         }
         loop fact in declarations { ownership_frozen_set(^frozen, fact.id, fact.frozen_site) }
     }
+    moved_unchanged: state.moved_gen == fork.moved_gen && state.moved.len() == fork.moved.len()
+    loans_unchanged: state.loans_gen == fork.loans_gen && state.next_seq == fork.next_seq && state.loans.len() == fork.loans.len()
+    views_unchanged: state.views_gen == fork.views_gen && state.views.len() == fork.views.len()
+    uninit_unchanged: state.uninit_gen == fork.uninit_gen && state.uninit.len() == fork.uninit.len()
+    freeze_unchanged: state.freeze_gen == fork.freeze_gen && state.freeze_sites.len() == fork.freeze_sites.len()
     OwnershipPath{
         scope_depth: state.scope_depth,
         next_seq: state.next_seq,
         declarations: declarations,
         references: references,
-        moved: state.moved.copy(),
-        loans: state.loans.copy(),
-        views: state.views.copy(),
-        uninit: state.uninit.copy(),
+        moved: if state.moved.len() == 0 { [OwnershipMovedPlace]{} } else { state.moved.copy() },
+        loans: if state.loans.len() == 0 { [OwnershipLoan]{} } else { state.loans.copy() },
+        views: if state.views.len() == 0 { [OwnershipViewFact]{} } else { state.views.copy() },
+        uninit: if state.uninit.len() == 0 { [OwnershipUninitFact]{} } else { state.uninit.copy() },
         frozen: frozen,
-        freeze_sites: state.freeze_sites.copy(),
+        freeze_sites: if state.freeze_sites.len() == 0 { [OwnershipFreezeSite]{} } else { state.freeze_sites.copy() },
+        moved_unchanged: moved_unchanged,
+        loans_unchanged: loans_unchanged,
+        views_unchanged: views_unchanged,
+        uninit_unchanged: uninit_unchanged,
+        freeze_unchanged: freeze_unchanged,
+        moved_gen: fork.moved_gen,
+        loans_gen: fork.loans_gen,
+        views_gen: fork.views_gen,
+        uninit_gen: fork.uninit_gen,
+        freeze_gen: fork.freeze_gen,
     }
 }
 
@@ -12205,12 +12405,22 @@ ownership_fork_base: fn(fork: OwnershipFork) -> OwnershipPath {
         next_seq: fork.next_seq,
         declarations: [OwnershipBindingFact]{},
         references: [OwnershipReference]{},
-        moved: fork.moved.copy(),
-        loans: fork.loans.copy(),
-        views: fork.views.copy(),
-        uninit: fork.uninit.copy(),
+        moved: if fork.moved.len() == 0 { [OwnershipMovedPlace]{} } else { fork.moved.copy() },
+        loans: if fork.loans.len() == 0 { [OwnershipLoan]{} } else { fork.loans.copy() },
+        views: if fork.views.len() == 0 { [OwnershipViewFact]{} } else { fork.views.copy() },
+        uninit: if fork.uninit.len() == 0 { [OwnershipUninitFact]{} } else { fork.uninit.copy() },
         frozen: ownership_frozen_rows(),
-        freeze_sites: fork.freeze_sites.copy(),
+        freeze_sites: if fork.freeze_sites.len() == 0 { [OwnershipFreezeSite]{} } else { fork.freeze_sites.copy() },
+        moved_unchanged: true,
+        loans_unchanged: true,
+        views_unchanged: true,
+        uninit_unchanged: true,
+        freeze_unchanged: true,
+        moved_gen: fork.moved_gen,
+        loans_gen: fork.loans_gen,
+        views_gen: fork.views_gen,
+        uninit_gen: fork.uninit_gen,
+        freeze_gen: fork.freeze_gen,
     }
 }
 
@@ -12228,33 +12438,53 @@ ownership_fork_rollback: fn(state: ^OwnershipState, fork: OwnershipFork) {
         state.declarations[undo.row].linear = undo.linear
         state.declarations[undo.row].frozen_site = undo.frozen_site.copy()
     }
-    ownership_truncate_declarations(^state, fork.declarations)
-    ownership_truncate_references(^state, fork.references)
+    if state.declarations.len() > fork.declarations { ownership_truncate_declarations(^state, fork.declarations) }
+    if state.references.len() > fork.references { ownership_truncate_references(^state, fork.references) }
     loop state.linear_rows.len() > fork.linear { ^_: state.linear_rows.pop() }
     loop state.dirty_rows.len() > fork.dirty { ^_: state.dirty_rows.pop() }
     state.dirty_clean = fork.dirty_clean
     state.scope_depth = fork.scope_depth
+    loans_changed: state.loans_gen != fork.loans_gen || state.next_seq != fork.next_seq || state.loans.len() != fork.loans.len()
     state.next_seq = fork.next_seq
-    state.moved = fork.moved.copy()
-    state.loans = fork.loans.copy()
-    state.views = fork.views.copy()
-    state.uninit = fork.uninit.copy()
-    state.freeze_sites = fork.freeze_sites.copy()
-    ownership_drop_defer_reads_from(^state, fork.scope_depth + 1)
-    state.receiver_frames = [ReceiverMarkFrame]{}
+    if state.moved_gen != fork.moved_gen || state.moved.len() != fork.moved.len() {
+        if fork.moved.len() == 0 { state.moved.clear() } else { state.moved = fork.moved.copy() }
+        state.moved_gen += 1
+    }
+    if loans_changed {
+        if fork.loans.len() == 0 { state.loans.clear() } else { state.loans = fork.loans.copy() }
+        state.loans_gen += 1
+    }
+    if state.views_gen != fork.views_gen || state.views.len() != fork.views.len() {
+        if fork.views.len() == 0 { state.views.clear() } else { state.views = fork.views.copy() }
+        state.views_gen += 1
+    }
+    if state.uninit_gen != fork.uninit_gen || state.uninit.len() != fork.uninit.len() {
+        if fork.uninit.len() == 0 { state.uninit.clear() } else { state.uninit = fork.uninit.copy() }
+        state.uninit_gen += 1
+    }
+    if state.freeze_gen != fork.freeze_gen || state.freeze_sites.len() != fork.freeze_sites.len() {
+        if fork.freeze_sites.len() == 0 { state.freeze_sites.clear() } else { state.freeze_sites = fork.freeze_sites.copy() }
+        state.freeze_gen += 1
+    }
+    if state.defer_reads.len() > 0 { ownership_drop_defer_reads_from(^state, fork.scope_depth + 1) }
+    if state.receiver_frames.len() > 0 { state.receiver_frames.clear() }
 }
 
 // Ends a fork whose arms are rolled back (and joined).
 ownership_fork_close: fn(state: ^OwnershipState, fork: OwnershipFork) {
     state.forks -= 1
-    state.receiver_frames = fork.receiver_frames.copy()
-    if state.forks == 0 { state.trail = [OwnershipUndo]{} }
+    if fork.receiver_frames.len() == 0 {
+        if state.receiver_frames.len() > 0 { state.receiver_frames.clear() }
+    } else {
+        state.receiver_frames = fork.receiver_frames.copy()
+    }
+    if state.forks == 0 && state.trail.len() > 0 { state.trail.clear() }
 }
 
 // Ends a mark whose work is kept in place: trail rows stay for any enclosing fork.
 ownership_fork_commit: fn(state: ^OwnershipState) {
     state.forks -= 1
-    if state.forks == 0 { state.trail = [OwnershipUndo]{} }
+    if state.forks == 0 && state.trail.len() > 0 { state.trail.clear() }
 }
 
 // Ends a fork whose arms stop the check: the state before the fork.
@@ -12267,27 +12497,50 @@ ownership_fork_drop: fn(state: ^OwnershipState, fork: OwnershipFork) {
 ownership_fork_apply: fn(state: ^OwnershipState, path: ^^OwnershipPath) {
     state.scope_depth = path.scope_depth
     state.next_seq = path.next_seq
-    ^declarations: ^^path.declarations
-    declarations.reverse()
-    loop declarations.len() > 0 {
-        fact: declarations.pop() ?? break
-        ownership_push_declaration(^state, fact)
+    if path.declarations.len() > 0 {
+        ^declarations: ^^path.declarations
+        declarations.reverse()
+        loop declarations.len() > 0 {
+            fact: declarations.pop() ?? break
+            ownership_push_declaration(^state, fact)
+        }
     }
-    loop reference in path.references { ownership_admit_reference(^state, reference) }
-    state.moved = ^^path.moved
-    state.uninit = ^^path.uninit
-    state.loans = ^^path.loans
-    state.views = ^^path.views
-    loop (key_row, id) in path.frozen.ids {
-        slot: ownership_find_slot(state, id.id)
-        if slot < 0 { skip }
-        row: state.key_facts[slot].last
-        if row < 0 { skip }
-        ownership_note_undo(^state, row)
-        state.declarations[row].frozen_site = path.frozen.sites[key_row].copy()
+    if path.references.len() > 0 {
+        loop reference in path.references { ownership_admit_reference(^state, reference) }
     }
-    state.freeze_sites = ^^path.freeze_sites
-    ownership_recompute_reference_counts(^state)
+    if !(path.moved_unchanged && state.moved_gen == path.moved_gen && state.moved.len() == path.moved.len()) {
+        state.moved = ^^path.moved
+        state.moved_gen += 1
+    }
+    if !(path.uninit_unchanged && state.uninit_gen == path.uninit_gen && state.uninit.len() == path.uninit.len()) {
+        state.uninit = ^^path.uninit
+        state.uninit_gen += 1
+    }
+    if !(path.loans_unchanged && state.loans_gen == path.loans_gen && state.loans.len() == path.loans.len()) {
+        state.loans = ^^path.loans
+        state.loans_gen += 1
+    }
+    if !(path.views_unchanged && state.views_gen == path.views_gen && state.views.len() == path.views.len()) {
+        state.views = ^^path.views
+        state.views_gen += 1
+    }
+    if path.frozen.ids.len() > 0 {
+        loop (key_row, id) in path.frozen.ids {
+            slot: ownership_find_slot(state, id.id)
+            if slot < 0 { skip }
+            row: state.key_facts[slot].last
+            if row < 0 { skip }
+            ownership_note_undo(^state, row)
+            state.declarations[row].frozen_site = path.frozen.sites[key_row].copy()
+        }
+    }
+    if !(path.freeze_unchanged && state.freeze_gen == path.freeze_gen && state.freeze_sites.len() == path.freeze_sites.len()) {
+        state.freeze_sites = ^^path.freeze_sites
+        state.freeze_gen += 1
+    }
+    if state.dirty_clean < state.dirty_rows.len() || state.forks == 0 {
+        ownership_recompute_reference_counts(^state)
+    }
 }
 
 // The join of two paths of `fork`: what the whole-state join of the fork's
@@ -12298,74 +12551,75 @@ ownership_path_join: fn(index: OwnershipState, fork: OwnershipFork, then_path: O
     if then_path.next_seq > next_seq { next_seq = then_path.next_seq }
     if else_path.next_seq > next_seq { next_seq = else_path.next_seq }
     ^declarations: [OwnershipBindingFact]{}
-    ^declaration_ids: [U32:Bool]{}
-    loop fact in then_path.declarations {
-        ownership_join_declaration(index, fork.declarations, ^declaration_ids, ^declarations, fact)
-    }
-    loop fact in else_path.declarations {
-        ownership_join_declaration(index, fork.declarations, ^declaration_ids, ^declarations, fact)
+    if then_path.declarations.len() > 0 || else_path.declarations.len() > 0 {
+        ^declaration_ids: [U32:Bool]{}
+        loop fact in then_path.declarations {
+            ownership_join_declaration(index, fork.declarations, ^declaration_ids, ^declarations, fact)
+        }
+        loop fact in else_path.declarations {
+            ownership_join_declaration(index, fork.declarations, ^declaration_ids, ^declarations, fact)
+        }
     }
     ^frozen: ownership_frozen_rows()
-    loop id in then_path.frozen.ids {
-        ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
-    }
-    loop id in else_path.frozen.ids {
-        if frozen.rows.get(id.id) != None { skip }
-        ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
-    }
-    ^freeze_sites: fork.freeze_sites.copy()
-    loop site in then_path.freeze_sites {
-        ^seen: false
-        loop known in freeze_sites {
-            if known.span == site.span { seen = true }
+    if then_path.frozen.ids.len() > 0 || else_path.frozen.ids.len() > 0 {
+        loop id in then_path.frozen.ids {
+            ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
         }
-        if !seen { freeze_sites.push(site.copy()) }
-    }
-    loop site in else_path.freeze_sites {
-        ^seen: false
-        loop known in freeze_sites {
-            if known.span == site.span { seen = true }
+        loop id in else_path.frozen.ids {
+            if frozen.rows.get(id.id) != None { skip }
+            ownership_join_frozen(index, then_path, else_path, has_else, ^frozen, id)
         }
-        if !seen { freeze_sites.push(site.copy()) }
+    }
+    freeze_unchanged: then_path.freeze_unchanged && else_path.freeze_unchanged
+    ^freeze_sites: [OwnershipFreezeSite]{}
+    if freeze_unchanged {
+        if fork.freeze_sites.len() > 0 { freeze_sites = fork.freeze_sites.copy() }
+    } else if fork.freeze_sites.len() > 0 || then_path.freeze_sites.len() > 0 || else_path.freeze_sites.len() > 0 {
+        freeze_sites = fork.freeze_sites.copy()
+        loop site in then_path.freeze_sites {
+            ^seen: false
+            loop known in freeze_sites {
+                if known.span == site.span { seen = true }
+            }
+            if !seen { freeze_sites.push(site.copy()) }
+        }
+        loop site in else_path.freeze_sites {
+            ^seen: false
+            loop known in freeze_sites {
+                if known.span == site.span { seen = true }
+            }
+            if !seen { freeze_sites.push(site.copy()) }
+        }
     }
 
+    moved_unchanged: then_path.moved_unchanged && else_path.moved_unchanged
     ^merged_moves: [OwnershipMovedPlace]{}
-    ^move_slots: [U32:Int]{}
-    ^move_rows: [[Int]]{}
-    loop moved in then_path.moved {
-        if !ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
-            ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-            ^entry: moved.copy()
-            if entry.borrowed_gap {
-                on_other: if has_else {
-                    ownership_has_matching_gap(else_path.moved, entry.place, entry.holder_id, index.denies_panic)
-                } else {
-                    ownership_has_matching_gap(fork.moved, entry.place, entry.holder_id, index.denies_panic)
-                }
-                if !on_other { entry.unbalanced_gap = true }
-            }
-            merged_moves.push(^^entry)
-        } else {
-            ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
-        }
-    }
-    loop moved in else_path.moved {
-        if !ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
-            ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-            ^entry: moved.copy()
-            if entry.borrowed_gap && !ownership_has_matching_gap(then_path.moved, entry.place, entry.holder_id, index.denies_panic) {
-                entry.unbalanced_gap = true
-            }
-            merged_moves.push(^^entry)
-        } else {
-            ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
-        }
-    }
-    if !has_else {
-        loop moved in fork.moved {
+    if moved_unchanged {
+        if fork.moved.len() > 0 { merged_moves = fork.moved.copy() }
+    } else if then_path.moved.len() > 0 || else_path.moved.len() > 0 || (!has_else && fork.moved.len() > 0) {
+        ^move_slots: [U32:Int]{}
+        ^move_rows: [[Int]]{}
+        loop moved in then_path.moved {
             if !ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
                 ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-                ^entry: ownership_moved_snapshot(moved)
+                ^entry: moved.copy()
+                if entry.borrowed_gap {
+                    on_other: if has_else {
+                        ownership_has_matching_gap(else_path.moved, entry.place, entry.holder_id, index.denies_panic)
+                    } else {
+                        ownership_has_matching_gap(fork.moved, entry.place, entry.holder_id, index.denies_panic)
+                    }
+                    if !on_other { entry.unbalanced_gap = true }
+                }
+                merged_moves.push(^^entry)
+            } else {
+                ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
+            }
+        }
+        loop moved in else_path.moved {
+            if !ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
+                ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
+                ^entry: moved.copy()
                 if entry.borrowed_gap && !ownership_has_matching_gap(then_path.moved, entry.place, entry.holder_id, index.denies_panic) {
                     entry.unbalanced_gap = true
                 }
@@ -12374,46 +12628,89 @@ ownership_path_join: fn(index: OwnershipState, fork: OwnershipFork, then_path: O
                 ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
             }
         }
+        if !has_else {
+            loop moved in fork.moved {
+                if !ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
+                    ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
+                    ^entry: ownership_moved_snapshot(moved)
+                    if entry.borrowed_gap && !ownership_has_matching_gap(then_path.moved, entry.place, entry.holder_id, index.denies_panic) {
+                        entry.unbalanced_gap = true
+                    }
+                    merged_moves.push(^^entry)
+                } else {
+                    ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
+                }
+            }
+        }
     }
     // Loans and views are hazards after a branch whenever any executable
     // path carries them.  Keep pre-merge hazards and union both branch facts;
     // lexical scope cleanup has already removed facts whose owners ended.
-    ^merged_loans: fork.loans.copy()
-    ^loan_slots: [U32:Int]{}
-    ^loan_rows: [[Int]]{}
-    loop (row, loan) in merged_loans {
-        ownership_id_bucket_add(^loan_slots, ^loan_rows, loan.place.root_id, row)
-    }
-    loop loan in then_path.loans {
-        ownership_merge_loan(^merged_loans, ^loan_slots, ^loan_rows, loan)
-    }
-    loop loan in else_path.loans {
-        ownership_merge_loan(^merged_loans, ^loan_slots, ^loan_rows, loan)
-    }
-
-    ^merged_views: [OwnershipViewFact]{}
-    ^view_slots: [U32:Int]{}
-    ^view_rows: [[Int]]{}
-    loop view in fork.views {
-        if view.active {
-            ownership_id_bucket_add(^view_slots, ^view_rows, view.carrier_id, merged_views.len())
-            merged_views.push(ownership_view_snapshot(view))
+    loans_unchanged: then_path.loans_unchanged && else_path.loans_unchanged
+    ^merged_loans: [OwnershipLoan]{}
+    if loans_unchanged {
+        if fork.loans.len() > 0 { merged_loans = fork.loans.copy() }
+    } else if fork.loans.len() > 0 || then_path.loans.len() > 0 || else_path.loans.len() > 0 {
+        merged_loans = fork.loans.copy()
+        ^loan_slots: [U32:Int]{}
+        ^loan_rows: [[Int]]{}
+        loop (row, loan) in merged_loans {
+            ownership_id_bucket_add(^loan_slots, ^loan_rows, loan.place.root_id, row)
+        }
+        if !then_path.loans_unchanged {
+            loop loan in then_path.loans {
+                ownership_merge_loan(^merged_loans, ^loan_slots, ^loan_rows, loan)
+            }
+        }
+        if !else_path.loans_unchanged {
+            loop loan in else_path.loans {
+                ownership_merge_loan(^merged_loans, ^loan_slots, ^loan_rows, loan)
+            }
         }
     }
-    loop fact in then_path.views {
-        ownership_merge_view(^merged_views, ^view_slots, ^view_rows, fact)
-    }
-    loop fact in else_path.views {
-        ownership_merge_view(^merged_views, ^view_slots, ^view_rows, fact)
+
+    views_unchanged: then_path.views_unchanged && else_path.views_unchanged && (fork.views.len() == 0 || ownership_views_all_active(fork.views))
+    ^merged_views: [OwnershipViewFact]{}
+    if views_unchanged {
+        if fork.views.len() > 0 { merged_views = fork.views.copy() }
+    } else if fork.views.len() > 0 || then_path.views.len() > 0 || else_path.views.len() > 0 {
+        ^view_slots: [U32:Int]{}
+        ^view_rows: [[Int]]{}
+        loop view in fork.views {
+            if view.active {
+                ownership_id_bucket_add(^view_slots, ^view_rows, view.carrier_id, merged_views.len())
+                merged_views.push(ownership_view_snapshot(view))
+            }
+        }
+        if !then_path.views_unchanged {
+            loop fact in then_path.views {
+                ownership_merge_view(^merged_views, ^view_slots, ^view_rows, fact)
+            }
+        }
+        if !else_path.views_unchanged {
+            loop fact in else_path.views {
+                ownership_merge_view(^merged_views, ^view_slots, ^view_rows, fact)
+            }
+        }
     }
 
     ^references: [OwnershipReference]{}
-    ^anchors: OwnershipAnchors{slots: [Int:Int]{}, rows: [[Int]]{}}
-    loop reference in then_path.references {
-        ownership_join_reference(index, fork.references, ^anchors, ^references, reference)
+    if then_path.references.len() > 0 || else_path.references.len() > 0 {
+        ^anchors: OwnershipAnchors{slots: [Int:Int]{}, rows: [[Int]]{}}
+        loop reference in then_path.references {
+            ownership_join_reference(index, fork.references, ^anchors, ^references, reference)
+        }
+        loop reference in else_path.references {
+            ownership_join_reference(index, fork.references, ^anchors, ^references, reference)
+        }
     }
-    loop reference in else_path.references {
-        ownership_join_reference(index, fork.references, ^anchors, ^references, reference)
+    uninit_unchanged: then_path.uninit_unchanged && else_path.uninit_unchanged
+    uninit: if uninit_unchanged {
+        if fork.uninit.len() == 0 { [OwnershipUninitFact]{} } else { fork.uninit.copy() }
+    } else if then_path.uninit.len() == 0 && else_path.uninit.len() == 0 {
+        [OwnershipUninitFact]{}
+    } else {
+        ownership_uninit_join(then_path.uninit, else_path.uninit)
     }
     OwnershipPath{
         scope_depth: fork.scope_depth,
@@ -12424,9 +12721,19 @@ ownership_path_join: fn(index: OwnershipState, fork: OwnershipFork, then_path: O
         loans: merged_loans,
         views: merged_views,
         // A binding unwritten on either path stays unwritten.
-        uninit: ownership_uninit_join(then_path.uninit, else_path.uninit),
+        uninit: uninit,
         frozen: frozen,
         freeze_sites: freeze_sites,
+        moved_unchanged: moved_unchanged,
+        loans_unchanged: loans_unchanged,
+        views_unchanged: views_unchanged,
+        uninit_unchanged: uninit_unchanged,
+        freeze_unchanged: freeze_unchanged,
+        moved_gen: fork.moved_gen,
+        loans_gen: fork.loans_gen,
+        views_gen: fork.views_gen,
+        uninit_gen: fork.uninit_gen,
+        freeze_gen: fork.freeze_gen,
     }
 }
 
@@ -12436,13 +12743,12 @@ ownership_path_join: fn(index: OwnershipState, fork: OwnershipFork, then_path: O
 // moves there. Both reaching join each other; one reaching joins the fork's
 // state; none leaves the fork's state.
 ownership_branch_join: fn(index: OwnershipState, fork: OwnershipFork, then_path: OwnershipPath, else_path: OwnershipPath, then_reaches: Bool, else_reaches: Bool) -> OwnershipPath {
-    reaching: flow.reaching2([Bool]{then_reaches, else_reaches})
-    base: ownership_fork_base(fork)
-    if reaching.len() == 2 {
+    if then_reaches && else_reaches {
         return ownership_path_join(index, fork, then_path, else_path, true)
     }
-    if reaching.len() == 0 { return ownership_path_join(index, fork, base, base, false) }
-    if reaching[0] == 0 {
+    base: ownership_fork_base(fork)
+    if !then_reaches && !else_reaches { return ownership_path_join(index, fork, base, base, false) }
+    if then_reaches {
         return ownership_path_join(index, fork, then_path, base, false)
     }
     ownership_path_join(index, fork, else_path, base, false)
@@ -12502,6 +12808,7 @@ ownership_uninit_take: fn(state: ^OwnershipState, id: foundation.SymbolID) -> Ow
         index -= 1
         if state.uninit[index].id != id { skip }
         removed: state.uninit.remove(index, .Slot)
+        state.uninit_gen += 1
         if taken == None { taken = removed }
     }
     taken
@@ -12510,6 +12817,7 @@ ownership_uninit_take: fn(state: ^OwnershipState, id: foundation.SymbolID) -> Ow
 ownership_uninit_set: fn(state: ^OwnershipState, fact: ^^OwnershipUninitFact) {
     ^_: ownership_uninit_take(^state, fact.id)
     state.uninit.push(fact)
+    state.uninit_gen += 1
 }
 
 // Only a path that reaches the loop's back edge (the end of a body that falls
@@ -12546,6 +12854,7 @@ ownership_check_loop_move_backedge: fn(type_table: foundation.Interner, type_del
     loop position > 0 {
         position -= 1
         ^_: state.moved.remove(remove_indices[position], .Slot)
+        state.moved_gen += 1
     }
     loop before in frame.moved_before {
         if !before.borrowed_gap { skip }

@@ -4500,6 +4500,198 @@ value_type_in: fn(m: ^Module, p: Program, ty: foundation.TypeID, laying: [String
     value_type_laid(^m, p, ty, ty, laying)
 }
 
+// Whether `tid` in `p.interner` (with no worker delta) is provably concrete
+// and safe to pre-lay-out once into the shared base module before workers run.
+// Memo entries: 0 unknown, 1 non-concrete / visiting, 2 concrete.
+priv prelayout_tid_concrete: fn(p: Program, tid: foundation.TypeID, memo: ^[U8]) -> Bool {
+    id: Int{tid.id}
+    if id <= 0 || id >= memo.len() { return false }
+    seen: memo[id]
+    if seen == U8{2} { return true }
+    if seen == U8{1} { return false }
+    memo[id] = U8{1}
+    kind: foundation.type_kind(p.interner, tid)
+    ok: if kind == {
+        .Int | .Float | .Float32 | .Bool | .String | .Char | .Never -> true
+        .IntN -> if type_views.type_view(p.interner, tid) == .IntN(_, bits) { bits <= 64 } else { false }
+        .Named -> {
+            head: foundation.type_a_name(p.interner, tid)
+            name: p.interner.names.texts[Int{head.id}]
+            if name == "Unit" || name == "()" || name == "SharedRevisionError" {
+                true
+            } else if type_def(p, name) == .Val(def_row) {
+                p.types[def_row].generic_params.len() == 0 && !(p.types[def_row].kind == .UnitFamily(_, _))
+            } else {
+                handle_runtime(p, name) != None || host_value_type(p, name) != None || foundation.atomic_word_bits(name) > 0
+            }
+        }
+        .List | .Option | .Shared | .InlineRange | .Quantity | .Tagged -> {
+            prelayout_tid_concrete(p, foundation.type_a_type(p.interner, tid), ^memo)
+        }
+        .Result | .Map -> {
+            prelayout_tid_concrete(p, foundation.type_a_type(p.interner, tid), ^memo)
+                && prelayout_tid_concrete(p, foundation.type_b_type(p.interner, tid), ^memo)
+        }
+        .Tuple | .Union | .Apply -> {
+            count: foundation.type_child_count(p.interner, tid)
+            ^all: true
+            loop index in 0..<count {
+                if foundation.type_child_is_type(kind, index) {
+                    if !prelayout_tid_concrete(p, foundation.type_child_type(p.interner, tid, index), ^memo) {
+                        all = false
+                        break
+                    }
+                }
+            }
+            all
+        }
+        .Fn | .TraitObject | .FixedList | .Case | .Measure -> false
+    }
+    if ok { memo[id] = U8{2} }
+    ok
+}
+
+// Pre-lays out well-known scalars, all non-generic declared types in `p.types`,
+// and all provably concrete types already interned in `p.interner` ONCE into
+// `m` before workers spawn, plus their `list_elements` and `debug_variants`.
+// Any synthesized TypeIDs in `m.type_delta` are merged back into `p.interner`
+// so every worker starts with an empty `type_delta` and identical base rows
+// `0..<m.types.len()` and base names `0..<name_count(m.names)`.
+prelayout_base_types: fn(m: ^Module, p: ^Program) {
+    if !interner_live(p.interner) { return }
+    old_interner_len: p.interner.types.kind.len()
+    // 1. Well-known scalars and pointer/word carriers.
+    scalars: [foundation.TypeID]{
+        foundation.TYPE_ID_INT,
+        foundation.TYPE_ID_BOOL,
+        foundation.TYPE_ID_FLOAT,
+        foundation.TYPE_ID_FLOAT32,
+        foundation.TYPE_ID_CHAR,
+        foundation.TYPE_ID_STRING,
+        foundation.TYPE_ID_UNIT,
+        foundation.TYPE_ID_NEVER,
+        foundation.TYPE_ID_I8,
+        foundation.TYPE_ID_I16,
+        foundation.TYPE_ID_I32,
+        foundation.TYPE_ID_I64,
+        foundation.TYPE_ID_U8,
+        foundation.TYPE_ID_U16,
+        foundation.TYPE_ID_U32,
+        foundation.TYPE_ID_U64,
+        foundation.TYPE_ID_POINTER,
+    }
+    loop tid in scalars { _: value_type_id(^m, p, tid) }
+    _: pointer_row2(^m)
+    _: word_row2(^m)
+    // 2. All non-generic declarations in `p.types`.
+    loop row in 0..<p.types.len() {
+        if p.types[row].generic_params.len() > 0 { skip }
+        if p.types[row].kind == .UnitFamily(_, _) { skip }
+        if p.types[row].key.starts_with("union:") { skip }
+        tid: type_make2(^m, p, foundation.TypeView.Named{name: p.types[row].key.copy()})
+        _: value_type_id(^m, p, tid)
+    }
+    // 3. All provably concrete TypeIDs already interned in `p.interner`
+    // (bare Named aliases, List<T>, Option<T>, Result<T, E>, Tuple, Map,
+    // Shared, concrete Apply<...>, etc.) so workers hit `m.value_rows[id]`
+    // in O(1) without redundant layout or interning.
+    ^concrete: [U8]{}
+    concrete.try_reserve(old_interner_len) !! ()
+    loop _ in 0..<old_interner_len { concrete.push(U8{0}) }
+    loop id in 1..<old_interner_len {
+        if id < m.value_rows.len() && m.value_rows[id] != -2 { skip }
+        tid: foundation.TypeID{id: U32{id}}
+        if !prelayout_tid_concrete(p, tid, ^concrete) { skip }
+        _: value_type_id(^m, p, tid)
+    }
+    // 4. Populate `list_elements` for any List/Shared row laid out only inside
+    // a struct field (`laying.len() > 0`) so base rows are complete in part 0.
+    ^list_row: 0
+    loop list_row < m.types.len() {
+        if m.list_elements.get(list_row) == None {
+            ty: untag2(m, p, m.types[list_row].ty)
+            k: tid_kind(m, p, ty)
+            if k == foundation.TypeKind.List || k == foundation.TypeKind.Shared {
+                inner: tid_a(m, p, ty)
+                m.list_elements[list_row] = value_type_id(^m, p, inner) ?? -1
+            }
+        }
+        list_row += 1
+    }
+    // 5. Compute DWARF variant metadata once for all base enums/Options/Results.
+    debug_variants(^m, p)
+    // 6. Merge any synthesized TypeIDs from base pre-layout back into
+    // `p.interner` so every worker starts with an empty `type_delta`.
+    if m.type_delta.len() > 0 {
+        if m.type_delta.pop() == .Val(delta) {
+            ^mut_delta: delta
+            if type_id_ops.delta_has_rows(mut_delta) {
+                remap: foundation.interner_merge_delta(^p.interner, ^mut_delta)
+                loop i in 0..<m.types.len() {
+                    m.types[i].ty = foundation.type_id_remap(m.types[i].ty, remap)
+                }
+                if m.value_rows.len() > old_interner_len {
+                    new_len: p.interner.types.kind.len()
+                    ^remapped_rows: [Int]{}
+                    remapped_rows.try_reserve(new_len) !! ()
+                    loop i in 0..<old_interner_len { remapped_rows.push(m.value_rows[i]) }
+                    loop _ in old_interner_len..<new_len { remapped_rows.push(-2) }
+                    loop i in old_interner_len..<m.value_rows.len() {
+                        val: m.value_rows[i]
+                        if val != -2 && i - remap.marks.types < remap.types.len() {
+                            mapped: Int{foundation.type_id_remap(foundation.TypeID{id: U32{i}}, remap).id}
+                            if mapped < remapped_rows.len() { remapped_rows[mapped] = val }
+                        }
+                    }
+                    m.value_rows = ^^remapped_rows
+                }
+            }
+        }
+    }
+}
+
+// Clones the pre-laid-out type tables and memos from `base` into a fresh
+// worker module for `p`. Base `field_ranges`, `variant_lists`, and `variants`
+// stay owned by part 0 alone; base variant rows are marked `-1` in
+// `debug_variants` so `wave_glues` skips them in O(1) without duplicating them.
+module_clone_base: fn(p: Program, base: Module) -> Module {
+    ^m: module_for(p)
+    m.types = base.types.copy()
+    m.type_key = base.type_key.copy()
+    m.type_next_key = base.type_next_key.copy()
+    m.type_rows_keys = base.type_rows_keys.copy()
+    m.type_rows = base.type_rows.copy()
+    m.key_rows_keys = base.key_rows_keys.copy()
+    m.key_rows = base.key_rows.copy()
+    m.names = base.names.copy()
+    m.layouts_keys = base.layouts_keys.copy()
+    m.layouts = base.layouts.copy()
+    m.struct_members_keys = base.struct_members_keys.copy()
+    m.struct_members = base.struct_members.copy()
+    m.variant_members_keys = base.variant_members_keys.copy()
+    m.variant_members = base.variant_members.copy()
+    m.variant_layouts = base.variant_layouts.copy()
+    m.members = base.members.copy()
+    m.member_start = base.member_start.copy()
+    m.member_count = base.member_count.copy()
+    m.enum_sizes_keys = base.enum_sizes_keys.copy()
+    m.enum_sizes = base.enum_sizes.copy()
+    m.handle_rows_keys = base.handle_rows_keys.copy()
+    m.handle_rows = base.handle_rows.copy()
+    m.value_rows = base.value_rows.copy()
+    m.close_free = base.close_free.copy()
+    m.observable_close = base.observable_close.copy()
+    m.scalar_rows = base.scalar_rows.copy()
+    m.debug_members = base.debug_members.copy()
+    m.list_elements = base.list_elements.copy()
+    m.fixed_counts = base.fixed_counts.copy()
+    m.lazy_can_clone = base.lazy_can_clone.copy()
+    loop (row, _) in base.debug_variants {
+        m.debug_variants[row] = -1
+    }
+    m
+}
+
 // The runtime lane of Atomic scalar `scalar`, None for a type no Atomic
 // carries.
 atomic_lane: fn(m: Module, p: Program, scalar: foundation.TypeID) -> String? {

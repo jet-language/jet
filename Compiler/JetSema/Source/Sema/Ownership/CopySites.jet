@@ -226,6 +226,56 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
     }
 }
 
+priv CopySiteOwnedRowStep: struct {
+    // 0: done (non-place leaf/call), 1: unwrap `a`, 2: IfExpr(a=then, b=else),
+    // 3: OrFallback(a=inner, b=other if has_b), 4: InlineBlock(a=first_stmt, b=last_stmt),
+    // 5: place or cell read (proceed to cell/place checks)
+    tag: Int,
+    a: Int{0},
+    b: Int{0},
+    has_b: Bool{false},
+}
+
+priv copy_site_owned_row_step: fn(tree: foundation.Tree, row: Int) -> CopySiteOwnedRowStep {
+    at: row - tree.node_base
+    if tree.nodes[at].kind == {
+        .Present(inner) | .Ok(inner) | .Err(inner) | .TraitBox(inner, _) -> CopySiteOwnedRowStep{tag: 1, a: inner}
+        .InlineBlock(body) -> {
+            if body.len() == 0 { return CopySiteOwnedRowStep{tag: 0} }
+            CopySiteOwnedRowStep{tag: 4, a: body[0], b: body[body.len() - 1]}
+        }
+        .OptField(_, _, _) -> CopySiteOwnedRowStep{tag: 5}
+        .Wide(slot) -> {
+            if tree.wide_nodes[slot] == {
+                .IfExpr(_, _, then_value, _, else_value) -> CopySiteOwnedRowStep{tag: 2, a: then_value, b: else_value}
+                .OrFallback(inner, fallback, _) -> {
+                    if fallback == .Value(other) {
+                        CopySiteOwnedRowStep{tag: 3, a: inner, b: other, has_b: true}
+                    } else {
+                        CopySiteOwnedRowStep{tag: 3, a: inner}
+                    }
+                }
+                .Local(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .MethodCall(_, _, _, _) | .HostCall(_) -> CopySiteOwnedRowStep{tag: 5}
+                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> CopySiteOwnedRowStep{tag: 0}
+            }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> CopySiteOwnedRowStep{tag: 0}
+    }
+}
+
+priv copy_site_note_inline_block_lent: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, first_stmt: Int, scopes: shared3.ScopeTable, forwarding: ^CopySiteWalk) {
+    if tree.stmts[first_stmt - tree.stmt_base] == .Wide(slot) {
+        if tree.wide_stmts[slot] == .Let(local, _, init, _) && local.generated && init >= tree.node_base && shared3.copy_site_map_lookup(type_table, type_delta, copy_site_row_place(tree, init), scopes) {
+            copy_site_note_lent(^forwarding, local)
+        }
+    }
+}
+
+priv copy_site_stmt_expr_tail: fn(tree: foundation.Tree, stmt_id: Int) -> Int? {
+    if tree.stmts[stmt_id - tree.stmt_base] == .ExprStmt(tail, _) { return Val(tail) }
+    None
+}
+
 // The walk of sema_copy_site_check_owned_walk below a node a builder filed
 // flat (the carrier of a returned value, a `??` block, a match table), through
 // its rows. It judges only a place that holds a resource: a second owner of one
@@ -235,28 +285,28 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
 copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, row: Int, arms: ^[Int], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
     base: check.context.arena.tree.node_base
     if row < base { return true }
-    kind: body_mod.kind_at(check.context.arena.tree, row - base)
-    if kind == .Present(inner) | .Ok(inner) | .Err(inner) | .TraitBox(inner, _) { return copy_site_check_owned_row(^type_delta, tables, inner, ^arms, program, environment, ^check, walk) }
+    step: copy_site_owned_row_step(check.context.arena.tree, row)
+    if step.tag == 0 { return true }
+    if step.tag == 1 { return copy_site_check_owned_row(^type_delta, tables, step.a, ^arms, program, environment, ^check, walk) }
     ^forwarding: walk
     forwarding.forwarded = true
-    if kind == .IfExpr(_, _, then_value, _, else_value) {
+    if step.tag == 2 {
         arms.push(row)
-        left: copy_site_check_owned_row(^type_delta, tables, then_value, ^arms, program, environment, ^check, forwarding)
+        left: copy_site_check_owned_row(^type_delta, tables, step.a, ^arms, program, environment, ^check, forwarding)
         _: arms.pop()
-        right: copy_site_check_owned_row(^type_delta, tables, else_value, ^arms, program, environment, ^check, forwarding)
+        right: copy_site_check_owned_row(^type_delta, tables, step.b, ^arms, program, environment, ^check, forwarding)
         return left && right
     }
-    if kind == .OrFallback(inner, fallback, _) {
-        left: copy_site_check_owned_row(^type_delta, tables, inner, ^arms, program, environment, ^check, forwarding)
-        right: if fallback == .Value(other) { copy_site_check_owned_row(^type_delta, tables, other, ^arms, program, environment, ^check, forwarding) } else { true }
+    if step.tag == 3 {
+        left: copy_site_check_owned_row(^type_delta, tables, step.a, ^arms, program, environment, ^check, forwarding)
+        right: if step.has_b { copy_site_check_owned_row(^type_delta, tables, step.b, ^arms, program, environment, ^check, forwarding) } else { true }
         return left && right
     }
-    if kind == .InlineBlock(body) {
-        if body.len() == 0 { return true }
-        first: body_mod.stmt_at(check.context.arena.tree, body[0] - check.context.arena.tree.stmt_base)
-        if first == .Let(local, _, init, _) && local.generated && init >= base && shared3.copy_site_map_lookup(program.registration_graph.interner, type_delta, copy_site_row_place(check.context.arena.tree, init), check.scopes) { copy_site_note_lent(^forwarding, local) }
-        last: body_mod.stmt_at(check.context.arena.tree, body[body.len() - 1] - check.context.arena.tree.stmt_base)
-        if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, ^arms, program, environment, ^check, forwarding) }
+    if step.tag == 4 {
+        copy_site_note_inline_block_lent(program.registration_graph.interner, type_delta, check.context.arena.tree, step.a, check.scopes, ^forwarding)
+        if copy_site_stmt_expr_tail(check.context.arena.tree, step.b) == .Val(tail) {
+            return copy_site_check_owned_row(^type_delta, tables, tail, ^arms, program, environment, ^check, forwarding)
+        }
         return true
     }
     if copy_site_row_reads_cell(check.context.arena.tree, row) {
@@ -311,10 +361,11 @@ copy_site_note_lent: fn(walk: ^CopySiteWalk, local: foundation.TLocal) { walk.le
 // binds it to, or None.
 copy_site_row_arm_binding: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, arms: [Int], name: String, scopes: shared3.ScopeTable, walk: CopySiteWalk) -> CopySitePatternBinding? {
     loop index in 0..<arms.len() {
-        kind: body_mod.kind_at(tree, arms[arms.len() - 1 - index] - tree.node_base)
-        if kind == .IfExpr(condition, _, _, _, _) {
-            found: copy_site_row_binding(type_table, type_delta, tree, condition, name, scopes, walk)
-            if found != None { return found }
+        if tree.nodes[arms[arms.len() - 1 - index] - tree.node_base].kind == .Wide(slot) {
+            if tree.wide_nodes[slot] == .IfExpr(condition, _, _, _, _) {
+                found: copy_site_row_binding(type_table, type_delta, tree, condition, name, scopes, walk)
+                if found != None { return found }
+            }
         }
     }
     None
@@ -334,12 +385,23 @@ copy_site_row_binding: fn(type_table: foundation.Interner, type_delta: [foundati
 
 // copy_site_reads_cell for a flat row.
 copy_site_row_reads_cell: fn(tree: foundation.Tree, row: Int) -> Bool {
-    kind: body_mod.kind_at(tree, row - tree.node_base)
-    if kind == .Field(base, _) | .Index(base, _, _, _, _, _) | .OptField(base, _, _) { return copy_site_row_reads_cell(tree, base) }
-    if kind == .HostCall(call) {
-        if call == .Method(_, method, _) { return method == "shared.read" || method == "cell.read" }
+    ^current: row
+    loop {
+        if tree.nodes[current - tree.node_base].kind == {
+            .OptField(base, _, _) -> { current = base }
+            .Wide(slot) -> {
+                if tree.wide_nodes[slot] == {
+                    .Field(base, _) | .Index(base, _, _, _, _, _) -> { current = base }
+                    .HostCall(call) -> {
+                        if call == .Method(_, method, _) { return method == "shared.read" || method == "cell.read" }
+                        return false
+                    }
+                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return false
+        }
     }
-    false
 }
 
 // The place row `row` reads (a name, a field or an element of one) as a tree,
@@ -347,15 +409,19 @@ copy_site_row_reads_cell: fn(tree: foundation.Tree, row: Int) -> Bool {
 copy_site_row_place: fn(tree: foundation.Tree, row: Int) -> shared3.TExpr {
     at: row - tree.node_base
     ty: tree.expr_types[at].ty
-    kind: body_mod.kind_at(tree, at)
-    read: if {
-        kind == .Local(local) -> shared3.TExprKind.Local{local: local}
-        kind == .IntLit(value, width) -> shared3.TExprKind.IntLit{value: value, width: width}
-        kind == .Field(receiver, field) -> shared3.TExprKind.Field{receiver: copy_site_row_place(tree, receiver), field: field}
-        kind == .OptField(base, member, flatten) -> shared3.TExprKind.OptField{base: copy_site_row_place(tree, base), member: member, flatten: flatten}
-        kind == .Index(base, index, index_kind, access, checked_call, location) -> shared3.TExprKind.Index{base: copy_site_row_place(tree, base), index: copy_site_row_place(tree, index), kind: index_kind, access: access, checked_call: checked_call, location: location}
-        kind == .MethodCall(receiver, method, type_args, _) -> shared3.TExprKind.MethodCall{receiver: copy_site_row_place(tree, receiver), method: method, type_args: type_args, args: [shared3.TCallArg]{}}
-        else -> shared3.TExprKind.Flat{index: row}
+    read: if tree.nodes[at].kind == {
+        .IntLit(value, width) -> shared3.TExprKind.IntLit{value: value, width: width.copy()}
+        .OptField(base, member, flatten) -> shared3.TExprKind.OptField{base: copy_site_row_place(tree, base), member: member.copy(), flatten: flatten}
+        .Wide(slot) -> {
+            if tree.wide_nodes[slot] == {
+                .Local(local) -> shared3.TExprKind.Local{local: local.copy()}
+                .Field(receiver, field) -> shared3.TExprKind.Field{receiver: copy_site_row_place(tree, receiver), field: field.copy()}
+                .Index(base, index, index_kind, access, checked_call, location) -> shared3.TExprKind.Index{base: copy_site_row_place(tree, base), index: copy_site_row_place(tree, index), kind: index_kind.copy(), access: access, checked_call: checked_call.copy(), location: location.copy()}
+                .MethodCall(receiver, method, type_args, _) -> shared3.TExprKind.MethodCall{receiver: copy_site_row_place(tree, receiver), method: method.copy(), type_args: type_args.copy(), args: [shared3.TCallArg]{}}
+                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.TExprKind.Flat{index: row}
+            }
+        }
+        .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> shared3.TExprKind.Flat{index: row}
     }
     shared3.TExpr{ty: ty, kind: read, span: tree.nodes[at].span, type_id: ty}
 }
@@ -1408,24 +1474,34 @@ copy_site_wraps_tail: fn(tree: foundation.Tree, value: TExpr, tail: Bool) -> Boo
 // copy_site_wraps_tail for a flat row.
 copy_site_row_wraps_tail: fn(tree: foundation.Tree, row: Int, tail: Bool) -> Bool {
     if row < tree.node_base { return false }
-    kind: body_mod.kind_at(tree, row - tree.node_base)
-    if kind == .Present(inner) { return tail || copy_site_row_hands_on(tree, inner) }
-    if kind == .IfExpr(_, _, then_value, _, else_value) { return copy_site_row_wraps_tail(tree, then_value, true) || copy_site_row_wraps_tail(tree, else_value, true) }
-    if kind == .OrFallback(_, fallback, _) {
-        if fallback == .Value(other) { return copy_site_row_wraps_tail(tree, other, true) }
+    if tree.nodes[row - tree.node_base].kind == {
+        .Present(inner) -> return tail || copy_site_row_hands_on(tree, inner)
+        .InlineBlock(body) -> {
+            if body.len() == 0 { return false }
+            if tree.stmts[body[body.len() - 1] - tree.stmt_base] == .ExprStmt(last, _) { return copy_site_row_wraps_tail(tree, last, true) }
+            return false
+        }
+        .Wide(slot) -> {
+            if tree.wide_nodes[slot] == .IfExpr(_, _, then_value, _, else_value) {
+                return copy_site_row_wraps_tail(tree, then_value, true) || copy_site_row_wraps_tail(tree, else_value, true)
+            }
+            if tree.wide_nodes[slot] == .OrFallback(_, fallback, _) {
+                if fallback == .Value(other) { return copy_site_row_wraps_tail(tree, other, true) }
+            }
+            return false
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return false
     }
-    if kind == .InlineBlock(body) {
-        if body.len() == 0 { return false }
-        if body_mod.stmt_at(tree, body[body.len() - 1] - tree.stmt_base) == .ExprStmt(last, _) { return copy_site_row_wraps_tail(tree, last, true) }
-    }
-    false
 }
 
 // Whether the flat row `row` is a form that hands a value on.
 copy_site_row_hands_on: fn(tree: foundation.Tree, row: Int) -> Bool {
     if row < tree.node_base { return false }
-    kind: body_mod.kind_at(tree, row - tree.node_base)
-    kind == .IfExpr(_, _, _, _, _) || kind == .OrFallback(_, _, _) || kind == .InlineBlock(_)
+    if tree.nodes[row - tree.node_base].kind == {
+        .InlineBlock(_) -> true
+        .Wide(slot) -> tree.wide_nodes[slot] == .IfExpr(_, _, _, _, _) || tree.wide_nodes[slot] == .OrFallback(_, _, _)
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> false
+    }
 }
 
 // Whether the carrier at `span` (`Val(x)`, `Ok(x)`, a tuple literal) is itself

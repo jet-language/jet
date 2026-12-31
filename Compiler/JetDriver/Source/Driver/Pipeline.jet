@@ -3743,7 +3743,7 @@ comptime_prefetch_clear: fn(index: ^ComptimeRunIndex, retain: Bool{false}) {
         if index.prefetched[node].len() > 0 {
             if retain {
                 check: index.prefetched[node][0]
-                if check.complete && check.waiting_dependencies.len() == 0 && check.type_delta.len() == 0 && check.diagnostics.len() == 0 {
+                if check.complete && check.waiting_dependencies.len() == 0 && check.type_delta.len() == 0 && check.diagnostics.len() == 0 && !comptime_holds_dsl_run(check, shared3.ComptimeKeySet{}) {
                     if check.comptime_body_sources.len() == 0 {
                         live.push(node)
                         skip
@@ -4518,10 +4518,10 @@ comptime_apply_landed: fn(environment: ^shared3.ScopeEnvironment, program: ^shar
 
 // Whether checked item `source` joining a batch is computed there for the
 // entries after it (JetDriverComptimeEntry.computed): a constant, not a
-// module value, local value or checked text, whose evaluation lands its
-// value or reports and ends the run.
+// module value, local value, test name or checked text, whose evaluation
+// lands its value or reports and ends the run.
 comptime_computes: fn(source: shared3.ComptimeItemSource) -> Bool {
-    source.kind == shared3.ComptimeItemKind.Constant && !source.module_value && !source.local_value && source.dsl.len() == 0
+    source.kind == shared3.ComptimeItemKind.Constant && !source.module_value && !source.local_value && !source.test_name && source.dsl.len() == 0
 }
 
 // Lands the type of constant `source` (its checked `expression`'s) on the
@@ -5122,12 +5122,16 @@ comptime_holds_run_site: fn(checked_functions: [shared3.ComptimeFunctionResult],
 
 // Moves the values computed ahead (SemaComptimeItemSource.ahead) out of
 // `pending` when it holds any other item, keeping the order of each, and
-// returns them for a separate publication turn. Delay their checks past
-// module producers: checking before a module value lands can force a
-// closure to repeat its entire function walk on the lead thread.
+// returns them so required items always precede ahead items in the wave.
 comptime_hold_ahead: fn(pending: ^[shared3.ComptimeItemSource]) -> [shared3.ComptimeItemSource] {
     ^held: [shared3.ComptimeItemSource]{}
-    if comptime_all_ahead(pending) { return held }
+    ^any_ahead: false
+    ^any_required: false
+    loop source in pending {
+        if source.ahead { any_ahead = true } else { any_required = true }
+        if any_ahead && any_required { break }
+    }
+    if !any_ahead || !any_required { return held }
     ^kept: [shared3.ComptimeItemSource]{}
     pending.reverse()
     loop {
@@ -5883,7 +5887,12 @@ comptime_flush: fn(
     }
     start: foundation.interner_marks(interner[0])
     helper_count: batch.functions.len()
-    ^built: shared4.build2(^batch, ^staging, values, graph.decls, graph.symbols, interner.pop() ?? panic("a comptime flush found no interner to build over"), graph.module_table, request.authorized_sources, request.compiler_threads)!
+    bind_core: !batch.bare && !staging.core_bound && request.comptime_core_exports.len() > 0 && !request.core_seal && !request.every_core_body && request.core_tests == "" && shared4.core_image_mounts(request) && request.core_interface != None
+    batch_core: if bind_core {
+        staging.core_bound = true
+        Val(shared3_mod.CoreImage{exports: request.comptime_core_exports.copy()})
+    } else { shared3_mod.CoreImage?{None} }
+    ^built: shared4.build2(^batch, ^staging, values, graph.decls, graph.symbols, interner.pop() ?? panic("a comptime flush found no interner to build over"), graph.module_table, request.authorized_sources, request.compiler_threads, core: batch_core)!
     if request.trace_sink == .Val(sink) {
         sink.end("comptime.build", helper_count + built.items.len())
     }
@@ -6018,11 +6027,14 @@ priv comptime_fuel: fn(source: shared3.ComptimeItemSource, fallback: Int) -> Int
     fuel
 }
 
-// Whether entry `item` is a serial execution barrier in `batch`.
-priv comptime_entry_is_barrier: fn(entry: shared4.ComptimeEntry, graph: shared3.RegistrationGraph) -> Bool {
-    source: entry.source
-    source.impure || entry.request.effect_call != None || entry.request.module_state_read != None ||
-        comptime_host_module(graph, source.module_identity)
+// Whether a checked `Tree` holds any `#Impure` block statement. All statements
+// (including inside nested blocks and lambdas) are flattened into `tree.stmts`,
+// and `JetIR` only increments `b.impure` / emits `Impure.enter` on `.Impure`.
+priv comptime_tree_has_impure: fn(tree: foundation.Tree) -> Bool {
+    loop stmt in tree.stmts {
+        if stmt == .Impure(_, _) { return true }
+    }
+    false
 }
 
 // Temporarily moves any rule-column payloads out of `batch` with zero copy,
@@ -6039,7 +6051,7 @@ priv comptime_launch_wave_items: fn(
 ) {
     if wave_items.len() <= 1 { return }
     fallback_fuel: request.eval_config.fuel
-    allow_wave_input: inc_ct_plan.cache_dir == "" && request.comptime_input_log == None
+    allow_wave_input: inc_ct_plan.cache_dir == ""
     ^wave_calls: [{item: Int, span: foundation.Span, fuel: Int, column_slot: Int}]{}
     ^wave_columns: [foundation.TComptimeValue]{}
     ^wave_inputs: [eval.ComptimeInputAdapter?]{}
@@ -6072,6 +6084,7 @@ priv comptime_eval_one: fn(
     graph: shared3.RegistrationGraph,
     batch: shared4.ComptimeBatch,
     item: Int,
+    host_held: Bool,
     loan: ^native_mod.Batch,
     native: ^native_mod.Program,
     config: ^eval.Config,
@@ -6082,7 +6095,7 @@ priv comptime_eval_one: fn(
     comptime_request: entry.request
     config.comptime_input_adapter = shared4.jet_inc_comptime_inputs_for(inc_ct_plan, request, source.source_file)
     config.impure = source.impure
-    config.host_held = comptime_host_module(graph, source.module_identity)
+    config.host_held = host_held
     config.fuel = comptime_fuel(source, request.eval_config.fuel)
     config.effect_call = comptime_request.effect_call.copy()
     argument: shared4.comptime_rule_argument(source)
@@ -6130,40 +6143,80 @@ comptime_flush_items: fn(
     ^failed_keys: names_mod.name_table()
     ^loan: native_mod.Batch{}
     #Defer { native_mod.batch_close(^loan) }
-    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 8, batch.entries.len(), 1, 16777216, 0)
-    // Precomputed Level-0 parallel wave results, committed in exact original
-    // `0..<batch.entries.len()` order for T1 == T20 determinism.
-    ^prefetched: [loop _ in batch.entries { eval.IRResult?{None} }]
-    ^seg_precomputed_until: 0
-    loop item in 0..<batch.entries.len() {
-        // Topological Level-0 wave scheduling across each barrier-free segment:
-        // collect all entries with zero intra-batch dependencies, place at most
-        // one consumer-referenced producer at offset 0 (primary child #0, so
-        // its process-local memo cell is warm for Level-1+ consumers with zero
-        // recomputation), and run all independent Level-0 leaves concurrently
-        // across up to `ways` replicas.
-        if ways > 1 && item >= seg_precomputed_until {
-            ^seg_end: item
-            loop seg_end < batch.entries.len() && !comptime_entry_is_barrier(batch.entries[seg_end], graph) {
-                seg_end += 1
+    // Precompute per-entry impurity across expression + closure + batch deps.
+    // `Native.jet` only reads `host_held` when `s.impure || s.impure_sites > 0`,
+    // and `impure_sites` is only incremented by `Impure.enter` (emitted solely
+    // for `.Impure` statements). Thus `#Impure`-free entries in host modules
+    // cannot touch the host and execute safely in parallel sealed waves.
+    fn_has_impure: [loop f in batch.functions { comptime_tree_has_impure(f.tree) }]
+    ^entry_has_impure: [Bool]{}
+    ^entry_needs_host: [Bool]{}
+    ^entry_is_barrier: [Bool]{}
+    entry_has_impure.try_reserve(batch.entries.len()) !! ()
+    entry_needs_host.try_reserve(batch.entries.len()) !! ()
+    entry_is_barrier.try_reserve(batch.entries.len()) !! ()
+    ^impure_keys: [String:Bool]{}
+    loop entry in batch.entries {
+        source: entry.source
+        ^has_impure: source.impure || comptime_tree_has_impure(entry.request.expression.tree)
+        if !has_impure {
+            loop row in entry.function_rows {
+                if row >= 0 && row < fn_has_impure.len() && fn_has_impure[row] {
+                    has_impure = true
+                    break
+                }
             }
-            seg_precomputed_until = if seg_end > item { seg_end } else { item + 1 }
+        }
+        if !has_impure && impure_keys.len() > 0 {
+            loop dep in entry.dependencies {
+                if impure_keys.has_key(dep) {
+                    has_impure = true
+                    break
+                }
+            }
+        }
+        if has_impure { impure_keys[source.key.copy()] = true }
+        needs_host: has_impure && comptime_host_module(graph, source.module_identity)
+        barrier: source.impure || entry.request.effect_call != None || entry.request.module_state_read != None || needs_host
+        entry_has_impure.push(has_impure)
+        entry_needs_host.push(needs_host)
+        entry_is_barrier.push(barrier)
+    }
+    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 16, batch.entries.len(), 1, 16777216, 0)
+    // Precomputed multi-level topological parallel wave results, committed in
+    // exact original `0..<batch.entries.len()` order for T1 == T20 determinism.
+    ^prefetched: [loop _ in batch.entries { eval.IRResult?{None} }]
+    ^seg_end: 0
+    loop item in 0..<batch.entries.len() {
+        // Multi-level topological wave scheduling across each barrier-free
+        // segment: whenever `item` has not been precomputed yet, find all
+        // remaining uncomputed items in `[item..<seg_end)` whose intra-batch
+        // dependencies are already finished (Level 0, Level 1, Level 2, ...),
+        // and evaluate them concurrently across up to `ways` replicas.
+        if ways > 1 && prefetched[item] == None && !entry_is_barrier[item] {
+            if item >= seg_end {
+                seg_end = item
+                loop seg_end < batch.entries.len() && !entry_is_barrier[seg_end] {
+                    seg_end += 1
+                }
+            }
             if seg_end - item >= 2 {
-                ^seg_keys: [String:Int]{}
-                ^l0_all: [Int]{}
+                ^uncomputed_keys: [String:Int]{}
+                ^ready_all: [Int]{}
                 loop idx in item..<seg_end {
-                    ^blocked_l0: false
+                    if prefetched[idx] != None { skip }
+                    ^blocked_wave: false
                     loop dep in batch.entries[idx].dependencies {
-                        if names_mod.name_find(failed_keys, dep) != None || seg_keys.has_key(dep) {
-                            blocked_l0 = true
+                        if names_mod.name_find(failed_keys, dep) != None || uncomputed_keys.has_key(dep) {
+                            blocked_wave = true
                             break
                         }
                     }
-                    if !blocked_l0 { l0_all.push(idx) }
-                    seg_keys[batch.entries[idx].source.key.copy()] = idx
+                    if !blocked_wave { ready_all.push(idx) }
+                    uncomputed_keys[batch.entries[idx].source.key.copy()] = idx
                 }
-                if l0_all.len() >= 2 {
-                    // Identify Level-0 entries depended on by later entries in the batch.
+                if ready_all.len() >= 2 {
+                    // Identify ready entries depended on by later entries in the batch.
                     ^needed_by_later: [String:Bool]{}
                     loop j in (item + 1)..<batch.entries.len() {
                         loop dep in batch.entries[j].dependencies {
@@ -6172,7 +6225,7 @@ comptime_flush_items: fn(
                     }
                     ^l0_producers: [Int]{}
                     ^l0_leaves: [Int]{}
-                    loop idx in l0_all {
+                    loop idx in ready_all {
                         if batch.entries[idx].computed && needed_by_later.has_key(batch.entries[idx].source.key) {
                             l0_producers.push(idx)
                         } else {
@@ -6183,7 +6236,7 @@ comptime_flush_items: fn(
                     l0_leaves.reverse()
                     loop l0_producers.len() + l0_leaves.len() >= 2 {
                         ^wave_items: [Int]{}
-                        if l0_producers.len() > 0 {
+                        loop wave_items.len() < ways && l0_producers.len() > 0 {
                             prod: l0_producers.pop() ?? break
                             wave_items.push(prod)
                         }
@@ -6203,14 +6256,19 @@ comptime_flush_items: fn(
                             if request.trace_sink == .Val(sink) {
                                 sink.begin_item("comptime.eval", batch.entries[at].source.source_file, batch.entries[at].source.name)
                             }
-                            prefetched[at] = Val(comptime_eval_one(request, graph, batch, at, ^loan, ^native, ^config, ^inc_ct_plan))
+                            prefetched[at] = Val(comptime_eval_one(request, graph, batch, at, entry_needs_host[at], ^loan, ^native, ^config, ^inc_ct_plan))
                             if request.trace_sink == .Val(sink) { sink.end("comptime.eval", 1) }
                         }
                         // Re-queue any trailing wave items that did not fit in launched lanes.
                         ^rem: wave_items.len()
                         loop rem > launched {
                             rem -= 1
-                            l0_leaves.push(wave_items[rem])
+                            idx: wave_items[rem]
+                            if batch.entries[idx].computed && needed_by_later.has_key(batch.entries[idx].source.key) {
+                                l0_producers.push(idx)
+                            } else {
+                                l0_leaves.push(idx)
+                            }
                         }
                     }
                 }
@@ -6235,7 +6293,7 @@ comptime_flush_items: fn(
         eval_result: if was_prefetched {
             replace(^prefetched[item], None) ?? panic("a precomputed comptime wave item went missing")
         } else {
-            comptime_eval_one(request, graph, batch, item, ^loan, ^native, ^config, ^inc_ct_plan)
+            comptime_eval_one(request, graph, batch, item, entry_needs_host[item], ^loan, ^native, ^config, ^inc_ct_plan)
         }
         entry: batch.entries[item]
         source: entry.source
@@ -6766,6 +6824,221 @@ priv comptime_seed_core_jci: fn(
 // so every failure is reported once. `keep_going` decides only the run's
 // end: a run that dropped or refused an item hands its graph on to the next
 // phase under keep-going, and stops otherwise.
+// Returns whether applying `graph.modules[mod_row]`'s module scope is guaranteed
+// to succeed with zero duplicate-name diagnostics, cached per `mod_row`.
+priv comptime_module_names_clean: fn(graph: shared3.RegistrationGraph, mod_row: Int, cache: ^[Int:Bool]) -> Bool {
+    if cache.get(mod_row) == .Val(ok) { return ok }
+    if !graph.complete || shared4.has_errors2(graph.diagnostics) {
+        cache[mod_row] = false
+        return false
+    }
+    mod: graph.modules[mod_row]
+    ^seen: names_mod.name_table_sized(mod.symbols.len() + 16)
+    ^clean: true
+    loop sym in mod.symbols {
+        if sym.name == "Err" || names_mod.name_find(seen, sym.name) != None {
+            clean = false
+            break
+        }
+        ^_: names_mod.name_intern(^seen, sym.name)
+    }
+    if clean {
+        loop imp in mod.imports {
+            loop binding in imp.bindings {
+                if binding.local == "Err" || names_mod.name_find(seen, binding.local) != None {
+                    clean = false
+                    break
+                }
+                ^_: names_mod.name_intern(^seen, binding.local)
+            }
+            if !clean { break }
+        }
+    }
+    if clean && mod.peer_group >= 0 && mod.peer_group < graph.peer_groups.len() {
+        loop owner in graph.peer_groups[mod.peer_group].bindings {
+            if owner.module_index == mod_row { skip }
+            sym_name: graph.modules[owner.module_index].symbols[owner.row].name
+            if sym_name == "Err" || names_mod.name_find(seen, sym_name) != None {
+                clean = false
+                break
+            }
+            ^_: names_mod.name_intern(^seen, sym_name)
+        }
+    }
+    cache[mod_row] = clean
+    clean
+}
+
+priv comptime_fast_intn_type: fn(signed: Bool, bits: Int) -> foundation.TypeID? {
+    if signed {
+        if bits == 8 { return Val(foundation.TYPE_ID_I8) }
+        if bits == 16 { return Val(foundation.TYPE_ID_I16) }
+        if bits == 32 { return Val(foundation.TYPE_ID_I32) }
+        if bits == 64 { return Val(foundation.TYPE_ID_I64) }
+    } else {
+        if bits == 8 { return Val(foundation.TYPE_ID_U8) }
+        if bits == 16 { return Val(foundation.TYPE_ID_U16) }
+        if bits == 32 { return Val(foundation.TYPE_ID_U32) }
+        if bits == 64 { return Val(foundation.TYPE_ID_U64) }
+    }
+    None
+}
+
+priv comptime_fast_intn_fits: fn(value: Int, signed: Bool, bits: Int) -> Bool {
+    if signed {
+        if bits == 8 { return value >= -128 && value <= 127 }
+        if bits == 16 { return value >= -32768 && value <= 32767 }
+        if bits == 32 { return value >= -2147483648 && value <= 2147483647 }
+        if bits == 64 { return value >= -9223372036854775807 - 1 && value <= 9223372036854775807 }
+    } else {
+        if bits == 8 { return value >= 0 && value <= 255 }
+        if bits == 16 { return value >= 0 && value <= 65535 }
+        if bits == 32 { return value >= 0 && value <= 4294967295 }
+        if bits == 64 { return value >= 0 && value <= 18446744073709551615 }
+    }
+    false
+}
+
+priv comptime_fast_extract_int: fn(tables: foundation.ASTTables, node: foundation.ExprNode) -> Int? {
+    if node.id < tables.expr_base { return None }
+    row: Int{node.id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return None }
+    tag: tables.expr_tag[row]
+    if tag == .Int {
+        v: foundation.ast_expr_int(tables, node)
+        if v.width != None { return None }
+        return Val(v.value)
+    }
+    if tag == .Unary {
+        u: foundation.ast_expr_unary(tables, node)
+        if u.op != .Neg { return None }
+        if u.operand.id < tables.expr_base { return None }
+        orow: Int{u.operand.id - tables.expr_base}
+        if orow < 0 || orow >= tables.expr_tag.len() || tables.expr_tag[orow] != .Int { return None }
+        v: foundation.ast_expr_int(tables, u.operand)
+        if v.width != None { return None }
+        return Val(-v.value)
+    }
+    None
+}
+
+// Fast-path trivial literal fold in `comptime.precheck` without constructing a
+// `ScopeEnvironment` or running full expression checking. Only matches pure
+// constants/defaults in clean modules whose AST root is a self-contained scalar
+// literal (`Int`, `-Int`, `Bool`, `Float`, plain `Str`, `Char`, `Unit`, or
+// `U8/I8/.../I64{int}`), producing an identical `ComptimeItemCheck`.
+priv comptime_fast_literal_check: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeItemSource, clean_modules: ^[Int:Bool]) -> shared3.ComptimeItemCheck? {
+    if (source.kind != shared3.ComptimeItemKind.Constant && source.kind != shared3.ComptimeItemKind.FieldDefault) ||
+        source.impure || source.module_value || source.local_value || source.test_name || source.ahead ||
+        source.local_binding || source.dsl.len() > 0 || source.point_name != None ||
+        source.prepared.len() > 0 || source.runtime_locals.len() > 0 ||
+        source.tables.len() > 0 || source.dependencies.len() > 0 {
+        return None
+    }
+    mod_row: shared3.registration_module_index2(graph, source.module_identity) ?? return None
+    if !comptime_module_names_clean(graph, mod_row, ^clean_modules) { return None }
+    tables: graph.modules[mod_row].program.tables
+    node: source.expression
+    if node.id < tables.expr_base { return None }
+    row: Int{node.id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return None }
+    expected: source.expected_type
+    tag: tables.expr_tag[row]
+    ^ty: foundation.type_none()
+    ^folded: foundation.TComptimeValue?{None}
+    if tag == .Int || tag == .Unary {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_INT { return None }
+        num: comptime_fast_extract_int(tables, node) ?? return None
+        ty = foundation.TYPE_ID_INT
+        folded = Val(foundation.checked_integer_value(num))
+    } else if tag == .Bool {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_BOOL { return None }
+        b: foundation.ast_expr_bool(tables, node)
+        ty = foundation.TYPE_ID_BOOL
+        folded = Val(foundation.TComptimeValue.Bool{value: b.value})
+    } else if tag == .Float {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_FLOAT { return None }
+        f: foundation.ast_expr_float(tables, node)
+        if f.is_f32 { return None }
+        ty = foundation.TYPE_ID_FLOAT
+        folded = Val(foundation.TComptimeValue.Float{value: f.value, bits: 64})
+    } else if tag == .Str {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_STRING { return None }
+        s: foundation.ast_expr_str(tables, node)
+        if s.parts.len() == 0 {
+            ty = foundation.TYPE_ID_STRING
+            folded = Val(foundation.TComptimeValue.String{value: ""})
+        } else if s.parts.len() == 1 {
+            if s.parts[0] == .Lit(name) {
+                ty = foundation.TYPE_ID_STRING
+                folded = Val(foundation.TComptimeValue.String{value: names_mod.ast_name_text(graph.interner.names, name)})
+            } else {
+                return None
+            }
+        } else {
+            ^pieces: [String]{}
+            loop part in s.parts {
+                if part == .Lit(name) {
+                    pieces.push(names_mod.ast_name_text(graph.interner.names, name))
+                } else {
+                    return None
+                }
+            }
+            ty = foundation.TYPE_ID_STRING
+            folded = Val(foundation.TComptimeValue.String{value: pieces.join("")})
+        }
+    } else if tag == .Char {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_CHAR { return None }
+        c: foundation.ast_expr_char(tables, node)
+        code: shared3.const_char(names_mod.ast_name_text(graph.interner.names, c.value)) ?? return None
+        ty = foundation.TYPE_ID_CHAR
+        folded = Val(foundation.TComptimeValue.Char{value: code})
+    } else if tag == .Unit {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_UNIT { return None }
+        ty = foundation.TYPE_ID_UNIT
+        folded = Val(foundation.TComptimeValue.Unit)
+    } else if tag == .TypedLit {
+        tl: foundation.ast_expr_typed_lit(tables, node)
+        if tl.head == .Val(head_ty) && head_ty == .IntN(signed, bits) && tl.body == .Value(inner) {
+            intn_ty: comptime_fast_intn_type(signed, bits) ?? return None
+            if !foundation.type_is_none(expected) && expected != intn_ty { return None }
+            num: comptime_fast_extract_int(tables, inner) ?? return None
+            if !comptime_fast_intn_fits(num, signed, bits) { return None }
+            ty = intn_ty
+            folded = Val(foundation.checked_integer_value(num))
+        } else {
+            return None
+        }
+    } else {
+        return None
+    }
+    value: folded ?? return None
+    ^tree: body_mod.tree_new()
+    body_mod.push_node(^tree, body_mod.Node{id: 0, kind: foundation.NodeKind.Unit, span: source.span})
+    tree.expr_types.push(foundation.TExprType{id: 0, ty: ty})
+    req: shared3.ComptimeItemRequest{
+        module_identity: source.module_identity,
+        key: source.key.copy(),
+        destination_key: source.destination_key.copy(),
+        source_file: source.source_file.copy(),
+        kind: source.kind,
+        expression: body_mod.Expr{root: 0, tree: ^^tree},
+        expected_type: ty,
+        span: source.span,
+        dependencies: [String]{},
+        calls: [shared3.ComptimeRequest]{},
+        reachable_function_keys: [String]{},
+    }
+    Val(shared3.ComptimeItemCheck{
+        request: Val(^^req),
+        dependencies: [String]{},
+        waiting_dependencies: [String]{},
+        diagnostics: [foundation.Diagnostic]{},
+        complete: true,
+        folded: Val(^^value),
+    })
+}
+
 comptime_run2: fn(
     programs: ^[shared3.ProgramTables],
     environments: ^[shared3.ScopeEnvironment],
@@ -6916,6 +7189,7 @@ comptime_run2: fn(
     ^frontier: ComptimeFrontier{}
     ^settled_waits: ComptimeSettledWaits{}
     ^fold_rows: fold_mod.ComptimeFoldRows{}
+    ^clean_modules: [Int:Bool]{}
     shared4.trace_step_end(request.trace_sink, "comptime.frontier", pending.len())
     loop pending.len() > 0 {
         ^next_pending: [shared3.ComptimeItemSource]{}
@@ -6971,23 +7245,38 @@ comptime_run2: fn(
         } ?? false
         ^prechecks: [shared3.ComptimeItemCheck?]{}
         if pending.len() > 0 {
-            ^td_p: [foundation.InternerDelta]{}
+            prechecks = [loop _ in 0..<pending.len() { shared3.ComptimeItemCheck?{None} }]
+            ^slow_positions: [Int]{}
+            ^slow_pending: [shared3.ComptimeItemSource]{}
             // The generated rule loop checks against the column's declared
-            // type. Keep its recursive payload out of worker snapshots and
-            // checked trees. Restore it for target discovery and native calls.
+            // type. Keep its recursive payload out of `slow_pending`, worker
+            // snapshots, and checked trees; restore it on `pending` right after.
             ^arguments: [ComptimeRuleInput]{}
             loop row in 0..<pending.len() {
+                if comptime_fast_literal_check(programs[0].registration_graph, pending[row], ^clean_modules) == .Val(fast) {
+                    prechecks[row] = Val(^^fast)
+                    skip
+                }
                 column: shared4.comptime_rule_argument(pending[row])
-                if column < 0 { skip }
-                payload: replace(^pending[row].prepared[column].value, foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}})
-                arguments.push(ComptimeRuleInput{row: row, column: column, payload: payload})
+                if column >= 0 {
+                    payload: replace(^pending[row].prepared[column].value, foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}})
+                    arguments.push(ComptimeRuleInput{row: row, column: column, payload: payload})
+                }
+                slow_positions.push(row)
+                slow_pending.push(pending[row].copy())
             }
-            prechecks = comptime_precheck.items2(^td_p, ^environments, ^programs, available, pending, comptime_scopes.host_hooks, request.compiler_threads, comptime_prefetches(request.compiler_threads), ^memory_plan, run_index.bases)!
-            loop {
-                ^input: arguments.pop() ?? break
-                pending[input.row].prepared[input.column].value = replace(^input.payload, foundation.TComptimeValue.Unit)
+            if slow_pending.len() > 0 {
+                ^td_p: [foundation.InternerDelta]{}
+                ^slow_checks: comptime_precheck.items2(^td_p, ^environments, ^programs, available, slow_pending, comptime_scopes.host_hooks, request.compiler_threads, comptime_prefetches(request.compiler_threads), ^memory_plan, run_index.bases)!
+                loop {
+                    ^input: arguments.pop() ?? break
+                    pending[input.row].prepared[input.column].value = replace(^input.payload, foundation.TComptimeValue.Unit)
+                }
+                comptime_merge_precheck_deltas(^programs[0], ^slow_checks, request.compiler_threads)
+                loop i in 0..<slow_positions.len() {
+                    prechecks[slow_positions[i]] = replace(^slow_checks[i], None)
+                }
             }
-            comptime_merge_precheck_deltas(^programs[0], ^prechecks, request.compiler_threads)
         }
         shared4.trace_step_end(request.trace_sink, "comptime.precheck", pending.len())
         ready_for_work: pending.len() > 0 || has_parked_expr
@@ -7814,10 +8103,11 @@ comptime_run2: fn(
         }
     }
     // A declaration run can roll back ahead-of-value types or rebind
-    // symbols. A body-only append keeps the same declaration snapshots
-    // and the clean, unconsumed tail of the dependency walk.
+    // symbols. A body-wave append that lands no constants (body sites, DSL
+    // runs, field defaults) keeps the same declaration snapshots, rule caches,
+    // and clean unconsumed tail of the dependency walk.
     changed: loop row in caller_initial_values..<values.len() {
-        if values[row].kind != shared3.ComptimeItemKind.BodyExpression { break true }
+        if values[row].kind == shared3.ComptimeItemKind.Constant { break true }
     } ?? false
     retain: body_wave && available.typed == 0 && !changed
     if !retain {
@@ -9847,9 +10137,10 @@ RegisteredKeys: struct {
 }
 
 // The function keys each registration module declares, by module identity.
-registered_function_keys2: fn(graph: shared3.RegistrationGraph) -> RegisteredKeys {
+priv registered_function_keys_range: fn(graph: shared3.RegistrationGraph, start: Int, end: Int) -> RegisteredKeys {
     ^registered: RegisteredKeys{modules: [U32:Int]{}, keys: [names_mod.NameTable]{}}
-    loop source_module in graph.modules {
+    loop idx in start..<end {
+        source_module: graph.modules[idx]
         at: registered_module(^registered, source_module.module_identity)
         loop function in source_module.functions {
             _: names_mod.name_intern(^registered.keys[at], types_mod.symbol_table_key(graph.symbols, function.symbol.id))
@@ -9866,6 +10157,49 @@ registered_function_keys2: fn(graph: shared3.RegistrationGraph) -> RegisteredKey
         }
     }
     registered
+}
+
+priv registered_function_keys_parts: fn(graph: shared3.RegistrationGraph, start: Int, width: Int, chunks: ^[RegisteredKeys]) {
+    end: start + width
+    if end >= graph.modules.len() {
+        chunks.push(registered_function_keys_range(graph, start, graph.modules.len()))
+        return
+    }
+    driver_reg_keys_group: #Task(.Group) {
+        head: #Task registered_function_keys_range(graph, start, end)
+        registered_function_keys_parts(graph, end, width, ^chunks)
+        chunks.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registered_function_keys_parallel: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> RegisteredKeys {
+    count: graph.modules.len()
+    ways: threads_mod.compiler_threads_admit(threads, count, count, 64, 0, 0)
+    if ways <= 1 { return registered_function_keys_range(graph, 0, count) }
+    ^chunks: [RegisteredKeys]{}
+    registered_function_keys_parts(graph, 0, (count + ways - 1) /% ways, ^chunks)
+    ^registered: RegisteredKeys{modules: [U32:Int]{}, keys: [names_mod.NameTable]{}}
+    registered.keys.try_reserve(count) !! ()
+    loop chunks.len() > 0 {
+        ^chunk: chunks.pop() ?? break
+        loop (mod_id, local_at) in chunk.modules {
+            if registered.modules.get(mod_id) == .Val(dest_at) {
+                loop i in 1..<chunk.keys[local_at].texts.len() {
+                    _: names_mod.name_intern(^registered.keys[dest_at], chunk.keys[local_at].texts[i])
+                }
+            } else {
+                dest_at: registered.keys.len()
+                registered.modules[mod_id] = dest_at
+                table: replace(^chunk.keys[local_at], names_mod.name_table_sized(1))
+                registered.keys.push(^^table)
+            }
+        }
+    }
+    registered
+}
+
+registered_function_keys2: fn(graph: shared3.RegistrationGraph) -> RegisteredKeys {
+    registered_function_keys_range(graph, 0, graph.modules.len())
 }
 
 // The row of `module_identity`'s key set, added empty when it has none.
@@ -10028,15 +10362,15 @@ priv finalize_waves: fn(
     if rechecked.rechecked {
         ^post_graph: ^^rechecked.graph
         // Failure projection changes function failure carriers on `post_graph`:
-        // drop pre-projection prefetched function checks, scopes and rule
-        // reflections while keeping type/impl IR layouts, fragments and query host.
+        // drop pre-projection prefetched function checks, scopes and function
+        // rule reflections while keeping type/impl IR layouts, fragments,
+        // query host and declaration-indexed rule lookup tables.
         if carried_staging.len() > 0 {
             if carried_staging[0].run_index.len() > 0 {
                 comptime_prefetch_clear(^carried_staging[0].run_index[0])
                 carried_staging[0].run_index[0].bases = Shared{comptime_precheck.ComptimeBases{}}
             }
             carried_staging[0].rule_cache = [shared3.RuleTargetCache]{}
-            carried_staging[0].rule_indexes = [shared3.ComptimeRuleIndex]{}
             carried_staging[0].rule_workers = [shared3.RuleTargetCache]{}
             carried_staging[0].ahead_scanned = 0
         }
@@ -10549,7 +10883,7 @@ priv prelower_owner_indices: fn(registration_graph: shared3.RegistrationGraph, m
     if threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 32, 0, 0) > 1 {
         ^out: [RegisteredKeys]{}
         driver_prelower_owners_index: #Task(.Group) {
-            reg_task: #Task registered_function_keys2(registration_graph)
+            reg_task: #Task registered_function_keys_parallel(registration_graph, threads)
             repeated_rows = checked_repeated_rows(modules)
             out.push(threads_mod.compiler_threads_joined(reg_task))
         }
@@ -11039,22 +11373,27 @@ PackageEffectRows: struct {
 BudgetEdgeChunk: struct {
     callees: [[Int]],
     extra: [[Int]],
+    has_panic: [Bool],
 }
 
-budget_edge_chunk: fn(callees: ^^[[Int]], extra: ^^[[Int]]) -> BudgetEdgeChunk {
-    BudgetEdgeChunk{callees: ^^callees, extra: ^^extra}
+budget_edge_chunk: fn(callees: ^^[[Int]], extra: ^^[[Int]], has_panic: ^^[Bool]) -> BudgetEdgeChunk {
+    BudgetEdgeChunk{callees: ^^callees, extra: ^^extra, has_panic: ^^has_panic}
 }
 
 priv budget_edges_range: fn(functions: [foundation.FnBody], by_key: shared3_mod.FunctionRows, rows: [Int], from: Int, to: Int) -> BudgetEdgeChunk {
     ^cs: [[Int]]{}
     ^es: [[Int]]{}
+    ^ps: [Bool]{}
     cs.try_reserve(to - from) !! ()
     es.try_reserve(to - from) !! ()
+    ps.try_reserve(to - from) !! ()
     loop idx in from..<to {
         ^c: [Int]{}
         ^e: [Int]{}
+        ^panics: false
         has_row: rows[idx] >= 0
         loop (edge_idx, edge) in functions[idx].effects.call_edges {
+            if edge == effect_budget.EFFECT_PANIC_EDGE { panics = true }
             if shared3_mod.function_rows_get(by_key, edge) == .Val(callee) {
                 if !toolchain_env_read(functions[callee]) { c.push(callee) }
             } else if has_row { e.push(edge_idx) }
@@ -11066,8 +11405,45 @@ priv budget_edges_range: fn(functions: [foundation.FnBody], by_key: shared3_mod.
         }
         cs.push(^^c)
         es.push(^^e)
+        ps.push(panics)
     }
-    budget_edge_chunk(^^cs, ^^es)
+    budget_edge_chunk(^^cs, ^^es, ^^ps)
+}
+
+priv BudgetSiteRow: struct {
+    index: Int,
+    row: Int,
+    effect_key: String,
+    site_key: String,
+    span: foundation.Span,
+}
+
+priv budget_sites_range: fn(functions: [foundation.FnBody], reached: [Bool], rows: [Int], aliases: [String], name_spans: BudgetNameSpans, interner: foundation.Interner, from: Int, to: Int) -> [BudgetSiteRow] {
+    ^out: [BudgetSiteRow]{}
+    loop index in from..<to {
+        if !reached[index] { skip }
+        row: rows[index]
+        if row < 0 { skip }
+        function: functions[index]
+        effect_key: checks_mod.effect_chain_name(interner, [foundation.InternerDelta]{}, function)
+        site_key: "{aliases[row]}.{effect_key}"
+        span: budget_name_span_of(name_spans, function.key) ?? function.source_span
+        out.push(BudgetSiteRow{index: index, row: row, effect_key: ^^effect_key, site_key: ^^site_key, span: span})
+    }
+    out
+}
+
+priv budget_sites_parallel: fn(functions: [foundation.FnBody], reached: [Bool], rows: [Int], aliases: [String], name_spans: BudgetNameSpans, interner: foundation.Interner, start: Int, width: Int, chunks: ^[[BudgetSiteRow]]) {
+    end: start + width
+    if end >= functions.len() {
+        chunks.push(budget_sites_range(functions, reached, rows, aliases, name_spans, interner, start, functions.len()))
+        return
+    }
+    driver_budget_sites: #Task(.Group) {
+        head: #Task budget_sites_range(functions, reached, rows, aliases, name_spans, interner, start, end)
+        budget_sites_parallel(functions, reached, rows, aliases, name_spans, interner, end, width, ^chunks)
+        chunks.push(threads_mod.compiler_threads_joined(head))
+    }
 }
 
 // Borrow the large input columns. The tail joins first, so popping the
@@ -11286,16 +11662,19 @@ priv package_effect_rows_with: fn(load: shared4.LoadResult, functions: [foundati
     // (non-negative into call_edges, negative -(i + 1) into value_edges).
     ^callees: [[Int]]{}
     ^extra_edges: [[Int]]{}
+    ^has_panic: [Bool]{}
     edge_ways: threads_mod.compiler_threads_admit(threads, fn_count, fn_count, 512, 0, fn_count * 48)
     if edge_ways > 1 {
         ^chunks: [BudgetEdgeChunk]{}
         budget_edges_parallel(functions, by_key, rows, 0, (fn_count + edge_ways - 1) /% edge_ways, ^chunks)
         callees.try_reserve(fn_count) !! ()
         extra_edges.try_reserve(fn_count) !! ()
+        has_panic.try_reserve(fn_count) !! ()
         loop chunks.len() > 0 {
             chunk: chunks.pop() ?? break
             callees.extend(^^chunk.callees)
             extra_edges.extend(^^chunk.extra)
+            has_panic.extend(^^chunk.has_panic)
         }
         ^pending: [Int]{entry_row}
         loop pending.len() > 0 {
@@ -11308,6 +11687,7 @@ priv package_effect_rows_with: fn(load: shared4.LoadResult, functions: [foundati
     } else {
         callees = ([loop _ in functions { [Int]{} }])
         extra_edges = ([loop _ in functions { [Int]{} }])
+        has_panic = ([loop _ in functions { false }])
         ^pending: [Int]{entry_row}
         loop pending.len() > 0 {
             index: pending.pop() ?? break
@@ -11316,6 +11696,7 @@ priv package_effect_rows_with: fn(load: shared4.LoadResult, functions: [foundati
             order.push(index)
             has_row: rows[index] >= 0
             loop (edge_idx, edge) in functions[index].effects.call_edges {
+                if edge == effect_budget.EFFECT_PANIC_EDGE { has_panic[index] = true }
                 if shared3_mod.function_rows_get(by_key, edge) == .Val(callee) {
                     if toolchain_env_read(functions[callee]) { skip }
                     callees[index].push(callee)
@@ -11393,7 +11774,7 @@ priv package_effect_rows_with: fn(load: shared4.LoadResult, functions: [foundati
                 if !local[index].contains(id.id) { local[index].push(id.id) }
             }
         }
-        if functions[index].effects.call_edges.contains(effect_budget.EFFECT_PANIC_EDGE) {
+        if has_panic[index] {
             id: names_mod.name_intern(^effect_table, authority.PANIC_ROOT)
             bit: Int{id.id} - 1
             if bit < 62 { local_bits[index] = local_bits[index] | (1 << bit) } else {
@@ -11483,15 +11864,31 @@ priv package_effect_rows_with: fn(load: shared4.LoadResult, functions: [foundati
     ^sites: ([loop _ in functions { "" }])
     ^sited: [Int]{}
     sited.try_reserve(order.len()) !! ()
-    loop (index, function) in functions {
-        if !reached[index] { skip }
-        row: rows[index]
-        if row < 0 { skip }
-        effect_key: checks_mod.effect_chain_name(interner, [foundation.InternerDelta]{}, function)
-        sites[index] = "{program.modules[row].alias}.{effect_key}"
-        program.modules[row].function_keys.push(effect_key)
-        program.modules[row].function_spans.push(budget_name_span_of(name_spans, function.key) ?? function.source_span)
-        sited.push(index)
+    site_ways: threads_mod.compiler_threads_admit(threads, fn_count, fn_count, 512, 0, fn_count * 48)
+    if site_ways > 1 {
+        mod_aliases: [loop m in program.modules { m.alias.copy() }]
+        ^site_chunks: [[BudgetSiteRow]]{}
+        budget_sites_parallel(functions, reached, rows, mod_aliases, name_spans, interner, 0, (fn_count + site_ways - 1) /% site_ways, ^site_chunks)
+        loop site_chunks.len() > 0 {
+            chunk: site_chunks.pop() ?? break
+            loop item in ^^chunk {
+                sites[item.index] = ^^item.site_key
+                program.modules[item.row].function_keys.push(^^item.effect_key)
+                program.modules[item.row].function_spans.push(item.span)
+                sited.push(item.index)
+            }
+        }
+    } else {
+        loop (index, function) in functions {
+            if !reached[index] { skip }
+            row: rows[index]
+            if row < 0 { skip }
+            effect_key: checks_mod.effect_chain_name(interner, [foundation.InternerDelta]{}, function)
+            sites[index] = "{program.modules[row].alias}.{effect_key}"
+            program.modules[row].function_keys.push(effect_key)
+            program.modules[row].function_spans.push(budget_name_span_of(name_spans, function.key) ?? function.source_span)
+            sited.push(index)
+        }
     }
     site_keys: sites
     // The summary and solved effects of each site, in `sited` order.
@@ -11734,15 +12131,33 @@ run_tidy_lints: fn(load: shared4.LoadResult, checked_functions: [foundation.FnBo
         }
         calls = shared4.calls_range(checked_functions, bodies, registration_graph.decls, 0, count)
     } else {
+        // Weight-balance function ranges by checked node count so heavy
+        // compiler/generated functions do not bunch onto one worker.
+        ^weights: [Int]{}
+        weights.try_reserve(count) !! ()
+        ^total_weight: 0
+        loop f in checked_functions {
+            w: 1 + f.tree.nodes.len()
+            weights.push(w)
+            total_weight += w
+        }
+        target_weight: (total_weight + workers - 1) /% workers
         ^starts: [Int]{}
         ^ends: [Int]{}
-        loop w in 0..<workers {
-            s: (w * count) /% workers
-            e: ((w + 1) * count) /% workers
-            if s < e {
-                starts.push(s)
-                ends.push(e)
+        ^chunk_start: 0
+        ^acc: 0
+        loop idx in 0..<count {
+            acc += weights[idx]
+            if acc >= target_weight && starts.len() + 1 < workers && idx + 1 < count {
+                starts.push(chunk_start)
+                ends.push(idx + 1)
+                chunk_start = idx + 1
+                acc = 0
             }
+        }
+        if chunk_start < count {
+            starts.push(chunk_start)
+            ends.push(count)
         }
         parts_a: tidy_pass_a_threads(checked_functions, registration_graph.decls, registration_graph.symbols, registration_graph.interner, starts, ends, 0, collect_cost)!
         loop part in ^^parts_a {
@@ -12174,6 +12589,7 @@ ComptimeStaging: struct {
     query_host: evaluated_values.CompilerQueryHost?{None},
     fragments: native_mod.Fragments{native_mod.Fragments{}},
     staged: Bool,
+    core_bound: Bool{false},
     program: [shared3_mod.Program],
     landed: Int,
     taken_keys: names_mod.NameTable{names_mod.name_column_table()},
@@ -12197,8 +12613,10 @@ ComptimeStaging: struct {
 
 // Return whether the caller can keep its declarations. A bare wave may
 // carry a semantic frontier without owning any layouts. Even on a new
-// declaration generation, source coordinates in this request's snapshot
-// and content-keyed, relocatable x64 fragments remain valid.
+// declaration generation, source coordinates in this request's snapshot,
+// content-keyed relocatable x64 fragments, and (when the module set is
+// unchanged) query host, value sites, available constants, and settled
+// function-check indexes remain valid.
 comptime_reuse_layouts: fn(carried: ^[ComptimeStaging], modules: Int, types: Int, impls: Int, values: Int) -> Bool {
     if carried.len() == 0 { return false }
     if carried[0].module_count == modules && carried[0].type_count == types && carried[0].impl_count == impls && values >= carried[0].landed && values >= carried[0].run_index_values {
@@ -12207,6 +12625,23 @@ comptime_reuse_layouts: fn(carried: ^[ComptimeStaging], modules: Int, types: Int
     ^fresh: comptime_staging_empty()
     fresh.files = replace(^carried[0].files, ComptimeFiles{})
     fresh.fragments = replace(^carried[0].fragments, native_mod.Fragments{})
+    if carried[0].module_count == modules {
+        fresh.query_host = replace(^carried[0].query_host, None)
+        if carried[0].sites_ready {
+            fresh.sites = replace(^carried[0].sites, comptime_precheck.comptime_value_sites_empty())
+            fresh.sites_ready = true
+        }
+        if values >= carried[0].run_index_values {
+            fresh.available = replace(^carried[0].available, [shared3.ComptimeAvailableConstants]{})
+            fresh.run_index = replace(^carried[0].run_index, [ComptimeRunIndex]{})
+            fresh.run_index_values = carried[0].run_index_values
+            fresh.run_index_functions = carried[0].run_index_functions
+            if fresh.run_index.len() > 0 {
+                comptime_prefetch_clear(^fresh.run_index[0])
+                fresh.run_index[0].bases = Shared{comptime_precheck.ComptimeBases{}}
+            }
+        }
+    }
     carried[0] = ^^fresh
     false
 }
@@ -13910,8 +14345,14 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace.soft_stop = printed_soft_stop
         trace.exit_code = printed_exit_code.copy()
         landed_diagnostics = [foundation.Diagnostic]{}
-        ^rerun_staging: [ComptimeStaging]{}
-        finalized = finalize_program(rerun_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^rerun_staging, ^core_cache, ^capture.inc_check_tainted, ^landed_diagnostics)!
+        if comptime_run.carried_staging.len() > 0 {
+            ^kept_staging: comptime_staging_empty()
+            kept_staging.files = replace(^comptime_run.carried_staging[0].files, ComptimeFiles{})
+            kept_staging.fragments = replace(^comptime_run.carried_staging[0].fragments, native_mod.Fragments{})
+            kept_staging.query_host = replace(^comptime_run.carried_staging[0].query_host, None)
+            comptime_run.carried_staging[0] = ^^kept_staging
+        }
+        finalized = finalize_program(rerun_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache, ^capture.inc_check_tainted, ^landed_diagnostics)!
     }
     jet_inc_clear_sema_cache(^core_cache)
     ^checked_graph: ^^finalized.result

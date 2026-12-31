@@ -4292,6 +4292,21 @@ ExecutableRequest: struct {
     refusal: verbs.VerbOutput?{None},
 }
 
+// Whether the current process's command line includes `--rebuild-core`.
+rebuilds_core_flag: fn() -[FS.Read]> Bool {
+    process_cmdline_words().contains("--rebuild-core")
+}
+
+priv maybe_verify_core: fn(want: Bool, toolchain: String?, max_threads: Int?) -> Bool? {
+    if !want { return None }
+    Val(shared5.verified_core_binding(toolchain, max_threads: max_threads))
+}
+
+priv maybe_core_jci_lend: fn(want: Bool) -> CoreJCILent? {
+    if !want { return None }
+    core_jci_lend()
+}
+
 // The request of the executable compile of `snapshot` (compile_executable).
 executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableRequest Err! {
     ^selected: ^^request
@@ -4302,9 +4317,33 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     selected.comptime_input_log = Val(log)
     if options.profile != "" { selected.profile = options.profile.copy() }
     selected.artifact_build = options.command == "build"
+    selected.deep_checks = options.deep_checks.copy()
+    // Overlap Core verification and embedded `core.jci` header loading (tiny
+    // scalar captures) with scanning `snapshot` for hooks on the main thread
+    // (borrowing `snapshot` with zero copy).
+    want_jci: !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && runtime_embedded()
+    want_verify: core_bound == None && want_jci && !selected.core_entry && selected.core_tests == "" && !selected.every_core_body && !selected.build_args.contains("--rebuild-core") && !(selected.artifact_build && process_cmdline_words().contains("--rebuild-core"))
+    tc: if want_verify { named_toolchain(snapshot.entry_path) } else { None }
+    verify_threads: Val(threads_mod.compiler_threads_limit(selected.compiler_threads))
+    ^hooked: false
+    ^has_moment_hooks: false
+    ^pre_core_bound: Bool?{None}
+    ^pre_jci: CoreJCILent?{None}
+    if want_verify {
+        req_prep: #Task(.Group) {
+            verify_task: #Task maybe_verify_core(want_verify, tc, verify_threads)
+            hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
+            has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
+            pre_jci = maybe_core_jci_lend(want_jci)
+            pre_core_bound = threads_mod.compiler_threads_joined(verify_task)
+        }
+    } else {
+        hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
+        has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
+        pre_jci = maybe_core_jci_lend(want_jci)
+    }
     // Hooks may change how this output's code is generated once it is
     // checked, so its check prepares for any choice.
-    hooked: options.command == "build" && tool_stages.output_hooked(snapshot)
     { sender: change_log, receiver: changes }: channel<build_options.OutputChange>()
     if hooked {
         named: build_options.options_value(options, "output_name")
@@ -4341,9 +4380,16 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     // The build probe may preload the entire program. Pin the verified
     // Core and its registration image before that first load, with
     // exactly the deep-check policy the final compile will use.
-    selected.deep_checks = options.deep_checks.copy()
-    built_in: bind_request_core(^selected, snapshot.entry_path, core_bound)
-    if built_in { core_jci_attach(^selected) }
+    effective_bound: if core_bound == .Val(v) { Val(v) } else { pre_core_bound }
+    built_in: bind_request_core(^selected, snapshot.entry_path, effective_bound)
+    if built_in {
+        if ^^pre_jci == .Val(lent) {
+            selected.host_hooks.core_jci = Val(^^lent.jci)
+            selected.host_hooks.core_jci_records = ^^lent.records
+        } else if !want_jci {
+            core_jci_attach(^selected)
+        }
+    }
     // A `jet build` compile already carries what its build generated.
     contributed: contributed_request(selected, options.command != "build", color)!
     if ^^contributed.refusal == .Val(refusal) {
@@ -4364,7 +4410,7 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     }
     // A package with moment hooks records its moments for them
     // (Host.jet jet_cli_build_result).
-    compiled_request.compiler_events = options.compiler_events || (known_moment_hooks ?? tool_stages.moment_hooks(snapshot)).len() > 0
+    compiled_request.compiler_events = has_moment_hooks
     // `dead_code: remove` lowers only the entry package's reached
     // bodies; `keep` lowers them all, so the image can carry them
     // (Host.jet jet_cli_ir_checks).

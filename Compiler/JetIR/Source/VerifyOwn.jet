@@ -122,6 +122,8 @@ Context3: struct {
     option_inline_types: [Bool],
     is_aggregate: [Bool],
     stop_call_polls: [Bool],
+    is_runtime_glue: [Bool],
+    drop_glue_fn: [Int],
     param_consumed_start: [Int],
     param_consumed: [Bool],
     sentry_enter_name: Int,
@@ -155,18 +157,37 @@ Context3: struct {
     struct_drop_masks: [I64],
 }
 
+// Packed per-slot bit flags inside `Prescan.cell_flags`.
+priv PRESCAN_STACK_PTR: I64{1}
+priv PRESCAN_ALLOC_BOX: I64{2}
+priv PRESCAN_RAW_FREE: I64{4}
+priv PRESCAN_BLOCK_UNIQUE: I64{8}
+priv PRESCAN_RELOADED: I64{16}
+priv PRESCAN_PASSED_CALL: I64{32}
+priv PRESCAN_LOADED_OWNED: I64{64}
+priv PRESCAN_CELL_DROP: I64{128}
+priv PRESCAN_FRAME_VIEW: I64{256}
+priv PRESCAN_BIT_INSPECT: I64{512}
+priv PRESCAN_LEND_BOX: I64{1024}
+priv PRESCAN_NON_OWN_STACK: I64{2048}
+
 // Per-function pre-scan facts computed in a single O(N) pass before walking.
+// Stored inside `VerifyScratch` and reused across functions on each worker.
 Prescan: struct {
+    cell_flags: [I64],
     writeback_cells: [Int],
-    bit_inspect_cells: [Bool],
-    lend_boxes: [Bool],
-    non_owning_stack_cells: [Bool],
-    frame_view_cells: [Bool],
+    derived_from_cell: [Int],
+    has_unsafe: Bool,
     unsafe_at: [Bool],
+    has_borrow_moves: Bool,
     borrow_move_at: [Bool],
+    has_owned_loads: Bool,
     owned_load_at: [Bool],
+    has_call_move_masks: Bool,
     call_move_mask_at: [Int],
+    has_copy_at: Bool,
     copy_at: [shared3.CopyOwnership],
+    has_retire: Bool,
     retire_at: [Bool],
 }
 
@@ -266,30 +287,74 @@ State2: struct {
     pending_results: [Result3]{[Result3]{}},
     last_poll_slot: Int,
     last_retained_slot: Int,
-    // For each slot, in ascending order, every slot whose guard, alias, test,
-    // edge word or window has named it, and every slot loaded from it. Rows
-    // are never taken back, so they still hold after a path is undone; a
+    // Flat intrusive linked lists for namers and loaders (strictly descending,
+    // deduplicated), eliminating per-slot `[Int]` heap allocations and drops.
+    // Rows are never taken back, so they still hold after a path is undone; a
     // reader checks the column itself.
-    namers: [[Int]],
-    loaders: [[Int]],
+    namer_head: [Int],
+    namer_val: [Int],
+    namer_next: [Int],
+    namer_touched: [Int],
+    loader_head: [Int],
+    loader_val: [Int],
+    loader_next: [Int],
+    loader_touched: [Int],
     // Rows as they were before their first change since each open fork, and
     // `SlotFacts.prev` links a slot's entries, newest first. Entries from
     // `mark` on belong to the innermost fork (-1: no fork is open, nothing is
     // journaled) and name each slot once.
     journal: [SlotFacts]{[SlotFacts]{}},
+    journal_len: Int{0},
     mark: Int{-1},
     // The slots a return or a join looks at although no path wrote them: each
     // owned slot that may be live and each slot holding an edge word or
     // leftover parts, among others not yet sorted out.
     watched: [Int],
     is_watched: [Bool],
-    // Scratch for joins: the slot's row in the left and right path, -1 at rest.
+    // Scratch for joins and fast stop-poll checks: -1 at rest.
     left_at: [Int],
     right_at: [Int],
     // Append-only overflow pool for GuardSet values holding >2 entries.
     guard_lists: [[I64]]{[[I64]]{}},
+    // Recycled `PathFacts.rows` buffers and per-join/exit scratch vectors.
+    path_pool: [[SlotFacts]]{[[SlotFacts]]{}},
+    path_pool_len: Int{0},
+    stop_dropped: [Int]{[Int]{}},
+    exit_held: [Int]{[Int]{}},
+    join_edge_cands: [Int]{[Int]{}},
+    join_edge_bool_cands: [Int]{[Int]{}},
+    join_diff_bools: [Int]{[Int]{}},
+    join_owners: [Int]{[Int]{}},
+    join_edge_bools: [Int]{[Int]{}},
     // Rows read, written or passed over by forks, joins and exit checks.
     row_visits: Int{0},
+}
+
+// Worker-local reusable verification scratch: cleared and reused across every
+// function verified on a worker so steady-state per-function heap allocs are 0.
+priv VerifyScratch: struct {
+    owned_slot: [Bool],
+    fast_own: [I64],
+    fast_live: [Int],
+    fast_in_live: [Bool],
+    fast_mark: [Int],
+    fast_dropped: [Int],
+    fast_j_slot: [Int],
+    fast_j_prev: [I64],
+    fast_arm_slot: [Int],
+    fast_arm_val: [I64],
+    fast_move_mask: [Int],
+    fast_blk_kind: [Int],
+    fast_blk_jbase: [Int],
+    fast_blk_has_exit: [Bool],
+    fast_blk_exit_start: [Int],
+    fast_blk_exit_len: [Int],
+    fast_exit_slot: [Int],
+    fast_exit_val: [I64],
+    prescan: Prescan,
+    inline_prefills: [Int],
+    state: State2,
+    flist: FrameList,
 }
 
 // Active control-flow frame for structured `Block`, `Loop`, and `If`.
@@ -416,11 +481,11 @@ priv verify_own_is_runtime_glue: fn(m: shared3.Module, f: shared3.Function, key:
     // Callback thunks inherit the call site's source location. Ordinary
     // ownership glue has no source body. Never exempt a checked function
     // merely because its key resembles a generated helper.
-    symbol: shared3.name2(m, f.symbol)
     if key.starts_with("ffi.callback.") {
-        return symbol.starts_with("jet_ir_ffi_cb_")
+        return shared3.name2(m, f.symbol).starts_with("jet_ir_ffi_cb_")
     }
-    if !symbol.starts_with("jet_ir_") || shared3.name2(m, f.source_file) != "" { return false }
+    if f.source_file.id != U32{0} { return false }
+    if !shared3.name2(m, f.symbol).starts_with("jet_ir_") { return false }
     key.starts_with("#drop<")
         || key.starts_with("#box.last<")
         || key.starts_with("#buffer.last<")
@@ -537,45 +602,84 @@ priv verify_own_is_param_consumed: fn(owned_types: [Bool], key: String, f: share
     false
 }
 
+priv verify_own_scratch_new: fn() -> VerifyScratch {
+    VerifyScratch{
+        owned_slot: [Bool]{},
+        fast_own: [I64]{},
+        fast_live: [Int]{},
+        fast_in_live: [Bool]{},
+        fast_mark: [Int]{},
+        fast_dropped: [Int]{},
+        fast_j_slot: [Int]{},
+        fast_j_prev: [I64]{},
+        fast_arm_slot: [Int]{},
+        fast_arm_val: [I64]{},
+        fast_move_mask: [Int]{},
+        fast_blk_kind: [Int]{},
+        fast_blk_jbase: [Int]{},
+        fast_blk_has_exit: [Bool]{},
+        fast_blk_exit_start: [Int]{},
+        fast_blk_exit_len: [Int]{},
+        fast_exit_slot: [Int]{},
+        fast_exit_val: [I64]{},
+        prescan: Prescan{
+            cell_flags: [I64]{},
+            writeback_cells: [Int]{},
+            derived_from_cell: [Int]{},
+            has_unsafe: false,
+            unsafe_at: [Bool]{},
+            has_borrow_moves: false,
+            borrow_move_at: [Bool]{},
+            has_owned_loads: false,
+            owned_load_at: [Bool]{},
+            has_call_move_masks: false,
+            call_move_mask_at: [Int]{},
+            has_copy_at: false,
+            copy_at: [shared3.CopyOwnership]{},
+            has_retire: false,
+            retire_at: [Bool]{},
+        },
+        inline_prefills: [Int]{},
+        state: State2{
+            reachable: true,
+            unsafe_depth: 0,
+            is_bool: [Bool]{},
+            rows: [SlotFacts]{},
+            last_poll_slot: -1,
+            last_retained_slot: -1,
+            namer_head: [Int]{},
+            namer_val: [Int]{},
+            namer_next: [Int]{},
+            namer_touched: [Int]{},
+            loader_head: [Int]{},
+            loader_val: [Int]{},
+            loader_next: [Int]{},
+            loader_touched: [Int]{},
+            watched: [Int]{},
+            is_watched: [Bool]{},
+            left_at: [Int]{},
+            right_at: [Int]{},
+        },
+        flist: FrameList{items: [Frame]{}},
+    }
+}
+
 // Single O(N) pre-scan over `f` computing cell classifications and flat
-// instruction-indexed ownership metadata tables.
-priv verify_own_prescan: fn(context: Context3, f: shared3.Function, owned_slot: [Bool]) -> Prescan {
+// instruction-indexed ownership metadata tables, reusing `prescan` buffers.
+priv verify_own_prescan_into: fn(context: Context3, f: shared3.Function, owned_slot: [Bool], prescan: ^Prescan, inline_prefills: ^[Int]) {
     slot_count: f.slot_type.len()
     n: f.op.len()
-    ^is_stack_ptr: [Bool]{}
-    ^is_alloc_box: [Bool]{}
-    ^has_raw_free: [Bool]{}
-    ^has_block_unique: [Bool]{}
-    ^stored_from: [Int]{}
-    ^reloaded_to: [Bool]{}
-    ^passed_to_call: [Bool]{}
-    ^loaded_owned: [Bool]{}
-    ^derived_from_cell: [Int]{}
-    ^cell_has_drop: [Bool]{}
-    ^frame_view_cells: [Bool]{}
-    is_stack_ptr.try_reserve(slot_count) !! ()
-    is_alloc_box.try_reserve(slot_count) !! ()
-    has_raw_free.try_reserve(slot_count) !! ()
-    has_block_unique.try_reserve(slot_count) !! ()
-    stored_from.try_reserve(slot_count) !! ()
-    reloaded_to.try_reserve(slot_count) !! ()
-    passed_to_call.try_reserve(slot_count) !! ()
-    loaded_owned.try_reserve(slot_count) !! ()
-    derived_from_cell.try_reserve(slot_count) !! ()
-    cell_has_drop.try_reserve(slot_count) !! ()
-    frame_view_cells.try_reserve(slot_count) !! ()
+    prescan.cell_flags.clear()
+    prescan.writeback_cells.clear()
+    prescan.derived_from_cell.clear()
+    inline_prefills.clear()
+    prescan.cell_flags.try_reserve(slot_count) !! ()
+    prescan.writeback_cells.try_reserve(slot_count) !! ()
+    prescan.derived_from_cell.try_reserve(slot_count) !! ()
     loop _ in 0..<slot_count {
-        is_stack_ptr.push(false)
-        is_alloc_box.push(false)
-        has_raw_free.push(false)
-        has_block_unique.push(false)
-        stored_from.push(-1)
-        reloaded_to.push(false)
-        passed_to_call.push(false)
-        loaded_owned.push(false)
-        derived_from_cell.push(-1)
-        cell_has_drop.push(false)
-        frame_view_cells.push(false)
+        prescan.cell_flags.push(I64{0})
+        prescan.writeback_cells.push(-1)
+        prescan.derived_from_cell.push(-1)
     }
     loop i in 0..<n {
         op: f.op[i]
@@ -587,152 +691,161 @@ priv verify_own_prescan: fn(context: Context3, f: shared3.Function, owned_slot: 
             if dst >= 0 && dst < slot_count && !owned_slot[dst] {
                 row: f.slot_type[dst]
                 if row >= 0 && row < context.type_kinds.len() && (context.type_kinds[row] == .Pointer || context.type_kinds[row] == .Word) {
-                    is_stack_ptr[dst] = true
+                    prescan.cell_flags[dst] = prescan.cell_flags[dst] | PRESCAN_STACK_PTR
                 }
             }
         } else if op == .Store {
-            if a >= 0 && a < slot_count && b == 0 && c >= 0 && c < slot_count && is_stack_ptr[a] {
-                if stored_from[a] == -1 { stored_from[a] = c } else if stored_from[a] != c { stored_from[a] = -2 }
+            if a >= 0 && a < slot_count && b == 0 && c >= 0 && c < slot_count && (prescan.cell_flags[a] & PRESCAN_STACK_PTR) != I64{0} {
+                if prescan.writeback_cells[a] == -1 { prescan.writeback_cells[a] = c } else if prescan.writeback_cells[a] != c { prescan.writeback_cells[a] = -2 }
             }
         } else if op == .Load || op == .Offset {
-            if a >= 0 && a < slot_count && is_stack_ptr[a] && dst >= 0 && dst < slot_count {
-                derived_from_cell[dst] = a
-                if owned_slot[dst] { loaded_owned[a] = true }
-                if op == .Load && b == 0 && stored_from[a] == dst { reloaded_to[a] = true }
+            if a >= 0 && a < slot_count && (prescan.cell_flags[a] & PRESCAN_STACK_PTR) != I64{0} && dst >= 0 && dst < slot_count {
+                prescan.derived_from_cell[dst] = a
+                if owned_slot[dst] { prescan.cell_flags[a] = prescan.cell_flags[a] | PRESCAN_LOADED_OWNED }
+                if op == .Load && b == 0 && prescan.writeback_cells[a] == dst { prescan.cell_flags[a] = prescan.cell_flags[a] | PRESCAN_RELOADED }
             }
         } else if op == .Drop || op == .DropList || op == .Close {
             loop k in 0..<verify_own_ends(f, i) {
                 ended: verify_own_ended(f, i, k)
-                if ended >= 0 && ended < slot_count && derived_from_cell[ended] >= 0 {
-                    cell_has_drop[derived_from_cell[ended]] = true
+                if ended >= 0 && ended < slot_count && prescan.derived_from_cell[ended] >= 0 {
+                    cell: prescan.derived_from_cell[ended]
+                    prescan.cell_flags[cell] = prescan.cell_flags[cell] | PRESCAN_CELL_DROP
                 }
             }
         } else if op == .Call || op == .CallIndirect {
             if b >= 0 && c > 0 && b + c <= f.args.len() {
                 loop k in 0..<c {
                     arg: f.args[b + k]
-                    if arg >= 0 && arg < slot_count { passed_to_call[arg] = true }
+                    if arg >= 0 && arg < slot_count { prescan.cell_flags[arg] = prescan.cell_flags[arg] | PRESCAN_PASSED_CALL }
                 }
             }
         } else if op == .CallRuntime {
             if dst >= 0 && dst < slot_count && a >= 0 && a < context.alloc_names.len() && context.alloc_names[a] {
-                is_alloc_box[dst] = true
+                prescan.cell_flags[dst] = prescan.cell_flags[dst] | PRESCAN_ALLOC_BOX
             }
             if b >= 0 && c > 0 && b + c <= f.args.len() {
                 loop k in 0..<c {
                     arg: f.args[b + k]
-                    if arg >= 0 && arg < slot_count { passed_to_call[arg] = true }
+                    if arg >= 0 && arg < slot_count { prescan.cell_flags[arg] = prescan.cell_flags[arg] | PRESCAN_PASSED_CALL }
                 }
                 arg0: f.args[b]
                 if arg0 >= 0 && arg0 < slot_count {
                     if a >= 0 && a < context.is_raw_free_names.len() && context.is_raw_free_names[a] {
-                        has_raw_free[arg0] = true
+                        prescan.cell_flags[arg0] = prescan.cell_flags[arg0] | PRESCAN_RAW_FREE
                     }
                     if a >= 0 && a == context.block_unique_name {
-                        has_block_unique[arg0] = true
+                        prescan.cell_flags[arg0] = prescan.cell_flags[arg0] | PRESCAN_BLOCK_UNIQUE
                     }
                     if a >= 0 && a < context.frame_into_names.len() && context.frame_into_names[a] {
-                        frame_view_cells[arg0] = true
+                        prescan.cell_flags[arg0] = prescan.cell_flags[arg0] | PRESCAN_FRAME_VIEW
                     }
-                    if a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a] && derived_from_cell[arg0] >= 0 {
-                        cell_has_drop[derived_from_cell[arg0]] = true
+                    if a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a] && prescan.derived_from_cell[arg0] >= 0 {
+                        cell: prescan.derived_from_cell[arg0]
+                        prescan.cell_flags[cell] = prescan.cell_flags[cell] | PRESCAN_CELL_DROP
+                    }
+                }
+                // Unannotated IR can express an inline member fixup directly:
+                // CopyBytes d,s; p = Offset d; clone_into(p,p). Only this adjacent
+                // self-write qualifies, never a later load or clone of a field value.
+                if i >= 2 && c == 2 && f.op[i - 1] == .Offset && f.op[i - 2] == .CopyBytes && f.a[i - 1] == f.a[i - 2] {
+                    if a >= 0 && a < context.clone_into_names.len() && context.clone_into_names[a] {
+                        if f.args[b] == f.dst[i - 1] && f.args[b + 1] == f.dst[i - 1] {
+                            inline_prefills.push(i - 2)
+                        }
                     }
                 }
             }
         }
     }
-    ^writeback_cells: [Int]{}
-    ^bit_inspect_cells: [Bool]{}
-    ^lend_boxes: [Bool]{}
-    ^non_owning_stack_cells: [Bool]{}
-    writeback_cells.try_reserve(slot_count) !! ()
-    bit_inspect_cells.try_reserve(slot_count) !! ()
-    lend_boxes.try_reserve(slot_count) !! ()
-    non_owning_stack_cells.try_reserve(slot_count) !! ()
     loop s in 0..<slot_count {
-        wb: if is_stack_ptr[s] && stored_from[s] >= 0 && reloaded_to[s] { stored_from[s] } else { -1 }
-        writeback_cells.push(wb)
-        bit_inspect_cells.push(is_stack_ptr[s] && stored_from[s] >= 0 && !passed_to_call[s] && !loaded_owned[s])
-        lend_boxes.push(owned_slot[s] && is_alloc_box[s] && has_raw_free[s] && !has_block_unique[s])
-        non_owning_stack_cells.push(is_stack_ptr[s] && !cell_has_drop[s])
+        fl: prescan.cell_flags[s]
+        is_sp: (fl & PRESCAN_STACK_PTR) != I64{0}
+        sf: prescan.writeback_cells[s]
+        prescan.writeback_cells[s] = if is_sp && sf >= 0 && (fl & PRESCAN_RELOADED) != I64{0} { sf } else { -1 }
+        ^out_fl: fl & PRESCAN_FRAME_VIEW
+        if is_sp && sf >= 0 && (fl & PRESCAN_PASSED_CALL) == I64{0} && (fl & PRESCAN_LOADED_OWNED) == I64{0} {
+            out_fl = out_fl | PRESCAN_BIT_INSPECT
+        }
+        if owned_slot[s] && (fl & PRESCAN_ALLOC_BOX) != I64{0} && (fl & PRESCAN_RAW_FREE) != I64{0} && (fl & PRESCAN_BLOCK_UNIQUE) == I64{0} {
+            out_fl = out_fl | PRESCAN_LEND_BOX
+        }
+        if is_sp && (fl & PRESCAN_CELL_DROP) == I64{0} {
+            out_fl = out_fl | PRESCAN_NON_OWN_STACK
+        }
+        prescan.cell_flags[s] = out_fl
     }
-    ^unsafe_at: [Bool]{}
-    ^borrow_move_at: [Bool]{}
-    ^owned_load_at: [Bool]{}
-    ^call_move_mask_at: [Int]{}
-    ^copy_at: [shared3.CopyOwnership]{}
-    ^retire_at: [Bool]{}
-    unsafe_at.try_reserve(n) !! ()
-    borrow_move_at.try_reserve(n) !! ()
-    owned_load_at.try_reserve(n) !! ()
-    call_move_mask_at.try_reserve(n) !! ()
-    copy_at.try_reserve(n) !! ()
-    retire_at.try_reserve(n) !! ()
-    loop _ in 0..<n {
-        unsafe_at.push(false)
-        borrow_move_at.push(false)
-        owned_load_at.push(false)
-        call_move_mask_at.push(0)
-        copy_at.push(shared3.CopyOwnership.Unset)
-        retire_at.push(false)
-    }
-    ^ri: 0
-    loop ri + 1 < f.unsafe_ranges.len() {
-        s: if f.unsafe_ranges[ri] < 0 { 0 } else { f.unsafe_ranges[ri] }
-        e: if f.unsafe_ranges[ri + 1] > n { n } else { f.unsafe_ranges[ri + 1] }
-        loop k in s..<e { unsafe_at[k] = true }
-        ri += 2
-    }
-    loop idx in f.borrow_moves {
-        if idx >= 0 && idx < n { borrow_move_at[idx] = true }
-    }
-    loop idx in f.owned_loads {
-        if idx >= 0 && idx < n { owned_load_at[idx] = true }
-    }
-    loop idx in f.transfer_copies {
-        if idx >= 0 && idx < n { copy_at[idx] = shared3.CopyOwnership.Transfer }
-    }
-    loop idx in f.prefill_copies {
-        if idx >= 0 && idx < n { copy_at[idx] = shared3.CopyOwnership.Prefill }
-    }
-    loop idx in f.borrow_copies {
-        if idx >= 0 && idx < n { copy_at[idx] = shared3.CopyOwnership.Borrow }
-    }
-    // Unannotated IR can express an inline member fixup directly:
-    // CopyBytes d,s; p = Offset d; clone_into(p,p). Only this adjacent
-    // self-write qualifies, never a later load or clone of a field value.
-    loop i in 0..<n {
-        if i < 2 || f.op[i] != .CallRuntime || f.op[i - 1] != .Offset || f.op[i - 2] != .CopyBytes { skip }
-        if copy_at[i - 2] != .Unset || f.a[i - 1] != f.a[i - 2] { skip }
-        sym: f.a[i]
-        start: f.b[i]
-        if sym < 0 || sym >= context.clone_into_names.len() || !context.clone_into_names[sym] { skip }
-        if f.c[i] == 2 && start >= 0 && start + 2 <= f.args.len() && f.args[start] == f.dst[i - 1] && f.args[start + 1] == f.dst[i - 1] {
-            copy_at[i - 2] = shared3.CopyOwnership.Prefill
+    prescan.has_unsafe = f.unsafe_ranges.len() > 0
+    if prescan.has_unsafe {
+        prescan.unsafe_at.clear()
+        prescan.unsafe_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.unsafe_at.push(false) }
+        ^ri: 0
+        loop ri + 1 < f.unsafe_ranges.len() {
+            s: if f.unsafe_ranges[ri] < 0 { 0 } else { f.unsafe_ranges[ri] }
+            e: if f.unsafe_ranges[ri + 1] > n { n } else { f.unsafe_ranges[ri + 1] }
+            loop k in s..<e { prescan.unsafe_at[k] = true }
+            ri += 2
         }
     }
-    loop idx in f.retire_stores {
-        if idx >= 0 && idx < n { retire_at[idx] = true }
+    prescan.has_borrow_moves = f.borrow_moves.len() > 0
+    if prescan.has_borrow_moves {
+        prescan.borrow_move_at.clear()
+        prescan.borrow_move_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.borrow_move_at.push(false) }
+        loop idx in f.borrow_moves {
+            if idx >= 0 && idx < n { prescan.borrow_move_at[idx] = true }
+        }
     }
-    ^mi: 0
-    loop mi + 1 < f.call_move_masks.len() {
-        idx: f.call_move_masks[mi]
-        mask: f.call_move_masks[mi + 1]
-        if idx >= 0 && idx < n { call_move_mask_at[idx] = mask }
-        mi += 2
+    prescan.has_owned_loads = f.owned_loads.len() > 0
+    if prescan.has_owned_loads {
+        prescan.owned_load_at.clear()
+        prescan.owned_load_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.owned_load_at.push(false) }
+        loop idx in f.owned_loads {
+            if idx >= 0 && idx < n { prescan.owned_load_at[idx] = true }
+        }
     }
-    Prescan{
-        writeback_cells: writeback_cells,
-        bit_inspect_cells: bit_inspect_cells,
-        lend_boxes: lend_boxes,
-        non_owning_stack_cells: non_owning_stack_cells,
-        frame_view_cells: frame_view_cells,
-        unsafe_at: unsafe_at,
-        borrow_move_at: borrow_move_at,
-        owned_load_at: owned_load_at,
-        call_move_mask_at: call_move_mask_at,
-        copy_at: copy_at,
-        retire_at: retire_at,
+    prescan.has_copy_at = f.transfer_copies.len() > 0 || f.prefill_copies.len() > 0 || f.borrow_copies.len() > 0 || inline_prefills.len() > 0
+    if prescan.has_copy_at {
+        prescan.copy_at.clear()
+        prescan.copy_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.copy_at.push(shared3.CopyOwnership.Unset) }
+        loop idx in f.transfer_copies {
+            if idx >= 0 && idx < n { prescan.copy_at[idx] = shared3.CopyOwnership.Transfer }
+        }
+        loop idx in f.prefill_copies {
+            if idx >= 0 && idx < n { prescan.copy_at[idx] = shared3.CopyOwnership.Prefill }
+        }
+        loop idx in f.borrow_copies {
+            if idx >= 0 && idx < n { prescan.copy_at[idx] = shared3.CopyOwnership.Borrow }
+        }
+        loop idx in inline_prefills {
+            if idx >= 0 && idx < n && prescan.copy_at[idx] == .Unset {
+                prescan.copy_at[idx] = shared3.CopyOwnership.Prefill
+            }
+        }
+    }
+    prescan.has_retire = f.retire_stores.len() > 0
+    if prescan.has_retire {
+        prescan.retire_at.clear()
+        prescan.retire_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.retire_at.push(false) }
+        loop idx in f.retire_stores {
+            if idx >= 0 && idx < n { prescan.retire_at[idx] = true }
+        }
+    }
+    prescan.has_call_move_masks = f.call_move_masks.len() > 0
+    if prescan.has_call_move_masks {
+        prescan.call_move_mask_at.clear()
+        prescan.call_move_mask_at.try_reserve(n) !! ()
+        loop _ in 0..<n { prescan.call_move_mask_at.push(0) }
+        ^mi: 0
+        loop mi + 1 < f.call_move_masks.len() {
+            idx: f.call_move_masks[mi]
+            mask: f.call_move_masks[mi + 1]
+            if idx >= 0 && idx < n { prescan.call_move_mask_at[idx] = mask }
+            mi += 2
+        }
     }
 }
 
@@ -742,12 +855,24 @@ priv RowFindings: struct {
     found: [shared3.Finding],
 }
 
+// Dynamic work-stealing cursor claim: single heavy functions one-by-one below
+// `heavy_end`, then chunks of 12 functions to amortize guard overhead.
+priv verify_own_claim: fn(cursor: Shared<Int>, total: Int, heavy_end: Int) -> Int {
+    ^guard: cursor.guard_edit()
+    start: guard.value
+    if start >= total { return total }
+    step: if start < heavy_end { 1 } else { 12 }
+    next: start + step
+    guard.value = if next < total { next } else { total }
+    start
+}
+
 // Read-only zero-move verification over `m`: worker tasks borrow `m`, `context`,
-// and `pass` immutably in place without moving any `IRFunction` out of
-// `m.functions`. The walk's cost grows with a function's instructions, so
-// their count places the rows, heaviest first, each on the least loaded worker.
-// `live` (empty: every row) leaves out the rows it does not mark.
-priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], kept: ^function_store.KeptFunctions) -> [shared3.Finding] {
+// `pass`, and `work_rows` immutably in place without moving any `IRFunction`
+// out of `m.functions` or capturing cache maps when `use_mem == false`.
+// Dynamic work-stealing claims heaviest functions first, then sorts findings by
+// row so T1==T20 output is 100% deterministic.
+priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], kept: ^function_store.KeptFunctions, use_mem: Bool, fresh_roots: [Int], clean: ^[String:Bool]) -> [shared3.Finding] {
     ^out: [shared3.Finding]{}
     keeps: kept.start != ""
     ^context_box: [Context3]{}
@@ -785,34 +910,94 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
     }
     workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, MIN_INSTRUCTIONS_PER_THREAD3, per_worker_bytes, 0)
     if workers <= 1 {
-        loop (row, f) in m.functions {
-            if weights[row] > 0 { shared3.function6(m, context, f, pass, ^out) }
+        ^vscratch: verify_own_scratch_new()
+        if !keeps {
+            loop (row, f) in m.functions {
+                if weights[row] > 0 { ^_: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out) }
+            }
+            return out
         }
+        ^is_fresh: [Bool]{}
+        if use_mem && fresh_roots.len() > 0 {
+            fcount: m.functions.len()
+            is_fresh.try_reserve(fcount) !! ()
+            loop _ in 0..<fcount { is_fresh.push(false) }
+            loop r in fresh_roots {
+                if r >= 0 && r < fcount { is_fresh[r] = true }
+            }
+        }
+        ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
+        ^pack: incremental_x64.IRX64IncPack{}
+        loop (row, f) in m.functions {
+            if weights[row] == 0 { skip }
+            ^key: ""
+            ^known: false
+            fresh: row < is_fresh.len() && is_fresh[row]
+            if !fresh && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+                key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
+                known = if use_mem { clean.has_key(key) } else { incremental_x64.x64_inc_find(kept.store, key) != None }
+                if known {
+                    kept.hits += 1
+                    if !use_mem && kept.store.renew { incremental_x64.x64_inc_pack_add(^pack, key, [U8]{}) }
+                    if !kept.compare { skip }
+                } else {
+                    kept.misses += 1
+                }
+            }
+            before: out.len()
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out)
+            if key != "" && !known && !opened && out.len() == before {
+                if use_mem {
+                    clean[key] = true
+                } else {
+                    incremental_x64.x64_inc_pack_add(^pack, key, [U8]{})
+                }
+            }
+        }
+        if !use_mem { kept.packs.push(^^pack) }
         return out
     }
-    ^shares: [[Int]]{}
-    ^loads: [Int]{}
-    loop _ in 0..<workers {
-        shares.push([Int]{})
-        loads.push(0)
-    }
+    ^work_rows: [Int]{}
+    work_rows.try_reserve(m.functions.len()) !! ()
+    ^heavy_end: 0
     loop row in threads_mod.compiler_threads_heaviest_first(weights) {
         if weights[row] == 0 { break }
-        ^lightest: 0
-        loop at in 1..<workers {
-            if loads[at] < loads[lightest] { lightest = at }
-        }
-        loads[lightest] += weights[row]
-        shares[lightest].push(row)
+        if weights[row] >= 1024 { heavy_end += 1 }
+        work_rows.push(row)
     }
-    // Each row is in one share: its place in `m` orders the report.
+    if work_rows.len() == 0 { return out }
+    actual_workers: if work_rows.len() < workers { work_rows.len() } else { workers }
+    cursor: Shared{0}
     ^found: [RowFindings]{}
-    loop part in verify_own_shares(m, context, pass, shares, 0, kept, rows) {
-        ^share: part
-        found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
-        kept.hits += share.hits
-        kept.misses += share.misses
-        kept.packs.push(^^share.pack)
+    if !keeps {
+        // Fast uncached path (main O0 build): zero cache/map captures in `#Task`.
+        verify_own_fast_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, ^found)
+    } else if !use_mem {
+        loop part in verify_own_kept_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, kept, rows) {
+            ^share: part
+            found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
+            kept.hits += share.hits
+            kept.misses += share.misses
+            kept.packs.push(replace(^share.pack, incremental_x64.IRX64IncPack{}))
+        }
+    } else {
+        ^is_fresh: [Bool]{}
+        if fresh_roots.len() > 0 {
+            fcount: m.functions.len()
+            is_fresh.try_reserve(fcount) !! ()
+            loop _ in 0..<fcount { is_fresh.push(false) }
+            loop r in fresh_roots {
+                if r >= 0 && r < fcount { is_fresh[r] = true }
+            }
+        }
+        loop part in verify_own_cached_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, kept, rows, is_fresh, clean) {
+            ^share: part
+            found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
+            kept.hits += share.hits
+            kept.misses += share.misses
+            new_clean: foundation.compiler_take_rows<String>(^share.new_clean)
+            loop k in ^^new_clean { clean[k] = true }
+        }
     }
     found.sort_by(fn(item) { item.row })
     loop item in ^^found {
@@ -825,46 +1010,145 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
 priv Share: struct {
     found: [RowFindings]{[RowFindings]{}},
     pack: incremental_x64.IRX64IncPack{incremental_x64.IRX64IncPack{}},
+    new_clean: [String]{[String]{}},
     hits: Int{0},
     misses: Int{0},
 }
 
-priv verify_own_shares: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> [Share] {
-    if at >= shares.len() - 1 { return [Share]{verify_own_share(m, context, pass, shares, at, kept, rows)} }
+priv verify_own_fast_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>) -> [RowFindings] {
+    ^vscratch: verify_own_scratch_new()
+    ^done: [RowFindings]{}
+    ^found: [shared3.Finding]{}
+    total: work_rows.len()
+    loop {
+        start: verify_own_claim(cursor, total, heavy_end)
+        if start >= total { break }
+        step: if start < heavy_end { 1 } else { 12 }
+        ^end: start + step
+        if end > total { end = total }
+        loop pos in start..<end {
+            row: work_rows[pos]
+            ^_: verify_own_function_checked(m, context, m.functions[row], row, pass, ^vscratch, ^found)
+            if found.len() > 0 {
+                done.push(RowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
+            }
+        }
+    }
+    done
+}
+
+priv verify_own_fast_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, out: ^[RowFindings]) {
+    if workers <= 1 {
+        out.extend(verify_own_fast_worker(m, context, pass, work_rows, heavy_end, cursor))
+        return
+    }
+    verify_own_fast_group: #Task(.Group) {
+        head: #Task verify_own_fast_worker(m, context, pass, work_rows, heavy_end, cursor)
+        verify_own_fast_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv verify_own_kept_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> Share {
+    ^done: Share{}
+    ^vscratch: verify_own_scratch_new()
+    ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
+    ^found: [shared3.Finding]{}
+    total: work_rows.len()
+    loop {
+        start: verify_own_claim(cursor, total, heavy_end)
+        if start >= total { break }
+        step: if start < heavy_end { 1 } else { 12 }
+        ^end: start + step
+        if end > total { end = total }
+        loop pos in start..<end {
+            row: work_rows[pos]
+            f: m.functions[row]
+            ^key: ""
+            ^known: false
+            if !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+                key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
+                known = incremental_x64.x64_inc_find(kept.store, key) != None
+                if known {
+                    done.hits += 1
+                    if kept.store.renew { incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{}) }
+                    if !kept.compare { skip }
+                } else {
+                    done.misses += 1
+                }
+            }
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found)
+            if key != "" && !known && !opened && found.len() == 0 {
+                incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{})
+            }
+            if found.len() > 0 {
+                done.found.push(RowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
+            }
+        }
+    }
+    done
+}
+
+priv verify_own_kept_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> [Share] {
+    if workers <= 1 { return [Share]{verify_own_kept_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows)} }
     ^done: [Share]{}
-    verify_own_group: #Task(.Group) {
-        head: #Task verify_own_share(m, context, pass, shares, at, kept, rows)
-        rest: verify_own_shares(m, context, pass, shares, at + 1, kept, rows)
+    verify_own_kept_group: #Task(.Group) {
+        head: #Task verify_own_kept_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows)
+        rest: verify_own_kept_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, kept, rows)
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-// A function with no finding keeps its key alone: the entry is empty.
-priv verify_own_share: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> Share {
+priv verify_own_cached_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> Share {
     ^done: Share{}
-    keeps: kept.start != ""
-    ^scratch: function_store.kept_scratch(if keeps { rows.digest.len() /% 2 } else { 0 })
-    loop row in shares[at] {
-        f: m.functions[row]
-        ^key: ""
-        ^known: false
-        if keeps && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
-            key = function_store.kept_check_key(kept, rows, ^scratch, f, row, context.param_consumed_start, context.param_consumed)
-            known = incremental_x64.x64_inc_find(kept.store, key) != None
-            if known {
-                done.hits += 1
-                if kept.store.renew { incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{}) }
-                if !kept.compare { skip }
-            } else {
-                done.misses += 1
+    ^vscratch: verify_own_scratch_new()
+    ^kscratch: function_store.kept_scratch(rows.digest.len() /% 2)
+    ^found: [shared3.Finding]{}
+    total: work_rows.len()
+    loop {
+        start: verify_own_claim(cursor, total, heavy_end)
+        if start >= total { break }
+        step: if start < heavy_end { 1 } else { 12 }
+        ^end: start + step
+        if end > total { end = total }
+        loop pos in start..<end {
+            row: work_rows[pos]
+            f: m.functions[row]
+            ^key: ""
+            ^known: false
+            fresh: row < is_fresh.len() && is_fresh[row]
+            if !fresh && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+                key = function_store.kept_check_key(kept, rows, ^kscratch, f, row, context.param_consumed_start, context.param_consumed)
+                known = clean.has_key(key)
+                if known {
+                    done.hits += 1
+                    if !kept.compare { skip }
+                } else {
+                    done.misses += 1
+                }
+            }
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^found)
+            if key != "" && !known && !opened && found.len() == 0 {
+                done.new_clean.push(^^key)
+            }
+            if found.len() > 0 {
+                done.found.push(RowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
             }
         }
-        ^found: [shared3.Finding]{}
-        opened: shared3.function_checked(m, context, f, pass, ^found)
-        if key != "" && !known && !opened && found.len() == 0 { incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{}) }
-        if found.len() > 0 { done.found.push(RowFindings{row: row, found: ^^found}) }
+    }
+    done
+}
+
+priv verify_own_cached_workers: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: Shared<Int>, workers: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows, is_fresh: [Bool], clean: [String:Bool]) -> [Share] {
+    if workers <= 1 { return [Share]{verify_own_cached_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows, is_fresh, clean)} }
+    ^done: [Share]{}
+    verify_own_cached_group: #Task(.Group) {
+        head: #Task verify_own_cached_worker(m, context, pass, work_rows, heavy_end, cursor, kept, rows, is_fresh, clean)
+        rest: verify_own_cached_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, kept, rows, is_fresh, clean)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
     }
     done
 }
@@ -877,30 +1161,67 @@ priv verify_own_fill_ints: fn(count: Int, value: Int) -> [Int] {
     out
 }
 
-priv verify_own_fill_lists: fn(count: Int) -> [[Int]] {
-    ^out: [[Int]]{}
-    if count <= 0 { return out }
-    out.try_reserve(count) !! ()
-    loop _ in 0..<count { out.push([Int]{}) }
-    out
-}
-
-priv verify_own_state_new: fn(slot_count: Int, param_count: Int, owned_slot: [Bool], context: Context3, key: String, f: shared3.Function) -> State2 {
-    ^rows: [SlotFacts]{}
-    ^is_bool: [Bool]{}
-    ^watched: [Int]{}
-    ^is_watched: [Bool]{}
-    rows.try_reserve(slot_count) !! ()
-    is_bool.try_reserve(slot_count) !! ()
-    is_watched.try_reserve(slot_count) !! ()
+priv verify_own_state_reset: fn(state: ^State2, slot_count: Int, param_count: Int, owned_slot: [Bool], context: Context3, fn_row: Int, key: String, f: shared3.Function) {
+    state.reachable = true
+    state.unsafe_depth = 0
+    state.last_poll_slot = -1
+    state.last_retained_slot = -1
+    state.mark = -1
+    state.row_visits = 0
+    state.pending_results.clear()
+    state.journal_len = 0
+    state.guard_lists.clear()
+    state.stop_dropped.clear()
+    state.exit_held.clear()
+    loop ti in 0..<state.namer_touched.len() {
+        state.namer_head[state.namer_touched[ti]] = -1
+    }
+    state.namer_touched.clear()
+    state.namer_val.clear()
+    state.namer_next.clear()
+    loop ti in 0..<state.loader_touched.len() {
+        state.loader_head[state.loader_touched[ti]] = -1
+    }
+    state.loader_touched.clear()
+    state.loader_val.clear()
+    state.loader_next.clear()
+    if state.namer_head.len() < slot_count {
+        need: slot_count - state.namer_head.len()
+        state.namer_head.try_reserve(need) !! ()
+        state.loader_head.try_reserve(need) !! ()
+        state.left_at.try_reserve(need) !! ()
+        state.right_at.try_reserve(need) !! ()
+        loop _ in 0..<need {
+            state.namer_head.push(-1)
+            state.loader_head.push(-1)
+            state.left_at.push(-1)
+            state.right_at.push(-1)
+        }
+    }
+    state.rows.clear()
+    state.is_bool.clear()
+    state.watched.clear()
+    state.is_watched.clear()
+    state.rows.try_reserve(slot_count) !! ()
+    state.is_bool.try_reserve(slot_count) !! ()
+    state.is_watched.try_reserve(slot_count) !! ()
+    has_pstart: fn_row >= 0 && fn_row + 1 < context.param_consumed_start.len()
+    pstart: if has_pstart { context.param_consumed_start[fn_row] } else { -1 }
+    pend: if has_pstart { context.param_consumed_start[fn_row + 1] } else { -1 }
     loop s in 0..<slot_count {
         row: f.slot_type[s]
-        is_bool.push(row >= 0 && row < context.type_kinds.len() && context.type_kinds[row] == .Bool)
+        state.is_bool.push(row >= 0 && row < context.type_kinds.len() && context.type_kinds[row] == .Bool)
         param: s < param_count && owned_slot[s]
-        takes: param && verify_own_is_param_consumed(context.owned_types, key, f, s)
-        is_watched.push(takes)
-        if takes { watched.push(s) }
-        rows.push(SlotFacts{
+        takes: if !param {
+            false
+        } else if pstart >= 0 && pstart + s < pend {
+            context.param_consumed[pstart + s]
+        } else {
+            verify_own_is_param_consumed(context.owned_types, key, f, s)
+        }
+        state.is_watched.push(takes)
+        if takes { state.watched.push(s) }
+        state.rows.push(SlotFacts{
             slot: I64{s},
             prev: I64{-1},
             own: if takes { OWN_LIVE } else if param { OWN_BORROWED } else { OWN_UNINIT },
@@ -927,19 +1248,34 @@ priv verify_own_state_new: fn(slot_count: Int, param_count: Int, owned_slot: [Bo
             box_window: I64{-1},
         })
     }
-    State2{
-        reachable: true,
-        unsafe_depth: 0,
-        is_bool: is_bool,
-        rows: rows,
-        last_poll_slot: -1,
-        last_retained_slot: -1,
-        namers: verify_own_fill_lists(slot_count),
-        loaders: verify_own_fill_lists(slot_count),
-        watched: watched,
-        is_watched: is_watched,
-        left_at: verify_own_fill_ints(slot_count, -1),
-        right_at: verify_own_fill_ints(slot_count, -1),
+}
+
+priv verify_own_journal_push: fn(state: ^State2, row: SlotFacts) {
+    at: state.journal_len
+    if at < state.journal.len() {
+        state.journal[at] = row
+    } else {
+        state.journal.push(row)
+    }
+    state.journal_len = at + 1
+}
+
+priv verify_own_rows_take: fn(state: ^State2) -> [SlotFacts] {
+    if state.path_pool_len == 0 { return [SlotFacts]{} }
+    state.path_pool_len -= 1
+    replace(^state.path_pool[state.path_pool_len], [SlotFacts]{})
+}
+
+priv verify_own_rows_put: fn(state: ^State2, rows: ^^[SlotFacts]) {
+    ^owned: ^^rows
+    owned.clear()
+    if state.path_pool_len < 64 {
+        if state.path_pool_len < state.path_pool.len() {
+            state.path_pool[state.path_pool_len] = ^^owned
+        } else {
+            state.path_pool.push(^^owned)
+        }
+        state.path_pool_len += 1
     }
 }
 
@@ -1008,8 +1344,8 @@ priv verify_own_touch: fn(state: ^State2, slot: Int) {
     verify_own_watch(^state, slot)
     if state.rows[slot].prev >= I64{state.mark} { return }
     state.row_visits += 1
-    at: state.journal.len()
-    state.journal.push(state.rows[slot].copy())
+    at: state.journal_len
+    verify_own_journal_push(^state, state.rows[slot].copy())
     state.rows[slot].prev = I64{at}
 }
 
@@ -1017,14 +1353,14 @@ priv verify_own_touch: fn(state: ^State2, slot: Int) {
 // verify_own_close_fork takes back.
 priv verify_own_fork: fn(state: ^State2) -> Int {
     outer: state.mark
-    state.mark = state.journal.len()
+    state.mark = state.journal_len
     outer
 }
 
 // Closes the innermost fork and keeps the current state. The enclosing fork
 // inherits the rows of the slots it had not journaled itself.
 priv verify_own_close_fork: fn(state: ^State2, outer: Int) {
-    count: state.journal.len()
+    count: state.journal_len
     state.row_visits += count - state.mark
     outer64: I64{outer}
     ^kept: state.mark
@@ -1039,18 +1375,18 @@ priv verify_own_close_fork: fn(state: ^State2, outer: Int) {
         if kept != at { state.journal.swap(kept, at) }
         kept += 1
     }
-    loop state.journal.len() > kept { _: state.journal.pop() }
+    state.journal_len = kept
     state.mark = outer
 }
 
 // The path from the open fork at `base` to the current state.
 priv verify_own_path_since: fn(state: ^State2, base: Int) -> PathFacts {
-    ^rows: [SlotFacts]{}
-    span: state.journal.len() - base
+    ^rows: verify_own_rows_take(^state)
+    span: state.journal_len - base
     state.row_visits += span
     if span > 4 { rows.try_reserve(span) !! () }
     base64: I64{base}
-    loop at in base..<state.journal.len() {
+    loop at in base..<state.journal_len {
         // Inner forks journal a slot again; its first row since `base` counts it.
         if state.journal[at].prev < base64 { rows.push(verify_own_facts(state, Int{state.journal[at].slot})) }
     }
@@ -1059,13 +1395,15 @@ priv verify_own_path_since: fn(state: ^State2, base: Int) -> PathFacts {
 
 // Undoes every change since the innermost fork opened, at `depth` raw scopes.
 priv verify_own_rewind: fn(state: ^State2, depth: Int) {
-    state.row_visits += state.journal.len() - state.mark
-    loop state.journal.len() > state.mark {
-        row: state.journal.pop() ?? break
-        slot: Int{row.slot}
+    state.row_visits += state.journal_len - state.mark
+    ^j: state.journal_len
+    loop j > state.mark {
+        j -= 1
+        slot: Int{state.journal[j].slot}
         verify_own_watch(^state, slot)
-        state.rows[slot] = row
+        state.rows[slot] = state.journal[j].copy()
     }
+    state.journal_len = state.mark
     state.reachable = true
     state.unsafe_depth = depth
 }
@@ -1077,22 +1415,22 @@ priv verify_own_take_path: fn(state: ^State2, depth: Int) -> PathFacts {
         verify_own_rewind(^state, depth)
         return verify_own_path_none(false, 0)
     }
-    ^rows: [SlotFacts]{}
-    count: state.journal.len() - state.mark
+    ^rows: verify_own_rows_take(^state)
+    count: state.journal_len - state.mark
     state.row_visits += count
     if count > 0 { rows.try_reserve(count) !! () }
-    loop state.journal.len() > state.mark {
-        j_idx: state.journal.len() - 1
-        slot: Int{state.journal[j_idx].slot}
-        if verify_own_facts_equal_at(state.guard_lists, state.rows, slot, state.journal, j_idx) {
-            state.rows[slot].prev = state.journal[j_idx].prev
-            _: state.journal.pop()
+    ^j: state.journal_len
+    loop j > state.mark {
+        j -= 1
+        slot: Int{state.journal[j].slot}
+        if verify_own_facts_equal_at(state.guard_lists, state.rows, slot, state.journal, j) {
+            state.rows[slot].prev = state.journal[j].prev
             skip
         }
-        row: state.journal.pop() ?? break
         verify_own_watch(^state, slot)
-        rows.push(replace(^state.rows[slot], row))
+        rows.push(replace(^state.rows[slot], state.journal[j].copy()))
     }
+    state.journal_len = state.mark
     unsafe_depth: state.unsafe_depth
     state.unsafe_depth = depth
     PathFacts{reachable: true, unsafe_depth: unsafe_depth, rows: rows}
@@ -1103,27 +1441,27 @@ priv verify_own_enter_path: fn(state: ^State2, path: ^^PathFacts) {
     state.reachable = path.reachable
     state.unsafe_depth = path.unsafe_depth
     verify_own_clear_call_tracking(^state)
-    ^rows: ^^path.rows
+    rows: ^^path.rows
     state.row_visits += rows.len()
     mark64: I64{state.mark}
-    loop rows.len() > 0 {
-        r_idx: rows.len() - 1
+    ^r_idx: rows.len()
+    loop r_idx > 0 {
+        r_idx -= 1
         slot: Int{rows[r_idx].slot}
         if verify_own_facts_equal_at(state.guard_lists, state.rows, slot, rows, r_idx) {
-            _: rows.pop()
             skip
         }
-        row: rows.pop() ?? break
         verify_own_watch(^state, slot)
         prev: state.rows[slot].prev
-        before: replace(^state.rows[slot], row)
+        before: replace(^state.rows[slot], rows[r_idx].copy())
         if prev >= mark64 {
             state.rows[slot].prev = prev
             skip
         }
-        state.rows[slot].prev = I64{state.journal.len()}
-        state.journal.push(before)
+        state.rows[slot].prev = I64{state.journal_len}
+        verify_own_journal_push(^state, before)
     }
+    verify_own_rows_put(^state, ^^rows)
 }
 
 // Merges the paths that left a construct early into the one that reached its
@@ -1131,11 +1469,14 @@ priv verify_own_enter_path: fn(state: ^State2, path: ^^PathFacts) {
 priv verify_own_join_exit: fn(state: ^State2, owned_slot: [Bool], exit: ^^PathFacts, depth: Int) {
     ^fall: verify_own_take_path(^state, depth)
     if !fall.reachable {
+        verify_own_rows_put(^state, ^^fall.rows)
         verify_own_enter_path(^state, exit)
         return
     }
     ^early: exit
     joined: verify_own_path_join(^state, state.mark, ^fall, ^early, owned_slot)
+    verify_own_rows_put(^state, ^^fall.rows)
+    verify_own_rows_put(^state, ^^early.rows)
     verify_own_enter_path(^state, joined)
 }
 
@@ -1390,31 +1731,76 @@ priv verify_own_guard_equal: fn(pool: [[I64]], a: GuardSet, b: GuardSet) -> Bool
     true
 }
 
-// Adds `slot` to the ascending `slots` unless it is there.
-priv verify_own_note: fn(slots: ^[Int], slot: Int) {
-    n: slots.len()
-    if n == 0 || slots[n - 1] < slot {
-        slots.push(slot)
+// Records that `holder`'s facts name `slot` (-1: none) in a flat intrusive
+// descending linked list (O(1) prepend in the common increasing-slot case).
+priv verify_own_refer: fn(state: ^State2, slot: Int, holder: Int) {
+    if slot < 0 || slot >= state.namer_head.len() { return }
+    head: state.namer_head[slot]
+    if head < 0 {
+        idx: state.namer_val.len()
+        state.namer_val.push(holder)
+        state.namer_next.push(-1)
+        state.namer_head[slot] = idx
+        state.namer_touched.push(slot)
         return
     }
-    ^lo: 0
-    ^hi: n - 1
-    loop lo < hi {
-        mid: (lo + hi) >> 1
-        if slots[mid] < slot { lo = mid + 1 } else { hi = mid }
+    if holder > state.namer_val[head] {
+        idx: state.namer_val.len()
+        state.namer_val.push(holder)
+        state.namer_next.push(head)
+        state.namer_head[slot] = idx
+        return
     }
-    if slots[lo] != slot { slots.insert(lo, slot) }
+    if holder == state.namer_val[head] { return }
+    ^prev: head
+    ^cur: state.namer_next[head]
+    loop cur >= 0 {
+        v: state.namer_val[cur]
+        if v == holder { return }
+        if v < holder { break }
+        prev = cur
+        cur = state.namer_next[cur]
+    }
+    idx: state.namer_val.len()
+    state.namer_val.push(holder)
+    state.namer_next.push(cur)
+    state.namer_next[prev] = idx
 }
 
-// Records that `holder`'s facts name `slot` (-1: none). Every write of a
-// name that `holder` did not already hold goes through here.
-priv verify_own_refer: fn(state: ^State2, slot: Int, holder: Int) {
-    if slot >= 0 && slot < state.namers.len() { verify_own_note(^state.namers[slot], holder) }
-}
-
-// Records that `holder` is loaded from `source` (-1: from no slot).
+// Records that `holder` is loaded from `source` (-1: from no slot) in a flat
+// intrusive descending linked list.
 priv verify_own_refer_load: fn(state: ^State2, source: Int, holder: Int) {
-    if source >= 0 && source < state.loaders.len() { verify_own_note(^state.loaders[source], holder) }
+    if source < 0 || source >= state.loader_head.len() { return }
+    head: state.loader_head[source]
+    if head < 0 {
+        idx: state.loader_val.len()
+        state.loader_val.push(holder)
+        state.loader_next.push(-1)
+        state.loader_head[source] = idx
+        state.loader_touched.push(source)
+        return
+    }
+    if holder > state.loader_val[head] {
+        idx: state.loader_val.len()
+        state.loader_val.push(holder)
+        state.loader_next.push(head)
+        state.loader_head[source] = idx
+        return
+    }
+    if holder == state.loader_val[head] { return }
+    ^prev: head
+    ^cur: state.loader_next[head]
+    loop cur >= 0 {
+        v: state.loader_val[cur]
+        if v == holder { return }
+        if v < holder { break }
+        prev = cur
+        cur = state.loader_next[cur]
+    }
+    idx: state.loader_val.len()
+    state.loader_val.push(holder)
+    state.loader_next.push(cur)
+    state.loader_next[prev] = idx
 }
 
 // Records every flag and the edge word that guard `holder`.
@@ -1440,8 +1826,10 @@ priv verify_own_alias_slot: fn(alias: I64) -> Int {
 priv verify_own_copy_flag: fn(state: ^State2, src: Int, dst: Int, invert: Bool) {
     src64: I64{src}
     dst64: I64{dst}
-    loop at in 0..<state.namers[src].len() {
-        i: state.namers[src][at]
+    ^cur: state.namer_head[src]
+    loop cur >= 0 {
+        i: state.namer_val[cur]
+        cur = state.namer_next[cur]
         g: state.rows[i].guards
         if verify_own_guard_len(g) == 0 { skip }
         raw: verify_own_guard_get(state.guard_lists, g, src64)
@@ -1483,8 +1871,10 @@ priv verify_own_clear_slot_deps: fn(state: ^State2, slot: Int, is_owned: Bool) {
     slot64: I64{slot}
     pos: I64{slot + 1}
     neg: -pos
-    loop at in 0..<state.namers[slot].len() {
-        k: state.namers[slot][at]
+    ^cur: state.namer_head[slot]
+    loop cur >= 0 {
+        k: state.namer_val[cur]
+        cur = state.namer_next[cur]
         if state.rows[k].box_window == slot64 {
             verify_own_touch(^state, k)
             state.rows[k].box_window = I64{-1}
@@ -1519,8 +1909,10 @@ priv verify_own_clear_slot_deps: fn(state: ^State2, slot: Int, is_owned: Bool) {
         }
     }
     if is_owned {
-        loop at in 0..<state.loaders[slot].len() {
-            k: state.loaders[slot][at]
+        ^lcur: state.loader_head[slot]
+        loop lcur >= 0 {
+            k: state.loader_val[lcur]
+            lcur = state.loader_next[lcur]
             if state.rows[k].load_source == slot64 && state.rows[k].load_offset == OWN_SHARED_LOAD {
                 verify_own_touch(^state, k)
                 state.rows[k].load_source = I64{-1}
@@ -1549,7 +1941,7 @@ priv verify_own_clear_slot_meta: fn(state: ^State2, slot: Int, is_owned: Bool) {
     if slot < 0 || slot >= state.rows.len() { return }
     verify_own_touch(^state, slot)
     verify_own_clear_row(^state.rows[slot])
-    if state.namers[slot].len() > 0 || (is_owned && state.loaders[slot].len() > 0) || state.pending_results.len() > 0 {
+    if state.namer_head[slot] >= 0 || (is_owned && state.loader_head[slot] >= 0) || state.pending_results.len() > 0 {
         verify_own_clear_slot_deps(^state, slot, is_owned)
     }
 }
@@ -1563,7 +1955,7 @@ priv verify_own_clear_non_owned_unknown: fn(state: ^State2, slot: Int) {
         state.rows[slot].truth = OWN_BOOL_UNKNOWN
         return
     }
-    if state.namers[slot].len() > 0 || state.pending_results.len() > 0 {
+    if state.namer_head[slot] >= 0 || state.pending_results.len() > 0 {
         verify_own_clear_slot_deps(^state, slot, false)
     }
 }
@@ -1626,7 +2018,7 @@ priv verify_own_join_window: fn(state: State2, lefts: [SlotFacts], rights: [Slot
 
 // The flags that tell, on every path into a merge, whether `owner` is held.
 // `lefts` and `rights` are the two paths' rows, `li` and `ri` those of `owner`.
-priv verify_own_join_guard: fn(state: ^State2, lefts: [SlotFacts], rights: [SlotFacts], li: Int, ri: Int, owned_slot: [Bool], held_a: Bool, held_b: Bool, diff_bools: [Int]) -> GuardSet {
+priv verify_own_join_guard: fn(state: ^State2, lefts: [SlotFacts], rights: [SlotFacts], li: Int, ri: Int, owned_slot: [Bool], held_a: Bool, held_b: Bool) -> GuardSet {
     cond_a: verify_own_conditional_arm_at(lefts, li)
     cond_b: verify_own_conditional_arm_at(rights, ri)
     if cond_a && cond_b {
@@ -1698,7 +2090,8 @@ priv verify_own_join_guard: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
     ^r0: I64{0}
     ^r1: I64{0}
     ^spill: [I64]{}
-    loop cand in diff_bools {
+    loop di in 0..<state.join_diff_bools.len() {
+        cand: state.join_diff_bools[di]
         pair: if held_a == (verify_own_arm_truth(state, lefts, state.left_at, cand) == OWN_BOOL_TRUE) { I64{1} } else { I64{2} }
         verify_own_guard_push_sorted(^rlen, ^r0, ^r1, ^spill, (I64{cand} << I64{4}) | pair)
     }
@@ -1752,7 +2145,7 @@ priv verify_own_join_guard: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
 // it drops an edge word that no longer guards anything, narrows one to the
 // constants (`lefts`, `rights`) its edge slot can still hold, and drops the
 // parts of a slot that holds no value.
-priv verify_own_merge_settles: fn(state: State2, lefts: [SlotFacts], rights: [SlotFacts], owned_slot: [Bool], edge_cands: [Int], slot: Int) -> Bool {
+priv verify_own_merge_settles: fn(state: State2, lefts: [SlotFacts], rights: [SlotFacts], owned_slot: [Bool], slot: Int) -> Bool {
     st: state.rows[slot].own
     owned: owned_slot[slot]
     e: Int{state.rows[slot].edge_guard_slot}
@@ -1762,10 +2155,10 @@ priv verify_own_merge_settles: fn(state: State2, lefts: [SlotFacts], rights: [Sl
     } else {
         if owned && st != OWN_MAYBE { return true }
         if !owned && state.rows[slot].truth != OWN_BOOL_UNKNOWN { return true }
-        if edge_cands.contains(e) {
+        if state.join_edge_cands.contains(e) {
             poss: verify_own_arm_consts(state, lefts, state.left_at, e) | verify_own_arm_consts(state, rights, state.right_at, e)
             if (live & poss) != live { return true }
-        } else if edge_cands.len() > 0 && !owned { return true }
+        } else if state.join_edge_cands.len() > 0 && !owned { return true }
     }
     if !owned || st == OWN_LIVE || st == OWN_MAYBE || st == OWN_IMMORTAL { return false }
     mark: if st == OWN_DEAD && verify_own_guard_len(state.rows[slot].guards) > 0 { state.rows[slot].parts_left & OWN_PREFILL } else { I64{0} }
@@ -1806,11 +2199,11 @@ priv verify_own_join_bool_alias: fn(state: State2, lefts: [SlotFacts], rights: [
 // - `join(LIVE, IMMORTAL) = LIVE` (V1): immortal values safely drop as a no-op.
 // - Correlates live flags (`guards`) and `ir_loop_join` edge words
 //   (`edge_guard_slot` / `edge_live_mask`, V13) across multiple breaks.
-priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [SlotFacts], li: Int, ri: Int, owned_slot: [Bool], edge_cands: [Int], diff_bools: [Int]) -> SlotFacts {
+priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [SlotFacts], li: Int, ri: Int, owned_slot: [Bool]) -> SlotFacts {
     owned: owned_slot[Int{lefts[li].slot}]
     // Fast path for non-owned slots when no edge candidates or box windows apply
     // and either side is already clean default (the common temp-in-branch case).
-    if !owned && edge_cands.len() == 0 && lefts[li].box_window < I64{0} && rights[ri].box_window < I64{0} {
+    if !owned && state.join_edge_cands.len() == 0 && lefts[li].box_window < I64{0} && rights[ri].box_window < I64{0} {
         if verify_own_non_owned_is_clean(rights, ri) { return rights[ri].copy() }
         if verify_own_non_owned_is_clean(lefts, li) { return lefts[li].copy() }
     }
@@ -1853,7 +2246,8 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
         out.fixup_parts = I64{0}
         if out.truth != OWN_BOOL_UNKNOWN { return out }
         // Track edge-word truth masks on boolean slots (`ir_loop_join` `live` flag).
-        loop e in edge_cands {
+        loop ei in 0..<state.join_edge_cands.len() {
+            e: state.join_edge_cands[ei]
             e64: I64{e}
             a_ok: lefts[li].truth != OWN_BOOL_UNKNOWN || lefts[li].edge_guard_slot == e64
             b_ok: rights[ri].truth != OWN_BOOL_UNKNOWN || rights[ri].edge_guard_slot == e64
@@ -1866,7 +2260,7 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
             out.edge_live_mask = am | bm
             break
         }
-        if edge_cands.len() == 0 && lefts[li].edge_guard_slot >= I64{0} && lefts[li].edge_guard_slot == rights[ri].edge_guard_slot && lefts[li].edge_live_mask == rights[ri].edge_live_mask {
+        if state.join_edge_cands.len() == 0 && lefts[li].edge_guard_slot >= I64{0} && lefts[li].edge_guard_slot == rights[ri].edge_guard_slot && lefts[li].edge_live_mask == rights[ri].edge_live_mask {
             out.edge_guard_slot = lefts[li].edge_guard_slot
             out.edge_live_mask = lefts[li].edge_live_mask
         }
@@ -1962,7 +2356,7 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
     assembling_a: sa == OWN_IMMORTAL && (lefts[li].parts_left & OWN_PREFILL) != I64{0}
     assembling_b: sb == OWN_IMMORTAL && (rights[ri].parts_left & OWN_PREFILL) != I64{0}
     if (assembling_a && sb == OWN_DEAD) || (assembling_b && sa == OWN_DEAD) {
-        out.guards = verify_own_join_guard(^state, lefts, rights, li, ri, owned_slot, assembling_a, assembling_b, diff_bools)
+        out.guards = verify_own_join_guard(^state, lefts, rights, li, ri, owned_slot, assembling_a, assembling_b)
         out.own = OWN_DEAD
         out.parts_left = if verify_own_guard_len(out.guards) > 0 { OWN_PREFILL } else { I64{0} }
         out.fixup_parts = I64{0}
@@ -2014,10 +2408,11 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
     out.own = if raw_arm { OWN_LIVE } else { OWN_MAYBE }
     out.parts_left = if sa == OWN_UNSAFE { rights[ri].parts_left } else if sb == OWN_UNSAFE { lefts[li].parts_left } else { lefts[li].parts_left | rights[ri].parts_left }
     out.fixup_parts = if sa == OWN_UNSAFE { rights[ri].fixup_parts } else if sb == OWN_UNSAFE { lefts[li].fixup_parts } else { lefts[li].fixup_parts | rights[ri].fixup_parts }
-    out.guards = verify_own_join_guard(^state, lefts, rights, li, ri, owned_slot, sa == OWN_LIVE, sb == OWN_LIVE, diff_bools)
+    out.guards = verify_own_join_guard(^state, lefts, rights, li, ri, owned_slot, sa == OWN_LIVE, sb == OWN_LIVE)
     // V13: edge-word mask correlation across `ir_loop_join` exits. A
     // record still assembled on some paths is not a dead arm.
-    loop e in edge_cands {
+    loop ei in 0..<state.join_edge_cands.len() {
+        e: state.join_edge_cands[ei]
         e64: I64{e}
         a_ok: sa == OWN_LIVE || (sa == OWN_DEAD && !verify_own_conditional_arm_at(lefts, li)) || sa == OWN_UNINIT || sa == OWN_IMMORTAL || (sa == OWN_MAYBE && lefts[li].edge_guard_slot == e64)
         b_ok: sb == OWN_LIVE || (sb == OWN_DEAD && !verify_own_conditional_arm_at(rights, ri)) || sb == OWN_UNINIT || sb == OWN_IMMORTAL || (sb == OWN_MAYBE && rights[ri].edge_guard_slot == e64)
@@ -2036,7 +2431,10 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
 // Whether some flag is an alias of `slot` after a merge into `joined`, whose
 // rows `state.left_at` finds.
 priv verify_own_names_a_flag: fn(state: State2, joined: [SlotFacts], slot: Int) -> Bool {
-    loop holder in state.namers[slot] {
+    ^cur: state.namer_head[slot]
+    loop cur >= 0 {
+        holder: state.namer_val[cur]
+        cur = state.namer_next[cur]
         at: state.left_at[holder]
         alias: if at >= 0 { joined[at].bool_alias } else { state.rows[holder].bool_alias }
         if alias != I64{0} && verify_own_alias_slot(alias) == slot { return true }
@@ -2105,9 +2503,9 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
     // A slot follows one edge slot only, the first here. The word a Loop's
     // exits set is the one tested later, so a Bool of the program that happens
     // to differ comes after every word.
-    ^edge_cands: [Int]{}
-    ^edge_bool_cands: [Int]{}
-    ^diff_bools: [Int]{}
+    state.join_edge_cands.clear()
+    state.join_edge_bool_cands.clear()
+    state.join_diff_bools.clear()
     loop li in 0..<a.rows.len() {
         slot: Int{a.rows[li].slot}
         if owned_slot[slot] { skip }
@@ -2116,31 +2514,31 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
         truth: b.rows[from].truth
         lconsts: a.rows[li].const_mask
         consts: b.rows[from].const_mask
-        if ltruth != truth && ltruth != OWN_BOOL_UNKNOWN && truth != OWN_BOOL_UNKNOWN { diff_bools.push(slot) }
+        if ltruth != truth && ltruth != OWN_BOOL_UNKNOWN && truth != OWN_BOOL_UNKNOWN { state.join_diff_bools.push(slot) }
         if lconsts != I64{0} && consts != I64{0} && (lconsts & consts) == I64{0} {
-            if state.is_bool[slot] { edge_bool_cands.push(slot) } else { edge_cands.push(slot) }
+            if state.is_bool[slot] { state.join_edge_bool_cands.push(slot) } else { state.join_edge_cands.push(slot) }
         }
     }
-    if edge_cands.len() > 1 { edge_cands.sort() }
-    if edge_bool_cands.len() > 1 { edge_bool_cands.sort() }
-    loop slot in edge_bool_cands { edge_cands.push(slot) }
-    if diff_bools.len() > 1 { diff_bools.sort() }
+    if state.join_edge_cands.len() > 1 { state.join_edge_cands.sort() }
+    if state.join_edge_bool_cands.len() > 1 { state.join_edge_bool_cands.sort() }
+    loop bi in 0..<state.join_edge_bool_cands.len() { state.join_edge_cands.push(state.join_edge_bool_cands[bi]) }
+    if state.join_diff_bools.len() > 1 { state.join_diff_bools.sort() }
 
     // Slots neither path wrote merge with themselves, which changes few.
     loop k in 0..<state.watched.len() {
         slot: state.watched[k]
-        if state.left_at[slot] >= 0 || !verify_own_merge_settles(state, a.rows, b.rows, owned_slot, edge_cands, slot) { skip }
+        if state.left_at[slot] >= 0 || !verify_own_merge_settles(state, a.rows, b.rows, owned_slot, slot) { skip }
         state.left_at[slot] = a.rows.len()
         state.right_at[slot] = b.rows.len()
         a.rows.push(verify_own_facts(state, slot))
         b.rows.push(verify_own_facts(state, slot))
     }
     // One row for each of `a`, in its order, so `left_at` finds them too.
-    ^joined: [SlotFacts]{}
+    ^joined: verify_own_rows_take(^state)
     joined.try_reserve(a.rows.len()) !! ()
     loop li in 0..<a.rows.len() {
         right_idx: state.right_at[Int{a.rows[li].slot}]
-        joined.push(verify_own_join_facts(^state, a.rows, b.rows, li, right_idx, owned_slot, edge_cands, diff_bools))
+        joined.push(verify_own_join_facts(^state, a.rows, b.rows, li, right_idx, owned_slot))
     }
     loop bi in 0..<b.rows.len() { state.right_at[Int{b.rows[bi].slot}] = -1 }
 
@@ -2151,10 +2549,11 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
     // Bool that others are already named after can only be that one, or they
     // would lose it. A word is left out, since its alias stands for its value,
     // not its truth.
-    if diff_bools.len() > 1 {
+    if state.join_diff_bools.len() > 1 {
         ^base_flag: -1
         ^free_flags: [Int]{}
-        loop slot in diff_bools {
+        loop di in 0..<state.join_diff_bools.len() {
+            slot: state.join_diff_bools[di]
             if !state.is_bool[slot] || joined[state.left_at[slot]].bool_alias != I64{0} { skip }
             if !verify_own_names_a_flag(state, joined, slot) {
                 free_flags.push(slot)
@@ -2176,26 +2575,29 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
 
     // V13: match any edge-guarded MAYBE slot against a boolean slot with the
     // exact same (or complementary) edge-word live mask (`ir_loop_join`).
-    ^owners: [Int]{}
-    ^edge_bools: [Int]{}
+    state.join_owners.clear()
+    state.join_edge_bools.clear()
     loop ji in 0..<joined.len() {
         if joined[ji].edge_guard_slot < I64{0} { skip }
         slot: Int{joined[ji].slot}
-        if !owned_slot[slot] { edge_bools.push(slot) } else if joined[ji].own == OWN_MAYBE { owners.push(slot) }
+        if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if joined[ji].own == OWN_MAYBE { state.join_owners.push(slot) }
     }
-    loop slot in state.watched {
+    loop wi in 0..<state.watched.len() {
+        slot: state.watched[wi]
         if state.left_at[slot] >= 0 || state.rows[slot].edge_guard_slot < I64{0} { skip }
-        if !owned_slot[slot] { edge_bools.push(slot) } else if state.rows[slot].own == OWN_MAYBE { owners.push(slot) }
+        if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if state.rows[slot].own == OWN_MAYBE { state.join_owners.push(slot) }
     }
-    loop slot in owners {
+    loop oi in 0..<state.join_owners.len() {
+        slot: state.join_owners[oi]
         ^at: state.left_at[slot]
         e64: if at >= 0 { joined[at].edge_guard_slot } else { state.rows[slot].edge_guard_slot }
         e: Int{e64}
         poss: verify_own_arm_consts(state, joined, state.left_at, e)
         if poss == I64{0} { skip }
         want: (if at >= 0 { joined[at].edge_live_mask } else { state.rows[slot].edge_live_mask }) & poss
-        state.row_visits += edge_bools.len()
-        loop cand in edge_bools {
+        state.row_visits += state.join_edge_bools.len()
+        loop bi in 0..<state.join_edge_bools.len() {
+            cand: state.join_edge_bools[bi]
             from: state.left_at[cand]
             word: if from >= 0 { joined[from].edge_guard_slot } else { state.rows[cand].edge_guard_slot }
             if word != e64 { skip }
@@ -2290,8 +2692,10 @@ priv verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond: In
     verify_own_touch(^state, cond)
     state.rows[cond].truth = if taken { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE }
     cond64: I64{cond}
-    loop at in 0..<state.namers[cond].len() {
-        s: state.namers[cond][at]
+    ^cur: state.namer_head[cond]
+    loop cur >= 0 {
+        s: state.namer_val[cur]
+        cur = state.namer_next[cur]
         if !owned_slot[s] { skip }
         g: state.rows[s].guards
         g_len: verify_own_guard_len(g)
@@ -2370,8 +2774,10 @@ priv verify_own_refine_branch: fn(context: Context3, f: shared3.Function, state:
                 }
                 pos_base: I64{base + 1}
                 neg_base: -pos_base
-                loop at in 0..<state.namers[base].len() {
-                    other: state.namers[base][at]
+                ^cur: state.namer_head[base]
+                loop cur >= 0 {
+                    other: state.namer_val[cur]
+                    cur = state.namer_next[cur]
                     if other == cond || other == base || owned_slot[other] { skip }
                     other_raw: state.rows[other].bool_alias
                     if other_raw == pos_base {
@@ -2426,8 +2832,10 @@ priv verify_own_refine_branch: fn(context: Context3, f: shared3.Function, state:
                 state.rows[e].const_val = val
             }
             if next_mask != I64{0} {
-                loop at in 0..<state.namers[e].len() {
-                    s: state.namers[e][at]
+                ^cur: state.namer_head[e]
+                loop cur >= 0 {
+                    s: state.namer_val[cur]
+                    cur = state.namer_next[cur]
                     if state.rows[s].edge_guard_slot != e64 { skip }
                     live: state.rows[s].edge_live_mask & next_mask
                     verify_own_touch(^state, s)
@@ -2629,16 +3037,29 @@ priv verify_own_replace_member: fn(context: Context3, f: shared3.Function, owned
     acquired: ((sbit != I64{0} && (parts & sbit) != I64{0}) || (fbit != I64{0} && (state.rows[root].fixup_parts & fbit) != I64{0})) && state.rows[root].own == OWN_LIVE
     root64: I64{root}
     off64: I64{off}
+    // Pick the smallest qualifying slot index as primary holder to match
+    // ascending-order semantics identically.
     ^holder: -1
-    loop at in 0..<state.loaders[root].len() {
-        s: state.loaders[root][at]
+    if acquired {
+        ^scan: state.loader_head[root]
+        loop scan >= 0 {
+            s: state.loader_val[scan]
+            scan = state.loader_next[scan]
+            if state.rows[s].load_source == root64 && state.rows[s].load_offset == off64 && owned_slot[s] && state.rows[s].own == OWN_BORROWED {
+                if holder < 0 || s < holder { holder = s }
+            }
+        }
+    }
+    ^cur: state.loader_head[root]
+    loop cur >= 0 {
+        s: state.loader_val[cur]
+        cur = state.loader_next[cur]
         if state.rows[s].load_source != root64 || state.rows[s].load_offset != off64 { skip }
         verify_own_touch(^state, s)
         state.rows[s].load_source = I64{-1}
         state.rows[s].load_offset = I64{0}
         if !acquired || !owned_slot[s] || state.rows[s].own != OWN_BORROWED { skip }
-        if holder < 0 {
-            holder = s
+        if s == holder {
             state.rows[s].own = OWN_LIVE
             state.rows[s].guards = GuardSet{}
             verify_own_set_parts(context, f, ^state, s)
@@ -2682,8 +3103,10 @@ priv verify_own_release_shared: fn(m: shared3.Module, f: shared3.Function, state
 priv verify_own_retarget_shared: fn(state: ^State2, from: Int, to: Int) {
     from64: I64{from}
     to64: I64{to}
-    loop at in 0..<state.loaders[from].len() {
-        k: state.loaders[from][at]
+    ^cur: state.loader_head[from]
+    loop cur >= 0 {
+        k: state.loader_val[cur]
+        cur = state.loader_next[cur]
         if state.rows[k].load_source == from64 && state.rows[k].load_offset == OWN_SHARED_LOAD {
             verify_own_touch(^state, k)
             state.rows[k].load_source = to64
@@ -2899,12 +3322,14 @@ priv verify_own_exit_site: fn(f: shared3.Function, slot: Int, at: Int) -> String
 // Checks that no owned slot remains live when leaving `f` (at `Return` or end).
 priv verify_own_check_exit: fn(m: shared3.Module, f: shared3.Function, owned_slot: [Bool], state: ^State2, at: Int, returned: Int, pass: String, out: ^[shared3.Finding]) {
     verify_own_prune_watched(^state, owned_slot)
-    ^held: [Int]{}
-    loop s in state.watched {
-        if owned_slot[s] && s != returned && (state.rows[s].own == OWN_LIVE || state.rows[s].own == OWN_MAYBE) { held.push(s) }
+    state.exit_held.clear()
+    loop wi in 0..<state.watched.len() {
+        s: state.watched[wi]
+        if owned_slot[s] && s != returned && (state.rows[s].own == OWN_LIVE || state.rows[s].own == OWN_MAYBE) { state.exit_held.push(s) }
     }
-    held.sort()
-    loop s in held {
+    if state.exit_held.len() > 1 { state.exit_held.sort() }
+    loop hi in 0..<state.exit_held.len() {
+        s: state.exit_held[hi]
         label: verify_own_slot_label(m, f, s)
         if state.rows[s].own == OWN_LIVE {
             out.push(shared3.at3(f, at, pass, shared3.LEAK, "{label} is still live on exit without drop or move {verify_own_exit_site(f, s, at)}"))
@@ -2966,7 +3391,7 @@ priv verify_own_box_writeback: fn(m: shared3.Module, context: Context3, prescan:
     arg: f.b[call]
     if arg < 0 || arg >= f.args.len() || f.args[arg] != box { return false }
     load: call - 1
-    f.op[load] == .Load && !prescan.owned_load_at[load] && f.dst[load] == box && f.a[load] == f.a[at] && f.b[load] == 0
+    f.op[load] == .Load && !(prescan.has_owned_loads && prescan.owned_load_at[load]) && f.dst[load] == box && f.a[load] == f.a[at] && f.b[load] == 0
 }
 
 // ir_text_move at offset zero writes the payload, not the pointer itself.
@@ -3019,7 +3444,10 @@ priv verify_own_after_retire: fn(context: Context3, f: shared3.Function, slot: I
 priv verify_own_box_lent: fn(owned_slot: [Bool], state: State2, slot: Int, steps: Int) -> Bool {
     if steps <= 0 { return false }
     slot64: I64{slot}
-    loop holder in state.namers[slot] {
+    ^cur: state.namer_head[slot]
+    loop cur >= 0 {
+        holder: state.namer_val[cur]
+        cur = state.namer_next[cur]
         if state.rows[holder].box_window != slot64 { skip }
         if !owned_slot[holder] || state.rows[holder].own == OWN_LIVE || state.rows[holder].own == OWN_BORROWED { return true }
         if state.rows[holder].own == OWN_DEAD && verify_own_box_lent(owned_slot, state, holder, steps - 1) { return true }
@@ -3158,26 +3586,94 @@ priv verify_own_is_post_call_cleanup: fn(context: Context3, f: shared3.Function,
     }
 }
 
-// Walks structured IR instructions in `start..<end_pos`; whether it opened
-// glue of glue (FrameList.opened).
-priv verify_own_range: fn(
-    m: shared3.Module,
-    context: Context3,
-    prescan: Prescan,
+priv verify_own_stop_eff_own: fn(state: State2, slot: Int) -> I64 {
+    slot64: I64{slot}
+    loop pi in 0..<state.pending_results.len() {
+        if state.pending_results[pi].root == slot64 { return state.pending_results[pi].previous }
+    }
+    state.rows[slot].own
+}
+
+priv verify_own_stop_clear_marks: fn(state: ^State2) {
+    loop di in 0..<state.stop_dropped.len() {
+        state.left_at[state.stop_dropped[di]] = -1
+    }
+    state.stop_dropped.clear()
+}
+
+// Fast-path for trivial O0 stop-poll `If` diamonds inside `verify_own_walk`:
+// avoids fork, journaling every dropped local's 208-byte `SlotFacts`, rewind,
+// and frame allocation when the stop arm simply drops live/immortal owned slots
+// and returns. Any non-trivial instruction or potential ownership finding
+// restores marks and falls back to the general fork/join path.
+priv verify_own_try_fast_stop_poll: fn(
     f: shared3.Function,
+    prescan: Prescan,
     owned_slot: [Bool],
-    start: Int,
-    end_pos: Int,
+    at: Int,
+    close: Int,
+    cond: Int,
     state: ^State2,
-    frames_in: ^[Frame],
-    pass: String,
-    out: ^[shared3.Finding],
 ) -> Bool {
-    ^flist: FrameList{items: [Frame]{}}
-    foundation.compiler_transfer_rows<Frame>(^flist.items, ^frames_in)
-    verify_own_walk(m, context, prescan, f, owned_slot, start, end_pos, ^state, ^flist, pass, ^out)
-    foundation.compiler_transfer_rows<Frame>(^frames_in, ^flist.items)
-    flist.opened
+    slot_count: owned_slot.len()
+    if close <= at + 1 || f.op[close - 1] != .Return { return false }
+    ret_a: f.a[close - 1]
+    if ret_a >= 0 && ret_a < slot_count && owned_slot[ret_a] { return false }
+    if prescan.has_unsafe {
+        loop k in (at + 1)..<close {
+            if prescan.unsafe_at[k] { return false }
+        }
+    }
+    state.stop_dropped.clear()
+    loop k in (at + 1)..<(close - 1) {
+        op: f.op[k]
+        if op == .Nop { skip }
+        if op != .Drop && op != .DropList && op != .Close {
+            verify_own_stop_clear_marks(^state)
+            return false
+        }
+        ends: verify_own_ends(f, k)
+        loop ei in 0..<ends {
+            s: verify_own_ended(f, k, ei)
+            if s < 0 || s >= slot_count || !owned_slot[s] { skip }
+            if state.left_at[s] != -1 {
+                verify_own_stop_clear_marks(^state)
+                return false
+            }
+            eff: verify_own_stop_eff_own(state, s)
+            if eff != OWN_LIVE && eff != OWN_IMMORTAL {
+                verify_own_stop_clear_marks(^state)
+                return false
+            }
+            state.left_at[s] = 1
+            state.stop_dropped.push(s)
+        }
+    }
+    loop wi in 0..<state.watched.len() {
+        s: state.watched[wi]
+        if !owned_slot[s] || state.left_at[s] == 1 { skip }
+        eff: verify_own_stop_eff_own(state, s)
+        if eff == OWN_LIVE || eff == OWN_MAYBE {
+            verify_own_stop_clear_marks(^state)
+            return false
+        }
+    }
+    loop pi in 0..<state.pending_results.len() {
+        r: Int{state.pending_results[pi].root}
+        if r >= 0 && r < slot_count && owned_slot[r] && state.left_at[r] != 1 {
+            prev: state.pending_results[pi].previous
+            if prev == OWN_LIVE || prev == OWN_MAYBE {
+                verify_own_stop_clear_marks(^state)
+                return false
+            }
+        }
+    }
+    verify_own_stop_clear_marks(^state)
+    verify_own_touch(^state, cond)
+    state.rows[cond].truth = OWN_BOOL_FALSE
+    verify_own_clear_call_tracking(^state)
+    if state.watched.len() > 64 { verify_own_prune_watched(^state, owned_slot) }
+    true
 }
 
 priv verify_own_walk: fn(
@@ -3305,6 +3801,15 @@ priv verify_own_walk: fn(
             cond: f.a[at]
             known_true: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.rows[cond].has_const == I64{1} && state.rows[cond].const_val == I64{1}) || state.rows[cond].truth == OWN_BOOL_TRUE)
             known_false: cond >= 0 && cond < slot_count && !owned_slot[cond] && cond != state.last_poll_slot && ((state.rows[cond].has_const == I64{1} && state.rows[cond].const_val == I64{0}) || state.rows[cond].truth == OWN_BOOL_FALSE)
+            if else_at < 0 && cond >= 0 && cond < slot_count && !owned_slot[cond] && !known_true && !known_false && state.unsafe_depth == 0
+                && state.namer_head[cond] < 0 && state.rows[cond].bool_alias == I64{0} && state.rows[cond].null_test_slot < I64{0} && state.rows[cond].eq_const_slot < I64{0} {
+                is_poll_if: cond == state.last_poll_slot
+                    || (state.pending_results.len() == 0 && at > 0 && f.op[at - 1] == .Call && f.dst[at - 1] == cond && f.a[at - 1] >= 0 && f.a[at - 1] < context.stop_call_polls.len() && context.stop_call_polls[f.a[at - 1]])
+                if is_poll_if && verify_own_try_fast_stop_poll(f, prescan, owned_slot, at, close, cond, ^state) {
+                    at = close + 1
+                    skip
+                }
+            }
             outer: verify_own_fork(^state)
             base: state.mark
             depth: state.unsafe_depth
@@ -3388,14 +3893,26 @@ priv verify_own_walk: fn(
                 if taken.reachable {
                     if other.reachable {
                         joined: verify_own_path_join(^state, base, ^taken, ^other, owned_slot)
+                        verify_own_rows_put(^state, ^^taken.rows)
+                        verify_own_rows_put(^state, ^^other.rows)
                         other = joined
-                    } else { other = replace(^taken, verify_own_path_none(true, depth)) }
+                    } else {
+                        verify_own_rows_put(^state, ^^other.rows)
+                        other = replace(^taken, verify_own_path_none(true, depth))
+                    }
+                } else {
+                    verify_own_rows_put(^state, ^^taken.rows)
                 }
                 if frame.has_exit {
                     if other.reachable {
                         joined: verify_own_path_join(^state, base, ^other, ^frame.exit_state, owned_slot)
+                        verify_own_rows_put(^state, ^^other.rows)
+                        verify_own_rows_put(^state, ^^frame.exit_state.rows)
                         other = joined
-                    } else { other = ^^frame.exit_state }
+                    } else {
+                        verify_own_rows_put(^state, ^^other.rows)
+                        other = ^^frame.exit_state
+                    }
                 }
                 verify_own_enter_path(^state, ^^other)
                 break
@@ -3533,7 +4050,7 @@ priv verify_own_step: fn(
     b: f.b[at]
     c: f.c[at]
     slot_count: owned_slot.len()
-    is_unsafe: state.unsafe_depth > 0 || prescan.unsafe_at[at]
+    is_unsafe: state.unsafe_depth > 0 || (prescan.has_unsafe && prescan.unsafe_at[at])
     // A poll splits only this operation's results. Keep them across
     // independent post-call cleanup, not a use or rewrite of a result.
     prev_retained_slot: state.last_retained_slot
@@ -3730,7 +4247,7 @@ priv verify_own_step: fn(
                     verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out)
                 }
                 // V11: non-owning borrow-alias Move (`ir_option_payload`, `ir_pending_load`, `ir_bind_pin`, `ir_present_lent`).
-                if prescan.borrow_move_at[at] {
+                if prescan.has_borrow_moves && prescan.borrow_move_at[at] {
                     if owned_slot[dst] {
                         verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                         verify_own_clear_slot_meta(^state, dst, true)
@@ -3849,7 +4366,7 @@ priv verify_own_step: fn(
                     src_root: if a >= 0 && a < slot_count && state.rows[a].offset_root >= I64{0} { Int{state.rows[a].offset_root} } else { a }
                     src_off: if a >= 0 && a < slot_count && state.rows[a].offset_root >= I64{0} { state.rows[a].offset_delta + I64{b} } else { I64{b} }
                     verify_own_clear_slot_meta(^state, dst, true)
-                    if prescan.owned_load_at[at] {
+                    if prescan.has_owned_loads && prescan.owned_load_at[at] {
                         // V16: body-owned lambda capture load.
                         state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
                         state.rows[dst].guards = GuardSet{}
@@ -3883,7 +4400,7 @@ priv verify_own_step: fn(
                 if owned_slot[dst] {
                     verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out)
                     verify_own_clear_slot_meta(^state, dst, true)
-                    if prescan.owned_load_at[at] {
+                    if prescan.has_owned_loads && prescan.owned_load_at[at] {
                         // V16: body-owned aggregate lambda capture.
                         state.rows[dst].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
                         state.rows[dst].guards = GuardSet{}
@@ -3903,7 +4420,7 @@ priv verify_own_step: fn(
             }
         }
         .Store | .StreamStore -> {
-            retire: prescan.retire_at[at]
+            retire: prescan.has_retire && prescan.retire_at[at]
             if a >= 0 && a < slot_count {
                 if !retire && b == 0 && owned_slot[a] && state.rows[a].own == OWN_DEAD && f.slot_kind[a] == .Temp && verify_own_after_retire(context, f, a, at) && verify_own_header_reset(m, f, state, a, at, end_pos) {
                     verify_own_touch(^state, a)
@@ -3917,16 +4434,16 @@ priv verify_own_step: fn(
             if a_root >= 0 && a_root < slot_count { verify_own_close_window(^state, a_root) }
             // An inline constant or a borrowed view stored by value moves no
             // owner into the destination.
-            is_borrow_store: prescan.copy_at[at] == .Borrow
+            is_borrow_store: prescan.has_copy_at && prescan.copy_at[at] == .Borrow
             ^holds_nothing: false
             if c >= 0 && c < slot_count && owned_slot[c] {
                 verify_own_check_read(m, f, owned_slot, state, is_unsafe, c, at, pass, ^out)
                 // V9: do not consume `c` on writeback cells, bit-inspect cells,
                 // lent boxes, or non-owning assert-capture cells.
                 is_wb: a >= 0 && a < slot_count && b == 0 && prescan.writeback_cells[a] == c
-                is_bit: a >= 0 && a < slot_count && b == 0 && prescan.bit_inspect_cells[a]
-                is_lend: a_root >= 0 && a_root < slot_count && prescan.lend_boxes[a_root]
-                is_non_own: a >= 0 && a < slot_count && prescan.non_owning_stack_cells[a] && f.slot_kind[c] != .Temp
+                is_bit: a >= 0 && a < slot_count && b == 0 && (prescan.cell_flags[a] & PRESCAN_BIT_INSPECT) != I64{0}
+                is_lend: a_root >= 0 && a_root < slot_count && (prescan.cell_flags[a_root] & PRESCAN_LEND_BOX) != I64{0}
+                is_non_own: a >= 0 && a < slot_count && (prescan.cell_flags[a] & PRESCAN_NON_OWN_STACK) != I64{0} && f.slot_kind[c] != .Temp
                 transfers: !is_wb && !is_bit && !is_lend && !is_non_own && !retire && !is_borrow_store
                 if transfers { verify_own_publish(context, f, ^state, c) }
                 holds_nothing = is_borrow_store || (transfers && (state.rows[c].own == OWN_IMMORTAL || state.rows[c].own == OWN_BORROWED))
@@ -3967,8 +4484,10 @@ priv verify_own_step: fn(
                     writeback: origin >= 0 && state.rows[origin].load_source == a_root64 && state.rows[origin].load_offset == off64
                     assembling: (state.rows[a_root].parts_left & OWN_PREFILL) != I64{0}
                     if !writeback && (assembling || verify_own_tracks_parts(f, state, a_root)) {
-                        loop at_load in 0..<state.loaders[a_root].len() {
-                            s: state.loaders[a_root][at_load]
+                        ^lcur: state.loader_head[a_root]
+                        loop lcur >= 0 {
+                            s: state.loader_val[lcur]
+                            lcur = state.loader_next[lcur]
                             if !owned_slot[s] && state.rows[s].load_source == a_root64 && state.rows[s].load_offset == off64 && m.types[f.slot_type[s]].size == m.types[f.slot_type[c]].size {
                                 verify_own_touch(^state, s)
                                 state.rows[s].load_source = I64{-1}
@@ -4024,11 +4543,11 @@ priv verify_own_step: fn(
             if a >= 0 && a < slot_count && b >= 0 && b < slot_count && a != b {
                 a_root: if state.rows[a].offset_root >= I64{0} { Int{state.rows[a].offset_root} } else { a }
                 b_root: if state.rows[b].offset_root >= I64{0} { Int{state.rows[b].offset_root} } else { b }
-                is_frame_copy: (prescan.frame_view_cells[b] || prescan.frame_view_cells[b_root]) && (!owned_slot[b_root] || state.rows[b_root].own == OWN_BORROWED)
+                is_frame_copy: (((prescan.cell_flags[b] | prescan.cell_flags[b_root]) & PRESCAN_FRAME_VIEW) != I64{0}) && (!owned_slot[b_root] || state.rows[b_root].own == OWN_BORROWED)
                 is_table_replace: state.rows[b].table_copy_src == I64{a}
                 if a_root >= 0 && a_root < slot_count { verify_own_close_window(^state, a_root) }
                 if a_root >= 0 && a_root < slot_count && owned_slot[a_root] { verify_own_forget_zeroed(^state, a_root) }
-                kind: prescan.copy_at[at]
+                kind: if prescan.has_copy_at { prescan.copy_at[at] } else { shared3.CopyOwnership.Unset }
                 box_init: state.rows[a].own == OWN_LIVE && verify_own_box_init(m, context, f, at)
                 if kind == .Prefill {
                     // The bytes still belong to the source. Even a prefill
@@ -4046,7 +4565,7 @@ priv verify_own_step: fn(
                 }
                 // Bare CopyBytes is a handoff except for known non-owning
                 // storage. Explicit lowering decisions override cell shape.
-                lend: prescan.lend_boxes[a_root] || (!owned_slot[a] && a_root == a && prescan.non_owning_stack_cells[a] && f.slot_kind[b] != .Temp)
+                lend: (prescan.cell_flags[a_root] & PRESCAN_LEND_BOX) != I64{0} || (!owned_slot[a] && a_root == a && (prescan.cell_flags[a] & PRESCAN_NON_OWN_STACK) != I64{0} && f.slot_kind[b] != .Temp)
                 borrow: kind == .Borrow || (kind == .Unset && !is_table_replace && (lend || is_frame_copy))
                 if owned_slot[a] && !box_init {
                     if !is_table_replace && state.rows[a].own != OWN_UNINIT && state.rows[a].own != OWN_BORROWED {
@@ -4399,7 +4918,7 @@ priv verify_own_step: fn(
             }
         }
         .CallRuntime -> {
-            move_mask: prescan.call_move_mask_at[at]
+            move_mask: if prescan.has_call_move_masks { prescan.call_move_mask_at[at] } else { 0 }
             // Track `#Raw` sentry scope depth.
             if a == context.sentry_enter_name && a >= 0 {
                 state.unsafe_depth += 1
@@ -4469,8 +4988,10 @@ priv verify_own_step: fn(
                             // V8: `ir_box_hand_over` / `ir_option_unbox`: freeing the container
                             // without dropping its payload promotes borrowed payload to LIVE.
                             arg64: I64{arg}
-                            loop at_load in 0..<state.loaders[arg].len() {
-                                s: state.loaders[arg][at_load]
+                            ^lcur: state.loader_head[arg]
+                            loop lcur >= 0 {
+                                s: state.loader_val[lcur]
+                                lcur = state.loader_next[lcur]
                                 if owned_slot[s] && state.rows[s].own == OWN_BORROWED && state.rows[s].load_source == arg64 && state.rows[s].load_offset != OWN_SHARED_LOAD {
                                     verify_own_touch(^state, s)
                                     state.rows[s].own = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
@@ -4597,6 +5118,875 @@ priv verify_own_step: fn(
     }
 }
 
+priv FastWalkState: struct {
+    j_len: Int,
+    arm_len: Int,
+    blk_len: Int,
+    top_blk: Int,
+    exit_len: Int,
+    pending_root: Int,
+    pending_prev: I64,
+    last_poll_slot: Int,
+    has_move_masks: Bool,
+}
+
+priv verify_own_fast_clear_marks: fn(fast_mark: ^[Int], fast_dropped: ^[Int]) {
+    loop di in 0..<fast_dropped.len() {
+        fast_mark[fast_dropped[di]] = -1
+    }
+    fast_dropped.clear()
+}
+
+priv verify_own_fast_j_push: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, slot: Int, prev: I64) {
+    at: fs.j_len
+    if at < vscratch.fast_j_slot.len() {
+        vscratch.fast_j_slot[at] = slot
+        vscratch.fast_j_prev[at] = prev
+    } else {
+        vscratch.fast_j_slot.push(slot)
+        vscratch.fast_j_prev.push(prev)
+    }
+    fs.j_len = at + 1
+}
+
+priv verify_own_fast_arm_push: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, slot: Int, val: I64) {
+    at: fs.arm_len
+    if at < vscratch.fast_arm_slot.len() {
+        vscratch.fast_arm_slot[at] = slot
+        vscratch.fast_arm_val[at] = val
+    } else {
+        vscratch.fast_arm_slot.push(slot)
+        vscratch.fast_arm_val.push(val)
+    }
+    fs.arm_len = at + 1
+}
+
+priv verify_own_fast_exit_push: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, slot: Int, val: I64) {
+    at: fs.exit_len
+    if at < vscratch.fast_exit_slot.len() {
+        vscratch.fast_exit_slot[at] = slot
+        vscratch.fast_exit_val[at] = val
+    } else {
+        vscratch.fast_exit_slot.push(slot)
+        vscratch.fast_exit_val.push(val)
+    }
+    fs.exit_len = at + 1
+}
+
+priv verify_own_fast_blk_push: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, kind: Int, jbase: Int, exit_start: Int) -> Int {
+    at: fs.blk_len
+    if at < vscratch.fast_blk_kind.len() {
+        vscratch.fast_blk_kind[at] = kind
+        vscratch.fast_blk_jbase[at] = jbase
+        vscratch.fast_blk_has_exit[at] = false
+        vscratch.fast_blk_exit_start[at] = exit_start
+        vscratch.fast_blk_exit_len[at] = 0
+    } else {
+        vscratch.fast_blk_kind.push(kind)
+        vscratch.fast_blk_jbase.push(jbase)
+        vscratch.fast_blk_has_exit.push(false)
+        vscratch.fast_blk_exit_start.push(exit_start)
+        vscratch.fast_blk_exit_len.push(0)
+    }
+    fs.blk_len = at + 1
+    at
+}
+
+priv verify_own_fast_set: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, journaling: Bool, slot: Int, val: I64) {
+    old: vscratch.fast_own[slot]
+    if old != val {
+        if journaling {
+            verify_own_fast_j_push(^vscratch, ^fs, slot, old)
+        }
+        vscratch.fast_own[slot] = val
+    }
+    if val == OWN_LIVE && !vscratch.fast_in_live[slot] {
+        vscratch.fast_in_live[slot] = true
+        vscratch.fast_live.push(slot)
+    }
+}
+
+priv verify_own_fast_rewind: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, j0: Int) {
+    ^k: fs.j_len
+    loop k > j0 {
+        k -= 1
+        vscratch.fast_own[vscratch.fast_j_slot[k]] = vscratch.fast_j_prev[k]
+    }
+    fs.j_len = j0
+}
+
+priv verify_own_fast_join_val: fn(a: I64, b: I64) -> I64 {
+    if a == b { return a }
+    if (a == OWN_UNINIT && b == OWN_DEAD) || (a == OWN_DEAD && b == OWN_UNINIT) { return OWN_DEAD }
+    I64{-1}
+}
+
+priv verify_own_fast_record_block_exit: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, target: Int) -> Bool {
+    jbase: vscratch.fast_blk_jbase[target]
+    if !vscratch.fast_blk_has_exit[target] {
+        start: fs.exit_len
+        vscratch.fast_blk_exit_start[target] = start
+        loop k in jbase..<fs.j_len {
+            s: vscratch.fast_j_slot[k]
+            if vscratch.fast_mark[s] == -1 {
+                vscratch.fast_mark[s] = 1
+                vscratch.fast_dropped.push(s)
+                verify_own_fast_exit_push(^vscratch, ^fs, s, vscratch.fast_own[s])
+            }
+        }
+        vscratch.fast_blk_exit_len[target] = fs.exit_len - start
+        vscratch.fast_blk_has_exit[target] = true
+        verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+        return true
+    }
+    start: vscratch.fast_blk_exit_start[target]
+    cnt: vscratch.fast_blk_exit_len[target]
+    loop k in jbase..<fs.j_len {
+        s: vscratch.fast_j_slot[k]
+        if vscratch.fast_mark[s] == -1 {
+            vscratch.fast_mark[s] = k
+            vscratch.fast_dropped.push(s)
+        }
+    }
+    loop ei in start..<(start + cnt) {
+        s: vscratch.fast_exit_slot[ei]
+        jv: verify_own_fast_join_val(vscratch.fast_exit_val[ei], vscratch.fast_own[s])
+        if jv < I64{0} {
+            verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+            return false
+        }
+        vscratch.fast_exit_val[ei] = jv
+        if vscratch.fast_mark[s] == -1 { vscratch.fast_dropped.push(s) }
+        vscratch.fast_mark[s] = -2
+    }
+    loop di in 0..<vscratch.fast_dropped.len() {
+        s: vscratch.fast_dropped[di]
+        mk: vscratch.fast_mark[s]
+        if mk >= 0 {
+            pre: vscratch.fast_j_prev[mk]
+            jv: verify_own_fast_join_val(pre, vscratch.fast_own[s])
+            if jv < I64{0} {
+                verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                return false
+            }
+            if jv != pre {
+                verify_own_fast_exit_push(^vscratch, ^fs, s, jv)
+                vscratch.fast_blk_exit_len[target] = vscratch.fast_blk_exit_len[target] + 1
+            }
+        }
+    }
+    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+    true
+}
+
+priv verify_own_fast_join_arm_with_current: fn(
+    vscratch: ^VerifyScratch,
+    fs: ^FastWalkState,
+    j0: Int,
+    arm_start: Int,
+    arm_cnt: Int,
+    from_exit: Bool,
+    journaling: Bool,
+) -> Bool {
+    // Mark every slot modified in the current path (`j0..<fs.j_len`) with its
+    // first journal index (whose `fast_j_prev` is the pre-fork state).
+    loop k in j0..<fs.j_len {
+        s: vscratch.fast_j_slot[k]
+        if vscratch.fast_mark[s] == -1 {
+            vscratch.fast_mark[s] = k
+            vscratch.fast_dropped.push(s)
+        }
+    }
+    loop ai in arm_start..<(arm_start + arm_cnt) {
+        s: if from_exit { vscratch.fast_exit_slot[ai] } else { vscratch.fast_arm_slot[ai] }
+        tval: if from_exit { vscratch.fast_exit_val[ai] } else { vscratch.fast_arm_val[ai] }
+        eval: vscratch.fast_own[s]
+        mk: vscratch.fast_mark[s]
+        pre: if mk >= 0 { vscratch.fast_j_prev[mk] } else { eval }
+        jv: verify_own_fast_join_val(tval, eval)
+        if jv < I64{0} {
+            verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+            return false
+        }
+        if eval != jv {
+            if mk < 0 && journaling {
+                verify_own_fast_j_push(^vscratch, ^fs, s, pre)
+            }
+            vscratch.fast_own[s] = jv
+            if jv == OWN_LIVE && !vscratch.fast_in_live[s] {
+                vscratch.fast_in_live[s] = true
+                vscratch.fast_live.push(s)
+            }
+        }
+        if mk == -1 { vscratch.fast_dropped.push(s) }
+        vscratch.fast_mark[s] = -2
+    }
+    loop di in 0..<vscratch.fast_dropped.len() {
+        s: vscratch.fast_dropped[di]
+        mk: vscratch.fast_mark[s]
+        if mk >= 0 {
+            pre: vscratch.fast_j_prev[mk]
+            eval: vscratch.fast_own[s]
+            jv: verify_own_fast_join_val(pre, eval)
+            if jv < I64{0} {
+                verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                return false
+            }
+            if eval != jv {
+                vscratch.fast_own[s] = jv
+            }
+        }
+    }
+    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+    if !journaling { fs.j_len = j0 }
+    true
+}
+
+priv verify_own_fast_walk: fn(
+    context: Context3,
+    f: shared3.Function,
+    start: Int,
+    end_pos: Int,
+    reachable: ^Bool,
+    vscratch: ^VerifyScratch,
+    fs: ^FastWalkState,
+    journaling: Bool,
+    depth: Int,
+) -> Bool {
+    if depth > 24 { return false }
+    slot_count: vscratch.owned_slot.len()
+    ^at: start
+    loop at < end_pos {
+        op: f.op[at]
+        if op == .Block {
+            close: f.a[at]
+            if close <= at || close >= end_pos { return false }
+            if !reachable {
+                at = close + 1
+                skip
+            }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            j0: fs.j_len
+            exit0: fs.exit_len
+            outer_top: fs.top_blk
+            blk_idx: verify_own_fast_blk_push(^vscratch, ^fs, OWN_FRAME_BLOCK, j0, exit0)
+            fs.top_blk = blk_idx
+            ^blk_reach: true
+            if !verify_own_fast_walk(context, f, at + 1, close, ^blk_reach, ^vscratch, ^fs, true, depth + 1) {
+                return false
+            }
+            has_exit: vscratch.fast_blk_has_exit[blk_idx]
+            exit_start: vscratch.fast_blk_exit_start[blk_idx]
+            exit_cnt: vscratch.fast_blk_exit_len[blk_idx]
+            fs.blk_len = blk_idx
+            fs.top_blk = outer_top
+            if !has_exit {
+                reachable = blk_reach
+                if !journaling { fs.j_len = j0 }
+            } else if !blk_reach {
+                verify_own_fast_rewind(^vscratch, ^fs, j0)
+                loop ei in exit_start..<(exit_start + exit_cnt) {
+                    verify_own_fast_set(^vscratch, ^fs, journaling, vscratch.fast_exit_slot[ei], vscratch.fast_exit_val[ei])
+                }
+                fs.exit_len = exit_start
+                reachable = true
+            } else {
+                if !verify_own_fast_join_arm_with_current(^vscratch, ^fs, j0, exit_start, exit_cnt, true, journaling) {
+                    return false
+                }
+                fs.exit_len = exit_start
+                reachable = true
+            }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            at = close + 1
+            skip
+        }
+        if op == .If {
+            else_at: f.b[at]
+            close: f.c[at]
+            cond: f.a[at]
+            if close <= at || close >= end_pos { return false }
+            if !reachable {
+                at = close + 1
+                skip
+            }
+            if cond < 0 || cond >= slot_count { return false }
+            // Fast check for trivial O0 stop-poll `If`s (no `Else`, drops + Return).
+            if else_at < 0 && close > at + 1 && !vscratch.owned_slot[cond] {
+                is_poll_if: cond == fs.last_poll_slot
+                    || (fs.pending_root < 0 && at > 0 && f.op[at - 1] == .Call && f.dst[at - 1] == cond && f.a[at - 1] >= 0 && f.a[at - 1] < context.stop_call_polls.len() && context.stop_call_polls[f.a[at - 1]])
+                if is_poll_if {
+                    if f.op[close - 1] != .Return { return false }
+                    ret_a: f.a[close - 1]
+                    if ret_a >= 0 && ret_a < slot_count && vscratch.owned_slot[ret_a] { return false }
+                    loop k in (at + 1)..<(close - 1) {
+                        kop: f.op[k]
+                        if kop == .Nop { skip }
+                        if kop != .Drop && kop != .DropList && kop != .Close {
+                            return false
+                        }
+                        ends: verify_own_ends(f, k)
+                        loop ei in 0..<ends {
+                            s: verify_own_ended(f, k, ei)
+                            if s < 0 || s >= slot_count || !vscratch.owned_slot[s] { skip }
+                            if vscratch.fast_mark[s] != -1 { return false }
+                            eff: if s == fs.pending_root { fs.pending_prev } else { vscratch.fast_own[s] }
+                            if eff != OWN_LIVE && eff != OWN_IMMORTAL { return false }
+                            vscratch.fast_mark[s] = 1
+                            vscratch.fast_dropped.push(s)
+                        }
+                    }
+                    loop li in 0..<vscratch.fast_live.len() {
+                        s: vscratch.fast_live[li]
+                        if vscratch.fast_mark[s] == 1 { skip }
+                        eff: if s == fs.pending_root { fs.pending_prev } else { vscratch.fast_own[s] }
+                        if eff == OWN_LIVE { return false }
+                    }
+                    if fs.pending_root >= 0 && vscratch.owned_slot[fs.pending_root] && vscratch.fast_mark[fs.pending_root] != 1 && fs.pending_prev == OWN_LIVE {
+                        return false
+                    }
+                    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                    fs.pending_root = -1
+                    fs.last_poll_slot = -1
+                    at = close + 1
+                    skip
+                }
+            }
+            if vscratch.owned_slot[cond] && vscratch.fast_own[cond] == OWN_DEAD { return false }
+            if else_at >= 0 && (else_at <= at || else_at >= close) { return false }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            j0: fs.j_len
+            if_blk: verify_own_fast_blk_push(^vscratch, ^fs, OWN_FRAME_IF, j0, fs.exit_len)
+            then_end: if else_at >= 0 { else_at } else { close }
+            ^then_reach: true
+            if !verify_own_fast_walk(context, f, at + 1, then_end, ^then_reach, ^vscratch, ^fs, true, depth + 1) {
+                return false
+            }
+            if else_at < 0 {
+                fs.blk_len = if_blk
+                if !then_reach {
+                    verify_own_fast_rewind(^vscratch, ^fs, j0)
+                } else {
+                    loop k in j0..<fs.j_len {
+                        s: vscratch.fast_j_slot[k]
+                        if vscratch.fast_mark[s] == -1 {
+                            vscratch.fast_mark[s] = k
+                            vscratch.fast_dropped.push(s)
+                        }
+                    }
+                    loop di in 0..<vscratch.fast_dropped.len() {
+                        s: vscratch.fast_dropped[di]
+                        pre: vscratch.fast_j_prev[vscratch.fast_mark[s]]
+                        post: vscratch.fast_own[s]
+                        jv: verify_own_fast_join_val(pre, post)
+                        if jv < I64{0} { return false }
+                        if post != jv { vscratch.fast_own[s] = jv }
+                    }
+                    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                    if !journaling { fs.j_len = j0 }
+                }
+                reachable = true
+                fs.pending_root = -1
+                fs.last_poll_slot = -1
+                at = close + 1
+                skip
+            }
+            if !then_reach {
+                verify_own_fast_rewind(^vscratch, ^fs, j0)
+                ^else_reach: true
+                if !verify_own_fast_walk(context, f, else_at + 1, close, ^else_reach, ^vscratch, ^fs, journaling, depth + 1) {
+                    return false
+                }
+                fs.blk_len = if_blk
+                reachable = else_reach
+                fs.pending_root = -1
+                fs.last_poll_slot = -1
+                at = close + 1
+                skip
+            }
+            arm0: fs.arm_len
+            loop k in j0..<fs.j_len {
+                s: vscratch.fast_j_slot[k]
+                if vscratch.fast_mark[s] == -1 {
+                    vscratch.fast_mark[s] = 1
+                    vscratch.fast_dropped.push(s)
+                    verify_own_fast_arm_push(^vscratch, ^fs, s, vscratch.fast_own[s])
+                }
+            }
+            verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+            arm_cnt: fs.arm_len - arm0
+            verify_own_fast_rewind(^vscratch, ^fs, j0)
+            ^else_reach: true
+            if !verify_own_fast_walk(context, f, else_at + 1, close, ^else_reach, ^vscratch, ^fs, true, depth + 1) {
+                return false
+            }
+            fs.blk_len = if_blk
+            if !else_reach {
+                verify_own_fast_rewind(^vscratch, ^fs, j0)
+                loop ai in arm0..<(arm0 + arm_cnt) {
+                    verify_own_fast_set(^vscratch, ^fs, journaling, vscratch.fast_arm_slot[ai], vscratch.fast_arm_val[ai])
+                }
+                fs.arm_len = arm0
+                reachable = true
+            } else {
+                if !verify_own_fast_join_arm_with_current(^vscratch, ^fs, j0, arm0, arm_cnt, false, journaling) {
+                    return false
+                }
+                fs.arm_len = arm0
+                reachable = true
+            }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            at = close + 1
+            skip
+        }
+        if op == .Loop || op == .Else || op == .End {
+            return false
+        }
+        if !reachable {
+            at += 1
+            skip
+        }
+        dst: f.dst[at]
+        a: f.a[at]
+        b: f.b[at]
+        c: f.c[at]
+        is_stop_poll: op == .Call && a >= 0 && a < context.stop_call_polls.len() && context.stop_call_polls[a]
+        if fs.last_poll_slot >= 0 {
+            if op == .BrIf { return false }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+        } else if !is_stop_poll && fs.pending_root >= 0 {
+            if !verify_own_is_post_call_cleanup(context, f, vscratch.owned_slot, at, fs.pending_root) {
+                fs.pending_root = -1
+            }
+        }
+        if op == {
+            .Nop -> {}
+            .Unreachable -> {
+                reachable = false
+            }
+            .Br -> {
+                target: fs.blk_len - 1 - a
+                if a < 0 || target < 0 || target != fs.top_blk || vscratch.fast_blk_kind[target] != OWN_FRAME_BLOCK {
+                    return false
+                }
+                if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
+                reachable = false
+            }
+            .BrIf -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD {
+                    return false
+                }
+                target: fs.blk_len - 1 - b
+                if b < 0 || target < 0 || target != fs.top_blk || vscratch.fast_blk_kind[target] != OWN_FRAME_BLOCK {
+                    return false
+                }
+                if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
+                fs.pending_root = -1
+                fs.last_poll_slot = -1
+            }
+            .Return -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] {
+                    if vscratch.fast_own[a] == OWN_DEAD { return false }
+                    if vscratch.fast_own[a] == OWN_LIVE {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                    }
+                }
+                loop li in 0..<vscratch.fast_live.len() {
+                    s: vscratch.fast_live[li]
+                    if s != a && vscratch.fast_own[s] == OWN_LIVE { return false }
+                }
+                reachable = false
+            }
+            .Const | .ConstText | .Lt | .Le | .Gt | .Ge | .Convert | .FunctionAddress | .DataAddress | .Sqrt | .IntBig -> {
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                }
+            }
+            .ConstBigInt -> {
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                }
+            }
+            .Not | .Ne | .Eq -> {
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] { return false }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if op != .Neg && b >= 0 && b < slot_count && vscratch.owned_slot[b] && vscratch.fast_own[b] == OWN_DEAD { return false }
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                    wraps: op != .Neg && shared3.overflow_wraps(c)
+                    can_trap: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .Shl || op == .Shr
+                    if can_trap && !wraps {
+                        if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                        if fs.pending_root < 0 {
+                            fs.pending_root = dst
+                            fs.pending_prev = vscratch.fast_own[dst]
+                        }
+                    }
+                    if wraps {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                    } else {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                    }
+                }
+            }
+            .Copy -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if a < 0 || a >= slot_count || !vscratch.owned_slot[a] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                    } else {
+                        a_row: f.slot_type[a]
+                        is_int_clone: a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row]
+                        if is_int_clone {
+                            src_st: vscratch.fast_own[a]
+                            if dst != a && vscratch.fast_own[dst] == OWN_LIVE { return false }
+                            if src_st == OWN_IMMORTAL {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                            } else {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                            }
+                        } else if dst != a {
+                            if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                            src_st: vscratch.fast_own[a]
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, src_st)
+                            if src_st == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                            }
+                        }
+                    }
+                }
+            }
+            .Move -> {
+                if a >= 0 && a < slot_count && dst >= 0 && dst < slot_count && a != dst {
+                    if vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        src_st: if vscratch.owned_slot[a] { vscratch.fast_own[a] } else { OWN_IMMORTAL }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, src_st)
+                        if vscratch.owned_slot[a] && src_st == OWN_LIVE {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                        }
+                    }
+                }
+            }
+            .Drop | .DropList | .Close -> {
+                ends: verify_own_ends(f, at)
+                loop k in 0..<ends {
+                    s: verify_own_ended(f, at, k)
+                    if s >= 0 && s < slot_count && vscratch.owned_slot[s] {
+                        st: vscratch.fast_own[s]
+                        if st != OWN_LIVE && st != OWN_IMMORTAL { return false }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, s, OWN_DEAD)
+                    }
+                }
+            }
+            .Load -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] { return false }
+            }
+            .Call -> {
+                if is_stop_poll {
+                    if fs.pending_root >= 0 { fs.last_poll_slot = dst }
+                    at += 1
+                    skip
+                }
+                if a >= 0 && a < context.table_copy_functions.len() && context.table_copy_functions[a] { return false }
+                if a >= 0 && a < context.unique_functions.len() && context.unique_functions[a] { return false }
+                if a >= 0 && a < context.copy_functions.len() && context.copy_functions[a] { return false }
+                if b >= 0 && c > 0 && b + c <= f.args.len() {
+                    pstart: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a] } else { -1 }
+                    pend: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a + 1] } else { -1 }
+                    loop k in 0..<c {
+                        arg: f.args[b + k]
+                        if arg < 0 || arg >= slot_count || !vscratch.owned_slot[arg] { skip }
+                        if vscratch.fast_own[arg] == OWN_DEAD { return false }
+                        takes: pstart >= 0 && pstart + k < pend && context.param_consumed[pstart + k]
+                        if takes && vscratch.fast_own[arg] == OWN_LIVE {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, arg, OWN_DEAD)
+                        }
+                    }
+                }
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                    if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                    if fs.pending_root < 0 {
+                        fs.pending_root = dst
+                        fs.pending_prev = vscratch.fast_own[dst]
+                    }
+                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                }
+            }
+            .CallRuntime -> {
+                if a >= 0 && (a == context.sentry_enter_name || a == context.sentry_leave_name
+                    || a == context.closure_retain_name || a == context.atomic_int_init_name
+                    || a == context.task_spawn_name || a == context.task_spawn_joined_name
+                    || a == context.group_spawn_name || a == context.group_spawn_joined_name) {
+                    return false
+                }
+                is_free_arg0: a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a]
+                is_raw_free: a >= 0 && a < context.is_raw_free_names.len() && context.is_raw_free_names[a]
+                is_panic_stop: a >= 0 && a < context.panic_stop_names.len() && context.panic_stop_names[a]
+                if is_free_arg0 || is_raw_free || is_panic_stop { return false }
+                move_mask: if fs.has_move_masks { vscratch.fast_move_mask[at] } else { 0 }
+                if move_mask != 0 && c >= 63 { return false }
+                is_init_into: a >= 0 && a < context.init_into_names.len() && context.init_into_names[a]
+                is_frame_into: a >= 0 && a < context.frame_into_names.len() && context.frame_into_names[a]
+                is_immortal_into: a >= 0 && a < context.immortal_into_names.len() && context.immortal_into_names[a]
+                is_borrow_ret: a >= 0 && a < context.borrow_return_names.len() && context.borrow_return_names[a]
+                ^into: -1
+                if b >= 0 && c > 0 && b + c <= f.args.len() {
+                    loop k in 0..<c {
+                        arg: f.args[b + k]
+                        if arg < 0 || arg >= slot_count { skip }
+                        if vscratch.owned_slot[arg] && move_mask != 0 && ((move_mask >> k) & 1) != 0 {
+                            if vscratch.fast_own[arg] == OWN_DEAD { return false }
+                            if vscratch.fast_own[arg] == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, arg, OWN_DEAD)
+                            }
+                            skip
+                        }
+                        if k == 0 && (is_frame_into || is_immortal_into || is_init_into) {
+                            into = arg
+                            skip
+                        }
+                        if vscratch.owned_slot[arg] && vscratch.fast_own[arg] == OWN_DEAD { return false }
+                    }
+                }
+                if into >= 0 && into < slot_count && vscratch.owned_slot[into] {
+                    prev: vscratch.fast_own[into]
+                    if prev != OWN_UNINIT && prev != OWN_DEAD && !(prev == OWN_IMMORTAL && is_init_into) {
+                        return false
+                    }
+                    if fs.pending_root >= 0 && fs.pending_root != into { return false }
+                    if fs.pending_root < 0 {
+                        fs.pending_root = into
+                        fs.pending_prev = prev
+                    }
+                    if is_frame_into {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_BORROWED)
+                    } else if is_immortal_into {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_IMMORTAL)
+                    } else {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_LIVE)
+                    }
+                }
+                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
+                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                    is_stop_owned: a >= 0 && a < context.stop_owned_names.len() && context.stop_owned_names[a]
+                    if !is_stop_owned {
+                        if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                        if fs.pending_root < 0 {
+                            fs.pending_root = dst
+                            fs.pending_prev = vscratch.fast_own[dst]
+                        }
+                    }
+                    if is_borrow_ret {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
+                    } else {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                    }
+                }
+            }
+            .StackAddress | .Offset | .Store | .StreamStore | .CopyBytes | .CallIndirect | .Block | .Loop | .If | .Else | .End -> return false
+        }
+        at += 1
+    }
+    true
+}
+
+// Single-pass acyclic ownership fast-path supporting straight-line code, O0
+// stop-poll `If`s, `.CallRuntime` `call_move_masks`, nested acyclic
+// `If`/`Else`/`End`, and `Block`/`Br`/`BrIf` targeting the innermost `Block`.
+// Tracks one 8-byte `I64` ownership state per slot (26x smaller than 208-byte
+// `SlotFacts`) with reusable zero-allocation scratch arrays on `VerifyScratch`.
+// Soundness: returns `true` ONLY when every instruction and branch join is
+// directly verified clean with zero findings and `opened == false`. Any loop,
+// raw/unsafe op, memory/offset/CopyBytes op, branch skew requiring guards, or
+// potential ownership finding immediately returns `false` and falls back to
+// the exact general verifier.
+priv verify_own_try_fast_linear: fn(
+    context: Context3,
+    f: shared3.Function,
+    fn_row: Int,
+    key: String,
+    vscratch: ^VerifyScratch,
+) -> Bool {
+    if f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
+        || f.transfer_copies.len() > 0 || f.prefill_copies.len() > 0 || f.borrow_copies.len() > 0
+        || f.retire_stores.len() > 0 {
+        return false
+    }
+    slot_count: vscratch.owned_slot.len()
+    n: f.op.len()
+    vscratch.fast_own.clear()
+    vscratch.fast_live.clear()
+    vscratch.fast_dropped.clear()
+    vscratch.fast_own.try_reserve(slot_count) !! ()
+    if vscratch.fast_mark.len() < slot_count {
+        need: slot_count - vscratch.fast_mark.len()
+        vscratch.fast_mark.try_reserve(need) !! ()
+        vscratch.fast_in_live.try_reserve(need) !! ()
+        loop _ in 0..<need {
+            vscratch.fast_mark.push(-1)
+            vscratch.fast_in_live.push(false)
+        }
+    }
+    has_move_masks: f.call_move_masks.len() > 0
+    if has_move_masks {
+        vscratch.fast_move_mask.clear()
+        vscratch.fast_move_mask.try_reserve(n) !! ()
+        loop _ in 0..<n { vscratch.fast_move_mask.push(0) }
+        ^mi: 0
+        loop mi + 1 < f.call_move_masks.len() {
+            idx: f.call_move_masks[mi]
+            mask: f.call_move_masks[mi + 1]
+            if idx >= 0 && idx < n { vscratch.fast_move_mask[idx] = mask }
+            mi += 2
+        }
+    }
+    has_pstart: fn_row >= 0 && fn_row + 1 < context.param_consumed_start.len()
+    pstart_fn: if has_pstart { context.param_consumed_start[fn_row] } else { -1 }
+    pend_fn: if has_pstart { context.param_consumed_start[fn_row + 1] } else { -1 }
+    loop s in 0..<slot_count {
+        if s < f.param_count && vscratch.owned_slot[s] {
+            takes: if pstart_fn >= 0 && pstart_fn + s < pend_fn {
+                context.param_consumed[pstart_fn + s]
+            } else {
+                verify_own_is_param_consumed(context.owned_types, key, f, s)
+            }
+            if takes {
+                vscratch.fast_own.push(OWN_LIVE)
+                vscratch.fast_in_live[s] = true
+                vscratch.fast_live.push(s)
+            } else {
+                vscratch.fast_own.push(OWN_BORROWED)
+            }
+        } else {
+            vscratch.fast_own.push(OWN_UNINIT)
+        }
+    }
+    ^fs: FastWalkState{
+        j_len: 0,
+        arm_len: 0,
+        blk_len: 0,
+        top_blk: -1,
+        exit_len: 0,
+        pending_root: -1,
+        pending_prev: OWN_UNINIT,
+        last_poll_slot: -1,
+        has_move_masks: has_move_masks,
+    }
+    ^reachable: true
+    ok: verify_own_fast_walk(context, f, 0, n, ^reachable, ^vscratch, ^fs, false, 0)
+    final_ok: if !ok {
+        false
+    } else if reachable {
+        ^clean: true
+        loop li in 0..<vscratch.fast_live.len() {
+            if vscratch.fast_own[vscratch.fast_live[li]] == OWN_LIVE {
+                clean = false
+                break
+            }
+        }
+        clean
+    } else {
+        true
+    }
+    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+    loop li in 0..<vscratch.fast_live.len() {
+        vscratch.fast_in_live[vscratch.fast_live[li]] = false
+    }
+    final_ok
+}
+
+priv verify_own_function_checked: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding]) -> Bool {
+    if pass == "ir.build" {
+        glue_len: context.drop_glue_fn.len()
+        loop at in 0..<f.op.len() {
+            if f.op[at] != .Call || f.dst[at] >= 0 || f.c[at] != 1 { skip }
+            callee: f.a[at]
+            if callee < 0 { skip }
+            slot: f.args[f.b[at]]
+            if slot < 0 { skip }
+            trow: f.slot_type[slot]
+            if trow < 0 || trow >= glue_len || context.drop_glue_fn[trow] != callee { skip }
+            ^found: shared3.at3(f, at, pass, shared3.GLUE_CALL, "calls {shared3.name2(m, m.functions[callee].key)}, the drop glue of its own argument: emit a Drop")
+            found.function = "{shared3.name2(m, f.name)} [{shared3.name2(m, f.key)}]"
+            found.key = shared3.name2(m, f.key)
+            out.push(found)
+        }
+    }
+    ^opened: false
+    _: verify_own_function_with_scratch(m, context, f, fn_row, pass, ^vscratch, ^out, ^opened)
+    opened
+}
+
+priv verify_own_function_with_scratch: fn(m: shared3.Module, context: Context3, f: shared3.Function, fn_row: Int, pass: String, vscratch: ^VerifyScratch, out: ^[shared3.Finding], opened: ^Bool) -> Int {
+    if f.asm || f.unsafe_fn || f.op.len() == 0 {
+        return 0
+    }
+    slot_count: f.slot_type.len()
+    if slot_count == 0 {
+        return 0
+    }
+    ^key: ""
+    if fn_row >= 0 && fn_row < context.is_runtime_glue.len() {
+        if context.is_runtime_glue[fn_row] { return 0 }
+    } else {
+        key = shared3.name2(m, f.key)
+        if verify_own_is_runtime_glue(m, f, key) { return 0 }
+    }
+    vscratch.owned_slot.clear()
+    vscratch.owned_slot.try_reserve(slot_count) !! ()
+    ^any_owned: false
+    owned_len: context.owned_types.len()
+    loop s in 0..<slot_count {
+        row: f.slot_type[s]
+        is_owned: row >= 0 && row < owned_len && context.owned_types[row]
+        vscratch.owned_slot.push(is_owned)
+        if is_owned { any_owned = true }
+    }
+    if !any_owned {
+        return 0
+    }
+    if verify_own_try_fast_linear(context, f, fn_row, key, ^vscratch) {
+        opened = false
+        return 0
+    }
+    verify_own_prescan_into(context, f, vscratch.owned_slot, ^vscratch.prescan, ^vscratch.inline_prefills)
+    before: out.len()
+    verify_own_state_reset(^vscratch.state, slot_count, f.param_count, vscratch.owned_slot, context, fn_row, key, f)
+    vscratch.flist.items.clear()
+    vscratch.flist.held.clear()
+    vscratch.flist.fixup_offsets.clear()
+    vscratch.flist.loop_at = 0
+    vscratch.flist.held_from = 0
+    vscratch.flist.opened = false
+    verify_own_walk(m, context, vscratch.prescan, f, vscratch.owned_slot, 0, f.op.len(), ^vscratch.state, ^vscratch.flist, pass, ^out)
+    opened = vscratch.flist.opened
+    last_op: f.op.len() - 1
+    // Raw operations exempt the slots they manipulate, not other owners
+    // still live at a return, fallthrough or loop back-edge.
+    if vscratch.state.reachable {
+        verify_own_check_exit(m, f, vscratch.owned_slot, ^vscratch.state, last_op, -1, pass, ^out)
+    }
+    loop at in before..<out.len() {
+        out[at].function = "{shared3.name2(m, f.name)} [{shared3.name2(m, f.key)}]"
+        out[at].key = shared3.name2(m, f.key)
+    }
+    vscratch.state.row_visits
+}
+
 shared3: module {
 ended_count: fn(f: Function, at: Int) -> Int {
     op: f.op[at]
@@ -4620,6 +6010,7 @@ GLUE_CALL: "own.glue_call"
 
 priv VerifyOwnFnFacts: struct {
     stop_call_polls: [Bool],
+    is_runtime_glue: [Bool],
     copy_functions: [Bool],
     table_copy_functions: [Bool],
     close_functions: [Bool],
@@ -4643,6 +6034,7 @@ priv VerifyOwnNameFacts: struct {
 
 priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts {
     ^stop_call_polls: [Bool]{}
+    ^is_runtime_glue: [Bool]{}
     ^copy_functions: [Bool]{}
     ^table_copy_functions: [Bool]{}
     ^close_functions: [Bool]{}
@@ -4651,6 +6043,7 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
     ^param_consumed: [Bool]{}
     fcount: m.functions.len()
     stop_call_polls.try_reserve(fcount) !! ()
+    is_runtime_glue.try_reserve(fcount) !! ()
     copy_functions.try_reserve(fcount) !! ()
     table_copy_functions.try_reserve(fcount) !! ()
     close_functions.try_reserve(fcount) !! ()
@@ -4659,6 +6052,7 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
     loop f in m.functions {
         key: name2(m, f.key)
         stop_call_polls.push(key == STOP_POLL_KEY || key == STOP_TRAP_KEY)
+        is_runtime_glue.push(verify_own_is_runtime_glue(m, f, key))
         table_copy: name_is(m, f.name, "__table_slots_copy")
         copy_functions.push(table_copy || verify_own_is_copy_helper(key))
         table_copy_functions.push(table_copy)
@@ -4672,6 +6066,7 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts
     param_consumed_start.push(param_consumed.len())
     VerifyOwnFnFacts{
         stop_call_polls: stop_call_polls,
+        is_runtime_glue: is_runtime_glue,
         copy_functions: copy_functions,
         table_copy_functions: table_copy_functions,
         close_functions: close_functions,
@@ -4779,20 +6174,23 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Contex
     atomic_int_init_name: interned_name(m, "jet_rt_atomic_int_init") ?? -1
     host_route_name: interned_name(m, "jet_comptime_host") ?? -1
     host_route_into_name: interned_name(m, "jet_comptime_host_into") ?? -1
+    ^drop_glue_fn: [Int]{}
     ^struct_drop_start: [Int]{}
     ^struct_drop_offsets: [Int]{}
     ^struct_drop_masks: [I64]{}
+    drop_glue_fn.try_reserve(tcount) !! ()
+    struct_drop_start.try_reserve(tcount + 1) !! ()
+    struct_drop_masks.try_reserve(tcount) !! ()
     loop r in 0..<m.types.len() {
         struct_drop_start.push(struct_drop_offsets.len())
         ^mask: I64{0}
         ty: m.types[r]
-        if owned_types[r] && ty.kind == .Aggregate {
+        g_id: if ty.drop.id != U32{0} { named_function(m, ty.drop) ?? -1 } else { -1 }
+        drop_glue_fn.push(g_id)
+        if owned_types[r] && ty.kind == .Aggregate && g_id >= 0 && g_id < m.functions.len() {
             drop_key: name2(m, ty.drop)
             if drop_key.starts_with("#drop<") && !drop_key.starts_with("#drop<enum:") {
-                g_id: named_function(m, ty.drop) ?? -1
-                if g_id >= 0 && g_id < m.functions.len() {
-                    mask = verify_own_collect_struct_drop(m, m.functions[g_id], name_facts.is_raw_free_names, ^struct_drop_offsets)
-                }
+                mask = verify_own_collect_struct_drop(m, m.functions[g_id], name_facts.is_raw_free_names, ^struct_drop_offsets)
             }
         }
         struct_drop_masks.push(mask)
@@ -4806,6 +6204,8 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Contex
         option_inline_types: option_inline_types,
         is_aggregate: is_aggregate,
         stop_call_polls: ^^fn_facts.stop_call_polls,
+        is_runtime_glue: ^^fn_facts.is_runtime_glue,
+        drop_glue_fn: drop_glue_fn,
         param_consumed_start: ^^fn_facts.param_consumed_start,
         param_consumed: ^^fn_facts.param_consumed,
         sentry_enter_name: sentry_enter_name,
@@ -4853,12 +6253,22 @@ context3: fn(m: Module) -> Context3 {
 // Returns all findings in deterministic function order regardless of thread count.
 module4: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool]{[Bool]{}}) -> [Finding] {
     ^kept: function_store.KeptFunctions{}
-    verify_own_module_read(m, pass, threads, live, ^kept)
+    ^clean: [String:Bool]{}
+    verify_own_module_read(m, pass, threads, live, ^kept, false, [Int]{}, ^clean)
 }
 
 // module4 of the whole module, past the functions `kept` knows to be clean.
 module_kept: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, kept: ^function_store.KeptFunctions) -> [Finding] {
-    verify_own_module_read(m, pass, threads, [Bool]{}, ^kept)
+    ^clean: [String:Bool]{}
+    verify_own_module_read(m, pass, threads, [Bool]{}, ^kept, false, [Int]{}, ^clean)
+}
+
+// module4 of `live` (empty: every row), skipping clean helper functions whose
+// content key is already in `clean` and recording newly-proven clean helpers
+// there. Functions in `fresh_roots` are always verified freshly.
+module_cached: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], fresh_roots: [Int], clean: ^[String:Bool]) -> [Finding] {
+    ^kept: function_store.KeptFunctions{start: "mem:{pass}"}
+    verify_own_module_read(m, pass, threads, live, ^kept, true, fresh_roots, ^clean)
 }
 
 // Checks a single function body. As built, only a Drop may free a value: a
@@ -4870,16 +6280,8 @@ function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Fi
 // function6; whether the check read more than its key covers
 // (FunctionStore.jet kept_check_key), so its answer may not be kept.
 function_checked: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) -> Bool {
-    loop at in 0..<(if pass == "ir.build" { f.op.len() } else { 0 }) {
-        if f.op[at] != .Call || f.a[at] < 0 || !site3(m, f, f, f.a[at], at) { skip }
-        ^found: at3(f, at, pass, GLUE_CALL, "calls {name2(m, m.functions[f.a[at]].key)}, the drop glue of its own argument: emit a Drop")
-        found.function = "{name2(m, f.name)} [{name2(m, f.key)}]"
-        found.key = name2(m, f.key)
-        out.push(found)
-    }
-    ^opened: false
-    _: verify_own_function(m, context, f, pass, ^out, ^opened)
-    opened
+    ^vscratch: verify_own_scratch_new()
+    verify_own_function_checked(m, context, f, -1, pass, ^vscratch, ^out)
 }
 
 // Checks a single function body and returns how many slot rows its forks,
@@ -4887,43 +6289,7 @@ function_checked: fn(m: Module, context: Context3, f: Function, pass: String, ou
 // measure of the walk that no clock or machine changes. `opened` answers as
 // function_checked does.
 verify_own_function: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding], opened: ^Bool) -> Int {
-    if f.asm || f.unsafe_fn || f.op.len() == 0 {
-        return 0
-    }
-    key: name2(m, f.key)
-    if verify_own_is_runtime_glue(m, f, key) {
-        return 0
-    }
-    slot_count: f.slot_type.len()
-    if slot_count == 0 {
-        return 0
-    }
-    ^owned_slot: [Bool]{}
-    ^any_owned: false
-    loop s in 0..<slot_count {
-        row: f.slot_type[s]
-        is_owned: row >= 0 && row < context.owned_types.len() && context.owned_types[row]
-        owned_slot.push(is_owned)
-        if is_owned { any_owned = true }
-    }
-    if !any_owned {
-        return 0
-    }
-    prescan: verify_own_prescan(context, f, owned_slot)
-    before: out.len()
-    ^state: verify_own_state_new(slot_count, f.param_count, owned_slot, context, key, f)
-    ^frames: [Frame]{}
-    opened = verify_own_range(m, context, prescan, f, owned_slot, 0, f.op.len(), ^state, ^frames, pass, ^out)
-    last_op: f.op.len() - 1
-    // Raw operations exempt the slots they manipulate, not other owners
-    // still live at a return, fallthrough or loop back-edge.
-    if state.reachable {
-        verify_own_check_exit(m, f, owned_slot, ^state, last_op, -1, pass, ^out)
-    }
-    loop at in before..<out.len() {
-        out[at].function = "{name2(m, f.name)} [{name2(m, f.key)}]"
-        out[at].key = name2(m, f.key)
-    }
-    state.row_visits
+    ^vscratch: verify_own_scratch_new()
+    verify_own_function_with_scratch(m, context, f, -1, pass, ^vscratch, ^out, ^opened)
 }
 }

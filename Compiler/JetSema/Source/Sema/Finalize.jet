@@ -467,6 +467,8 @@ user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.Reg
     shared3.derive_demand_reset(^resolved_graph.derive_demand[0])
     if resolved_graph.every_core_body {
         shared3.derive_demand_add(resolved_graph.derive_demand[0], [loop (id, _) in resolved_graph.derive_method_rows { types_mod.symbol_table_key(resolved_graph.symbols, foundation.SymbolID{id: id}) }])
+    } else if resolved_graph.core_seal && resolved_graph.derive_method_rows.len() == 0 {
+        shared3.derive_fill_all_pending(^resolved_graph)
     }
     resolved_graph.derive_checked = [U32:Bool]{}
     web_checks: shared3.active2(resolved_graph)
@@ -3031,6 +3033,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
     ^checked: 0
     ^waves: 0
     ^wave: [U32:Bool]{}
+    ^wave_fill: [DeriveMethodRow]{}
     ^affected: [Int]{}
     loop key in derive_demand_keys(^graph.derive_demand[0]) {
         id: types_mod.symbol_find(graph.symbols, key) ?? skip
@@ -3038,9 +3041,11 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
         row: graph.derive_method_rows.get(id.id) ?? skip
         graph.derive_checked[id.id] = true
         wave[id.id] = true
+        wave_fill.push(row)
         if !affected.contains(row.module_index) { affected.push(row.module_index) }
     }
     if wave.len() > 0 {
+        derive_fill_demanded_rows(^graph, wave_fill)
         ^size: wave.len()
         graph.derive_wave_rows = ^^wave
         ^pass: pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
@@ -3056,6 +3061,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
             if type_delta.len() > 0 { ^_: type_delta.pop() }
             pass_graph.derive_wave_rows = [U32:Bool]{}
             ^next_wave: [U32:Bool]{}
+            ^next_fill: [DeriveMethodRow]{}
             affected = [Int]{}
             loop key in derive_demand_keys(^pass_graph.derive_demand[0]) {
                 id: types_mod.symbol_find(pass_graph.symbols, key) ?? skip
@@ -3063,8 +3069,10 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
                 row: pass_graph.derive_method_rows.get(id.id) ?? skip
                 pass_graph.derive_checked[id.id] = true
                 next_wave[id.id] = true
+                next_fill.push(row)
                 if !affected.contains(row.module_index) { affected.push(row.module_index) }
             }
+            if next_fill.len() > 0 { derive_fill_demanded_rows(^pass_graph, next_fill) }
             size = next_wave.len()
             pass_graph.derive_wave_rows = ^^next_wave
             pass.program.registration_graph = ^^pass_graph
@@ -3124,12 +3132,164 @@ priv(package) sema_body_signature_changed: fn(old: foundation.FnBody, fresh: fou
     old.receiver_footprint != fresh.receiver_footprint || !function_view_maps_equal(old.return_view_provenance, fresh.return_view_provenance)
 }
 
+priv(package) SpanOwnerEntry: struct {
+    start: Int,
+    end: Int,
+    slot: Int,
+}
+
+priv(package) SpanOwnerMap: struct {
+    disjoint: Bool,
+    entries: [SpanOwnerEntry],
+}
+
+priv span_owner_sort: fn(entries: ^[SpanOwnerEntry]) {
+    n: entries.len()
+    if n <= 1 { return }
+    ^sorted: true
+    loop i in 1..<n {
+        if entries[i].start < entries[i - 1].start {
+            sorted = false
+            break
+        }
+    }
+    if sorted { return }
+    // Iterative bottom-up merge sort: O(F log F), deterministic, zero recursion depth risk.
+    ^buf: [loop e in entries { e }]
+    ^width: 1
+    loop width < n {
+        ^left: 0
+        loop left < n {
+            mid: if left + width < n { left + width } else { n }
+            right: if left + width * 2 < n { left + width * 2 } else { n }
+            ^i: left
+            ^j: mid
+            ^k: left
+            loop i < mid && j < right {
+                if entries[i].start <= entries[j].start {
+                    buf[k] = entries[i]
+                    i += 1
+                } else {
+                    buf[k] = entries[j]
+                    j += 1
+                }
+                k += 1
+            }
+            loop i < mid {
+                buf[k] = entries[i]
+                i += 1
+                k += 1
+            }
+            loop j < right {
+                buf[k] = entries[j]
+                j += 1
+                k += 1
+            }
+            left += width * 2
+        }
+        loop idx in 0..<n { entries[idx] = buf[idx] }
+        width = width * 2
+    }
+}
+
+priv(package) sema_span_owner_map: fn(result: GraphModuleResult) -> SpanOwnerMap {
+    count: result.functions.len()
+    if count == 0 {
+        return SpanOwnerMap{disjoint: true, entries: [SpanOwnerEntry]{}}
+    }
+    ^entries: [SpanOwnerEntry]{}
+    entries.try_reserve(count) !! ()
+    loop (slot, f) in result.functions {
+        if f.source_file != result.source_file || f.source_span.start < 0 || f.source_span.start >= f.source_span.end {
+            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+        }
+        entries.push(SpanOwnerEntry{start: f.source_span.start, end: f.source_span.end, slot: slot})
+    }
+    span_owner_sort(^entries)
+    loop i in 1..<entries.len() {
+        if entries[i].start < entries[i - 1].end {
+            return SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+        }
+    }
+    SpanOwnerMap{disjoint: true, entries: ^^entries}
+}
+
+priv(package) sema_span_owner_slot: fn(map: SpanOwnerMap, span: foundation.Span) -> Int {
+    if !map.disjoint || map.entries.len() == 0 || span.start < 0 || span.end < span.start {
+        return -1
+    }
+    ^low: 0
+    ^high: map.entries.len()
+    loop low < high {
+        mid: (low + high) >> 1
+        if map.entries[mid].start <= span.start {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    idx: low - 1
+    if idx < 0 { return -1 }
+    if span.end <= map.entries[idx].end {
+        return map.entries[idx].slot
+    }
+    -1
+}
+
+priv(package) sema_diagnostic_owner_slot: fn(map: SpanOwnerMap, source_file: String, diag: foundation.Diagnostic) -> Int {
+    if diag.source_path == .Val(path) && path != source_file { return -1 }
+    span: diag.span ?? return -1
+    sema_span_owner_slot(map, span)
+}
+
 priv UnkeyedSplicePlan: struct {
     mode: Int,
     pos: Int{0},
     del_len: Int{0},
     add_start: Int{0},
     add_end: Int{0},
+    held_slots: [Int]{[Int]{}},
+    fresh_slots: [Int]{[Int]{}},
+}
+
+priv slice_eq: fn<T>(left: [T], right: [T], eq: fn(T, T) -> Bool) -> Bool {
+    if left.len() != right.len() { return false }
+    loop i in 0..<left.len() {
+        if !eq(left[i], right[i]) { return false }
+    }
+    true
+}
+
+priv plan_span_owner_splice: fn<T>(
+    held: [T],
+    held_slots: ^^[Int],
+    before: [T],
+    before_slots: [Int],
+    fresh_slots: ^^[Int],
+    owned: [Int:Bool],
+    has_prior: Bool,
+    eq: fn(T, T) -> Bool,
+) -> UnkeyedSplicePlan? {
+    ^prev: -1
+    ^b_at: 0
+    loop (i, slot) in held_slots {
+        if slot < 0 || slot < prev { return None }
+        prev = slot
+        if !owned.has_key(slot) { skip }
+        if has_prior {
+            if b_at >= before.len() || before_slots[b_at] != slot || !eq(held[i], before[b_at]) {
+                return None
+            }
+            b_at += 1
+        }
+    }
+    if has_prior && b_at != before.len() { return None }
+    prev = -1
+    loop slot in fresh_slots {
+        if slot < 0 || !owned.has_key(slot) || slot < prev { return None }
+        prev = slot
+    }
+    Val(UnkeyedSplicePlan{mode: 3, held_slots: ^^held_slots, fresh_slots: ^^fresh_slots})
 }
 
 priv plan_unkeyed_splice_eq: fn<T>(held: [T], before: [T], fresh: [T], has_prior: Bool, eq: fn(T, T) -> Bool) -> UnkeyedSplicePlan? {
@@ -3218,10 +3378,33 @@ priv comptime_request_equal: fn(left: ComptimeRequest, right: ComptimeRequest) -
     }
 }
 
-priv apply_unkeyed_splice: fn<T>(held: ^[T], fresh: ^[T], plan: UnkeyedSplicePlan) {
+priv apply_unkeyed_splice: fn<T>(held: ^[T], fresh: ^[T], plan: UnkeyedSplicePlan, owned: [Int:Bool]) {
     if plan.mode == 0 { return }
     if plan.mode == 1 {
         held = foundation.compiler_take_rows<T>(^fresh)
+        return
+    }
+    if plan.mode == 3 {
+        ^taken: foundation.compiler_take_rows<T>(^held)
+        taken.reverse()
+        fresh.reverse()
+        ^out: [T]{}
+        out.try_reserve(taken.len() + fresh.len()) !! ()
+        ^at: 0
+        loop slot in plan.held_slots {
+            item: taken.pop() ?? break
+            loop at < plan.fresh_slots.len() && plan.fresh_slots[at] <= slot {
+                row: fresh.pop() ?? break
+                out.push(row)
+                at += 1
+            }
+            if !owned.has_key(slot) { out.push(item) }
+        }
+        loop fresh.len() > 0 {
+            row: fresh.pop() ?? break
+            out.push(row)
+        }
+        held = ^^out
         return
     }
     ^old_rows: foundation.compiler_take_rows<T>(^held)
@@ -3244,15 +3427,14 @@ priv apply_unkeyed_splice: fn<T>(held: ^[T], fresh: ^[T], plan: UnkeyedSplicePla
         item: old_rows.pop() ?? break
         out.push(item)
     }
-    held = out
+    held = ^^out
 }
 
 // A demand pass returns the same checked rows as a module pass, but only
 // for the selected functions. Prove their old contribution against the
-// unstamped table. If an unkeyed aggregate changes unambiguously (unique
-// contiguous owner slice or empty baseline), splice it atomically; otherwise
-// replace this module instead; never retain a partial merge or guess which
-// diagnostics to drop.
+// unstamped table. Use O(M log F) span-based owner-keyed splicing when
+// function spans are disjoint, falling back to contiguous unkeyed splicing
+// otherwise; never retain a partial merge or guess which diagnostics to drop.
 priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], replay: [ModuleBodyRows], prior: Int, fresh: ^ModuleBodyRows) -> Bool {
     if result.faults.len() > 0 || !fresh.complete || fresh.eval_answers.len() > 0 { return false }
     has_prior: prior >= 0
@@ -3279,27 +3461,6 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
     } else {
         return false
     }
-    diag_plan: plan_unkeyed_splice_eq<foundation.Diagnostic>(
-        result.diagnostics,
-        if has_prior { replay[prior].diagnostics } else { [foundation.Diagnostic]{} },
-        fresh.diagnostics,
-        has_prior,
-        diag_eq,
-    ) ?? return false
-    req_plan: plan_unkeyed_splice_eq<ComptimeRequest>(
-        result.comptime_requests,
-        if has_prior { replay[prior].comptime_requests } else { [ComptimeRequest]{} },
-        fresh.comptime_requests,
-        has_prior,
-        comptime_request_equal,
-    ) ?? return false
-    copy_plan: plan_unkeyed_splice_eq<Event>(
-        result.copy_events,
-        if has_prior { replay[prior].copy_events } else { [Event]{} },
-        fresh.copy_events,
-        has_prior,
-        copy_event_eq,
-    ) ?? return false
     slots: slots2(result.functions)
     ^owned: [Int:Bool]{}
     loop key in keys {
@@ -3315,6 +3476,116 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
         if prior >= 0 && replay[prior].functions[i] != result.functions[slot] { return false }
         if sema_body_signature_changed(result.functions[slot], body) { return false }
         last = slot
+    }
+    diag_unchanged: if has_prior {
+        slice_eq<foundation.Diagnostic>(replay[prior].diagnostics, fresh.diagnostics, diag_eq)
+    } else {
+        result.diagnostics.len() == 0 && fresh.diagnostics.len() == 0
+    }
+    req_unchanged: if has_prior {
+        slice_eq<ComptimeRequest>(replay[prior].comptime_requests, fresh.comptime_requests, comptime_request_equal)
+    } else {
+        result.comptime_requests.len() == 0 && fresh.comptime_requests.len() == 0
+    }
+    copy_unchanged: if has_prior {
+        slice_eq<Event>(replay[prior].copy_events, fresh.copy_events, copy_event_eq)
+    } else {
+        result.copy_events.len() == 0 && fresh.copy_events.len() == 0
+    }
+    span_map: if !diag_unchanged || !req_unchanged || !copy_unchanged {
+        sema_span_owner_map(result)
+    } else {
+        SpanOwnerMap{disjoint: false, entries: [SpanOwnerEntry]{}}
+    }
+    diag_plan: if diag_unchanged {
+        UnkeyedSplicePlan{mode: 0}
+    } else {
+        ^planned: UnkeyedSplicePlan?{None}
+        if span_map.disjoint {
+            held_slots: [loop d in result.diagnostics { sema_diagnostic_owner_slot(span_map, result.source_file, d) }]
+            before_slots: if has_prior { [loop d in replay[prior].diagnostics { sema_diagnostic_owner_slot(span_map, result.source_file, d) }] } else { [Int]{} }
+            fresh_slots: [loop d in fresh.diagnostics { sema_diagnostic_owner_slot(span_map, result.source_file, d) }]
+            planned = plan_span_owner_splice<foundation.Diagnostic>(
+                result.diagnostics,
+                ^^held_slots,
+                if has_prior { replay[prior].diagnostics } else { [foundation.Diagnostic]{} },
+                before_slots,
+                ^^fresh_slots,
+                owned,
+                has_prior,
+                diag_eq,
+            )
+        }
+        if planned == None {
+            planned = plan_unkeyed_splice_eq<foundation.Diagnostic>(
+                result.diagnostics,
+                if has_prior { replay[prior].diagnostics } else { [foundation.Diagnostic]{} },
+                fresh.diagnostics,
+                has_prior,
+                diag_eq,
+            )
+        }
+        ^^planned ?? return false
+    }
+    req_plan: if req_unchanged {
+        UnkeyedSplicePlan{mode: 0}
+    } else {
+        ^planned: UnkeyedSplicePlan?{None}
+        if span_map.disjoint {
+            held_slots: [loop r in result.comptime_requests { sema_span_owner_slot(span_map, r.span) }]
+            before_slots: if has_prior { [loop r in replay[prior].comptime_requests { sema_span_owner_slot(span_map, r.span) }] } else { [Int]{} }
+            fresh_slots: [loop r in fresh.comptime_requests { sema_span_owner_slot(span_map, r.span) }]
+            planned = plan_span_owner_splice<ComptimeRequest>(
+                result.comptime_requests,
+                ^^held_slots,
+                if has_prior { replay[prior].comptime_requests } else { [ComptimeRequest]{} },
+                before_slots,
+                ^^fresh_slots,
+                owned,
+                has_prior,
+                comptime_request_equal,
+            )
+        }
+        if planned == None {
+            planned = plan_unkeyed_splice_eq<ComptimeRequest>(
+                result.comptime_requests,
+                if has_prior { replay[prior].comptime_requests } else { [ComptimeRequest]{} },
+                fresh.comptime_requests,
+                has_prior,
+                comptime_request_equal,
+            )
+        }
+        ^^planned ?? return false
+    }
+    copy_plan: if copy_unchanged {
+        UnkeyedSplicePlan{mode: 0}
+    } else {
+        ^planned: UnkeyedSplicePlan?{None}
+        if span_map.disjoint {
+            held_slots: [loop e in result.copy_events { sema_span_owner_slot(span_map, e.span) }]
+            before_slots: if has_prior { [loop e in replay[prior].copy_events { sema_span_owner_slot(span_map, e.span) }] } else { [Int]{} }
+            fresh_slots: [loop e in fresh.copy_events { sema_span_owner_slot(span_map, e.span) }]
+            planned = plan_span_owner_splice<Event>(
+                result.copy_events,
+                ^^held_slots,
+                if has_prior { replay[prior].copy_events } else { [Event]{} },
+                before_slots,
+                ^^fresh_slots,
+                owned,
+                has_prior,
+                copy_event_eq,
+            )
+        }
+        if planned == None {
+            planned = plan_unkeyed_splice_eq<Event>(
+                result.copy_events,
+                if has_prior { replay[prior].copy_events } else { [Event]{} },
+                fresh.copy_events,
+                has_prior,
+                copy_event_eq,
+            )
+        }
+        ^^planned ?? return false
     }
     if prior < 0 || replay[prior].call_facts != fresh.call_facts {
         held: [loop fact in result.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
@@ -3352,9 +3623,9 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
     if !replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after, false) { return false }
     // All keyed and unkeyed proofs succeeded; commit unkeyed splices atomically.
     result.exact_int_reachable = next_exact_int
-    apply_unkeyed_splice<foundation.Diagnostic>(^result.diagnostics, ^fresh.diagnostics, diag_plan)
-    apply_unkeyed_splice<ComptimeRequest>(^result.comptime_requests, ^fresh.comptime_requests, req_plan)
-    apply_unkeyed_splice<Event>(^result.copy_events, ^fresh.copy_events, copy_plan)
+    apply_unkeyed_splice<foundation.Diagnostic>(^result.diagnostics, ^fresh.diagnostics, diag_plan, owned)
+    apply_unkeyed_splice<ComptimeRequest>(^result.comptime_requests, ^fresh.comptime_requests, req_plan, owned)
+    apply_unkeyed_splice<Event>(^result.copy_events, ^fresh.copy_events, copy_plan, owned)
     loop fresh.functions.len() > 0 {
         body: fresh.functions.pop() ?? break
         slot: comptime_key_row(slots, body.key) ?? -1

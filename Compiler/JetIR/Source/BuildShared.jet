@@ -1192,7 +1192,7 @@ shared_untracked: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     words: if row >= 0 && m.types[row].kind == .Aggregate { shared3.align8(m.types[row].size) /% 8 } else { 1 }
     out: shared3.out_slot(p, ^m, ^b, words)
     runtime: if confined { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
-    observed: if p.pools.known { p.pools.has_reactive } else { slots_reactive_has_roots(p) }
+    observed: if p.pools.known || p.reactive_known { p.pools.has_reactive } else { slots_reactive_has_roots(p) }
     if observed { observer_call(^m, p, ^b, OBSERVER_UNTRACKED, [Int]{}, span) }
     can_stop: shared_call_raw(^m, ^b, runtime, [Int]{shared, closure, invoke, out})
     result: shared_callback_result(^m, p, ^b, observed, false, can_stop, out, row, span)
@@ -2082,6 +2082,7 @@ slots_reactive_root_node: fn(p: Program, tree: foundation.Tree, index: Int) -> B
 
 observer_scope: fn(tree: foundation.Tree) -> Bool {
     if slots_reactive_root_stmt(tree) { return true }
+    if tree.wide_nodes.len() == 0 { return false }
     loop node in tree.nodes {
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .CoreClosureCall(kind) {
             if kind == .ReactiveDerived(_) || kind == .ReactiveEffect(_) || kind == .UIReactiveRender(_) {
@@ -2094,16 +2095,48 @@ observer_scope: fn(tree: foundation.Tree) -> Bool {
 
 observer_function_root: fn(function: foundation.FnBody, functions: [foundation.FnBody], decl_rows: [Int]) -> Bool {
     if observer_internal(function.key) { return false }
-    if observer_scope(function.tree) { return true }
+    if slots_reactive_root_stmt(function.tree) { return true }
+    if function.tree.wide_nodes.len() == 0 { return false }
     loop node in function.tree.nodes {
-        if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Call(callee, _, _) {
-            index: callee.row.index()
-            if index >= decl_rows.len() { skip }
-            row: decl_rows[index]
-            if row >= 0 && observer_call_root(functions[row].key) { return true }
+        if node.kind == .Wide(slot) {
+            kind: function.tree.wide_nodes[slot]
+            if kind == .CoreClosureCall(ck) {
+                if ck == .ReactiveDerived(_) || ck == .ReactiveEffect(_) || ck == .UIReactiveRender(_) {
+                    return true
+                }
+            } else if kind == .Call(callee, _, _) {
+                index: callee.row.index()
+                if index < decl_rows.len() {
+                    row: decl_rows[index]
+                    if row >= 0 && observer_call_root(functions[row].key) { return true }
+                }
+            }
         }
     }
     false
+}
+
+// Populates `p.pools.{has_reactive, reactive_open, reactive_types}` once
+// without setting `p.pools.known` (leaving lineage/pin checks untouched),
+// so `reactive_type_tracked` and `slots_reactive_has_roots` are O(1) across
+// all workers and repeated comptime evaluations.
+populate_reactive_facts: fn(p: ^Program) {
+    if p.pools.known || p.reactive_known { return }
+    ^roots: [Int]{}
+    loop (row, function) in p.functions {
+        if observer_function_root(function, p.functions, p.decl_rows) { roots.push(row) }
+    }
+    if roots.len() > 0 {
+        ^tmp: lineage_facts_none()
+        slots_reactive_facts(p, lineage_generic_names(p), ^tmp, roots)
+        p.pools.has_reactive = tmp.has_reactive
+        p.pools.reactive_open = tmp.reactive_open
+        p.pools.reactive_types = ^^tmp.reactive_types
+    } else {
+        p.pools.has_reactive = false
+        p.pools.reactive_open = false
+    }
+    p.reactive_known = true
 }
 
 slots_reactive_facts: fn(p: Program, generics: names.NameTable, facts: ^PoolFacts, roots: [Int]) {
@@ -2175,7 +2208,7 @@ observer_own_state: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 reactive_type_tracked: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     if observer_own_state(m, p, ty) { return false }
     identity: trait_identity(m, p, ty)
-    if p.pools.known {
+    if p.pools.known || p.reactive_known {
         if !p.pools.has_reactive { return false }
         if p.pools.reactive_open { return true }
         return names.name_find(p.pools.reactive_types, identity) != None

@@ -70,6 +70,7 @@ use {
     test_artifacts: jet_foundation.test_artifacts
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
+    type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
     types: jet_foundation.types
     views: jet_foundation.views
@@ -895,23 +896,400 @@ priv LandedReason: struct {
     value: Int,
 }
 
+priv SitePatchKind: enum {
+    Reason,
+    LocalValue,
+    FromLiteral,
+    DefaultArg,
+    AcceptedRule,
+}
+
+priv SitePatch: struct {
+    kind: SitePatchKind,
+    source: Int,
+    value: Int,
+    stmt_row: Int{-1},
+    node_row: Int{-1},
+    new_span: foundation.Span{foundation.Span{start: 0, end: 0}},
+    children: [Int]{[Int]{}},
+}
+
+priv splice_value_pure: fn(value: foundation.TComptimeValue) -> Bool {
+    if value == {
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit -> true
+        .List(items) -> {
+            loop item in items {
+                if !splice_value_pure(item) { return false }
+            }
+            true
+        }
+        .Map(entries) -> {
+            loop entry in entries {
+                if !splice_value_pure(entry.value) { return false }
+            }
+            true
+        }
+        .Struct(_, fields) -> {
+            loop field in fields {
+                if !splice_value_pure(field.value) { return false }
+            }
+            true
+        }
+        .Enum(_, _, args) -> {
+            loop arg in args {
+                if !splice_value_pure(arg.value) { return false }
+            }
+            true
+        }
+        .Present(inner) -> splice_value_pure(inner)
+        .Failed(_) | .Function(_) -> false
+    }
+}
+
+priv splice_default_may_reject: fn(value: foundation.TComptimeValue) -> Bool {
+    if value == {
+        .Present(inner) -> splice_default_may_reject(inner)
+        .Struct(type_name, fields) -> {
+            if type_name == "CompilerRejection" { return true }
+            loop field in fields {
+                if field.name == "finding" && splice_default_may_reject(field.value) { return true }
+            }
+            false
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Enum(_, _, _) | .Failed(_) | .Unit | .Function(_) -> false
+    }
+}
+
+priv splice_value_node_kind: fn(interner: foundation.Interner, value: foundation.TComptimeValue, ty: foundation.TypeID) -> foundation.NodeKind? {
+    if value == .Int(number) {
+        ^width: foundation.TIntegerWidth?{None}
+        num_base: shared3.expr_numeric_base(interner, [foundation.InternerDelta]{}, ty)
+        if foundation.type_kind(interner, num_base) == foundation.TypeKind.IntN {
+            signed: type_i_ds.types_a_type(interner, [foundation.InternerDelta]{}, num_base).id != U32{0}
+            bits: Int{type_i_ds.types_b_type(interner, [foundation.InternerDelta]{}, num_base).id}
+            width = Val(foundation.TIntegerWidth{signed: signed, bits: bits})
+        }
+        if foundation.integer_fits_i64(number) {
+            return Val(foundation.NodeKind.IntLit{value: number, width: width})
+        }
+        if width == None {
+            return Val(foundation.NodeKind.CtLit{value: foundation.checked_integer_value(number)})
+        }
+        return None
+    }
+    if value == .Bool(flag) {
+        return Val(foundation.NodeKind.BoolLit{value: flag})
+    }
+    if value == .String(text) {
+        return Val(foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: text.copy()}}})
+    }
+    if value == {
+        .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Unit -> Val(foundation.NodeKind.CtLit{value: value.copy()})
+        .Int(_) | .Bool(_) | .String(_) | .Failed(_) | .Function(_) -> None
+    }
+}
+
+priv splice_set_expr_type: fn(rows: ^[foundation.TExprType], id: Int, ty: foundation.TypeID) {
+    count: rows.len()
+    if count == 0 { return }
+    last_idx: count - 1
+    guess: last_idx - (rows[last_idx].id - id)
+    if guess >= 0 && guess < count && rows[guess].id == id {
+        if guess == 0 || rows[guess - 1].id < id {
+            rows[guess].ty = ty
+            return
+        }
+    }
+    ^low: 0
+    ^high: count
+    loop low < high {
+        middle: (low + high) >> 1
+        if rows[middle].id < id { low = middle + 1 } else { high = middle }
+    }
+    if low < count && rows[low].id == id {
+        rows[low].ty = ty
+    }
+}
+
+priv splice_node_row_opt: fn(tree: foundation.Tree, id: Int) -> Int {
+    count: tree.nodes.len()
+    if count == 0 { return -1 }
+    last_idx: count - 1
+    last_id: tree.nodes[last_idx].id
+    if last_id < id { return -1 }
+    ^low: 0
+    ^high: count
+    guess: last_idx - (last_id - id)
+    if guess >= 0 {
+        g_id: tree.nodes[guess].id
+        if g_id == id {
+            if guess == 0 || tree.nodes[guess - 1].id < id { return guess }
+            high = guess
+        } else if g_id < id {
+            low = guess + 1
+        } else {
+            high = guess
+        }
+    }
+    loop low < high {
+        middle: (low + high) >> 1
+        if tree.nodes[middle].id < id { low = middle + 1 } else { high = middle }
+    }
+    if low < count && tree.nodes[low].id == id { return low }
+    -1
+}
+
+// Collect all descendant expression rows of `root_row` (excluding `root_row`),
+// returning false if any node in the subtree uses locals, control flow,
+// ownership/borrows, lambdas, error rails, or side-effecting constructs.
+priv splice_collect_pure_children: fn(tree: foundation.Tree, root_row: Int, children: ^[Int]) -> Bool {
+    ^seen: [Int:Bool]{}
+    ^stack: [Int]{root_row}
+    loop stack.len() > 0 {
+        row: stack.pop() ?? break
+        if row < 0 || row >= tree.nodes.len() { return false }
+        if row != root_row {
+            if seen.has_key(row) { skip }
+            seen[row] = true
+            children.push(row)
+        }
+        ^next_ids: [Int]{}
+        kind: body_mod.kind_at(tree, row)
+        if kind == {
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .Absent | .TypeTest(_, _) | .TypePath(_) -> {}
+            .StrLit(parts) -> {
+                loop part in parts {
+                    if part == .Interpolation(val_id, _) { next_ids.push(val_id) }
+                }
+            }
+            .Call(_, _, args) -> {
+                loop arg in args { next_ids.push(arg.value) }
+            }
+            .StaticCall(_, _, _, _, args) -> {
+                loop arg in args { next_ids.push(arg.value) }
+            }
+            .MethodCall(receiver, _, _, args) -> {
+                next_ids.push(receiver)
+                loop arg in args { next_ids.push(arg.value) }
+            }
+            .BuiltinMethod(receiver, _, args) -> {
+                next_ids.push(receiver)
+                loop arg in args { next_ids.push(arg) }
+            }
+            .HandleMethod(receiver, _, args) -> {
+                next_ids.push(receiver)
+                loop arg in args { next_ids.push(arg) }
+            }
+            .NumericMethod(receiver, _) -> { next_ids.push(receiver) }
+            .NumericBinaryMethod(receiver, _, arg) -> {
+                next_ids.push(receiver)
+                next_ids.push(arg)
+            }
+            .Binary(_, _, _, lhs, rhs) -> {
+                next_ids.push(lhs)
+                next_ids.push(rhs)
+            }
+            .Unary(_, operand) -> { next_ids.push(operand) }
+            .CompareChain(operands, _, _) -> {
+                loop op in operands { next_ids.push(op) }
+            }
+            .StructLit(fields) -> {
+                loop f in fields { next_ids.push(f.value) }
+            }
+            .Field(receiver, _) -> { next_ids.push(receiver) }
+            .Tuple(values) -> {
+                loop v in values { next_ids.push(v) }
+            }
+            .List(values, _) -> {
+                loop v in values { next_ids.push(v) }
+            }
+            .ListLit(values) -> {
+                loop v in values { next_ids.push(v) }
+            }
+            .Map(entries) -> {
+                loop e in entries {
+                    next_ids.push(e.key)
+                    next_ids.push(e.value)
+                }
+            }
+            .MapLit(entries) -> {
+                loop e in entries {
+                    next_ids.push(e.key)
+                    next_ids.push(e.value)
+                }
+            }
+            .EnumCtor(_, _, payload) | .EnumLit(_, _, payload) -> {
+                if payload == {
+                    .Unit -> {}
+                    .Positional(args) -> {
+                        loop a in args { next_ids.push(a.value) }
+                    }
+                    .Named(fields) -> {
+                        loop f in fields { next_ids.push(f.value.value) }
+                    }
+                }
+            }
+            .DistinctCtor(arg) | .DistinctConvert(_, arg, _, _, _) | .DistinctRaw(arg) | .Present(arg) | .Ok(arg) | .Err(arg) | .TraitBox(arg, _) | .ExplicitCopy(arg) | .Clone(arg, _) | .MaterializeView(arg) -> {
+                next_ids.push(arg)
+            }
+            .Range(start, end, _) -> {
+                next_ids.push(start)
+                next_ids.push(end)
+            }
+            .UnitConvert(arg, _, _, _, _, _, _, _) | .OptField(arg, _, _) -> {
+                next_ids.push(arg)
+            }
+            .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) -> {
+                loop a in args { next_ids.push(a) }
+            }
+            .Index(base, index, _, _, _, _) -> {
+                next_ids.push(base)
+                next_ids.push(index)
+            }
+            .Slice(base, start, end, range, _) -> {
+                next_ids.push(base)
+                next_ids.push(start)
+                next_ids.push(end)
+                if range == .Val(r) { next_ids.push(r) }
+            }
+            .OptionLift2(function, left, right) -> {
+                next_ids.push(function)
+                next_ids.push(left)
+                next_ids.push(right)
+            }
+            .OverflowOpt(_, _, _, lhs, rhs) -> {
+                next_ids.push(lhs)
+                next_ids.push(rhs)
+            }
+            .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
+                if then_body.len() > 0 || else_body.len() > 0 { return false }
+                if cond == .Plain(cond_id) {
+                    next_ids.push(cond_id)
+                    next_ids.push(then_value)
+                    next_ids.push(else_value)
+                } else {
+                    return false
+                }
+            }
+            .Local(_) | .InlineBlock(_) | .Uninit | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OrFallback(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) -> {
+                return false
+            }
+        }
+        loop child_id in next_ids {
+            child_row: splice_node_row_opt(tree, child_id)
+            if child_row < 0 || child_row == root_row { return false }
+            stack.push(child_row)
+        }
+    }
+    true
+}
+
+priv splice_extract_computed_tree: fn(tree: foundation.Tree, root_row: Int, children: [Int]) -> foundation.Tree {
+    ^rows: [Int]{root_row}
+    loop r in children { rows.push(r) }
+    // Sort physical rows ascending; `tree.nodes` is sorted ascending by `id`,
+    // so ascending physical rows preserve ascending `id` order for binary search.
+    rows.sort()
+    ^out: body_mod.tree_new()
+    out.nodes.try_reserve(rows.len()) !! ()
+    out.expr_types.try_reserve(rows.len()) !! ()
+    loop r in rows {
+        node: body_mod.node_at(tree, r)
+        id: node.id
+        ty: foundation.expr_type_id(tree.expr_types, id) ?? foundation.TYPE_ID_UNIT
+        body_mod.push_node(^out, ^^node)
+        out.expr_types.push(foundation.TExprType{id: id, ty: ty})
+    }
+    ^^out
+}
+
+priv splice_find_from_literal_row: fn(tree: foundation.Tree, source: shared3.ComptimeBodySource) -> Int {
+    ^found: -1
+    loop row in 0..<tree.nodes.len() {
+        if tree.nodes[row].span != source.span { skip }
+        ty: foundation.expr_type_id(tree.expr_types, tree.nodes[row].id) ?? skip
+        if ty != source.expected_type { skip }
+        kind: body_mod.kind_at(tree, row)
+        is_hook: if kind == .StaticCall(_, _, method, _, _) {
+            method.name == "from_literal"
+        } else if kind == .MethodCall(_, method, _, _) {
+            method.name == "from_literal"
+        } else {
+            false
+        }
+        if !is_hook { skip }
+        if found >= 0 { return -1 }
+        found = row
+    }
+    found
+}
+
+priv splice_find_default_row: fn(tree: foundation.Tree, source: shared3.ComptimeBodySource) -> Int {
+    ^found: -1
+    loop row in 0..<tree.nodes.len() {
+        if tree.nodes[row].span != source.site_span { skip }
+        ^arg_ids: [Int]{}
+        kind: body_mod.kind_at(tree, row)
+        if kind == .Call(_, _, args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if kind == .StaticCall(_, _, _, _, args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if kind == .MethodCall(_, _, _, args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if kind == .IndirectCall(_, _, args, _) {
+            loop a in args { arg_ids.push(a.value) }
+        } else if kind == .BuiltinMethod(_, _, args) {
+            loop a in args { arg_ids.push(a) }
+        } else if kind == .HandleMethod(_, _, args) {
+            loop a in args { arg_ids.push(a) }
+        } else if kind == .ClosureMethod(_, _, args) {
+            loop a in args { arg_ids.push(a) }
+        } else if kind == .AllocNew(_, args) {
+            loop a in args { arg_ids.push(a.value) }
+        } else {
+            skip
+        }
+        loop arg_id in arg_ids {
+            arg_row: splice_node_row_opt(tree, arg_id)
+            if arg_row < 0 { skip }
+            if tree.nodes[arg_row].span != source.span { skip }
+            ty: foundation.expr_type_id(tree.expr_types, arg_id) ?? skip
+            if ty != source.expected_type { skip }
+            if found >= 0 { return -1 }
+            found = arg_row
+        }
+    }
+    found
+}
+
+priv splice_spans_overlap: fn(a: foundation.Span, b: foundation.Span) -> Bool {
+    a.start <= b.end && b.start <= a.end
+}
+
 // Decide per owner, never per module or frontier. A new helper, a stale
 // cached check, or any other changed input must go through the body pass.
 landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet) {
     if !checked.complete || checked.incomplete_reasons.len() > 0 || checked.faults.len() > 0 || keys.contains("") { return }
     slots: shared3.slots2(checked.functions)
+    ^sources_by_slot: [Int:[Int]]{}
+    loop (i, source) in checked.comptime_body_sources {
+        slot: shared3.comptime_key_row(slots, source.function_key) ?? -1
+        if slot < 0 { skip }
+        if !sources_by_slot.has_key(slot) { sources_by_slot[slot] = [Int]{} }
+        sources_by_slot[slot].push(i)
+    }
     ^done: [Int:Bool]{}
     ^kept: [String]{}
     loop key in keys {
         slot: shared3.comptime_key_row(slots, key) ?? -1
-        if slot < 0 || checked.functions[slot].stand_in {
+        if slot < 0 || checked.functions[slot].stand_in || !sources_by_slot.has_key(slot) {
             kept.push(key.copy())
             skip
         }
         // Validate every changed site before modifying any statement.
         ^patches: [Int:LandedReason]{}
-        eligible: loop (i, source) in checked.comptime_body_sources {
-            if source.function_key != key { skip }
+        eligible: loop i in sources_by_slot[slot] {
+            source: checked.comptime_body_sources[i]
             pair: shared3.comptime_key_set_pair(landed, source.module_identity, source.key) ?? skip
             if !source.local_value || source.local_binding || source.rule != None || source.eval_module != None || source.site_owner != None || source.module_identity != checked.module_identity { break false }
             if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break false }
@@ -955,6 +1333,303 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
         if !done.has_key(row) { checked.comptime_body_sources.push(^^source) }
         row += 1
     }
+}
+
+// Direct per-owner site splice fast-path for pure value landings (`from_literal`,
+// `#run` parameter `default`, and folded automatic `local_value`) as well as
+// failed automatic `local_value` run-time reasons. Validates every site of an
+// owner atomically before mutating its `FnBody`; any non-trivial or ambiguous
+// owner stays in `keys` for the full owner recheck.
+landed_splice_sites: fn(
+    interner: foundation.Interner,
+    checked: ^shared3.GraphModuleResult,
+    keys: ^[String],
+    site_values: [Int:Int],
+    values: [shared3.ComptimeItemValue],
+    landed: shared3.ComptimeKeySet,
+    host_sites: shared3.ComptimeKeySet,
+    allow_value_splice: Bool,
+    changed_rules: shared3.ComptimeKeySet{shared3.ComptimeKeySet{}},
+) {
+    if !checked.complete || checked.incomplete_reasons.len() > 0 || checked.faults.len() > 0 || keys.contains("") { return }
+    slots: shared3.slots2(checked.functions)
+    // Pre-index body sources by owner slot once: O(M) instead of O(K * M).
+    ^sources_by_slot: [Int:[Int]]{}
+    loop (i, source) in checked.comptime_body_sources {
+        slot: shared3.comptime_key_row(slots, source.function_key) ?? -1
+        if slot < 0 { skip }
+        if !sources_by_slot.has_key(slot) { sources_by_slot[slot] = [Int]{} }
+        sources_by_slot[slot].push(i)
+    }
+    ^core_body_keys: [String:Bool]{}
+    loop cb in checked.core_bodies { core_body_keys[cb.key.copy()] = true }
+    ^refs_by_slot: [Int:[foundation.Span]]{}
+    ^refs_indexed: false
+    ^done: [Int:Bool]{}
+    ^kept: [String]{}
+    is_core_mod: names_mod.module_is_core(checked.module_identity)
+    loop key in keys {
+        slot: shared3.comptime_key_row(slots, key) ?? -1
+        if slot < 0 || checked.functions[slot].stand_in || !sources_by_slot.has_key(slot) {
+            kept.push(key.copy())
+            skip
+        }
+        owner_sources: sources_by_slot[slot]
+        ^unlanded_sources: [Int]{}
+        loop i in owner_sources {
+            source: checked.comptime_body_sources[i]
+            if shared3.comptime_key_set_pair(landed, source.module_identity, source.key) == None {
+                unlanded_sources.push(i)
+            }
+        }
+        fn_has_templates: checked.functions[slot].tree.templates.len() > 0
+        fn_is_generic: checked.functions[slot].generic_params.len() > 0
+        fn_has_core_body: core_body_keys.has_key(key)
+        can_splice_values: allow_value_splice && !fn_has_templates && !fn_is_generic && !fn_has_core_body
+        ^patches: [SitePatch]{}
+        ^patched_stmts: [Int:Bool]{}
+        ^patched_nodes: [Int:Bool]{}
+        ^has_local_value_patch: false
+        eligible: loop i in owner_sources {
+            source: checked.comptime_body_sources[i]
+            pair: shared3.comptime_key_set_pair(landed, source.module_identity, source.key) ?? skip
+            if source.local_binding || source.site_owner != None || source.module_identity != checked.module_identity { break false }
+            if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break false }
+            // Case 0: accepted `#Rule` site (no rejection, no held errors) makes
+            // zero AST/BodyTree changes and only removes itself from pending sites.
+            if source.rule != None {
+                if source.rule_held || shared3.comptime_key_set_has(changed_rules, source.module_identity, source.key) { break false }
+                patches.push(SitePatch{kind: SitePatchKind.AcceptedRule, source: i, value: -1})
+                skip
+            }
+            vi: site_values.get(pair) ?? -1
+            if vi < 0 || values[vi].place != Val(shared3.comptime_body_source_place(source)) { break false }
+            // Case 1: failed automatic local_value -> patch Let.local.run_time_reason only.
+            if values[vi].value == .Failed(_) {
+                if !source.local_value || source.eval_module != None { break false }
+                ^at: -1
+                loop si in 0..<checked.functions[slot].tree.stmts.len() {
+                    stmt: body_mod.stmt_at(checked.functions[slot].tree, si)
+                    if stmt == .Let(local, _, _, _) {
+                        if local.span != source.site_span || local.name != source.name { skip }
+                        if at >= 0 || local.generated || local.mutable || local.ty != source.expected_type || local.run_time_reason != None {
+                            at = -1
+                            break
+                        }
+                        at = si
+                    }
+                }
+                if at < 0 || patched_stmts.has_key(at) { break false }
+                patched_stmts[at] = true
+                patches.push(SitePatch{kind: SitePatchKind.Reason, source: i, value: vi, stmt_row: at})
+                skip
+            }
+            if !can_splice_values { break false }
+            if foundation.type_is_none(source.expected_type) || values[vi].ty != source.expected_type { break false }
+            if !splice_value_pure(values[vi].value) { break false }
+            if splice_value_node_kind(interner, values[vi].value, source.expected_type) == None { break false }
+            // Guard against overlapping sites inside the same owner function
+            // (e.g., a `from_literal` inside a `#run` default or `local_value`,
+            // or two `#run` defaults on the same call that may depend on each other).
+            // Only compare `source.span` against caller spans when in the same file.
+            ^overlaps_other: false
+            loop j in owner_sources {
+                if j == i { skip }
+                other: checked.comptime_body_sources[j]
+                if splice_spans_overlap(source.site_span, other.site_span) {
+                    overlaps_other = true
+                    break
+                }
+                if source.eval_module == None && splice_spans_overlap(source.span, other.site_span) {
+                    overlaps_other = true
+                    break
+                }
+                if other.eval_module == None && splice_spans_overlap(source.site_span, other.span) {
+                    overlaps_other = true
+                    break
+                }
+            }
+            if overlaps_other { break false }
+            // Case 2: folded automatic local_value (non-failure).
+            if source.local_value {
+                if source.eval_module != None { break false }
+                // If an unlanded site sits at or after this local binding, it
+                // may read this local (or capture it once folded), so recheck.
+                ^later_unlanded: false
+                loop j in unlanded_sources {
+                    if checked.comptime_body_sources[j].site_span.end >= source.site_span.start {
+                        later_unlanded = true
+                        break
+                    }
+                }
+                if later_unlanded { break false }
+                ^at: -1
+                ^init_id: -1
+                loop si in 0..<checked.functions[slot].tree.stmts.len() {
+                    stmt: body_mod.stmt_at(checked.functions[slot].tree, si)
+                    if stmt == .Let(local, let_ty, init_expr, _) {
+                        if local.span != source.site_span || local.name != source.name { skip }
+                        if at >= 0 || local.generated || local.mutable || local.ty != source.expected_type || local.run_time_reason != None || let_ty == .StrView {
+                            at = -1
+                            break
+                        }
+                        at = si
+                        init_id = init_expr
+                    }
+                }
+                if at < 0 || patched_stmts.has_key(at) { break false }
+                init_row: splice_node_row_opt(checked.functions[slot].tree, init_id)
+                if init_row < 0 || patched_nodes.has_key(init_row) { break false }
+                if checked.functions[slot].tree.nodes[init_row].span != source.span { break false }
+                if foundation.expr_type_id(checked.functions[slot].tree.expr_types, init_id) != Val(source.expected_type) { break false }
+                init_kind: body_mod.kind_at(checked.functions[slot].tree, init_row)
+                if init_kind == .Move(_) || init_kind == .Clone(_, _) || init_kind == .ExplicitCopy(_) { break false }
+                ^children: [Int]{}
+                if !splice_collect_pure_children(checked.functions[slot].tree, init_row, ^children) { break false }
+                patched_stmts[at] = true
+                patched_nodes[init_row] = true
+                ^node_conflict: false
+                loop c in children {
+                    if patched_nodes.has_key(c) {
+                        node_conflict = true
+                        break
+                    }
+                    patched_nodes[c] = true
+                }
+                if node_conflict { break false }
+                has_local_value_patch = true
+                patches.push(SitePatch{kind: SitePatchKind.LocalValue, source: i, value: vi, stmt_row: at, node_row: init_row, new_span: source.span, children: ^^children})
+                skip
+            }
+            // Case 3: pure `from_literal` hook landing.
+            if source.name == "from_literal" {
+                if source.eval_module != None || source.span != source.site_span { break false }
+                node_row: splice_find_from_literal_row(checked.functions[slot].tree, source)
+                if node_row < 0 || patched_nodes.has_key(node_row) { break false }
+                ^children: [Int]{}
+                if !splice_collect_pure_children(checked.functions[slot].tree, node_row, ^children) { break false }
+                patched_nodes[node_row] = true
+                ^node_conflict: false
+                loop c in children {
+                    if patched_nodes.has_key(c) {
+                        node_conflict = true
+                        break
+                    }
+                    patched_nodes[c] = true
+                }
+                if node_conflict { break false }
+                patches.push(SitePatch{kind: SitePatchKind.FromLiteral, source: i, value: vi, node_row: node_row, new_span: source.span, children: ^^children})
+                skip
+            }
+            // Case 4: pure `#run` parameter `default` landing.
+            if source.name == "default" {
+                if splice_default_may_reject(values[vi].value) { break false }
+                node_row: splice_find_default_row(checked.functions[slot].tree, source)
+                if node_row < 0 || patched_nodes.has_key(node_row) { break false }
+                ^children: [Int]{}
+                if !splice_collect_pure_children(checked.functions[slot].tree, node_row, ^children) { break false }
+                patched_nodes[node_row] = true
+                ^node_conflict: false
+                loop c in children {
+                    if patched_nodes.has_key(c) {
+                        node_conflict = true
+                        break
+                    }
+                    patched_nodes[c] = true
+                }
+                if node_conflict { break false }
+                patches.push(SitePatch{kind: SitePatchKind.DefaultArg, source: i, value: vi, node_row: node_row, new_span: source.site_span, children: ^^children})
+                skip
+            }
+            break false
+        } ?? true
+        if !eligible || patches.len() == 0 {
+            kept.push(key.copy())
+            skip
+        }
+        // Apply all validated patches for `key` atomically.
+        if has_local_value_patch && !refs_indexed {
+            loop fact in checked.name_references {
+                rslot: shared3.comptime_key_row(slots, fact.body) ?? -1
+                if rslot < 0 { skip }
+                if !refs_by_slot.has_key(rslot) { refs_by_slot[rslot] = [foundation.Span]{} }
+                refs_by_slot[rslot].push(fact.span)
+            }
+            refs_indexed = true
+        }
+        loop patch in patches {
+            if patch.kind == .AcceptedRule {
+                done[patch.source] = true
+                skip
+            }
+            if patch.kind == .Reason {
+                ^stmt: body_mod.take_stmt(^checked.functions[slot].tree, patch.stmt_row)
+                if stmt.in_place() == .Let(local, _, _, _) {
+                    local.run_time_reason = shared3.comptime_local_value_reason(values[patch.value].value)
+                }
+                body_mod.set_stmt(^checked.functions[slot].tree, patch.stmt_row, ^^stmt)
+                done[patch.source] = true
+                skip
+            }
+            new_kind: splice_value_node_kind(interner, values[patch.value].value, values[patch.value].ty) ?? panic("validated splice value lost its node kind")
+            if patch.kind == .LocalValue && !is_core_mod {
+                init_id: checked.functions[slot].tree.nodes[patch.node_row].id
+                written_tree: splice_extract_computed_tree(checked.functions[slot].tree, patch.node_row, patch.children)
+                binding_span: checked.comptime_body_sources[patch.source].site_span
+                checked.functions[slot].tree.computed.push(foundation.ComputedInitializer{binding: binding_span, root: init_id, tree: ^^written_tree})
+            }
+            body_mod.set_kind(^checked.functions[slot].tree, patch.node_row, ^^new_kind)
+            checked.functions[slot].tree.nodes[patch.node_row].span = patch.new_span
+            loop child_row in patch.children {
+                child_id: checked.functions[slot].tree.nodes[child_row].id
+                body_mod.set_kind(^checked.functions[slot].tree, child_row, foundation.NodeKind.Unit)
+                splice_set_expr_type(^checked.functions[slot].tree.expr_types, child_id, foundation.TYPE_ID_UNIT)
+            }
+            if patch.kind == .LocalValue && refs_by_slot.has_key(slot) {
+                ^stmt: body_mod.take_stmt(^checked.functions[slot].tree, patch.stmt_row)
+                if stmt.in_place() == .Let(_, _, _, span) {
+                    loop read in refs_by_slot[slot] {
+                        if read.start >= span.start && read.start <= span.end && read.end > span.end {
+                            span = foundation.Span{start: span.start, end: read.end}
+                        }
+                    }
+                }
+                body_mod.set_stmt(^checked.functions[slot].tree, patch.stmt_row, ^^stmt)
+            }
+            done[patch.source] = true
+        }
+    }
+    if done.len() == 0 { return }
+    keys = ^^kept
+    ^sources: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^checked.comptime_body_sources)
+    sources.reverse()
+    ^row: 0
+    loop {
+        source: sources.pop() ?? break
+        if !done.has_key(row) { checked.comptime_body_sources.push(^^source) }
+        row += 1
+    }
+}
+
+// Whether any generated codec or derived method is currently queued and unchecked.
+has_pending_generated_demand: fn(graph: ^shared3.RegistrationGraph) -> Bool {
+    if graph.codec_demand.len() > 0 {
+        shared3.codec_demand_flush(^graph.codec_demand[0])
+        if graph.codec_demand[0].order.len() > 0 || graph.codec_wave_rows.len() > 0 {
+            return true
+        }
+    }
+    if graph.derive_demand.len() > 0 {
+        shared3.derive_demand_flush(^graph.derive_demand[0])
+        count: names_mod.name_count(graph.derive_demand[0].keys)
+        loop at in 1..<count {
+            key: graph.derive_demand[0].keys.texts[at]
+            id: types.symbol_find(graph.symbols, key) ?? skip
+            if graph.derive_checked.get(id.id) != None { skip }
+            if graph.derive_method_rows.get(id.id) != None { return true }
+        }
+    }
+    false
 }
 
 priv LandedReaderRow: struct {
@@ -1065,28 +1740,61 @@ priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.Grap
 }
 
 // With no owner key, even a missing row in the new check might mean
-// removal. Replay just the old owners to isolate those contributions.
+// removal. Replay just the old owners to isolate those contributions,
+// unless every `diagnostics`, `comptime_requests`, and `copy_events` row
+// uniquely maps to its owning function via disjoint `source_span`s in
+// monotonic function order (which `sema_merge_body_owners` splices in O(M log F)
+// without needing a replay pass).
 // `exact_int_reachable` is a monotonic OR across bodies, and `#Test` rows
 // (whose keys appear only in `tests` and `injected_function_keys`) are never
 // checked by an owner wave unless one of the dirty `keys` is itself a test.
 priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String]) -> Bool {
-    if !result.complete || result.incomplete_reasons.len() > 0 || result.faults.len() > 0 ||
-        result.diagnostics.len() > 0 || result.eval_answers.len() > 0 ||
-        result.comptime_requests.len() > 0 || result.copy_events.len() > 0 {
+    if !result.complete || result.incomplete_reasons.len() > 0 || result.faults.len() > 0 || result.eval_answers.len() > 0 {
         return false
     }
-    if result.injected_function_keys.len() == 0 && result.tests.len() == 0 {
+    if result.injected_function_keys.len() > 0 || result.tests.len() > 0 {
+        if result.injected_function_keys.len() != result.tests.len() {
+            return false
+        }
+        loop test_fact in result.tests {
+            if !result.injected_function_keys.contains(test_fact.function.key) { return false }
+            if keys.contains(test_fact.function.key) { return false }
+        }
+        loop key in keys {
+            if result.injected_function_keys.contains(key) { return false }
+        }
+    }
+    if result.diagnostics.len() == 0 && result.comptime_requests.len() == 0 && result.copy_events.len() == 0 {
         return true
     }
-    if result.injected_function_keys.len() != result.tests.len() {
-        return false
+    if result.exact_int_reachable { return false }
+    // Avoid span-keying without replay if any function carries macro templates
+    // or any body comptime site evaluates in a foreign module.
+    loop f in result.functions {
+        if f.tree.templates.len() > 0 { return false }
     }
-    loop test_fact in result.tests {
-        if !result.injected_function_keys.contains(test_fact.function.key) { return false }
-        if keys.contains(test_fact.function.key) { return false }
+    loop source in result.comptime_body_sources {
+        if source.eval_module != None { return false }
     }
-    loop key in keys {
-        if result.injected_function_keys.contains(key) { return false }
+    span_map: shared3.sema_span_owner_map(result)
+    if !span_map.disjoint { return false }
+    ^prev: -1
+    loop d in result.diagnostics {
+        slot: shared3.sema_diagnostic_owner_slot(span_map, result.source_file, d)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
+    }
+    prev = -1
+    loop r in result.comptime_requests {
+        slot: shared3.sema_span_owner_slot(span_map, r.span)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
+    }
+    prev = -1
+    loop e in result.copy_events {
+        slot: shared3.sema_span_owner_slot(span_map, e.span)
+        if slot < 0 || slot < prev { return false }
+        prev = slot
     }
     true
 }
@@ -2252,6 +2960,33 @@ local_values_blocked_by: fn(diagnostic: foundation.Diagnostic) -> Bool {
     if diagnostic.severity != diagnostic_mod.ERROR { return false }
     detail: diagnostic.detail.copy() ?? ""
     !detail.starts_with(failure_obligation_mark()) && !detail.starts_with(stale_mark2()) && !detail.starts_with(failure_union_pending_mark())
+}
+
+// Index every newly landed BodyExpression answer (both values and automatic
+// local failures) whose publication place is unique across `values`.
+landed_site_values: fn(values: [ComptimeItemValue], first: Int, landed: ComptimeKeySet) -> [Int:Int] {
+    ^indexed: [Int:Int]{}
+    candidates: [loop i in first..<values.len() if values[i].kind == ComptimeItemKind.BodyExpression && values[i].place != None { i }]
+    if candidates.len() == 0 { return indexed }
+    ^modules: [Int]{}
+    ^rows: [ComptimePlaceRows]{}
+    ^second: [[ComptimePlaceKey:Int]]{}
+    loop (i, value) in values {
+        if !comptime_body_publishes(value.kind) { skip }
+        if value.place == .Val(place) {
+            comptime_body_value_index_row(^modules, ^rows, ^second, value.module_identity, place, i)
+        }
+    }
+    loop i in candidates {
+        if values[i].place == .Val(place) {
+            slot: comptime_module_slot(modules, values[i].module_identity) ?? skip
+            key: comptime_place_find(rows[slot], place.owner, place.source, place.site) ?? skip
+            if second[slot].has_key(key) { skip }
+            pair: comptime_key_set_pair(landed, values[i].module_identity, values[i].key) ?? skip
+            indexed[pair] = i
+        }
+    }
+    indexed
 }
 
 // A failure of an automatic initializer changes only the run-time reason

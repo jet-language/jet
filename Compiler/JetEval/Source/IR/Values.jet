@@ -35,11 +35,12 @@ use {
 // (IRProgram.comptime_values); otherwise the roots are a build invocation
 // (IRProgram.invocation). The build runs on up to `threads` compiler
 // threads (ir_build_roots_in); its module is the same on any count.
-ir_comptime_build: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, item_keys: [String], type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], sources: ^^shared3.SourceTexts, comptime_values: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> shared.IRComptime {
+ir_comptime_build: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, item_keys: [String], type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], sources: ^^shared3.SourceTexts, comptime_values: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, core: shared3.CoreImage?{None}, held_symbols: [String]{[String]{}}) -> shared.IRComptime {
     ^program: shared3.program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants)
     program.comptime_values = comptime_values
     program.invocation = !comptime_values
     shared3.foreign_index(^program, foreign, decls)
+    build_mod.comptime_bind_checks(^program, core, held_symbols)
     ir_comptime_roots(program, item_keys, threads)
 }
 
@@ -55,9 +56,12 @@ ir_comptime_build: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTab
 // the run's `interner`, moved in: the batch's IR interns its own types into
 // it, and its caller takes it back once the batch is done
 // (jet_eval_ir_interner_back). It reads the batch's `sources`, as
-// jet_eval_ir_comptime_build does. The build
-// runs on up to `threads` compiler threads, as jet_eval_ir_comptime_build's.
-ir_comptime_build_over: fn(declared: ^^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, item_keys: [String], landed: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], sources: shared3.SourceTexts, taken_keys: ^names_mod.NameTable, taken: ^[Int], threads: threads_mod.CompilerThreads) -> shared.IRComptime {
+// jet_eval_ir_comptime_build does. Optional `core` exports and `held_symbols`
+// (either `symbol\tkey\tsignature` export rows or plain function keys) persist
+// on `declared.checks` across batches so already-resident Core and comptime
+// helpers bind as external calls instead of re-lowering on every batch. The
+// build runs on up to `threads` compiler threads, as jet_eval_ir_comptime_build's.
+ir_comptime_build_over: fn(declared: ^^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, item_keys: [String], landed: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], sources: shared3.SourceTexts, taken_keys: ^names_mod.NameTable, taken: ^[Int], threads: threads_mod.CompilerThreads, core: shared3.CoreImage?{None}, held_symbols: [String]{[String]{}}) -> shared.IRComptime {
     ^program: ^^declared
     program.comptime_values = true
     if types_mod.symbol_table_count(program.symbols) != types_mod.symbol_table_count(symbols) {
@@ -72,6 +76,7 @@ ir_comptime_build_over: fn(declared: ^^shared3.Program, functions: ^^[foundation
     }
     build_mod.program_bind(^program, functions, decls, threads)
     shared3.foreign_index(^program, foreign, decls)
+    build_mod.comptime_bind_checks(^program, core, held_symbols)
     ir_comptime_roots(program, item_keys, threads)
 }
 

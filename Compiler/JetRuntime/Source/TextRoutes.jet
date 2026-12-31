@@ -62,25 +62,38 @@
     data_value: rt_text_word(value)
     len: rt_text_word(wrapping(value + I64{8}))
     ^hash: wrapping(len * I64{-7046029254386353131}) ~ I64{-3750763034362895579}
-    words: len & I64{-8}
-    ^at: I64{0}
-    loop at < words {
-        mixed: wrapping((hash ~ rt_text_word(wrapping(data_value + at))) * I64{-7046029254386353131})
-        hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
-        at = wrapping(at + I64{8})
-    }
-    if at < len {
+    if (len >= I64{8}) {
+        ^ptr: data_value
+        stop: wrapping(data_value + (len & I64{-8}))
+        loop ptr < stop {
+            mixed: wrapping((hash ~ rt_text_word(ptr)) * I64{-7046029254386353131})
+            hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+            ptr = wrapping(ptr + I64{8})
+        }
+        rem: len & I64{7}
+        if (rem != I64{0}) {
+            ^tail: I64{0}
+            if ((ptr & I64{4095}) <= I64{4088}) {
+                tail = rt_text_word(ptr) & wrapping((I64{1} << (rem << I64{3})) - I64{1})
+            } else {
+                ^end: wrapping(ptr + rem)
+                loop end > ptr {
+                    end = wrapping(end - I64{1})
+                    tail = (tail << I64{8}) | rt_text_byte(end)
+                }
+            }
+            mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})
+            hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+        }
+    } else if (len > I64{0}) {
         ^tail: I64{0}
-        // The 1..7 tail bytes, low first: len's low bits are their count.
-        // Any address at offset <= 4088 within a 4KiB page stays in the mapped page.
-        addr: wrapping(data_value + at)
-        if ((addr & I64{4095}) <= I64{4088}) {
-            tail = rt_text_word(addr) & wrapping((I64{1} << ((len & I64{7}) * I64{8})) - I64{1})
+        if ((data_value & I64{4095}) <= I64{4088}) {
+            tail = rt_text_word(data_value) & wrapping((I64{1} << (len << I64{3})) - I64{1})
         } else {
-            ^end: len
-            loop end > at {
+            ^end: wrapping(data_value + len)
+            loop end > data_value {
                 end = wrapping(end - I64{1})
-                tail = (tail << I64{8}) | rt_text_byte(wrapping(data_value + end))
+                tail = (tail << I64{8}) | rt_text_byte(end)
             }
         }
         mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})

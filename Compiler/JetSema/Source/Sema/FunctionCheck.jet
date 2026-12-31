@@ -298,11 +298,26 @@ function_is_consuming_close_body: fn(kind: foundation.TFuncKind) -> Bool {
 }
 
 priv function_pass_rebind_scope: fn(table: foundation.Interner, caller_delta: [foundation.InternerDelta], body_delta: ^[foundation.InternerDelta], scopes: ^shared3.ScopeTable) {
-    // Light copies already use the compact prefix's ids. The body owns
-    // its delta and can extend it without mutating another worker's rows.
+    // Light copies already use the compact prefix's ids. Reuse this worker's
+    // warm seed delta directly instead of re-locking and copying `type_seed.delta`
+    // on every function.
     if scopes.type_seed == .Val(seed) && scopes.light_types.len() > 0 {
-        guard: seed.guard_read()
-        body_delta = guard.value.delta.copy()
+        if scopes.seed_delta.len() > 0 {
+            swap(^body_delta, ^scopes.seed_delta)
+        } else {
+            guard: seed.guard_read()
+            if guard.value.delta.len() > 0 {
+                body_delta = guard.value.delta.copy()
+                scopes.seed_marks = foundation.InternerMarks{
+                    names: body_delta[0].names.texts.len(),
+                    types: body_delta[0].types.kind.len(),
+                    key_spans: body_delta[0].key_spans.rows.len(),
+                    ranges: body_delta[0].ranges.rows.len(),
+                    nodes: body_delta[0].nodes.rows.len(),
+                    places: body_delta[0].places.texts.len(),
+                }
+            }
+        }
     }
     if caller_delta.len() == 0 || caller_delta[0].types.kind.len() == 0 { return }
     // Serial checks and nested scopes can contain caller-local types. The
@@ -314,6 +329,131 @@ priv function_pass_rebind_scope: fn(table: foundation.Interner, caller_delta: [f
         if rebound.id == id.id { skip }
         shared3.scope_note_binding_edit(^scopes, index)
         scopes.bindings[index].symbol.ty = rebound
+    }
+}
+
+priv delta_truncate_to: fn(delta: ^foundation.InternerDelta, marks: foundation.InternerMarks) {
+    names_mod.name_table_truncate(^delta.names, if marks.names < 1 { 1 } else { marks.names })
+    names_mod.name_table_truncate(^delta.places, if marks.places < 1 { 1 } else { marks.places })
+    type_i_ds.type_columns_truncate(^delta.types, marks.types)
+    type_i_ds.type_sides_truncate(^delta.key_spans, marks.key_spans)
+    type_i_ds.type_sides_truncate(^delta.ranges, marks.ranges)
+    type_i_ds.type_sides_truncate(^delta.nodes, marks.nodes)
+    if delta.answers.used > 0 { delta.answers = foundation.AnswerTable{} }
+    delta.keeps_resolved = false
+    delta.projecting.clear()
+    delta.circle.clear()
+    delta.asked.clear()
+}
+
+priv delta_truncate_empty: fn(delta: ^foundation.InternerDelta) {
+    delta_truncate_to(^delta, foundation.InternerMarks{names: 1, types: 0, key_spans: 0, ranges: 0, nodes: 0, places: 1})
+}
+
+priv delta_marks_equal: fn(left: foundation.InternerMarks, right: foundation.InternerMarks) -> Bool {
+    left.names == right.names && left.types == right.types && left.key_spans == right.key_spans && left.ranges == right.ranges && left.nodes == right.nodes && left.places == right.places
+}
+
+priv fast_body_uses_delta: fn(flat: foundation.FnBody, base_types: Int) -> Bool {
+    if Int{flat.ret.id} >= base_types { return true }
+    if flat.failure_carrier == {
+        .Result(success, error) -> if Int{success.id} >= base_types || Int{error.id} >= base_types { return true }
+        .Optional(value) -> if Int{value.id} >= base_types { return true }
+        .Diverges(value) -> if Int{value.id} >= base_types { return true }
+        .Infallible -> {}
+    }
+    if flat.kind == {
+        .Method(_, owner_type) -> if Int{owner_type.id} >= base_types { return true }
+        .TraitMethod(_, _, owner_type, _, _) -> if Int{owner_type.id} >= base_types { return true }
+        .TopLevel -> {}
+    }
+    loop param in flat.params {
+        if Int{param.ty.id} >= base_types || Int{param.local.ty.id} >= base_types || Int{param.local.persist_ty.id} >= base_types { return true }
+    }
+    false
+}
+
+priv check_side_outputs_need_delta: fn(type_delta: [foundation.InternerDelta], scopes: shared3.ScopeTable, context: shared3.CheckContext, comptime_requests: [shared3.ComptimeRequest], comptime_requests_start: Int) -> Bool {
+    if type_delta.len() == 0 { return false }
+    base_types: type_delta[0].base.types
+    base_places: if scopes.type_seed != None && scopes.light_types.len() > 0 { if scopes.seed_marks.places < 1 { 1 } else { scopes.seed_marks.places } } else { 1 }
+    if type_delta[0].places.texts.len() > base_places { return true }
+    if comptime_requests.len() > comptime_requests_start { return true }
+    if context.comptime_body_sources.len() > 0 || context.recorded_calls.len() > 0 || context.eval_walk.answers.len() > 0 { return true }
+    loop ty in context.failure_union_members {
+        if Int{ty.id} >= base_types { return true }
+    }
+    loop ev in context.copy_events {
+        if Int{ev.facts.source.id} >= base_types || Int{ev.facts.target.id} >= base_types { return true }
+    }
+    false
+}
+
+// Same output construction as `shared3.function_result`, taking out the result
+// fields via `replace` so `context`'s reusable scratch storage stays alive.
+priv function_pass_result: fn(value: ^^foundation.FnBody?, function_key: String, context: ^shared3.CheckContext) -> shared3.FunctionResult {
+    ^row_fault: replace(^context.fault, None)
+    comptime_body_sources: shared3.comptime_body_sources_finish(replace(^context.comptime_body_sources, [shared3.StagedBodyRow]{}), ^row_fault)
+    fault: if row_fault == .Val(reason) { Val("function `{function_key}`: {reason}") } else { None }
+    complete: value != None && fault == None
+    ^incomplete_reasons: if complete { [String]{} } else { replace(^context.incomplete_reasons, [String]{}) }
+    if row_fault == .Val(reason) && !incomplete_reasons.contains(reason) { incomplete_reasons.push("{reason}") }
+    failed_locals: if complete {
+        foundation.SymbolLocalKeys?{None}
+    } else {
+        Val(replace(^context.arena.tree.symbols, foundation.SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{names_mod.NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}))
+    }
+    shared3.FunctionResult{
+        value: if complete { ^^value } else { None },
+        complete: complete,
+        exact_int_reachable: context.exact_int_reachable,
+        copy_events: replace(^context.copy_events, [shared3.Event]{}),
+        comptime_body_sources: comptime_body_sources,
+        generic_crossing_facts: shared3.GenericCrossingFacts{
+            function_key: function_key.copy(),
+            autodiff_safe_panic: context.autodiff_safe_panic,
+            autodiff_unsafe_panic: context.autodiff_unsafe_panic,
+            generic_crossings: replace(^context.generic_crossings, [shared3.GenericCrossing]{}),
+            generic_calls: replace(^context.generic_calls, [shared3.GenericCall]{}),
+            generic_duties: shared3.generic_duties_held(replace(^context.generic_duties, [shared3.RecordedDuty]{})),
+            streams: None,
+        },
+        failure: Val(shared3.FunctionFailureFacts{
+            function_key: function_key.copy(),
+            direct: context.failure_direct_source,
+            edges: replace(^context.failure_edges, [String]{}),
+            union_members: replace(^context.failure_union_members, [foundation.TypeID]{}),
+            union_cases: replace(^context.failure_union_cases, [shared3.FailureCase]{}),
+            union_edges: shared3.failure_union_edges_once(replace(^context.failure_union_edges, [String]{})),
+            union_general: context.failure_union_general || context.failure_direct_source,
+        }),
+        incomplete_reasons: incomplete_reasons,
+        failed_locals: ^^failed_locals,
+        eval_answers: replace(^context.eval_walk.answers, [shared3.Answer]{}),
+        recorded_calls: replace(^context.recorded_calls, [shared3.RecordedCall]{}),
+        fault: fault,
+    }
+}
+
+function_delta_recycle: fn(scopes: ^shared3.ScopeTable) {
+    if scopes.type_delta.len() == 0 { return }
+    is_seeded: scopes.type_seed != None && scopes.light_types.len() > 0
+    if is_seeded {
+        delta_truncate_to(^scopes.type_delta[0], scopes.seed_marks)
+        if scopes.seed_delta.len() == 0 {
+            swap(^scopes.seed_delta, ^scopes.type_delta)
+        } else {
+            scopes.type_delta.clear()
+        }
+        return
+    }
+    delta_truncate_empty(^scopes.type_delta[0])
+    if scopes.scratch.spare_delta.len() == 0 {
+        if scopes.type_delta.pop() == .Val(spare) {
+            scopes.scratch.spare_delta.push(^^spare)
+        }
+    } else {
+        scopes.type_delta.clear()
     }
 }
 
@@ -376,7 +516,18 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     function_pass_rebind_scope(program.registration_graph.interner, caller_delta, ^type_delta, ^scopes)
     // The graph stays as it is until the pass ends, so what a type resolves
     // to is kept with the pass's own types.
-    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner)) }
+    if type_delta.len() == 0 {
+        marks: foundation.interner_marks(program.registration_graph.interner)
+        if scopes.scratch.spare_delta.pop() == .Val(spare) {
+            if delta_marks_equal(spare.base, marks) {
+                type_delta.push(^^spare)
+            } else {
+                type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner))
+            }
+        } else {
+            type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner))
+        }
+    }
     type_delta[0].keeps_resolved = true
     type_delta[0].asked = [foundation.AskedRow]{}
     if program.registration_graph.asked != None { shared3.asked_module_card(^type_delta, program.registration_graph, owner_key, updated.module_identity) }
@@ -387,6 +538,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     }
     function_kind: function_pass_rebind_kind(program.registration_graph.interner, caller_delta, ^type_delta, raw_function_kind)
     diagnostics_start: diagnostics.len()
+    comptime_requests_start: comptime_requests.len()
     module_identity: updated.module_identity
     // The module's identity text: the symbol keys and the checked function name it.
     module_text_value: shared3.scope_environment_module_text(updated, program)
@@ -536,7 +688,9 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                             flat.receiver_footprint = shared3.for_method_span(graph.modules[module_index_value], func.span)
                         }
                     }
-                    function_pass_hand_delta(^scopes, ^type_delta)
+                    base_places: if scopes.type_seed != None && scopes.light_types.len() > 0 { if scopes.seed_marks.places < 1 { 1 } else { scopes.seed_marks.places } } else { 1 }
+                    fast_keep: fast_body_uses_delta(flat, type_delta[0].base.types) || type_delta[0].places.texts.len() > base_places
+                    function_pass_hand_delta(^scopes, ^type_delta, keep_rows: fast_keep)
                     return shared3.FunctionResult{
                         value: Val(flat),
                         complete: true,
@@ -566,9 +720,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
             if shared3.registration_module_index_text(graph, func.definition_module) == .Val(site) { shared3.asked_module_card(^type_delta, graph, owner_key, graph.modules[site].module_identity) }
         }
     }
-    ^check: shared3.body_check_init(tables, false)
-    shared3.function_scratch_swap(^scopes.scratch, ^check.context)
-    shared3.function_ownership_swap(^scopes.scratch, ^check.state, ^check.tail_store)
+    ^check: shared3.body_check_take(^scopes.scratch, tables, false)
     if func.span.start >= foundation.TEMPLATE_SPAN_BASE {
         seg_guard: updated.source_segments.guard_read()
         if seg_guard.value.len() > 0 {
@@ -584,8 +736,9 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         check.context.filed_expr_ids.try_reserve(nodes) !! ()
     }
     ^has_initial_own: false
+    ^saved_own: [foundation.ASTTables]{}
     if initial_own.pop() == .Val(own_tables) {
-        check.tables_own = own_tables
+        saved_own.push(replace(^check.tables_own, ^^own_tables))
         has_initial_own = true
     }
     if name_delta.pop() == .Val(d) { check.context.type_delta.push(d) }
@@ -1122,21 +1275,30 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     shared3.diagnostics_at_source(^check.diagnostics, diagnostics_start, check.context.arena.tree.templates)
     shared3.body_check_swap_diagnostics(^check, ^diagnostics)
     shared3.body_check_swap_scopes(^check, ^scopes)
-    shared3.function_ownership_return(^scopes.scratch, ^check.state, ^check.tail_store)
     oversized: nodes > shared3.FUNCTION_SCRATCH_LIMIT || check.context.arena.tree.nodes.len() > shared3.FUNCTION_SCRATCH_LIMIT
     if !complete {
-        if has_initial_own { initial_own.push(^^check.tables_own) }
+        if has_initial_own {
+            back: saved_own.pop() ?? overlay.ast_tables_over(tables)
+            initial_own.push(replace(^check.tables_own, ^^back))
+        }
         if check.context.type_delta.pop() == .Val(d) { name_delta.push(d) }
-        shared3.function_scratch_return(^scopes.scratch, ^check.context, oversized)
-        function_pass_hand_delta(^scopes, ^type_delta)
-        return shared3.function_result(None, owner_key, ^^check.context)
+        keep_rows: check_side_outputs_need_delta(type_delta, scopes, check.context, comptime_requests, comptime_requests_start)
+        function_pass_hand_delta(^scopes, ^type_delta, keep_rows: keep_rows)
+        res: function_pass_result(None, owner_key, ^check.context)
+        shared3.body_check_return(^scopes.scratch, ^^check, oversized)
+        return res
     }
     source_line_value: source_line ?? {
-        if has_initial_own { initial_own.push(^^check.tables_own) }
+        if has_initial_own {
+            back: saved_own.pop() ?? overlay.ast_tables_over(tables)
+            initial_own.push(replace(^check.tables_own, ^^back))
+        }
         if check.context.type_delta.pop() == .Val(d) { name_delta.push(d) }
-        shared3.function_scratch_return(^scopes.scratch, ^check.context, oversized)
-        function_pass_hand_delta(^scopes, ^type_delta)
-        return shared3.function_result(None, owner_key, ^^check.context)
+        keep_rows: check_side_outputs_need_delta(type_delta, scopes, check.context, comptime_requests, comptime_requests_start)
+        function_pass_hand_delta(^scopes, ^type_delta, keep_rows: keep_rows)
+        res: function_pass_result(None, owner_key, ^check.context)
+        shared3.body_check_return(^scopes.scratch, ^^check, oversized)
+        return res
     }
     source_file: shared3.shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
     ^visibility: foundation.NameVisibility.Private
@@ -1241,7 +1403,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     arena_tree: ^^check.context.arena.tree
     check.context.arena.tree = body_mod.tree_new()
     shared3.function_scratch_reset<foundation.TypeID>(^check.context.arena.arena_syntax)
-    ^flat: shared3.body_flat_function(type_delta, ^^built, ^^arena_tree, program, ^check.context)
+    ^flat: shared3.body_flat_function(type_delta, ^^built, ^^arena_tree, program, ^check.context, is_cold: func.is_cold, toolchain_entry: func.toolchain_entry)
     may_demand_conversion: check.context.arena.may_demand_conversion
     if contract.complete { flat.predicates = ^^contract.predicates }
     flat.derivations = replace(^check.context.derivations, [foundation.MarkerDerivation]{})
@@ -1254,19 +1416,28 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         shared3.check_function(tables, func, flat, updated, program, function_generic_params, ^type_delta, ^diagnostics)
         shared3.diagnostics_at_source(^diagnostics, diagnostics_start, flat.tree.templates)
     }
-    if has_initial_own { initial_own.push(^^check.tables_own) }
+    if has_initial_own {
+        back: saved_own.pop() ?? overlay.ast_tables_over(tables)
+        initial_own.push(replace(^check.tables_own, ^^back))
+    }
     streams: if stand_in == None { shared3.stream_transfers(type_delta, flat, updated, program, ^check.context) } else { shared3.StreamTransfers?{None} }
     if check.context.type_delta.pop() == .Val(d) { name_delta.push(d) }
-    shared3.function_scratch_return(^scopes.scratch, ^check.context, oversized)
-    function_pass_hand_delta(^scopes, ^type_delta)
+    keep_rows: if type_delta.len() > 0 && type_id_ops.delta_has_rows(type_delta[0]) {
+        shared3.fn_body_uses_delta(flat, type_delta[0].base.types, type_delta[0].base.names) || check_side_outputs_need_delta(type_delta, scopes, check.context, comptime_requests, comptime_requests_start)
+    } else {
+        false
+    }
+    function_pass_hand_delta(^scopes, ^type_delta, keep_rows: keep_rows)
     if stand_in == .Val(replacement) {
         flat.stand_in = true
-        ^result: shared3.function_result(Val(^^flat), owner_key, ^^check.context)
+        ^result: function_pass_result(Val(^^flat), owner_key, ^check.context)
+        shared3.body_check_return(^scopes.scratch, ^^check, oversized)
         result.failure = Val(replacement.failure.copy())
         if !may_demand_conversion { result.prelude_demands = Val([shared3.PreludeConversionDemand]{}) }
         return result
     }
-    ^checked: shared3.function_result(Val(^^flat), owner_key, ^^check.context)
+    ^checked: function_pass_result(Val(^^flat), owner_key, ^check.context)
+    shared3.body_check_return(^scopes.scratch, ^^check, oversized)
     checked.generic_crossing_facts.streams = streams
     if !may_demand_conversion { checked.prelude_demands = Val([shared3.PreludeConversionDemand]{}) }
     checked
@@ -1310,15 +1481,44 @@ function_marked_block_wrap: fn(tables: foundation.ASTTables, own: foundation.AST
 // them and renumbers the body and the comptime requests the pass handed
 // out. A pass that ends without a body hands them over too: its requests
 // (a checked text's tree) still name them.
-function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundation.InternerDelta]) {
+function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundation.InternerDelta], keep_rows: Bool{true}) {
     if type_delta.len() > 0 {
         if type_delta[0].answers.used > 0 { type_delta[0].answers = foundation.AnswerTable{} }
         type_delta[0].keeps_resolved = false
-        // Before the delta may be dropped below.
+        type_delta[0].projecting.clear()
+        type_delta[0].circle.clear()
+        // Before the delta may be dropped or recycled below.
         scopes.asked = replace(^type_delta[0].asked, [foundation.AskedRow]{})
         kept: replace(^type_delta[0].settled, foundation.SettledTypes{})
         if kept.base > 0 { scopes.settled = ^^kept }
-        if !type_id_ops.delta_has_rows(type_delta[0]) { type_delta.clear() }
+        is_seeded: scopes.type_seed != None && scopes.light_types.len() > 0
+        if !keep_rows {
+            if is_seeded {
+                delta_truncate_to(^type_delta[0], scopes.seed_marks)
+                if scopes.seed_delta.len() == 0 {
+                    swap(^scopes.seed_delta, ^type_delta)
+                } else {
+                    type_delta.clear()
+                }
+            } else {
+                delta_truncate_empty(^type_delta[0])
+                if scopes.scratch.spare_delta.len() == 0 {
+                    if type_delta.pop() == .Val(spare) {
+                        scopes.scratch.spare_delta.push(^^spare)
+                    }
+                } else {
+                    type_delta.clear()
+                }
+            }
+        } else if !type_id_ops.delta_has_rows(type_delta[0]) {
+            if !is_seeded && scopes.scratch.spare_delta.len() == 0 {
+                if type_delta.pop() == .Val(spare) {
+                    scopes.scratch.spare_delta.push(^^spare)
+                }
+            } else {
+                type_delta.clear()
+            }
+        }
     }
     swap(^scopes.type_delta, ^type_delta)
 }
@@ -1992,6 +2192,10 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
         scope_rollback(^module_scopes, mark)
         loop answer in ^^checked.eval_answers { eval_answer_put(^eval_answers, answer) }
         retypes: expr_number_accept_retypes(^number_known, ^^number_found)
+        if retypes {
+            function_delta_recycle(^module_scopes)
+            skip
+        }
         if !retypes {
             graph: program.registration_graph
             if graph.asked == .Val(log) {

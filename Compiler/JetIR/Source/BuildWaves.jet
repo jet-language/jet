@@ -117,36 +117,62 @@ BuildSeat: struct {
     job: Atomic<Int>,
 }
 
-// Only capture-dependent jobs are pinned. Ordinary jobs stay in the
-// immutable round queue. The largest jobs are claimable by any free
-// worker even when their stripe owner is still building captures. Below
-// that prefix each lane and its thieves share one strided cursor.
-WaveLane: struct {
-    next: Atomic<Int>,
+// Dynamic work-stealing scheduler constants. Heavy functions (AST node count
+// >= WAVE_HEAVY_NODES) are prioritized 1-at-a-time; lighter functions are
+// claimed in adaptive chunks up to WAVE_CHUNK_SIZE.
+WAVE_HEAVY_NODES: 256
+WAVE_CHUNK_SIZE: 6
+
+priv RowClaim: struct {
+    flag: Atomic<Int>,
 }
 
-WaveWork: struct {
-    head: Atomic<Int>,
-    prefix: Int,
-    lanes: [WaveLane],
-    order: [Int],
+priv ClaimedJob: struct {
+    index: Int,
+    job: shared3.WaveJob,
+}
+
+priv WaveLambdaDone: struct {
+    job: shared3.WaveJob,
+    local: Int,
+    failures: [shared3.Failure],
+}
+
+priv DynQueueState: struct {
+    jobs: [shared3.WaveJob],
+    keyed_jobs_keys: names.NameTable,
+    keyed_jobs: [Int],
+    heavy: [Int],
+    normal: [Int],
+    normal_head: Int{0},
+    active: Int{0},
+    waiting: Int{0},
+    aborted: Bool{false},
+}
+
+priv DynamicWave: struct {
+    state: Shared<DynQueueState>,
+    cond: Condition,
+    row_claims: [RowClaim],
+    waiters: Atomic<Int>{Atomic<Int>.new(0)},
+    workers: Int,
 }
 
 WavePart: struct {
     part: Int,
     modules: [shared3.Module],
-    pinned: [Int],
-    lane: Int,
+    pinned: [ClaimedJob],
     scratch: shared3.Scratch,
 }
 
-// A part's round built: its module, its builds in order, and its panic text
-// (empty when it built every job) with the queue index of the job it was
-// building (-1: none).
+// A part's drain result: its module, its builds in order, any worker-local
+// lambdas built inline, and its panic text (empty when it built every job)
+// with the queue index of the job it was building (-1: none).
 WaveRound: struct {
     part: Int,
     modules: [shared3.Module],
     built: [WaveBuilt],
+    lambdas: [WaveLambdaDone]{[WaveLambdaDone]{}},
     stop: String,
     job: Int,
     scratch: shared3.Scratch{shared3.Scratch{}},
@@ -165,7 +191,7 @@ WaveGlued: struct {
 // reachable rows per part to widen a large build.
 BUILD_MAX_PARTS: 24
 
-finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?, has_core_kept: Bool{false}) -> shared3.Result2 {
+finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?, has_core_kept: Bool{false}, base_types: Int{0}, base_names: Int{0}) -> shared3.Result2 {
     if trace_sink == .Val(sink) { sink.begin("ir.build.order", "", -1, -1) }
     ^jobs: ^^owned_jobs
     ^built_parts: ^^owned_built
@@ -225,7 +251,7 @@ finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned
         roots_merged.push(^^entry_root)
     }
     if trace_sink == .Val(sink) { sink.end("ir.build.order", jobs.len()) }
-    merged: shared3.merge_with(^^parts, ^^preps, roots_merged, entry_index, ^^base_interner, true, trace_sink)
+    merged: shared3.merge_with(^^parts, ^^preps, roots_merged, entry_index, ^^base_interner, true, trace_sink, base_types: base_types, base_names: base_names)
     shared3.Result2{program: ^^merged, failures: failures}
 }
 
@@ -249,11 +275,26 @@ build_queue_add: fn(queue: ^BuildQueue, found: ^^[shared3.WaveJob]) {
 }
 
 // Whether `job` builds a plain function, found by its checked row.
-waves_plain: fn(job: shared3.WaveJob) -> Bool { job.lambda < 0 && job.args.len() == 0 }
+waves_plain: fn(job: shared3.WaveJob) -> Bool { job.lambda < 0 && job.args.len() == 0 && job.arg_ids.len() == 0 }
+
+priv wave_job_copy: fn(job: shared3.WaveJob) -> shared3.WaveJob {
+    shared3.WaveJob{
+        key: job.key.copy(),
+        row: job.row,
+        args: job.args.copy(),
+        arg_ids: job.arg_ids.copy(),
+        lambda: job.lambda,
+        part: job.part,
+        local: job.local,
+    }
+}
 
 // Whether a job of `job`'s function is queued.
 build_known: fn(q: BuildQueue, job: shared3.WaveJob) -> Bool {
-    if waves_plain(job) { return q.row_jobs[job.row] >= 0 }
+    if waves_plain(job) {
+        if job.row >= 0 && job.row < q.row_jobs.len() { return q.row_jobs[job.row] >= 0 }
+        return false
+    }
     names.name_column_value(q.keyed_jobs_keys, q.keyed_jobs, job.key) != None
 }
 
@@ -261,157 +302,350 @@ build_known: fn(q: BuildQueue, job: shared3.WaveJob) -> Bool {
 build_note: fn(q: ^BuildQueue, index: Int) {
     if waves_plain(q.jobs[index]) {
         row: q.jobs[index].row
-        q.row_jobs[row] = index
+        if row >= 0 && row < q.row_jobs.len() { q.row_jobs[row] = index }
     } else { names.name_column_set(^q.keyed_jobs_keys, ^q.keyed_jobs, q.jobs[index].key, index) }
 }
 
-// Builds the queued jobs from `from` on and every job they queue, in rounds,
-// and returns how many it built. A round builds the jobs the last round
-// queued (the first round, those from `from` on): a lambda job on the part
-// that queued it, other bodies heaviest first with work stealing.
-// Every part with jobs builds on its own thread (on the calling
-// thread when there is one part), reading the checked program in place;
-// then each part's module returns to its slot and the jobs its builds found
-// are queued, part by part and in build order. A part that failed ends the
-// build, naming the job it was building.
-build_drain: fn(p: shared3.Program, slots: ^[[shared3.Module]], built_parts: ^[[WaveBuilt]], buffers: ^[shared3.Scratch], seats: [BuildSeat], queue: ^BuildQueue, from: Int) -> Int {
-    count: slots.len()
-    ^made: 0
-    ^start: from
-    loop start < queue.jobs.len() {
-        end: queue.jobs.len()
-        ^indices: ([loop _ in 0..<count { [Int]{} }])
-        ^movable: 0
-        ^weights: [Int]{}
-        weights.try_reserve(end - start) !! ()
-        loop index in start..<end {
-            if queue.jobs[index].lambda >= 0 {
-                part: queue.jobs[index].part
-                indices[part].push(index)
-                // The capture layout belongs to this part even if it is idle.
-                weights.push(0)
-            } else {
-                row: queue.jobs[index].row
-                // A bad job must fail in its seat, not in the scheduler.
-                weights.push(if row >= 0 && row < p.functions.len() { 1 + p.functions[row].tree.nodes.len() } else { 1 })
-                movable += 1
-            }
+priv dyn_push_batch: fn(p: shared3.Program, s: ^DynQueueState, pending: ^^[shared3.WaveJob]) -> Int {
+    ^added: 0
+    loop job in ^^pending {
+        plain: waves_plain(job)
+        if !plain {
+            if names.name_column_value(s.keyed_jobs_keys, s.keyed_jobs, job.key) != None { skip }
         }
-        prefix: if movable < count * 4 { movable } else { count * 4 }
-        ^work: WaveWork{head: 0, prefix: prefix, lanes: [WaveLane]{}, order: [Int]{}}
-        work.order.try_reserve(movable) !! ()
-        if movable > 0 {
-            loop offset in threads_mod.compiler_threads_heaviest_first(weights) {
-                if weights[offset] > 0 { work.order.push(start + offset) }
-            }
+        row: job.row
+        index: s.jobs.len()
+        if !plain {
+            names.name_column_set(^s.keyed_jobs_keys, ^s.keyed_jobs, job.key, index)
         }
-        ^parts: [WavePart]{}
-        ^free: 0
-        loop part in 0..<count {
-            // Pinned workers are busy with captures. They can steal later,
-            // but must not displace an idle worker from the movable prefix.
-            if indices[part].len() == 0 {
-                if free >= movable { skip }
-                free += 1
-            }
-            lane: work.lanes.len()
-            work.lanes.push(WaveLane{next: 0})
-            parts.push(WavePart{part: part, modules: foundation.compiler_take_rows<shared3.Module>(^slots[part]), pinned: foundation.compiler_take_rows<Int>(^indices[part]), lane: lane, scratch: replace(^buffers[part], shared3.Scratch{})})
-        }
-        ^rounds: [WaveRound]{}
-        if count == 1 {
-            loop part in foundation.compiler_take_rows<WavePart>(^parts) { rounds.push(build_round_part(p, seats, queue, work, part)) }
+        s.jobs.push(^^job)
+        weight: if row >= 0 && row < p.functions.len() { 1 + p.functions[row].tree.nodes.len() } else { 1 }
+        if weight >= WAVE_HEAVY_NODES {
+            s.heavy.push(index)
         } else {
-            rounds.try_reserve(parts.len()) !! ()
-            build_round(p, seats, queue, work, ^parts, ^rounds)
+            s.normal.push(index)
         }
-        loop at in 0..<rounds.len() {
-            if rounds[at].stop != "" {
-                threads_mod.compiler_threads_failed(TaskFailure.Panicked(build_stop_text(queue.jobs, rounds[at].stop, rounds[at].job)))
-            }
+        added += 1
+    }
+    added
+}
+
+priv dyn_abort: fn(dyn: DynamicWave) {
+    ^permit: dyn.state.guard_edit()
+    permit.value.aborted = true
+    dyn.cond.notify_all()
+}
+
+// Serial drain for a one-part build: runs directly on the calling thread with
+// zero lock or task overhead so a failing job panics directly in place.
+priv build_serial_drain: fn(p: shared3.Program, slots: ^[[shared3.Module]], built_parts: ^[[WaveBuilt]], buffers: ^[shared3.Scratch], queue: ^BuildQueue, from: Int) -> Int {
+    ^made: 0
+    ^cursor: from
+    loop cursor < queue.jobs.len() {
+        job: wave_job_copy(queue.jobs[cursor])
+        ^built: wave_job(^slots[0][0], p, job, 0, ^buffers[0], queue.row_jobs)
+        built.index = cursor
+        if built.found.len() > 0 {
+            build_queue_add(^queue, foundation.compiler_take_rows<shared3.WaveJob>(^built.found))
         }
-        loop at in 0..<rounds.len() {
-            part: rounds[at].part
-            swap(^buffers[part], ^rounds[at].scratch)
-            swap(^slots[part], ^rounds[at].modules)
-            loop row in 0..<rounds[at].built.len() {
-                if rounds[at].built[row].found.len() > 0 {
-                    build_queue_add(^queue, foundation.compiler_take_rows<shared3.WaveJob>(^rounds[at].built[row].found))
-                }
-            }
-            made += rounds[at].built.len()
-            built_parts[part].extend(foundation.compiler_take_rows<WaveBuilt>(^rounds[at].built))
-        }
-        start = end
+        built_parts[0].push(^^built)
+        made += 1
+        cursor += 1
     }
     made
 }
 
-// Builds `parts`' rounds, each on a task of its own whose failure this
-// thread catches as the round's stop, with the job its seat names; appends
-// them in part order. (A build of one part builds on the calling thread,
-// where a failure is the job's own panic: ir_build_drain.)
-build_round: fn(p: shared3.Program, seats: [BuildSeat], queue: BuildQueue, work: WaveWork, parts: ^[WavePart], done: ^[WaveRound]) {
+// Builds the queued jobs from `from` on and every job they reach using a
+// single persistent dynamic work-stealing wave (no lockstep BFS barriers).
+// Plain functions deduplicate lock-free via `row_claims`; lambdas run inline
+// on the worker that owns their enclosing capture layout; heavy functions are
+// prioritized 1-at-a-time while lighter functions are claimed in adaptive
+// chunks. Deterministic output order is established by `finish2` + `merge_with`.
+build_drain: fn(p: shared3.Program, slots: ^[[shared3.Module]], built_parts: ^[[WaveBuilt]], buffers: ^[shared3.Scratch], seats: [BuildSeat], queue: ^BuildQueue, from: Int) -> Int {
+    if from >= queue.jobs.len() { return 0 }
+    count: slots.len()
+    if count == 1 {
+        return build_serial_drain(p, ^slots, ^built_parts, ^buffers, ^queue, from)
+    }
+    ^row_claims: [RowClaim]{}
+    row_claims.try_reserve(p.functions.len()) !! ()
+    loop r in 0..<p.functions.len() {
+        claimed: if r < queue.row_jobs.len() && queue.row_jobs[r] >= 0 { 1 } else { 0 }
+        row_claims.push(RowClaim{flag: claimed})
+    }
+    ^pinned_per_part: ([loop _ in 0..<count { [ClaimedJob]{} }])
+    ^heavy_weighted: [{weight: Int, index: Int}]{}
+    ^normal: [Int]{}
+    loop index in from..<queue.jobs.len() {
+        if queue.jobs[index].lambda >= 0 {
+            part: queue.jobs[index].part
+            pinned_per_part[part].push(ClaimedJob{index: index, job: wave_job_copy(queue.jobs[index])})
+        } else {
+            row: queue.jobs[index].row
+            weight: if row >= 0 && row < p.functions.len() { 1 + p.functions[row].tree.nodes.len() } else { 1 }
+            if weight >= WAVE_HEAVY_NODES {
+                heavy_weighted.push({weight: weight, index: index})
+            } else {
+                normal.push(index)
+            }
+        }
+    }
+    // Sort ascending so `.pop()` claims the heaviest jobs first.
+    if heavy_weighted.len() > 1 {
+        heavy_weighted.sort_by(fn(left: {weight: Int, index: Int}, right: {weight: Int, index: Int}) { left.weight <=> right.weight })
+    }
+    ^heavy: [Int]{}
+    heavy.try_reserve(heavy_weighted.len()) !! ()
+    loop item in heavy_weighted { heavy.push(item.index) }
+    state: DynQueueState{
+        jobs: foundation.compiler_take_rows<shared3.WaveJob>(^queue.jobs),
+        keyed_jobs_keys: replace(^queue.keyed_jobs_keys, names.name_column_table()),
+        keyed_jobs: replace(^queue.keyed_jobs, names.name_column()),
+        heavy: ^^heavy,
+        normal: ^^normal,
+        normal_head: 0,
+        active: count,
+        waiting: 0,
+        aborted: false,
+    }
+    dyn: DynamicWave{state: Shared.new(^^state), cond: Condition.new(), row_claims: ^^row_claims, workers: count}
+    ^parts: [WavePart]{}
+    parts.try_reserve(count) !! ()
+    loop part in 0..<count {
+        parts.push(WavePart{
+            part: part,
+            modules: foundation.compiler_take_rows<shared3.Module>(^slots[part]),
+            pinned: foundation.compiler_take_rows<ClaimedJob>(^pinned_per_part[part]),
+            scratch: replace(^buffers[part], shared3.Scratch{}),
+        })
+    }
+    ^rounds: [WaveRound]{}
+    rounds.try_reserve(count) !! ()
+    build_round(p, seats, queue.copies, queue.published, dyn, ^parts, ^rounds)
+    // Move shared queue tables back into `queue` before checking panics so
+    // `build_stop_text` can name the exact failing job.
+    if true {
+        ^permit: dyn.state.guard_edit()
+        queue.jobs = foundation.compiler_take_rows<shared3.WaveJob>(^permit.value.jobs)
+        queue.keyed_jobs_keys = replace(^permit.value.keyed_jobs_keys, names.name_column_table())
+        queue.keyed_jobs = replace(^permit.value.keyed_jobs, names.name_column())
+    }
+    loop at in 0..<rounds.len() {
+        if rounds[at].stop != "" {
+            threads_mod.compiler_threads_failed(TaskFailure.Panicked(build_stop_text(queue.jobs, rounds[at].stop, rounds[at].job)))
+        }
+    }
+    // Sync `queue.row_jobs` for plain functions added during this drain so a
+    // subsequent `entry` drain sees them as already built.
+    loop index in from..<queue.jobs.len() {
+        if waves_plain(queue.jobs[index]) {
+            row: queue.jobs[index].row
+            if row >= 0 && row < queue.row_jobs.len() && queue.row_jobs[row] < 0 {
+                queue.row_jobs[row] = index
+            }
+        }
+    }
+    ^made: 0
+    loop at in 0..<rounds.len() {
+        part: rounds[at].part
+        swap(^buffers[part], ^rounds[at].scratch)
+        swap(^slots[part], ^rounds[at].modules)
+        made += rounds[at].built.len()
+        built_parts[part].extend(foundation.compiler_take_rows<WaveBuilt>(^rounds[at].built))
+        // Record inline-built worker lambdas into `queue.jobs` and `built_parts`.
+        loop ldone in foundation.compiler_take_rows<WaveLambdaDone>(^rounds[at].lambdas) {
+            lindex: queue.jobs.len()
+            queue.jobs.push(^^ldone.job)
+            build_note(^queue, lindex)
+            built_parts[part].push(WaveBuilt{index: lindex, local: ldone.local, found: [shared3.WaveJob]{}, failures: ^^ldone.failures})
+            made += 1
+        }
+    }
+    made
+}
+
+// Wraps one worker so any panic immediately wakes all waiting siblings via
+// `dyn_abort` before returning its stop record (zero deadlock on panic).
+priv build_worker_guarded: fn(p: shared3.Program, seats: [BuildSeat], copies: Shared<WaveCopies>, published: Atomic<Int>, dyn: DynamicWave, owned: ^^WavePart) -> WaveRound {
+    part: owned.part
+    ^res: WaveRound{part: part, modules: [shared3.Module]{}, built: [WaveBuilt]{}, stop: "", job: -1}
+    ir_build_worker_guard: #Task(.Group) {
+        inner: #Task ^^owned { build_dynamic_part(p, seats, copies, published, dyn, ^^owned) }
+        res = inner.join() !! {
+            dyn_abort(dyn)
+            WaveRound{part: part, modules: [shared3.Module]{}, built: [WaveBuilt]{}, stop: threads_mod.compiler_threads_failure_text(err), job: seats[part].job.load()}
+        }
+    }
+    res
+}
+
+// Spawns `parts` concurrently and collects their completed rounds in part order.
+build_round: fn(p: shared3.Program, seats: [BuildSeat], copies: Shared<WaveCopies>, published: Atomic<Int>, dyn: DynamicWave, parts: ^[WavePart], done: ^[WaveRound]) {
     head: parts.pop() ?? return
-    part: head.part
     ir_build_threads: #Task(.Group) {
-        building: #Task ^^head { build_round_part(p, seats, queue, work, ^^head) }
-        build_round(p, seats, queue, work, ^parts, ^done)
-        done.push(building.join() !! WaveRound{part: part, modules: [shared3.Module]{}, built: [WaveBuilt]{}, stop: threads_mod.compiler_threads_failure_text(err), job: seats[part].job.load()})
+        building: #Task ^^head { build_worker_guarded(p, seats, copies, published, dyn, ^^head) }
+        build_round(p, seats, copies, published, dyn, ^parts, ^done)
+        done.push(threads_mod.compiler_threads_joined(building))
     }
 }
 
 // A failed part's panic text with the function it was building, so an
 // internal error reads the same on any count of parts above one.
 build_stop_text: fn(jobs: [shared3.WaveJob], stop: String, job: Int) -> String {
-    if job < 0 { return "the IR build stopped: {stop}" }
+    if job < 0 || job >= jobs.len() { return "the IR build stopped: {stop}" }
     "the IR build of {jobs[job].key} stopped: {stop}"
 }
 
-// Claims on each stripe are monotonically increasing. Once a stripe is
-// empty it stays empty, so no completion counter or waiting is needed.
-build_round_part: fn(p: shared3.Program, seats: [BuildSeat], queue: BuildQueue, work: WaveWork, owned: ^^WavePart) -> WaveRound {
+priv build_dynamic_part: fn(p: shared3.Program, seats: [BuildSeat], copies: Shared<WaveCopies>, published: Atomic<Int>, dyn: DynamicWave, owned: ^^WavePart) -> WaveRound {
     ^w: ^^owned
     ^built: [WaveBuilt]{}
-    stride: work.lanes.len()
-    built.try_reserve(w.pinned.len() + work.order.len().div_nonneg(stride)) !! ()
-    ^taking_head: work.prefix > 0
-    ^pinned: 0
-    ^lane: w.lane
-    ^left: stride
-    loop left > 0 {
-        ^index: -1
-        if pinned < w.pinned.len() {
-            index = w.pinned[pinned]
-            pinned += 1
-        } else if taking_head {
-            at: work.head.add(1)
-            if at >= work.prefix {
-                taking_head = false
-                if work.prefix == work.order.len() { break }
-                skip
-            }
-            index = work.order[at]
-        } else {
-            at: work.prefix + lane + work.lanes[lane].next.add(stride)
-            if at >= work.order.len() {
-                left -= 1
-                lane += 1
-                if lane == stride { lane = 0 }
-                skip
-            }
-            index = work.order[at]
-        }
-        seats[w.part].job.store(index)
-        if seats.len() > 1 { wave_import(^w.modules[0], ^w.scratch, queue.copies, queue.published) }
+    ^lambdas: [WaveLambdaDone]{}
+    ^local_batch: [ClaimedJob]{}
+    ^local_pinned: [shared3.WaveJob]{}
+    ^pending_push: [shared3.WaveJob]{}
+    empty_rows: [Int]{}
+    ^last_job: -1
+    // First process any initially pinned jobs (e.g., lambdas queued by entry).
+    loop item in foundation.compiler_take_rows<ClaimedJob>(^w.pinned) {
+        seats[w.part].job.store(item.index)
+        last_job = item.index
+        if seats.len() > 1 { wave_import(^w.modules[0], ^w.scratch, copies, published) }
         start: w.modules[0].functions.len()
-        ^made: wave_job(^w.modules[0], p, queue.jobs[index], w.part, ^w.scratch, queue.row_jobs)
-        if seats.len() > 1 { wave_publish(w.modules[0], start, queue.copies, queue.published) }
-        made.index = index
+        ^made: wave_job(^w.modules[0], p, item.job, w.part, ^w.scratch, empty_rows, dyn.row_claims)
+        if seats.len() > 1 { wave_publish(w.modules[0], start, copies, published) }
+        made.index = item.index
+        loop fjob in foundation.compiler_take_rows<shared3.WaveJob>(^made.found) {
+            if fjob.lambda >= 0 {
+                local_pinned.push(^^fjob)
+            } else {
+                if waves_plain(fjob) && fjob.row >= 0 && fjob.row < dyn.row_claims.len() {
+                    if dyn.row_claims[fjob.row].flag.load() != 0 { skip }
+                    if !dyn.row_claims[fjob.row].flag.compare_exchange(0, 1) { skip }
+                }
+                pending_push.push(^^fjob)
+            }
+        }
         built.push(^^made)
     }
+    loop {
+        // 1. Drain worker-local lambdas immediately (zero locks!).
+        if local_pinned.len() > 0 {
+            ljob: threads_mod.compiler_threads_taken(^local_pinned)
+            if last_job >= 0 { seats[w.part].job.store(last_job) }
+            if seats.len() > 1 { wave_import(^w.modules[0], ^w.scratch, copies, published) }
+            start: w.modules[0].functions.len()
+            ^made: wave_job(^w.modules[0], p, ljob, w.part, ^w.scratch, empty_rows, dyn.row_claims)
+            if seats.len() > 1 { wave_publish(w.modules[0], start, copies, published) }
+            loop fjob in foundation.compiler_take_rows<shared3.WaveJob>(^made.found) {
+                if fjob.lambda >= 0 {
+                    local_pinned.push(^^fjob)
+                } else {
+                    if waves_plain(fjob) && fjob.row >= 0 && fjob.row < dyn.row_claims.len() {
+                        if dyn.row_claims[fjob.row].flag.load() != 0 { skip }
+                        if !dyn.row_claims[fjob.row].flag.compare_exchange(0, 1) { skip }
+                    }
+                    pending_push.push(^^fjob)
+                }
+            }
+            lambdas.push(WaveLambdaDone{job: ^^ljob, local: made.local, failures: foundation.compiler_take_rows<shared3.Failure>(^made.failures)})
+            if pending_push.len() > 0 && dyn.waiters.load() > 0 {
+                ^permit: dyn.state.guard_edit()
+                if dyn_push_batch(p, ^permit.value, foundation.compiler_take_rows<shared3.WaveJob>(^pending_push)) > 0 {
+                    if permit.value.waiting > 0 { dyn.cond.notify_all() }
+                }
+            }
+            skip
+        }
+        // 2. Drain locally claimed chunk of non-lambda jobs.
+        if local_batch.len() > 0 {
+            item: threads_mod.compiler_threads_taken(^local_batch)
+            seats[w.part].job.store(item.index)
+            last_job = item.index
+            if seats.len() > 1 { wave_import(^w.modules[0], ^w.scratch, copies, published) }
+            start: w.modules[0].functions.len()
+            ^made: wave_job(^w.modules[0], p, item.job, w.part, ^w.scratch, empty_rows, dyn.row_claims)
+            if seats.len() > 1 { wave_publish(w.modules[0], start, copies, published) }
+            made.index = item.index
+            loop fjob in foundation.compiler_take_rows<shared3.WaveJob>(^made.found) {
+                if fjob.lambda >= 0 {
+                    local_pinned.push(^^fjob)
+                } else {
+                    if waves_plain(fjob) && fjob.row >= 0 && fjob.row < dyn.row_claims.len() {
+                        if dyn.row_claims[fjob.row].flag.load() != 0 { skip }
+                        if !dyn.row_claims[fjob.row].flag.compare_exchange(0, 1) { skip }
+                    }
+                    pending_push.push(^^fjob)
+                }
+            }
+            built.push(^^made)
+            if pending_push.len() > 0 && dyn.waiters.load() > 0 {
+                ^permit: dyn.state.guard_edit()
+                if dyn_push_batch(p, ^permit.value, foundation.compiler_take_rows<shared3.WaveJob>(^pending_push)) > 0 {
+                    if permit.value.waiting > 0 { dyn.cond.notify_all() }
+                }
+            }
+            skip
+        }
+        // 3. Flush pending pushes and claim the next batch (or park until work/done).
+        ^got_work: false
+        if true {
+            ^permit: dyn.state.guard_edit()
+            if pending_push.len() > 0 {
+                if dyn_push_batch(p, ^permit.value, foundation.compiler_take_rows<shared3.WaveJob>(^pending_push)) > 0 {
+                    if permit.value.waiting > 0 { dyn.cond.notify_all() }
+                }
+            }
+            ^done_here: false
+            loop {
+                if permit.value.aborted {
+                    done_here = true
+                    break
+                }
+                if permit.value.heavy.len() > 0 {
+                    idx: permit.value.heavy.pop() ?? break
+                    local_batch.push(ClaimedJob{index: idx, job: wave_job_copy(permit.value.jobs[idx])})
+                    got_work = true
+                    break
+                }
+                avail: permit.value.normal.len() - permit.value.normal_head
+                if avail > 0 {
+                    take: if avail <= dyn.workers { 1 } else if avail < dyn.workers * WAVE_CHUNK_SIZE { avail.div_nonneg(dyn.workers) } else { WAVE_CHUNK_SIZE }
+                    head: permit.value.normal_head
+                    // Push in reverse so `compiler_threads_taken` pops FIFO.
+                    ^k: take
+                    loop k > 0 {
+                        k -= 1
+                        idx: permit.value.normal[head + k]
+                        local_batch.push(ClaimedJob{index: idx, job: wave_job_copy(permit.value.jobs[idx])})
+                    }
+                    permit.value.normal_head = head + take
+                    got_work = true
+                    break
+                }
+                permit.value.active -= 1
+                if permit.value.active == 0 {
+                    dyn.cond.notify_all()
+                    done_here = true
+                    break
+                }
+                permit.value.waiting += 1
+                _: dyn.waiters.add(1)
+                ^wait_ok: true
+                permit.wait(dyn.cond, fn(s) { s.aborted || s.active == 0 || s.heavy.len() > 0 || s.normal_head < s.normal.len() }) !! { wait_ok = false }
+                permit.value.waiting -= 1
+                _: dyn.waiters.add(-1)
+                if !wait_ok || permit.value.aborted || permit.value.active == 0 {
+                    done_here = true
+                    break
+                }
+                permit.value.active += 1
+            }
+            if done_here { break }
+        }
+        if !got_work { break }
+    }
     seats[w.part].job.store(-1)
-    WaveRound{part: w.part, modules: foundation.compiler_take_rows<shared3.Module>(^w.modules), built: ^^built, stop: "", job: -1, scratch: ^^w.scratch}
+    WaveRound{part: w.part, modules: foundation.compiler_take_rows<shared3.Module>(^w.modules), built: ^^built, lambdas: ^^lambdas, stop: "", job: -1, scratch: ^^w.scratch}
 }
 
 wave_entry: fn(m: ^shared3.Module, p: shared3.Program, part: Int, entry: Int) -> WaveBuilt {
@@ -423,10 +657,14 @@ wave_entry: fn(m: ^shared3.Module, p: shared3.Program, part: Int, entry: Int) ->
 
 // Builds `job` in part `part`'s module: a checked function's id there first
 // (its stub, when an earlier job only referenced it), then its body.
-wave_job: fn(m: ^shared3.Module, p: shared3.Program, job: shared3.WaveJob, part: Int, scratch: ^shared3.Scratch, row_jobs: [Int]) -> WaveBuilt {
+wave_job: fn(m: ^shared3.Module, p: shared3.Program, job: shared3.WaveJob, part: Int, scratch: ^shared3.Scratch, row_jobs: [Int], row_claims: [RowClaim]{[RowClaim]{}}) -> WaveBuilt {
     ^local: job.local
     ^args: [foundation.TypeID]{}
-    loop arg in job.args { args.push(shared3.intern_tid(^m, p, arg)) }
+    if job.arg_ids.len() > 0 {
+        args = job.arg_ids.copy()
+    } else if job.args.len() > 0 {
+        loop arg in job.args { args.push(shared3.intern_tid(^m, p, arg)) }
+    }
     if job.lambda < 0 {
         local = shared3.function_row_id(^m, p, job.row, args) ?? panic("an IR build job names no checked function")
         if m.names.texts[Int{m.functions[local].key.id}] != job.key {
@@ -437,39 +675,85 @@ wave_job: fn(m: ^shared3.Module, p: shared3.Program, job: shared3.WaveJob, part:
     before: m.queue.len()
     ^failures: [shared3.Failure]{}
     shared3.queued2(^m, p, ^failures, shared3.Queued{row: job.row, id: local, args: ^^args, lambda: job.lambda}, ^scratch)
-    WaveBuilt{index: -1, local: local, found: wave_found(m, p, part, before, row_jobs), failures: failures}
+    WaveBuilt{index: -1, local: local, found: wave_found(m, p, part, before, row_jobs, row_claims), failures: failures}
 }
 
 // The functions queued in part `part` from queue row `before` on, as jobs.
-wave_found: fn(m: shared3.Module, p: shared3.Program, part: Int, before: Int, row_jobs: [Int]{[Int]{}}) -> [shared3.WaveJob] {
+// Passes permanent `p.interner` TypeIDs directly in `arg_ids` without any
+// `tid_syntax` -> `intern_tid` round-trip; falls back to `args` only for
+// worker-local delta TypeIDs on non-lambda jobs.
+wave_found: fn(m: shared3.Module, p: shared3.Program, part: Int, before: Int, row_jobs: [Int]{[Int]{}}, row_claims: [RowClaim]{[RowClaim]{}}) -> [shared3.WaveJob] {
     ^found: [shared3.WaveJob]{}
+    live: shared3.interner_live(p.interner)
+    base_tid_limit: if live { p.interner.types.kind.len() } else { 0 }
     loop at in before..<m.queue.len() {
         id: m.queue[at].id
         lambda: m.queue[at].lambda
+        qrow: m.queue[at].row
+        qargs: m.queue[at].args
         // Another part may already own the body. Keep the local stub for
         // merge, but don't materialize a duplicate job and key for it.
-        if lambda < 0 && m.queue[at].args.len() == 0 && row_jobs.len() > 0 && row_jobs[m.queue[at].row] >= 0 { skip }
+        if lambda < 0 && qargs.len() == 0 {
+            if row_claims.len() > 0 && qrow >= 0 && qrow < row_claims.len() && row_claims[qrow].flag.load() != 0 { skip }
+            if row_jobs.len() > 0 && qrow >= 0 && qrow < row_jobs.len() && row_jobs[qrow] >= 0 { skip }
+        }
         ^args: [foundation.Type]{}
-        loop arg in m.queue[at].args { args.push(shared3.tid_syntax(m, p, arg)) }
-        found.push(shared3.WaveJob{key: shared3.name2(m, m.functions[id].key), row: m.queue[at].row, args: ^^args, lambda: lambda, part: if lambda >= 0 { part } else { -1 }, local: if lambda >= 0 { id } else { -1 }})
+        ^arg_ids: [foundation.TypeID]{}
+        if qargs.len() > 0 {
+            ^all_shared: live || lambda >= 0
+            if all_shared && lambda < 0 {
+                loop arg in qargs {
+                    if Int{arg.id} >= base_tid_limit {
+                        all_shared = false
+                        break
+                    }
+                }
+            }
+            if all_shared {
+                arg_ids = qargs.copy()
+            } else {
+                loop arg in qargs { args.push(shared3.tid_syntax(m, p, arg)) }
+            }
+        }
+        found.push(shared3.WaveJob{key: shared3.name2(m, m.functions[id].key), row: qrow, args: ^^args, arg_ids: ^^arg_ids, lambda: lambda, part: if lambda >= 0 { part } else { -1 }, local: if lambda >= 0 { id } else { -1 }})
     }
     found
+}
+
+// Clones the pre-laid-out base module into worker slots `1..<count` in parallel.
+priv clone_base_slot: fn(p: shared3.Program, base: shared3.Module, shared_p: Shared<[shared3.Program]>) -> [shared3.Module] {
+    ^slot: shared3.module_clone_base(p, base)
+    slot.shared_program = Val(shared_p.copy())
+    [shared3.Module]{^^slot}
+}
+
+priv clone_base_slots: fn(p: shared3.Program, base: shared3.Module, shared_p: Shared<[shared3.Program]>, remaining: Int, out: ^[[shared3.Module]]) {
+    if remaining <= 0 { return }
+    if remaining == 1 {
+        out.push(clone_base_slot(p, base, shared_p))
+        return
+    }
+    ir_build_clone_base: #Task(.Group) {
+        last: #Task clone_base_slot(p, base, shared_p)
+        clone_base_slots(p, base, shared_p, remaining - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(last))
+    }
 }
 
 // Describes every part's variant types (ir_debug_variants), builds their
 // drop glue (ir_drop_glues), then the part's merge input
 // (ir_merge_prepare). Launch from the back so each join appends directly
 // in slot order, without moving the growing prefix through every frame.
-waves_glues: fn(p: shared3.Program, slots: ^[[shared3.Module]], count: Int, tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], done: ^[WaveGlued]) {
+waves_glues: fn(p: shared3.Program, slots: ^[[shared3.Module]], count: Int, tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], done: ^[WaveGlued], base_types: Int{0}) {
     if count == 0 { return }
     head_modules: foundation.compiler_take_rows<shared3.Module>(^slots[count - 1])
     if count == 1 {
-        done.push(wave_glues(p, ^^head_modules, tokens, drops))
+        done.push(wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types))
         return
     }
     ir_build_threads: #Task(.Group) {
-        head: #Task ^^head_modules { wave_glues(p, ^^head_modules, tokens, drops) }
-        waves_glues(p, ^slots, count - 1, tokens, drops, ^done)
+        head: #Task ^^head_modules { wave_glues(p, ^^head_modules, tokens, drops, base_types: base_types) }
+        waves_glues(p, ^slots, count - 1, tokens, drops, ^done, base_types: base_types)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -488,23 +772,71 @@ priv wave_claim_drop: fn(drops: [Shared<names.NameTable>], key: String) -> Bool 
     Int{name.id} == next
 }
 
-wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>]) -> WaveGlued {
+wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.TypeToken], drops: [Shared<names.NameTable>], base_types: Int{0}) -> WaveGlued {
     ^modules: ^^owned
     loop at in 0..<modules.len() { shared3.type_display_fill(^modules[at], p, tokens) }
-    shared3.debug_variants(^modules[0], p)
-    // As in ir_drop_glues, building a glue may append more type rows.
-    ^row: 0
-    loop row < modules[0].types.len() {
-        drop: modules[0].types[row].drop
-        if drop.id != U32{0} && shared3.named_function(modules[0], drop) == None {
-            key: shared3.drop_key2(modules[0], row)
-            if shared3.name2(modules[0], drop) == key {
-                if wave_claim_drop(drops, key) {
-                    shared3.drop_glue2(^modules[0], p, row)
-                } else { wave_reference(^modules[0], key) }
+    if base_types == 0 || modules[0].types.len() > base_types {
+        shared3.debug_variants(^modules[0], p)
+    }
+    // As in ir_drop_glues, building a glue may append more type rows. When
+    // `base_types > 0`, build/reference drop glue only for base rows actually
+    // used by functions in this part (transitively as drop glues are added)
+    // plus all worker-added rows `>= base_types`.
+    if base_types == 0 {
+        ^row: 0
+        loop row < modules[0].types.len() {
+            drop: modules[0].types[row].drop
+            if drop.id != U32{0} && shared3.named_function(modules[0], drop) == None {
+                key: shared3.drop_key2(modules[0], row)
+                if shared3.name2(modules[0], drop) == key {
+                    if wave_claim_drop(drops, key) {
+                        shared3.drop_glue2(^modules[0], p, row)
+                    } else { wave_reference(^modules[0], key) }
+                }
+            }
+            row += 1
+        }
+    } else {
+        limit: if base_types < modules[0].types.len() { base_types } else { modules[0].types.len() }
+        ^used_base: [Bool]{}
+        used_base.try_reserve(limit) !! ()
+        loop _ in 0..<limit { used_base.push(false) }
+        ^pending_rows: [Int]{}
+        ^fn_cursor: 0
+        ^new_type_cursor: limit
+        loop {
+            loop fn_cursor < modules[0].functions.len() {
+                res_row: modules[0].functions[fn_cursor].result
+                if res_row >= 0 && res_row < limit && !used_base[res_row] {
+                    used_base[res_row] = true
+                    pending_rows.push(res_row)
+                }
+                loop st in modules[0].functions[fn_cursor].slot_type {
+                    if st >= 0 && st < limit && !used_base[st] {
+                        used_base[st] = true
+                        pending_rows.push(st)
+                    }
+                }
+                fn_cursor += 1
+            }
+            loop new_type_cursor < modules[0].types.len() {
+                pending_rows.push(new_type_cursor)
+                new_type_cursor += 1
+            }
+            if pending_rows.len() == 0 { break }
+            batch: foundation.compiler_take_rows<Int>(^pending_rows)
+            loop row in batch {
+                drop: modules[0].types[row].drop
+                if drop.id != U32{0} && shared3.named_function(modules[0], drop) == None {
+                    key: shared3.drop_key2(modules[0], row)
+                    if shared3.name2(modules[0], drop) == key {
+                        if wave_claim_drop(drops, key) {
+                            shared3.drop_glue2(^modules[0], p, row)
+                        } else { wave_reference(^modules[0], key) }
+                    }
+                }
             }
         }
-        row += 1
     }
     ^preps: [shared3.MergePrep]{}
     preps.push(shared3.merge_prepare(modules[0]))
@@ -665,6 +997,7 @@ WaveJob: struct {
     key: String,
     row: Int,
     args: [foundation.Type],
+    arg_ids: [foundation.TypeID]{[foundation.TypeID]{}},
     lambda: Int,
     part: Int,
     local: Int,
@@ -690,18 +1023,36 @@ build_waves: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, threads: th
 // the returned checked program keeps only an empty placeholder for it.
 kept2: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, release_program: Bool{false}) -> Kept {
     ^p: ^^program
+    has_held: p.checks.extra_held_symbols.len() > 0 || names.name_count(p.checks.held) > 1
+    has_bound: has_held || p.checks.core != None
     if p.wave.slots.len() == 0 {
-        if trace_sink == .Val(sink) { sink.begin("ir.build.reach", "", -1, roots.len()) }
-        rows: [loop root in roots { root.row }]
-        p.wave = if p.core_kept.len() > 0 { wave_reach_kept(p, rows) } else { wave_reach(p, rows, threads) }
-        if trace_sink == .Val(sink) { sink.end("ir.build.reach", p.wave.count) }
+        if !entry && has_bound && p.core_kept.len() == 0 && p.functions.len() <= 4096 {
+            // Already-linked Core/held bodies terminate the walk during
+            // lowering; skip scanning every AST in wave_reach on small
+            // comptime/held closures and size m.ids to p.functions.len().
+        } else {
+            if trace_sink == .Val(sink) { sink.begin("ir.build.reach", "", -1, roots.len()) }
+            rows: [loop root in roots { root.row }]
+            p.wave = if p.core_kept.len() > 0 { wave_reach_kept(p, rows) } else { wave_reach(p, rows, threads) }
+            if trace_sink == .Val(sink) { sink.end("ir.build.reach", p.wave.count) }
+        }
     }
     if trace_sink == .Val(sink) { sink.progress("counters.ir.build.reachable", p.wave.count, p.functions.len()) }
     ^work: if p.wave.count > roots.len() { p.wave.count } else { roots.len() }
     // Already-linked bodies terminate the walk during lowering.
-    held: p.checks.extra_held_symbols.len()
-    if !entry && (held > 0 || p.checks.core != None) && roots.len() > 0 {
-        work = roots.len()
+    if !entry && has_bound && roots.len() > 0 {
+        if p.comptime_values || p.invocation {
+            ^unbound: 0
+            indexed: p.core_bound_symbol.len() == p.functions.len()
+            loop row in 0..<p.functions.len() {
+                if indexed && p.core_bound_symbol[row] != "" { skip }
+                if has_held && held_holds(p.checks, p.functions[row].key) { skip }
+                unbound += 1
+            }
+            work = if unbound > roots.len() { unbound } else { roots.len() }
+        } else {
+            work = roots.len()
+        }
     }
     admitted: x64_admit(threads, work, work, BUILD_NS_PER_FUNCTION)
     scaled: work.div_nonneg(1024)
@@ -718,7 +1069,29 @@ kept2: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, threads: threads_
 // `ir.build.order` (the jobs ranked and the parts gathered), ir_merge's
 // steps and `ir.build.recursion`.
 parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trace_sink: trace.CompilerTraceSink?, release_program: Bool{false}) -> Kept {
-    shared_p: Shared.new([Program]{^^program})
+    ^init_p: ^^program
+    if !init_p.pools.known && !init_p.reactive_known {
+        populate_reactive_facts(^init_p)
+    }
+    ^base_types: 0
+    ^base_names: 0
+    ^base_opt: [Module]{}
+    // Serial pre-layout of all interned types (`prelayout_base_types`) costs
+    // ~300ms single-threaded plus 19x cloning and +56ms in `ir.merge.keys`
+    // freeing cloned type tables, outweighing per-worker lazy layout across
+    // parallel dynamic work-stealing parts. Keep `use_base` disabled for all
+    // part counts so T1 == T20 remains bit-for-bit identical.
+    use_base: false
+    if use_base {
+        if trace_sink == .Val(sink) { sink.begin("ir.build.base_types", "", -1, init_p.types.len()) }
+        ^base: module_for(init_p)
+        prelayout_base_types(^base, ^init_p)
+        base_types = base.types.len()
+        base_names = names.name_count(base.names)
+        base_opt.push(^^base)
+        if trace_sink == .Val(sink) { sink.end("ir.build.base_types", base_types) }
+    }
+    shared_p: Shared.new([Program]{^^init_p})
     ^slots: [[Module]]{}
     ^built_parts: [[WaveBuilt]]{}
     ^seats: [BuildSeat]{}
@@ -731,13 +1104,33 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     if true {
         p_read: shared_p.guard_read()
         ^buffers: [Scratch]{}
-        loop _ in 0..<count {
-            ^slot: module_for(p_read.value[0])
-            slot.shared_program = Val(shared_p.copy())
-            slots.push([Module]{^^slot})
-            built_parts.push([WaveBuilt]{})
-            buffers.push(Scratch{})
-            seats.push(BuildSeat{job: -1})
+        if base_opt.len() > 0 {
+            ^base_mod: threads_mod.compiler_threads_taken(^base_opt)
+            if count > 1 {
+                ^clones: [[Module]]{}
+                clones.try_reserve(count - 1) !! ()
+                clone_base_slots(p_read.value[0], base_mod, shared_p, count - 1, ^clones)
+                base_mod.shared_program = Val(shared_p.copy())
+                slots.push([Module]{^^base_mod})
+                loop clone in foundation.compiler_take_rows<[Module]>(^clones) { slots.push(^^clone) }
+            } else {
+                base_mod.shared_program = Val(shared_p.copy())
+                slots.push([Module]{^^base_mod})
+            }
+            loop _ in 0..<count {
+                built_parts.push([WaveBuilt]{})
+                buffers.push(Scratch{})
+                seats.push(BuildSeat{job: -1})
+            }
+        } else {
+            loop _ in 0..<count {
+                ^slot: module_for(p_read.value[0])
+                slot.shared_program = Val(shared_p.copy())
+                slots.push([Module]{^^slot})
+                built_parts.push([WaveBuilt]{})
+                buffers.push(Scratch{})
+                seats.push(BuildSeat{job: -1})
+            }
         }
         queue.row_jobs.try_reserve(p_read.value[0].functions.len()) !! ()
         queue.jobs.try_reserve(p_read.value[0].wave.count) !! ()
@@ -772,7 +1165,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
         drops: [loop _ in 0..<count { Shared.new(names.name_column_table()) }]
         ^glued: [WaveGlued]{}
         glued.try_reserve(count) !! ()
-        waves_glues(p_read.value[0], ^slots, count, type_tokens, drops, ^glued)
+        waves_glues(p_read.value[0], ^slots, count, type_tokens, drops, ^glued, base_types: base_types)
         if trace_sink == .Val(sink) { sink.end("ir.build.glues", glued.len()) }
         loop at in 0..<glued.len() {
             parts.extend(foundation.compiler_take_rows<Module>(^glued[at].modules))
@@ -819,7 +1212,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
             d2: #Task ^^q1 { q1.len() }
             d3: #Task ^^q2 { q2.len() }
             d4: #Task ^^q3 { q3.len() }
-            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept))
+            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names))
             _: threads_mod.compiler_threads_joined(d0)
             _: threads_mod.compiler_threads_joined(d1)
             _: threads_mod.compiler_threads_joined(d2)
@@ -833,7 +1226,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     program_out.wave = WaveReach{}
     base_interner: ^^program_out.interner
     program_out.interner = type_i_ds.interner_empty()
-    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept)
+    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept, base_types: base_types, base_names: base_names)
     Kept{result: ^^finished, program: ^^program_out}
 }
 }

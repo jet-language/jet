@@ -9,27 +9,63 @@ use core_mem: core.mem
 // lends or owns. The allocator, the atomics and the OS layer keep their own
 // leaves. The `rt_text_` prefix is historical: the text header was the first
 // layout these served.
-priv rt_text_word: fn(address: I64) -> I64 {
+#Inline(Always) priv rt_text_word: fn(address: I64) -> I64 {
     #Raw("address borrows an initialized aligned word in a live native layout the caller holds") {
         return os_load_i64(address)
     }
 }
 
-priv rt_text_store: fn(address: I64, value: I64) {
+#Inline(Always) priv rt_text_store: fn(address: I64, value: I64) {
     #Raw("address is an aligned word of native storage the caller owns or holds the lock for") {
         os_store_i64(address, value)
     }
 }
 
-priv rt_text_byte: fn(address: I64) -> I64 {
+#Inline(Always) priv rt_text_byte: fn(address: I64) -> I64 {
     #Raw("address borrows an initialized byte inside the caller's live buffer") {
         return os_load_u8(address)
     }
 }
 
-priv rt_text_put: fn(address: I64, value: I64) {
+#Inline(Always) priv rt_text_put: fn(address: I64, value: I64) {
     #Raw("address is one exclusively owned writable byte and value is a byte") {
         os_store_u8(address, value)
+    }
+}
+
+#Inline(Always) priv rt_move_24_40: fn(dst: I64, src: I64, len: I64) {
+    #Raw("dst is a fresh compact text buffer and src lends len (24..=40) readable bytes") {
+        if (len <= I64{32}) {
+            os_move_16_32_i64(dst, src, len)
+        } else {
+            os_move_32_64_i64(dst, src, len)
+        }
+    }
+}
+
+#Inline(Always) priv rt_move_1_48: fn(dst: I64, src: I64, len: I64) {
+    #Raw("dst is a fresh 48-byte inline buffer and src lends len (1..=48) readable bytes") {
+        if (len >= I64{32}) {
+            os_move_32_64_i64(dst, src, len)
+        } else if (len >= I64{16}) {
+            os_move_16_32_i64(dst, src, len)
+        } else if (len >= I64{8}) {
+            os_move_8_16_i64(dst, src, len)
+        } else if (len >= I64{4}) {
+            os_move_4_7_i64(dst, src, len)
+        } else {
+            os_move_1_3_i64(dst, src, len)
+        }
+    }
+}
+
+#Inline(Always) priv rt_move_49_128: fn(dst: I64, src: I64, len: I64) {
+    #Raw("dst is a fresh len-byte buffer and src lends len (49..=128) readable bytes") {
+        if (len <= I64{64}) {
+            os_move_32_64_i64(dst, src, len)
+        } else {
+            os_move_64_128_i64(dst, src, len)
+        }
     }
 }
 
@@ -72,11 +108,15 @@ RT_MOVE_STRING_FROM: I64{1024}
             }
             return
         }
-        if (target == source) { return }
         ^to: target
         ^from: source
         ^left: count
-        if (wrapping(to + left) <= from || wrapping(from + left) <= to) {
+        // Branchless |to - from| >= left avoids the 50/50 branch on to < from
+        // for disjoint ranges; to == from has dist == 0 < left and exits below.
+        diff: wrapping(to - from)
+        mask: diff >> I64{63}
+        dist: wrapping((diff ~ mask) - mask)
+        if (dist >= left) {
             if (left >= RT_MOVE_STRING_FROM) {
                 os_copy_ascending_i64(to, from, left)
                 return
@@ -96,7 +136,8 @@ RT_MOVE_STRING_FROM: I64{1024}
             os_move_64_i64(wrapping(end_to - I64{64}), wrapping(end_from - I64{64}))
             return
         }
-        if (from < to && to < wrapping(from + left)) {
+        if (diff == I64{0}) { return }
+        if (diff > I64{0}) {
             loop left >= (I64{128}) {
                 left = wrapping(left - I64{128})
                 os_move_64_i64(wrapping(to + wrapping(left + I64{64})), wrapping(from + wrapping(left + I64{64})))

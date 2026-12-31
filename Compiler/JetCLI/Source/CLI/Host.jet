@@ -1072,7 +1072,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     linked: link_image(names, bytes, sections, retry, base, link_threads, debug_info, debug_link, link_roots)
     errors: ^^linked.errors
     undefined: ^^linked.undefined
-    executable: ^^linked.executable
+    ^executable: ^^linked.executable
     if trace_sink == .Val(sink) {
         sink.end("native.link.image", input_count)
         sink.end("native.link", input_count)
@@ -1085,8 +1085,34 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         loop error in errors { shared4.record2(^census, "-", "native.link", "link", error) }
         return NativeLinked.Failed{failure: shared5.NativeFailure.Faulted}
     }
-    with_command: shared5.native_with_command(executable, result.command_record)
-    NativeLinked.Image{executable: native_with_plugin_parts(with_command, has_plugin_load, plugin_needs, built.plugin_sources)}
+    // Pre-reserve once when both `.jet_command` and plugin parts append to
+    // `tail` so a large executable avoids two consecutive full-image copies.
+    if result.command_record.len() > 0 && has_plugin_load && executable.image_end == 0 && executable.tail.len() >= 64 {
+        executable.tail.try_reserve(result.command_record.len() + 65536) !! ()
+    }
+    plugin_sources: ^^built.plugin_sources
+    release_link_garbage_aside(LinkGarbage{
+        imports: ^^built.imports,
+        runtime_exports: ^^runtime_exports,
+        names: ^^names,
+        link_roots: ^^link_roots,
+        first_facts: ^^first_facts,
+    })
+    with_command: shared5.native_with_command(^^executable, result.command_record)
+    NativeLinked.Image{executable: native_with_plugin_parts(^^with_command, has_plugin_load, plugin_needs, plugin_sources)}
+}
+
+priv LinkGarbage: struct {
+    imports: [String],
+    runtime_exports: shared5.RuntimeExports,
+    names: [String],
+    link_roots: [String],
+    first_facts: shared4.ForeignLinkFacts,
+}
+
+priv release_link_garbage_aside: fn(garbage: ^^LinkGarbage) {
+    released: #Task ^^garbage { garbage.names.len() }
+    released.detach()
 }
 
 // The report of a link that stopped only at C functions the program's
@@ -2002,7 +2028,17 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     dw_save_path: if dw_eligible { dev_world.graph_path(inc_dir, target_binary) } else { "" }
     prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
     if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
-    cached_moment_hooks: tool_stages.moment_hooks(snapshot)
+    ^cached_moment_hooks: [tool_stages.MomentHook]{}
+    if build_core_bound == None && !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && shared5.runtime_embedded() && !shared5.rebuilds_core_flag() {
+        tc: shared5.named_toolchain(snapshot.entry_path)
+        prep_bind: #Task(.Group) {
+            verifying: #Task shared5.verified_core_binding(tc, max_threads: threads)
+            cached_moment_hooks = tool_stages.moment_hooks(snapshot)
+            build_core_bound = Val(threads_mod.compiler_threads_joined(verifying))
+        }
+    } else {
+        cached_moment_hooks = tool_stages.moment_hooks(snapshot)
+    }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None }, known_moment_hooks: Val(cached_moment_hooks))!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
@@ -6481,6 +6517,29 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     native_program_kept(result, inputs, harness, options, runtime, ^census, file, root, ^no_kept, roots: roots, own: own, fenced: fenced, program_only: program_only, incremental: incremental)
 }
 
+// Whether a seccomp or ptrace input recorder may be watching this process.
+// On Linux with both `Seccomp:\t0` and `TracerPid:\t0` in `/proc/self/status`,
+// no recorder can observe `input_trace.trace_tell` stat probes. Any read
+// failure or non-zero mode falls back conservatively to `true`.
+priv input_trace_possible: fn() -[FS.Read]> Bool {
+    status: cli_files.read("/proc/self/status") !! return true
+    !(status.contains("\nSeccomp:\t0\n") && status.contains("\nTracerPid:\t0\n"))
+}
+
+priv LoweringGarbage: struct {
+    decls: types.DeclTable,
+    modules: [shared3_mod.GraphModuleResult],
+    module_table: names_mod.ModuleTable,
+    provider_effects: [String:[String]],
+}
+
+// Drop dead checked lowering metadata (`decls`, `modules`, `module_table`,
+// `provider_effects`) on a detached task while `ir.opt` runs.
+priv release_lowering_aside: fn(garbage: ^^LoweringGarbage) {
+    released: #Task ^^garbage { garbage.modules.len() }
+    released.detach()
+}
+
 native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, core_kept: ^[shared3_mod.CoreKept], roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
@@ -6506,9 +6565,11 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     entry_key: checked.entry_key.copy() ?? ""
     // A recorded run learns what no system call will show. A harness may
     // start any function of the package: its tests, its checks, `test: fn`.
-    starts: [loop function in checked.functions { function.key == entry_key || roots.contains(function.key) || (harness != None && !function.module_name.starts_with("core.") && !function.module_name.starts_with("__core_")) }]
-    seal: if runtime_part_size(CORE_SEAL_FILE) > 0 { CoreSealRead{}.read() } else { None }
-    input_trace.trace_tell(pipeline.unseen_reads(checked.functions, starts, checked.provider_effects, seal))
+    if input_trace_possible() {
+        starts: [loop function in checked.functions { function.key == entry_key || roots.contains(function.key) || (harness != None && !function.module_name.starts_with("core.") && !function.module_name.starts_with("__core_")) }]
+        seal: if runtime_part_size(CORE_SEAL_FILE) > 0 { CoreSealRead{}.read() } else { None }
+        input_trace.trace_tell(pipeline.unseen_reads(checked.functions, starts, checked.provider_effects, seal))
+    }
     // A Linux program that starts no programs and calls no foreign code is
     // locked to the runtime's own system calls and those its effects need.
     // Tests, evaluated expressions, exported hooks, a `jet dev` run and an
@@ -6567,6 +6628,13 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // and is verified through the same x86-64 verifier as runtime-path guests.
     plugin_needs: plugin_needs2(result)
     plugin_bytes: ^^checked.plugin_bytes
+    companions: ^^checked.companions
+    release_lowering_aside(LoweringGarbage{
+        decls: ^^checked.decls,
+        modules: ^^checked.modules,
+        module_table: ^^checked.module_table,
+        provider_effects: ^^checked.provider_effects,
+    })
     guests: plugin_guest_bytes(built.program, root, ^^plugin_bytes)
     ^plugin_sources: [String]{}
     if plugin_verify_literal_guests(built.program, plugin_needs, guests, ^plugin_sources) == .Val(verify_failure) {
@@ -6674,7 +6742,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     }
     program: ^^built.program
     built.program = shared3.module_new()
-    NativeProgram{program: ^^program, plugin_sources: ^^plugin_sources, failure: None, companions: ^^checked.companions, dev_patch_meta: ^^dp_meta}
+    NativeProgram{program: ^^program, plugin_sources: ^^plugin_sources, failure: None, companions: ^^companions, dev_patch_meta: ^^dp_meta}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
@@ -6968,7 +7036,8 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         }
     }
     ^dev_meta: dev_patch.ProgramMeta?{None}
-    if build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs), ^dev_meta, known_sentries: Val(sentries)) == {
+    native_built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs), ^dev_meta, known_sentries: Val(sentries))
+    if ^^native_built == {
         .Failed(output) -> Built.Failed{output: output}
         .Image(executable, path) -> {
             if !link_hooked(options) {
@@ -6993,7 +7062,7 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
                 }
             }
             if build_options.options_value(options, "post_link") == "" {
-                return Built.Image{executable: executable, path: path}
+                return Built.Image{executable: ^^executable, path: ^^path}
             }
             post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs))
         }
@@ -7077,6 +7146,14 @@ output_removed: fn(path: String, inputs: BuildInputSet) -[FS]> {
     if build_output_input_match("{path}.debug", inputs) == None {
         cli_files.remove("{path}.debug").drop("an output without a debug file has none to remove")
     }
+}
+
+// Drop a large linked executable buffer off the main thread once written and
+// recorded in the build receipt (the OS reclaims pages on immediate exit, and
+// long-lived sessions such as `jet dev` finish the drop on the detached task).
+priv release_executable_aside: fn(executable: ^^backend.X64Executable) {
+    released: #Task ^^executable { executable.tail.len() }
+    released.detach()
 }
 
 build_result: fn(file: String, name: String, source: String, color: Bool, asked: build_options.BuildOptions, invocation: InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, known_hooks: [tool_stages.MomentHook]?{None}, known_sentries: Bool?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput {
@@ -7182,7 +7259,8 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
             }
             recorded: source_digests.build_digests(snapshot, options, result.compiler_threads)
             ^written_sha256: ""
-            if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, Val(output_inputs), known_sentries: known_sentries) == {
+            binary_built: build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, Val(output_inputs), known_sentries: known_sentries)
+            if ^^binary_built == {
                 .Failed(failure) -> return failure
                 .Image(executable, written_path) -> {
                     // A link or post-link hook may still move the file.
@@ -7231,6 +7309,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                         }
                     }
                     if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
+                    release_executable_aside(^^executable)
                     if sbom {
                         if build_output_check("{directory}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
                         built = build_sbom(file, effective_name, source, path, color, quiet)
