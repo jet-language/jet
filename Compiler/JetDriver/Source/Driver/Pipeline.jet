@@ -1687,10 +1687,45 @@ priv comptime_watch_reads: fn(graph: shared3.RegistrationGraph, index: ^Comptime
     }
 }
 
+priv comptime_value_has_functions: fn(value: foundation.TComptimeValue) -> Bool {
+    if value == {
+        .Function(_) -> true
+        .List(items) -> {
+            if items.len() == 0 || comptime_value_scalar(items[0]) { return false }
+            loop item in items {
+                if comptime_value_has_functions(item) { return true }
+            }
+            false
+        }
+        .Map(entries) -> {
+            if entries.len() == 0 || comptime_value_scalar(entries[0].value) { return false }
+            loop entry in entries {
+                if comptime_value_has_functions(entry.value) { return true }
+            }
+            false
+        }
+        .Struct(_, fields) -> {
+            loop field in fields {
+                if comptime_value_has_functions(field.value) { return true }
+            }
+            false
+        }
+        .Enum(_, _, args) -> {
+            loop argument in args {
+                if comptime_value_has_functions(argument.value) { return true }
+            }
+            false
+        }
+        .Present(inner) -> comptime_value_has_functions(inner)
+        .Failed(report) -> if report == .Told(inner) { comptime_value_has_functions(inner) } else { false }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit -> false
+    }
+}
+
 // Records the functions landed value `value` of constant `key` names into
 // `held` (ir_reach_held_add).
 comptime_value_functions_note: fn(held: ^core_reach.ReachHeld, key: String, value: foundation.TComptimeValue) {
-    if comptime_value_scalar(value) { return }
+    if !comptime_value_has_functions(value) { return }
     ^functions: names_mod.name_table_sized(4)
     comptime_value_functions(value, ^functions)
     core_reach.reach_held_add(^held, key, functions)
@@ -3721,6 +3756,52 @@ comptime_prefetch_prune: fn(index: ^ComptimeRunIndex, values: [shared3.ComptimeI
         // Keep the typed slot registered in prefetched_nodes until clear.
     }
     index.provisional = ^^live
+}
+
+priv ComptimeCleared: struct {
+    owners: [[Int]]{[[Int]]{}},
+    role_fillers: [String:[ComptimeRoleFiller]]{[String:[ComptimeRoleFiller]]{}},
+    owner_methods: Shared<ComptimeOwnerMethods>{Shared{ComptimeOwnerMethods{}}},
+    render: comptime_items.ComptimeRenderMemo{comptime_items.ComptimeRenderMemo{}},
+    refusals: [Int:String]{[Int:String]{}},
+    expanded_required: [Int:Bool]{[Int:Bool]{}},
+    prefetched: [[shared3.ComptimeFunctionResult]]{[[shared3.ComptimeFunctionResult]]{}},
+    refs: [[ComptimeFunctionRef]]{[[ComptimeFunctionRef]]{}},
+    const_reads: [[String]]{[[String]]{}},
+}
+
+// Moves out cleared per-run caches so `comptime.publish` can drop them in
+// parallel (or detached under `release_state_aside`) instead of serially on
+// the main thread.
+priv comptime_prefetch_take_cleared: fn(index: ^ComptimeRunIndex) -> ComptimeCleared {
+    ^cleared: ComptimeCleared{
+        owners: replace(^index.owners, [[Int]]{}),
+        role_fillers: replace(^index.role_fillers, [String:[ComptimeRoleFiller]]{}),
+        owner_methods: replace(^index.owner_methods, Shared{ComptimeOwnerMethods{}}),
+        render: replace(^index.render, comptime_items.ComptimeRenderMemo{}),
+        refusals: replace(^index.refusals, [Int:String]{}),
+        expanded_required: replace(^index.expanded_required, [Int:Bool]{}),
+    }
+    index.owners_built = false
+    index.provisional.clear()
+    nodes: replace(^index.prefetched_nodes, [Int]{})
+    cleared.prefetched.try_reserve(nodes.len()) !! ()
+    loop node in nodes {
+        if index.prefetched[node].len() > 0 {
+            cleared.prefetched.push(replace(^index.prefetched[node], [shared3.ComptimeFunctionResult]{}))
+        }
+        if index.prefetched_has_refs[node] {
+            cleared.refs.push(replace(^index.prefetched_refs[node], [ComptimeFunctionRef]{}))
+            index.prefetched_has_refs[node] = false
+        }
+        if index.prefetched_has_const_reads[node] {
+            cleared.const_reads.push(replace(^index.prefetched_const_reads[node], [String]{}))
+            index.prefetched_has_const_reads[node] = false
+        }
+        index.prefetched_marks[node] = -1
+        index.prefetched_typed[node] = -1
+    }
+    cleared
 }
 
 // Local initializer reads retain their value watermark. Pending rules,
@@ -5887,10 +5968,15 @@ comptime_flush: fn(
     }
     start: foundation.interner_marks(interner[0])
     helper_count: batch.functions.len()
-    bind_core: !batch.bare && !staging.core_bound && request.comptime_core_exports.len() > 0 && !request.core_seal && !request.every_core_body && request.core_tests == "" && shared4.core_image_mounts(request) && request.core_interface != None
+    has_core_exports: request.comptime_core_index != None || request.comptime_core_exports.len() > 0
+    bind_core: !batch.bare && !staging.core_bound && has_core_exports && !request.core_seal && !request.every_core_body && request.core_tests == "" && shared4.core_image_mounts(request) && request.core_interface != None
     batch_core: if bind_core {
         staging.core_bound = true
-        Val(shared3_mod.CoreImage{exports: request.comptime_core_exports.copy()})
+        if request.comptime_core_index == .Val(idx) {
+            Val(shared3_mod.CoreImage{exports: [U8]{}, index: Val(idx.copy())})
+        } else {
+            Val(shared3_mod.CoreImage{exports: request.comptime_core_exports.copy()})
+        }
     } else { shared3_mod.CoreImage?{None} }
     ^built: shared4.build2(^batch, ^staging, values, graph.decls, graph.symbols, interner.pop() ?? panic("a comptime flush found no interner to build over"), graph.module_table, request.authorized_sources, request.compiler_threads, core: batch_core)!
     if request.trace_sink == .Val(sink) {
@@ -6826,43 +6912,46 @@ priv comptime_seed_core_jci: fn(
 // phase under keep-going, and stops otherwise.
 // Returns whether applying `graph.modules[mod_row]`'s module scope is guaranteed
 // to succeed with zero duplicate-name diagnostics, cached per `mod_row`.
-priv comptime_module_names_clean: fn(graph: shared3.RegistrationGraph, mod_row: Int, cache: ^[Int:Bool]) -> Bool {
+// When `graph_clean` holds (`graph.complete`, not Snapshot, zero registration
+// diagnostics), registration has already verified uniqueness of `mod.symbols`
+// and `mod.imports` (and `Err` is a compiler builtin that does not collide).
+// Only cross-file inline peer extensions can still collide, checked via the
+// peer group's prebuilt O(1) `lifted` hash table without allocating a NameTable.
+priv comptime_module_names_clean: fn(graph: shared3.RegistrationGraph, mod_row: Int, graph_clean: Bool, cache: ^[Int:Bool]) -> Bool {
+    if !graph_clean { return false }
     if cache.get(mod_row) == .Val(ok) { return ok }
-    if !graph.complete || shared4.has_errors2(graph.diagnostics) {
-        cache[mod_row] = false
-        return false
-    }
     mod: graph.modules[mod_row]
-    ^seen: names_mod.name_table_sized(mod.symbols.len() + 16)
     ^clean: true
-    loop sym in mod.symbols {
-        if sym.name == "Err" || names_mod.name_find(seen, sym.name) != None {
-            clean = false
-            break
-        }
-        ^_: names_mod.name_intern(^seen, sym.name)
-    }
-    if clean {
-        loop imp in mod.imports {
-            loop binding in imp.bindings {
-                if binding.local == "Err" || names_mod.name_find(seen, binding.local) != None {
-                    clean = false
-                    break
-                }
-                ^_: names_mod.name_intern(^seen, binding.local)
-            }
-            if !clean { break }
-        }
-    }
-    if clean && mod.peer_group >= 0 && mod.peer_group < graph.peer_groups.len() {
-        loop owner in graph.peer_groups[mod.peer_group].bindings {
-            if owner.module_index == mod_row { skip }
-            sym_name: graph.modules[owner.module_index].symbols[owner.row].name
-            if sym_name == "Err" || names_mod.name_find(seen, sym_name) != None {
+    if mod.peer_group >= 0 && mod.peer_group < graph.peer_groups.len() {
+        pg: graph.peer_groups[mod.peer_group]
+        if pg.bindings.len() > 0 {
+            if !names_mod.module_is_none(pg.only) {
                 clean = false
-                break
+            } else {
+                loop sym in mod.symbols {
+                    if shared3.registration_first_peer(graph, mod_row, sym.name, names_mod.name_text_hash(sym.name)) == .Val(peer_at) {
+                        peer: pg.members[peer_at]
+                        if peer.kind != .Module && peer.owner != mod.module_identity {
+                            clean = false
+                            break
+                        }
+                    }
+                }
+                if clean {
+                    loop imp in mod.imports {
+                        loop binding in imp.bindings {
+                            if shared3.registration_first_peer(graph, mod_row, binding.local, names_mod.name_text_hash(binding.local)) == .Val(peer_at) {
+                                peer: pg.members[peer_at]
+                                if peer.kind != .Module && peer.owner != mod.module_identity {
+                                    clean = false
+                                    break
+                                }
+                            }
+                        }
+                        if !clean { break }
+                    }
+                }
             }
-            ^_: names_mod.name_intern(^seen, sym_name)
         }
     }
     cache[mod_row] = clean
@@ -6899,11 +6988,37 @@ priv comptime_fast_intn_fits: fn(value: Int, signed: Bool, bits: Int) -> Bool {
     false
 }
 
-priv comptime_fast_extract_int: fn(tables: foundation.ASTTables, node: foundation.ExprNode) -> Int? {
-    if node.id < tables.expr_base { return None }
+priv comptime_fast_primitive_type: fn(ty: foundation.Type) -> foundation.TypeID? {
+    if ty == .Int { return Val(foundation.TYPE_ID_INT) }
+    if ty == .Float { return Val(foundation.TYPE_ID_FLOAT) }
+    if ty == .Bool { return Val(foundation.TYPE_ID_BOOL) }
+    if ty == .String { return Val(foundation.TYPE_ID_STRING) }
+    if ty == .Char { return Val(foundation.TYPE_ID_CHAR) }
+    if ty == .IntN(signed, bits) { return comptime_fast_intn_type(signed, bits) }
+    None
+}
+
+priv comptime_fast_type_is_primitive_tree: fn(ty: foundation.Type) -> Bool {
+    if comptime_fast_primitive_type(ty) != None { return true }
+    if ty == .List(inner) { return comptime_fast_type_is_primitive_tree(inner) }
+    if ty == .Option(inner) { return comptime_fast_type_is_primitive_tree(inner) }
+    if ty == .Map(k, _, v) {
+        if comptime_fast_primitive_type(k) == .Val(kt) && kt != foundation.TYPE_ID_FLOAT {
+            return comptime_fast_type_is_primitive_tree(v)
+        }
+        return false
+    }
+    false
+}
+
+priv comptime_fast_extract_int: fn(tables: foundation.ASTTables, node: foundation.ExprNode, depth: Int) -> Int? {
+    if depth <= 0 || node.id < tables.expr_base { return None }
     row: Int{node.id - tables.expr_base}
     if row < 0 || row >= tables.expr_tag.len() { return None }
     tag: tables.expr_tag[row]
+    if tag == .Paren {
+        return comptime_fast_extract_int(tables, foundation.ast_expr_paren(tables, node).value, depth - 1)
+    }
     if tag == .Int {
         v: foundation.ast_expr_int(tables, node)
         if v.width != None { return None }
@@ -6912,107 +7027,346 @@ priv comptime_fast_extract_int: fn(tables: foundation.ASTTables, node: foundatio
     if tag == .Unary {
         u: foundation.ast_expr_unary(tables, node)
         if u.op != .Neg { return None }
-        if u.operand.id < tables.expr_base { return None }
-        orow: Int{u.operand.id - tables.expr_base}
-        if orow < 0 || orow >= tables.expr_tag.len() || tables.expr_tag[orow] != .Int { return None }
-        v: foundation.ast_expr_int(tables, u.operand)
-        if v.width != None { return None }
-        return Val(-v.value)
+        inner: comptime_fast_extract_int(tables, u.operand, depth - 1) ?? return None
+        return Val(0 - inner)
+    }
+    if tag == .Binary {
+        b: foundation.ast_expr_binary(tables, node)
+        a: comptime_fast_extract_int(tables, b.left, depth - 1) ?? return None
+        c: comptime_fast_extract_int(tables, b.right, depth - 1) ?? return None
+        if b.op == .Add { return Val(a + c) }
+        if b.op == .Sub { return Val(a - c) }
+        if b.op == .Mul { return Val(a * c) }
+        if b.op == .BitAnd { return Val(a & c) }
+        if b.op == .BitOr { return Val(a | c) }
+        if b.op == .BitXor { return Val(a ~ c) }
+        if b.op == .Shl {
+            if a < 0 || c < 0 || c > 62 { return None }
+            return Val(a * (1 << c))
+        }
+        if b.op == .Shr {
+            if a < 0 || c < 0 || c > 62 { return None }
+            return Val(a /% (1 << c))
+        }
+        if b.op == .FloorDiv {
+            if a < 0 || c <= 0 { return None }
+            return Val(a /% c)
+        }
+        if b.op == .Mod {
+            if a < 0 || c <= 0 { return None }
+            return Val(a % c)
+        }
+        return None
     }
     None
 }
 
+priv comptime_fast_extract_str: fn(graph: shared3.RegistrationGraph, tables: foundation.ASTTables, node: foundation.ExprNode, depth: Int) -> String? {
+    if depth <= 0 || node.id < tables.expr_base { return None }
+    row: Int{node.id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return None }
+    tag: tables.expr_tag[row]
+    if tag == .Paren {
+        return comptime_fast_extract_str(graph, tables, foundation.ast_expr_paren(tables, node).value, depth - 1)
+    }
+    if tag == .Str {
+        s: foundation.ast_expr_str(tables, node)
+        if s.parts.len() == 0 { return Val("") }
+        if s.parts.len() == 1 {
+            if s.parts[0] == .Lit(name) { return Val(names_mod.ast_name_text(graph.interner.names, name)) }
+            return None
+        }
+        ^pieces: [String]{}
+        loop part in s.parts {
+            if part == .Lit(name) {
+                pieces.push(names_mod.ast_name_text(graph.interner.names, name))
+            } else {
+                return None
+            }
+        }
+        return Val(pieces.join(""))
+    }
+    if tag == .Binary {
+        b: foundation.ast_expr_binary(tables, node)
+        if b.op != .Add { return None }
+        left: comptime_fast_extract_str(graph, tables, b.left, depth - 1) ?? return None
+        right: comptime_fast_extract_str(graph, tables, b.right, depth - 1) ?? return None
+        return Val("{left}{right}")
+    }
+    None
+}
+
+priv ComptimeFastVal: struct {
+    ty: foundation.TypeID,
+    value: foundation.TComptimeValue,
+}
+
+priv comptime_fast_eval_expr: fn(graph: shared3.RegistrationGraph, tables: foundation.ASTTables, node: foundation.ExprNode, expected: foundation.TypeID, depth: Int) -> ComptimeFastVal? {
+    if depth <= 0 || node.id < tables.expr_base { return None }
+    row: Int{node.id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return None }
+    tag: tables.expr_tag[row]
+    if tag == .Paren {
+        return comptime_fast_eval_expr(graph, tables, foundation.ast_expr_paren(tables, node).value, expected, depth - 1)
+    }
+    if tag == .Int {
+        v: foundation.ast_expr_int(tables, node)
+        if v.width == .Val(w) {
+            w_ty: comptime_fast_intn_type(w.signed, w.bits) ?? return None
+            if !foundation.type_is_none(expected) && expected != w_ty { return None }
+            if !comptime_fast_intn_fits(v.value, w.signed, w.bits) { return None }
+            return Val(ComptimeFastVal{ty: w_ty, value: foundation.checked_integer_value(v.value)})
+        }
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_INT { return None }
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_INT, value: foundation.checked_integer_value(v.value)})
+    }
+    if tag == .Bool {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_BOOL { return None }
+        b: foundation.ast_expr_bool(tables, node)
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_BOOL, value: foundation.TComptimeValue.Bool{value: b.value}})
+    }
+    if tag == .Float {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_FLOAT { return None }
+        f: foundation.ast_expr_float(tables, node)
+        if f.is_f32 { return None }
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_FLOAT, value: foundation.TComptimeValue.Float{value: f.value, bits: 64}})
+    }
+    if tag == .Str {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_STRING { return None }
+        text: comptime_fast_extract_str(graph, tables, node, depth) ?? return None
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_STRING, value: foundation.TComptimeValue.String{value: ^^text}})
+    }
+    if tag == .Char {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_CHAR { return None }
+        c: foundation.ast_expr_char(tables, node)
+        code: shared3.const_char(names_mod.ast_name_text(graph.interner.names, c.value)) ?? return None
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_CHAR, value: foundation.TComptimeValue.Char{value: code}})
+    }
+    if tag == .Unit {
+        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_UNIT { return None }
+        return Val(ComptimeFastVal{ty: foundation.TYPE_ID_UNIT, value: foundation.TComptimeValue.Unit})
+    }
+    if tag == .Absent {
+        if foundation.type_is_none(expected) { return None }
+        if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, expected) == .Option(inner) {
+            return Val(ComptimeFastVal{ty: expected, value: foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}}})
+        }
+        return None
+    }
+    if tag == .Present {
+        if foundation.type_is_none(expected) { return None }
+        if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, expected) == .Option(inner_ty) {
+            p: foundation.ast_expr_present(tables, node)
+            sub: comptime_fast_eval_expr(graph, tables, p.value, inner_ty, depth - 1) ?? return None
+            if sub.ty != inner_ty { return None }
+            return Val(ComptimeFastVal{ty: expected, value: foundation.TComptimeValue.Present{value: ^^sub.value}})
+        }
+        return None
+    }
+    if tag == .Unary {
+        u: foundation.ast_expr_unary(tables, node)
+        if u.op == .Neg {
+            if foundation.type_is_none(expected) || expected == foundation.TYPE_ID_INT {
+                if comptime_fast_extract_int(tables, u.operand, depth - 1) == .Val(num) {
+                    return Val(ComptimeFastVal{ty: foundation.TYPE_ID_INT, value: foundation.checked_integer_value(0 - num)})
+                }
+            }
+            if foundation.type_is_none(expected) || expected == foundation.TYPE_ID_FLOAT {
+                if u.operand.id >= tables.expr_base {
+                    orow: Int{u.operand.id - tables.expr_base}
+                    if orow >= 0 && orow < tables.expr_tag.len() && tables.expr_tag[orow] == .Float {
+                        f: foundation.ast_expr_float(tables, u.operand)
+                        if !f.is_f32 {
+                            return Val(ComptimeFastVal{ty: foundation.TYPE_ID_FLOAT, value: foundation.TComptimeValue.Float{value: f.value * -1.0, bits: 64}})
+                        }
+                    }
+                }
+            }
+            return None
+        }
+        if u.op == .Not {
+            if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_BOOL { return None }
+            sub: comptime_fast_eval_expr(graph, tables, u.operand, foundation.TYPE_ID_BOOL, depth - 1) ?? return None
+            if sub.value == .Bool(flag) {
+                return Val(ComptimeFastVal{ty: foundation.TYPE_ID_BOOL, value: foundation.TComptimeValue.Bool{value: !flag}})
+            }
+            return None
+        }
+        return None
+    }
+    if tag == .Binary {
+        if foundation.type_is_none(expected) || expected == foundation.TYPE_ID_INT {
+            if comptime_fast_extract_int(tables, node, depth) == .Val(num) {
+                return Val(ComptimeFastVal{ty: foundation.TYPE_ID_INT, value: foundation.checked_integer_value(num)})
+            }
+        }
+        if foundation.type_is_none(expected) || expected == foundation.TYPE_ID_STRING {
+            if comptime_fast_extract_str(graph, tables, node, depth) == .Val(text) {
+                return Val(ComptimeFastVal{ty: foundation.TYPE_ID_STRING, value: foundation.TComptimeValue.String{value: ^^text}})
+            }
+        }
+        return None
+    }
+    if tag == .ListLit {
+        if foundation.type_is_none(expected) { return None }
+        l: foundation.ast_expr_list_lit(tables, node)
+        if l.elements.len() != 0 { return None }
+        if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, expected) == .List(elem_ty) {
+            val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
+            return Val(ComptimeFastVal{ty: expected, value: ^^val})
+        }
+        return None
+    }
+    if tag == .MapLit {
+        if foundation.type_is_none(expected) { return None }
+        m: foundation.ast_expr_map_lit(tables, node)
+        if m.entries.len() != 0 { return None }
+        if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, expected) == .Map(_, _, _) {
+            return Val(ComptimeFastVal{ty: expected, value: foundation.TComptimeValue.Map{entries: [comptime_mod.TComptimeMapEntry]{}}})
+        }
+        return None
+    }
+    if tag == .TypedLit {
+        tl: foundation.ast_expr_typed_lit(tables, node)
+        head_ty: tl.head ?? return None
+        if tl.body == .Value(inner) {
+            if head_ty == .IntN(signed, bits) {
+                intn_ty: comptime_fast_intn_type(signed, bits) ?? return None
+                if !foundation.type_is_none(expected) && expected != intn_ty { return None }
+                num: comptime_fast_extract_int(tables, inner, depth - 1) ?? return None
+                if !comptime_fast_intn_fits(num, signed, bits) { return None }
+                return Val(ComptimeFastVal{ty: intn_ty, value: foundation.checked_integer_value(num)})
+            }
+            if head_ty == .Int {
+                if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_INT { return None }
+                num: comptime_fast_extract_int(tables, inner, depth - 1) ?? return None
+                return Val(ComptimeFastVal{ty: foundation.TYPE_ID_INT, value: foundation.checked_integer_value(num)})
+            }
+            if head_ty == .Float {
+                if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_FLOAT { return None }
+                sub: comptime_fast_eval_expr(graph, tables, inner, foundation.TYPE_ID_FLOAT, depth - 1) ?? return None
+                if sub.ty != foundation.TYPE_ID_FLOAT { return None }
+                return Val(sub)
+            }
+            if head_ty == .Bool {
+                if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_BOOL { return None }
+                sub: comptime_fast_eval_expr(graph, tables, inner, foundation.TYPE_ID_BOOL, depth - 1) ?? return None
+                if sub.ty != foundation.TYPE_ID_BOOL { return None }
+                return Val(sub)
+            }
+            if head_ty == .String {
+                if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_STRING { return None }
+                sub: comptime_fast_eval_expr(graph, tables, inner, foundation.TYPE_ID_STRING, depth - 1) ?? return None
+                if sub.ty != foundation.TYPE_ID_STRING { return None }
+                return Val(sub)
+            }
+            if head_ty == .Option(_) && comptime_fast_type_is_primitive_tree(head_ty) {
+                opt_ty: foundation.type_find_syntax(graph.interner, head_ty)
+                if foundation.type_is_none(opt_ty) { return None }
+                if !foundation.type_is_none(expected) && expected != opt_ty { return None }
+                return comptime_fast_eval_expr(graph, tables, inner, opt_ty, depth - 1)
+            }
+            return None
+        }
+        if head_ty == .List(elem_syntax) && comptime_fast_type_is_primitive_tree(elem_syntax) {
+            list_ty: foundation.type_find_syntax(graph.interner, head_ty)
+            if foundation.type_is_none(list_ty) { return None }
+            if !foundation.type_is_none(expected) && expected != list_ty { return None }
+            elem_ty: foundation.type_find_syntax(graph.interner, elem_syntax)
+            if foundation.type_is_none(elem_ty) { return None }
+            if tl.body == .Empty {
+                val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
+                return Val(ComptimeFastVal{ty: list_ty, value: ^^val})
+            }
+            if tl.body == .Elements(elements) {
+                if elements.len() == 0 {
+                    val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
+                    return Val(ComptimeFastVal{ty: list_ty, value: ^^val})
+                }
+                if elements.len() <= 256 {
+                    if elem_ty == foundation.TYPE_ID_U8 {
+                        ^bytes: [U8]{}
+                        bytes.try_reserve(elements.len()) !! ()
+                        loop elem in elements {
+                            sub: comptime_fast_eval_expr(graph, tables, elem, foundation.TYPE_ID_U8, depth - 1) ?? return None
+                            if sub.ty != foundation.TYPE_ID_U8 { return None }
+                            if sub.value == .Int(n) && n >= 0 && n <= 255 {
+                                bytes.push(U8{n})
+                            } else {
+                                return None
+                            }
+                        }
+                        return Val(ComptimeFastVal{ty: list_ty, value: foundation.TComptimeValue.Bytes{value: ^^bytes}})
+                    }
+                    ^items: [foundation.TComptimeValue]{}
+                    items.try_reserve(elements.len()) !! ()
+                    loop elem in elements {
+                        sub: comptime_fast_eval_expr(graph, tables, elem, elem_ty, depth - 1) ?? return None
+                        if sub.ty != elem_ty { return None }
+                        items.push(^^sub.value)
+                    }
+                    return Val(ComptimeFastVal{ty: list_ty, value: foundation.TComptimeValue.List{values: ^^items}})
+                }
+            }
+            return None
+        }
+        if head_ty == .Map(_, _, _) && comptime_fast_type_is_primitive_tree(head_ty) {
+            map_ty: foundation.type_find_syntax(graph.interner, head_ty)
+            if foundation.type_is_none(map_ty) { return None }
+            if !foundation.type_is_none(expected) && expected != map_ty { return None }
+            if tl.body == .Empty {
+                return Val(ComptimeFastVal{ty: map_ty, value: foundation.TComptimeValue.Map{entries: [comptime_mod.TComptimeMapEntry]{}}})
+            }
+            if tl.body == .Entries(entries) && entries.len() == 0 {
+                return Val(ComptimeFastVal{ty: map_ty, value: foundation.TComptimeValue.Map{entries: [comptime_mod.TComptimeMapEntry]{}}})
+            }
+            return None
+        }
+        return None
+    }
+    None
+}
+
+priv comptime_source_placeholder: fn() -> shared3.ComptimeItemSource {
+    shared3.ComptimeItemSource{
+        module_identity: names_mod.module_none(),
+        key: "",
+        destination_key: "",
+        name: "",
+        source_file: "",
+        kind: shared3.ComptimeItemKind.Constant,
+        expression: foundation.ExprNode{id: U32{0}},
+        expected_type: foundation.type_none(),
+        span: foundation.Span{start: 0, end: 0},
+        dependencies: [String]{},
+    }
+}
+
 // Fast-path trivial literal fold in `comptime.precheck` without constructing a
-// `ScopeEnvironment` or running full expression checking. Only matches pure
-// constants/defaults in clean modules whose AST root is a self-contained scalar
-// literal (`Int`, `-Int`, `Bool`, `Float`, plain `Str`, `Char`, `Unit`, or
-// `U8/I8/.../I64{int}`), producing an identical `ComptimeItemCheck`.
-priv comptime_fast_literal_check: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeItemSource, clean_modules: ^[Int:Bool]) -> shared3.ComptimeItemCheck? {
-    if (source.kind != shared3.ComptimeItemKind.Constant && source.kind != shared3.ComptimeItemKind.FieldDefault) ||
-        source.impure || source.module_value || source.local_value || source.test_name || source.ahead ||
+// `ScopeEnvironment` or running full expression checking. Matches pure
+// constants, defaults, enum discriminants, and local/ahead/module literals in
+// clean modules whose AST is self-contained literal/constant-op data, producing
+// an identical `ComptimeItemCheck`.
+priv comptime_fast_literal_check: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeItemSource, graph_clean: Bool, clean_modules: ^[Int:Bool]) -> shared3.ComptimeItemCheck? {
+    kind_ok: source.kind == shared3.ComptimeItemKind.Constant ||
+        source.kind == shared3.ComptimeItemKind.FieldDefault ||
+        source.kind == shared3.ComptimeItemKind.TypeLevel ||
+        (source.kind == shared3.ComptimeItemKind.BodyExpression && source.local_value)
+    if !kind_ok ||
+        source.impure || source.runtime_check || source.test_name ||
         source.local_binding || source.dsl.len() > 0 || source.point_name != None ||
         source.prepared.len() > 0 || source.runtime_locals.len() > 0 ||
         source.tables.len() > 0 || source.dependencies.len() > 0 {
         return None
     }
     mod_row: shared3.registration_module_index2(graph, source.module_identity) ?? return None
-    if !comptime_module_names_clean(graph, mod_row, ^clean_modules) { return None }
+    if !comptime_module_names_clean(graph, mod_row, graph_clean, ^clean_modules) { return None }
     tables: graph.modules[mod_row].program.tables
-    node: source.expression
-    if node.id < tables.expr_base { return None }
-    row: Int{node.id - tables.expr_base}
-    if row < 0 || row >= tables.expr_tag.len() { return None }
-    expected: source.expected_type
-    tag: tables.expr_tag[row]
-    ^ty: foundation.type_none()
-    ^folded: foundation.TComptimeValue?{None}
-    if tag == .Int || tag == .Unary {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_INT { return None }
-        num: comptime_fast_extract_int(tables, node) ?? return None
-        ty = foundation.TYPE_ID_INT
-        folded = Val(foundation.checked_integer_value(num))
-    } else if tag == .Bool {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_BOOL { return None }
-        b: foundation.ast_expr_bool(tables, node)
-        ty = foundation.TYPE_ID_BOOL
-        folded = Val(foundation.TComptimeValue.Bool{value: b.value})
-    } else if tag == .Float {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_FLOAT { return None }
-        f: foundation.ast_expr_float(tables, node)
-        if f.is_f32 { return None }
-        ty = foundation.TYPE_ID_FLOAT
-        folded = Val(foundation.TComptimeValue.Float{value: f.value, bits: 64})
-    } else if tag == .Str {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_STRING { return None }
-        s: foundation.ast_expr_str(tables, node)
-        if s.parts.len() == 0 {
-            ty = foundation.TYPE_ID_STRING
-            folded = Val(foundation.TComptimeValue.String{value: ""})
-        } else if s.parts.len() == 1 {
-            if s.parts[0] == .Lit(name) {
-                ty = foundation.TYPE_ID_STRING
-                folded = Val(foundation.TComptimeValue.String{value: names_mod.ast_name_text(graph.interner.names, name)})
-            } else {
-                return None
-            }
-        } else {
-            ^pieces: [String]{}
-            loop part in s.parts {
-                if part == .Lit(name) {
-                    pieces.push(names_mod.ast_name_text(graph.interner.names, name))
-                } else {
-                    return None
-                }
-            }
-            ty = foundation.TYPE_ID_STRING
-            folded = Val(foundation.TComptimeValue.String{value: pieces.join("")})
-        }
-    } else if tag == .Char {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_CHAR { return None }
-        c: foundation.ast_expr_char(tables, node)
-        code: shared3.const_char(names_mod.ast_name_text(graph.interner.names, c.value)) ?? return None
-        ty = foundation.TYPE_ID_CHAR
-        folded = Val(foundation.TComptimeValue.Char{value: code})
-    } else if tag == .Unit {
-        if !foundation.type_is_none(expected) && expected != foundation.TYPE_ID_UNIT { return None }
-        ty = foundation.TYPE_ID_UNIT
-        folded = Val(foundation.TComptimeValue.Unit)
-    } else if tag == .TypedLit {
-        tl: foundation.ast_expr_typed_lit(tables, node)
-        if tl.head == .Val(head_ty) && head_ty == .IntN(signed, bits) && tl.body == .Value(inner) {
-            intn_ty: comptime_fast_intn_type(signed, bits) ?? return None
-            if !foundation.type_is_none(expected) && expected != intn_ty { return None }
-            num: comptime_fast_extract_int(tables, inner) ?? return None
-            if !comptime_fast_intn_fits(num, signed, bits) { return None }
-            ty = intn_ty
-            folded = Val(foundation.checked_integer_value(num))
-        } else {
-            return None
-        }
-    } else {
-        return None
-    }
-    value: folded ?? return None
+    expected: if source.kind == shared3.ComptimeItemKind.TypeLevel { foundation.type_none() } else { source.expected_type }
+    res: comptime_fast_eval_expr(graph, tables, source.expression, expected, 16) ?? return None
+    if source.kind == shared3.ComptimeItemKind.TypeLevel && res.ty != foundation.TYPE_ID_INT { return None }
+    ty: res.ty
+    value: ^^res.value
     ^tree: body_mod.tree_new()
     body_mod.push_node(^tree, body_mod.Node{id: 0, kind: foundation.NodeKind.Unit, span: source.span})
     tree.expr_types.push(foundation.TExprType{id: 0, ty: ty})
@@ -7246,15 +7600,17 @@ comptime_run2: fn(
         ^prechecks: [shared3.ComptimeItemCheck?]{}
         if pending.len() > 0 {
             prechecks = [loop _ in 0..<pending.len() { shared3.ComptimeItemCheck?{None} }]
+            graph_clean: programs[0].registration_graph.complete && programs[0].registration_graph.mode != .Snapshot && !shared4.has_errors2(programs[0].registration_graph.diagnostics)
             ^slow_positions: [Int]{}
-            ^slow_pending: [shared3.ComptimeItemSource]{}
+            ^fast_count: 0
             // The generated rule loop checks against the column's declared
-            // type. Keep its recursive payload out of `slow_pending`, worker
-            // snapshots, and checked trees; restore it on `pending` right after.
+            // type. Keep its recursive payload out of worker snapshots and
+            // checked trees; restore it on `pending` right after.
             ^arguments: [ComptimeRuleInput]{}
             loop row in 0..<pending.len() {
-                if comptime_fast_literal_check(programs[0].registration_graph, pending[row], ^clean_modules) == .Val(fast) {
+                if comptime_fast_literal_check(programs[0].registration_graph, pending[row], graph_clean, ^clean_modules) == .Val(fast) {
                     prechecks[row] = Val(^^fast)
+                    fast_count += 1
                     skip
                 }
                 column: shared4.comptime_rule_argument(pending[row])
@@ -7263,18 +7619,34 @@ comptime_run2: fn(
                     arguments.push(ComptimeRuleInput{row: row, column: column, payload: payload})
                 }
                 slow_positions.push(row)
-                slow_pending.push(pending[row].copy())
             }
-            if slow_pending.len() > 0 {
+            if slow_positions.len() > 0 {
                 ^td_p: [foundation.InternerDelta]{}
-                ^slow_checks: comptime_precheck.items2(^td_p, ^environments, ^programs, available, slow_pending, comptime_scopes.host_hooks, request.compiler_threads, comptime_prefetches(request.compiler_threads), ^memory_plan, run_index.bases)!
-                loop {
-                    ^input: arguments.pop() ?? break
-                    pending[input.row].prepared[input.column].value = replace(^input.payload, foundation.TComptimeValue.Unit)
-                }
-                comptime_merge_precheck_deltas(^programs[0], ^slow_checks, request.compiler_threads)
-                loop i in 0..<slow_positions.len() {
-                    prechecks[slow_positions[i]] = replace(^slow_checks[i], None)
+                if fast_count == 0 {
+                    prechecks = comptime_precheck.items2(^td_p, ^environments, ^programs, available, pending, comptime_scopes.host_hooks, request.compiler_threads, comptime_prefetches(request.compiler_threads), ^memory_plan, run_index.bases)!
+                    loop {
+                        ^input: arguments.pop() ?? break
+                        pending[input.row].prepared[input.column].value = replace(^input.payload, foundation.TComptimeValue.Unit)
+                    }
+                    comptime_merge_precheck_deltas(^programs[0], ^prechecks, request.compiler_threads)
+                } else {
+                    ^slow_pending: [shared3.ComptimeItemSource]{}
+                    slow_pending.try_reserve(slow_positions.len()) !! ()
+                    loop pos in slow_positions {
+                        slow_pending.push(replace(^pending[pos], comptime_source_placeholder()))
+                    }
+                    ^slow_checks: comptime_precheck.items2(^td_p, ^environments, ^programs, available, slow_pending, comptime_scopes.host_hooks, request.compiler_threads, comptime_prefetches(request.compiler_threads), ^memory_plan, run_index.bases)!
+                    loop i in 0..<slow_positions.len() {
+                        pending[slow_positions[i]] = replace(^slow_pending[i], comptime_source_placeholder())
+                    }
+                    loop {
+                        ^input: arguments.pop() ?? break
+                        pending[input.row].prepared[input.column].value = replace(^input.payload, foundation.TComptimeValue.Unit)
+                    }
+                    comptime_merge_precheck_deltas(^programs[0], ^slow_checks, request.compiler_threads)
+                    loop i in 0..<slow_positions.len() {
+                        prechecks[slow_positions[i]] = replace(^slow_checks[i], None)
+                    }
                 }
             }
         }
@@ -7341,7 +7713,7 @@ comptime_run2: fn(
                 settled_pair: shared3.comptime_key_set_pair(settled_waits.items, source.module_identity, source.key) ?? -1
                 // Batch-defer applying newly folded values across consecutive
                 // self-contained precheck-folded items that read zero new state.
-                can_defer_apply: if settled_pair < 0 && precheck == .Val(pc) && pc.complete && pc.dependencies.len() == 0 && pc.waiting_dependencies.len() == 0 && pc.folded != None && pc.diagnostics.len() == 0 && !source.impure && !source.module_value && !source.local_value && !source.test_name && !source.ahead && source.kind != shared3.ComptimeItemKind.DSL && source.kind != shared3.ComptimeItemKind.FieldDefault && source.dsl.len() == 0 && source.point_name == None { true } else { false }
+                can_defer_apply: if settled_pair < 0 && precheck == .Val(pc) && pc.complete && pc.dependencies.len() == 0 && pc.waiting_dependencies.len() == 0 && pc.folded != None && pc.diagnostics.len() == 0 && pc.request == .Val(pr) && pr.calls.len() == 0 && !source.impure && !source.test_name && source.kind != shared3.ComptimeItemKind.DSL && source.dsl.len() == 0 && source.point_name == None { true } else { false }
                 if values.len() > resolved_count && !can_defer_apply {
                     comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
                     resolved_count = values.len()
@@ -8111,26 +8483,40 @@ comptime_run2: fn(
     } ?? false
     retain: body_wave && available.typed == 0 && !changed
     if !retain {
-        // Destructors own disjoint snapshots. Join before publishing the
-        // index so even a checked host observes every ordinary drop.
+        // Destructors own disjoint snapshots. Under `release_state_aside`
+        // (one-shot CLI compiles) drop them off the critical path; otherwise
+        // join in parallel before publishing so checked hosts observe every drop.
         old: replace(^run_index.bases, Shared{comptime_precheck.ComptimeBases{}})
         ^rules: foundation.compiler_take_rows<shared3.RuleTargetCache>(^staging.rule_cache)
         rules.extend(foundation.compiler_take_rows<shared3.RuleTargetCache>(^staging.rule_workers))
-        if comptime_prefetches(request.compiler_threads) {
+        old_rule_indexes: replace(^staging.rule_indexes, [shared3.ComptimeRuleIndex]{})
+        cleared: comptime_prefetch_take_cleared(^run_index)
+        if request.release_state_aside {
+            t_bases: #Task ^^old {
+                guard: old.guard_read()
+                guard.value.prepared
+            }
+            t_bases.detach()
+            t_rules: #Task ^^rules { rules.len() }
+            t_rules.detach()
+            t_indexes: #Task ^^old_rule_indexes { old_rule_indexes.len() }
+            t_indexes.detach()
+            t_cleared: #Task ^^cleared { cleared.prefetched.len() }
+            t_cleared.detach()
+        } else if comptime_prefetches(request.compiler_threads) {
             jet_driver_publish_drop: #Task(.Group) {
                 bases: #Task ^^old {
                     guard: old.guard_read()
                     guard.value.prepared
                 }
                 caches: #Task ^^rules { rules.len() }
-                staging.rule_indexes = [shared3.ComptimeRuleIndex]{}
-                comptime_prefetch_clear(^run_index)
+                indexes_drop: #Task ^^old_rule_indexes { old_rule_indexes.len() }
+                cleared_drop: #Task ^^cleared { cleared.prefetched.len() }
+                ^_: threads_mod.compiler_threads_joined(cleared_drop)
+                ^_: threads_mod.compiler_threads_joined(indexes_drop)
                 ^_: threads_mod.compiler_threads_joined(caches)
                 ^_: threads_mod.compiler_threads_joined(bases)
             }
-        } else {
-            staging.rule_indexes = [shared3.ComptimeRuleIndex]{}
-            comptime_prefetch_clear(^run_index)
         }
     } else {
         comptime_prefetch_clear(^run_index, true)

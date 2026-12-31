@@ -1888,6 +1888,101 @@ priv alloc_cache_set: fn(tcb: I64, head: I64, count: I64) {
     }
 }
 
+// TCB words for the active top arena block's inline bump window (Thread.jet
+// @152..@183): [base 152][cur 160][end 168][record 176], all zero whenever no
+// top arena block is active or checked mode is on.
+ALLOC_BUMP_BASE: I64{152}
+
+ALLOC_BUMP_CUR: I64{160}
+
+ALLOC_BUMP_END: I64{168}
+
+ALLOC_BUMP_RECORD: I64{176}
+
+// Commits TCB `tcb`'s inline bump cursor back to its arena record and clears
+// its bump window.
+priv alloc_bump_flush: fn(tcb: I64) {
+    if (tcb == I64{0} || tcb == thread_detached_base()) {
+        return
+    }
+    #Raw("tcb is an attached TCB exclusively owned by the running thread or switching fiber; a nonzero ALLOC_BUMP_RECORD names its live arena record") {
+        record: os_load_i64(wrapping(tcb + ALLOC_BUMP_RECORD))
+        if (record != I64{0}) {
+            os_store_i64(wrapping(record + I64{24}), os_load_i64(wrapping(tcb + ALLOC_BUMP_CUR)))
+            os_store_i64(wrapping(tcb + ALLOC_BUMP_BASE), I64{0})
+            os_store_i64(wrapping(tcb + ALLOC_BUMP_CUR), I64{0})
+            os_store_i64(wrapping(tcb + ALLOC_BUMP_END), I64{0})
+            os_store_i64(wrapping(tcb + ALLOC_BUMP_RECORD), I64{0})
+        }
+    }
+}
+
+// Synchronizes TCB `tcb`'s inline bump window with its current context
+// record's allocator carrier: flushes any prior arena cursor first, then arms
+// the window iff checked mode is off and the current carrier is its arena
+// record's top block.
+priv alloc_bump_sync: fn(tcb: I64) {
+    if (tcb == I64{0} || tcb == thread_detached_base()) {
+        return
+    }
+    alloc_bump_flush(tcb)
+    if (alloc_class_limit == I64{0}) {
+        return
+    }
+    ctx: sync_load(wrapping(tcb + CONTEXT_TCB_SLOT))
+    if (ctx == I64{0}) {
+        return
+    }
+    carrier: sync_load(wrapping(ctx + CONTEXT_ALLOCATOR))
+    if (carrier == I64{0} || sync_load(wrapping(carrier + I64{8})) != I64{0}) {
+        return
+    }
+    record: sync_load(wrapping(carrier + I64{32}))
+    if (record == I64{0} || sync_load(wrapping(record + I64{32})) != carrier) {
+        return
+    }
+    #Raw("tcb is exclusively owned and record is the live arena reservation whose top block is carrier") {
+        base: os_load_i64(record)
+        units: os_load_i64(wrapping(record + I64{8}))
+        cursor: os_load_i64(wrapping(record + I64{24}))
+        os_store_i64(wrapping(tcb + ALLOC_BUMP_BASE), base)
+        os_store_i64(wrapping(tcb + ALLOC_BUMP_CUR), cursor)
+        os_store_i64(wrapping(tcb + ALLOC_BUMP_END), wrapping(base + units))
+        os_store_i64(wrapping(tcb + ALLOC_BUMP_RECORD), record)
+    }
+}
+
+// Serves `size` payload bytes (align <= 8) from the running TCB's inline bump
+// window, writing the standard [0][block] header; returns 0 when inactive or
+// when the reservation has no room left.
+#Inline(Always) priv alloc_bump_take: fn(base: I64, size: I64) -> I64 {
+    #Raw("base is an attached TCB; when ALLOC_BUMP_CUR is nonzero, [ALLOC_BUMP_CUR, ALLOC_BUMP_END) is this thread's exclusive top-arena bump window") {
+        cur: os_load_i64(wrapping(base + ALLOC_BUMP_CUR))
+        if (cur != I64{0}) {
+            requested: if (size == I64{0}) { I64{1} } else { size }
+            if (requested <= wrapping(I64{9223372036854775807} - I64{23})) {
+                bytes: wrapping(requested + I64{23}) & I64{-8}
+                if (bytes <= wrapping(os_load_i64(wrapping(base + ALLOC_BUMP_END)) - cur)) {
+                    os_store_i64(wrapping(base + ALLOC_BUMP_CUR), wrapping(cur + bytes))
+                    os_store_i64(cur, I64{0})
+                    os_store_i64(wrapping(cur + I64{8}), cur)
+                    return wrapping(cur + I64{16})
+                }
+            }
+        }
+    }
+    I64{0}
+}
+
+// Whether `pointer` lies in the running TCB's active arena reservation, where
+// freeing is a no-op (ALLOC_ARENA_OWNER).
+#Inline(Always) priv alloc_bump_owns: fn(base: I64, pointer: I64) -> Bool {
+    #Raw("base is an attached TCB; when ALLOC_BUMP_BASE is nonzero, [ALLOC_BUMP_BASE, ALLOC_BUMP_END) is the active arena reservation") {
+        bump_base: os_load_i64(wrapping(base + ALLOC_BUMP_BASE))
+        return bump_base != I64{0} && pointer >= bump_base && pointer < os_load_i64(wrapping(base + ALLOC_BUMP_END))
+    }
+}
+
 // Keeps the rows of `tcb`, the running thread's or fiber's, blocked exactly
 // while its context record names a `#Context(allocator:)` carrier (the user
 // allocators below): blocking returns every cached block to its slab first,
@@ -1900,13 +1995,16 @@ priv alloc_cache_sync: fn(tcb: I64) {
     record: sync_load(wrapping(tcb + CONTEXT_TCB_SLOT))
     wanted: record != I64{0} && sync_load(wrapping(record + CONTEXT_ALLOCATOR)) != I64{0}
     if (wanted == alloc_cache_blocked(tcb)) {
+        alloc_bump_sync(tcb)
         return
     }
     if wanted {
         alloc_cache_flush_tcb(tcb)
         alloc_cache_set(tcb, I64{0}, ALLOC_CACHE_BLOCKED)
+        alloc_bump_sync(tcb)
         return
     }
+    alloc_bump_flush(tcb)
     alloc_cache_set(tcb, I64{0}, I64{0})
 }
 
@@ -1917,6 +2015,7 @@ priv alloc_cache_sync: fn(tcb: I64) {
 // thread's kept large mappings and window runs go to the fiber either way
 // (they are no payload a user allocator could own).
 alloc_cache_lend: fn(tcb: I64, fiber_tcb: I64) {
+    alloc_bump_flush(tcb)
     alloc_large_rows_move(tcb, fiber_tcb)
     alloc_window_rows_move(tcb, fiber_tcb)
     if alloc_cache_blocked(tcb) { alloc_cache_set(fiber_tcb, I64{0}, I64{0}) } else {
@@ -1931,16 +2030,17 @@ alloc_cache_lend: fn(tcb: I64, fiber_tcb: I64) {
 // alloc_cache_lend left them. Its kept large mappings and window runs always
 // go back, so a fiber that is not running holds none.
 priv alloc_cache_reclaim: fn(fiber_tcb: I64, tcb: I64) {
+    alloc_bump_flush(fiber_tcb)
     alloc_large_rows_move(fiber_tcb, tcb)
     alloc_window_rows_move(fiber_tcb, tcb)
-    if alloc_cache_blocked(fiber_tcb) {
-        return
+    if !alloc_cache_blocked(fiber_tcb) {
+        if !alloc_cache_blocked(tcb) {
+            alloc_cache_move(fiber_tcb, tcb)
+        } else {
+            alloc_cache_flush_tcb(fiber_tcb)
+        }
     }
-    if !alloc_cache_blocked(tcb) {
-        alloc_cache_move(fiber_tcb, tcb)
-        return
-    }
-    alloc_cache_flush_tcb(fiber_tcb)
+    alloc_bump_sync(tcb)
 }
 
 // Move both halves of the cache. Only the nonempty reservations have
@@ -2934,6 +3034,7 @@ alloc_arena_release: fn(slot: I64) {
     if (record == I64{0}) {
         return
     }
+    alloc_bump_flush(thread_base())
     sync_store(slot, I64{0})
     base: sync_load(record)
     units: sync_load(wrapping(record + I64{8}))
@@ -2946,6 +3047,7 @@ alloc_arena_release: fn(slot: I64) {
 // (0: refused), dropping the arena handle `held` (0: none) at its end. It
 // becomes the record's top, entered at the record's cursor.
 alloc_arena_carrier_new: fn(record: I64, held: I64, outer: I64, mark: I64) -> I64 {
+    alloc_bump_flush(thread_base())
     carrier: alloc_user_carrier_new(I64{0}, outer, mark)
     sync_store(wrapping(carrier + I64{32}), record)
     sync_store(wrapping(carrier + I64{48}), held)
@@ -2964,6 +3066,7 @@ alloc_arena_rewind: fn(carrier: I64) {
     if (record == I64{0}) {
         return
     }
+    alloc_bump_flush(thread_base())
     sync_store(wrapping(record + I64{24}), sync_load(wrapping(carrier + I64{40})))
     ^at: sync_load(wrapping(carrier + I64{16}))
     loop at != (I64{0}) {
@@ -2971,17 +3074,34 @@ alloc_arena_rewind: fn(carrier: I64) {
         at = sync_load(wrapping(at + I64{16}))
     }
     sync_store(wrapping(record + I64{32}), at)
+    alloc_bump_sync(thread_base())
 }
 
 // A served block of `size` payload bytes from the arena block of `carrier`,
 // laid out as alloc_user_take's: at the record's cursor while the block is
 // its arena's top and the reservation has room, else from the program heap
 // at `align`.
-alloc_arena_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
+priv alloc_arena_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
     record: sync_load(wrapping(carrier + I64{32}))
     requested: if (size == I64{0}) { I64{1} } else { size }
     if (record == I64{0} || sync_load(wrapping(record + I64{32})) != carrier || requested > wrapping(I64{9223372036854775807} - ALLOC_USER_HEADER - I64{7})) {
         return alloc_try_reserved(size, align)
+    }
+    base: thread_base()
+    if (base != I64{0}) {
+        #Raw("base is the attached TCB; when ALLOC_BUMP_RECORD matches record, ALLOC_BUMP_CUR is the live cursor for this top arena block") {
+            if (os_load_i64(wrapping(base + ALLOC_BUMP_RECORD)) == record) {
+                cursor: os_load_i64(wrapping(base + ALLOC_BUMP_CUR))
+                bytes: wrapping(requested + ALLOC_USER_HEADER + I64{7}) & I64{-8}
+                if (bytes > wrapping(os_load_i64(wrapping(base + ALLOC_BUMP_END)) - cursor)) {
+                    return alloc_try_reserved(size, align)
+                }
+                os_store_i64(wrapping(base + ALLOC_BUMP_CUR), wrapping(cursor + bytes))
+                os_store_i64(cursor, I64{0})
+                os_store_i64(wrapping(cursor + I64{8}), cursor)
+                return wrapping(cursor + ALLOC_USER_HEADER)
+            }
+        }
     }
     cursor: sync_load(wrapping(record + I64{24}))
     bytes: wrapping(requested + ALLOC_USER_HEADER + I64{7}) & I64{-8}
@@ -3320,7 +3440,9 @@ alloc_grow_carrier: fn(old: I64, place: I64, align: I64) -> I64 {
 // at `place` (alloc_grow_try).
 alloc_grow: fn(old: I64, place: I64, size: I64, align: I64) -> I64 {
     carrier: alloc_grow_carrier(old, place, align)
-    if (carrier == I64{0}) { jet_rt_alloc(size, align) } else { alloc_user_need(carrier, size, align) }
+    if (carrier == I64{0}) {
+        if (align == I64{8}) { jet_rt_alloc_8(size) } else { jet_rt_alloc(size, align) }
+    } else { alloc_user_need(carrier, size, align) }
 }
 
 // alloc_bytes for the text buffer replacing the one at `old`: one a carrier
@@ -3336,6 +3458,16 @@ alloc_grow_bytes: fn(old: I64, size: I64) -> I64 {
 // growing code's own block made), from the allocator alloc_grow_carrier
 // names; a refusal is out of memory.
 #Export(c) jet_rt_alloc_value_grow: fn(size: I64, old: I64, place: I64) -> I64 {
+    if !alloc_user_used() { return jet_rt_alloc_8(size) }
+    if (old == I64{0} && place == I64{0} && size >= I64{0}) {
+        #Raw("GS:0 is the TCB or a readable zero word; an active top arena block serves new local buffers directly from its bump window") {
+            base: os_tls_base_i64()
+            if (base != I64{0}) {
+                bumped: alloc_bump_take(base, size)
+                if (bumped != I64{0}) { return bumped }
+            }
+        }
+    }
     alloc_grow(old, place, size, I64{8})
 }
 
@@ -3467,16 +3599,21 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
         }
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
         if (index < I64{8}) {
-            #Raw("GS:0 is the TCB or a readable zero word; the tracked count and page-map root are read atomically; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
+            #Raw("GS:0 is the TCB or a readable zero word; the original layout puts the exclusive block at pointer - 16, so only its second word becomes the cache link") {
                 base: os_tls_base_i64()
-                if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
-                    row: wrapping(base + ALLOC_CACHE_ROWS + (index << I64{4}))
-                    count: os_load_i64(wrapping(row + I64{8}))
-                    if (count < I64{512}) {
-                        block: wrapping(pointer - I64{16})
-                        os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
-                        os_store_i64(row, block)
-                        os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
+                if (base != I64{0}) {
+                    root: alloc_root
+                    if alloc_plain_heap(root, pointer) {
+                        row: wrapping(base + ALLOC_CACHE_ROWS + (index << I64{4}))
+                        count: os_load_i64(wrapping(row + I64{8}))
+                        if (count < I64{512}) {
+                            block: wrapping(pointer - I64{16})
+                            os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
+                            os_store_i64(row, block)
+                            os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
+                            return
+                        }
+                    } else if alloc_bump_owns(base, pointer) {
                         return
                     }
                 }
@@ -3503,6 +3640,12 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
     // An ending process leaves its heap to the kernel (Main.jet).
     if (main_process_ending != I64{0}) {
         return
+    }
+    #Raw("GS:0 is the TCB or a readable zero word; an active arena's reservation lies in [ALLOC_BUMP_BASE, ALLOC_BUMP_END) and frees as a no-op") {
+        base: os_tls_base_i64()
+        if (base != I64{0} && alloc_bump_owns(base, pointer)) {
+            return
+        }
     }
     region: alloc_page_region(pointer)
     if (region != I64{0}) {
@@ -3564,6 +3707,8 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                         os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                         return
                     }
+                } else if alloc_bump_owns(base, pointer) {
+                    return
                 }
             }
         }
@@ -3577,8 +3722,8 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
 // the kinds), which a `#Context(allocator:)` block's carrier serves
 // (the user allocators above). Their fast paths are jet_rt_alloc's and
 // jet_rt_alloc_8's, spelled out again so the program's allocations call
-// nothing more: a current carrier blocks the rows, so only the full path
-// asks the record for it.
+// nothing more: a current carrier blocks the rows, and an active top arena
+// block serves directly from the TCB bump window without leaving the fast path.
 #Export(c) priv jet_rt_alloc_value: fn(size: I64, align: I64) -> I64 {
     if (size >= I64{0} && size < alloc_class_limit && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
         index: alloc_row(wrapping((if (size == I64{0}) { I64{1} } else { size }) + I64{16}))
@@ -3591,6 +3736,8 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
+                    bumped: alloc_bump_take(base, size)
+                    if (bumped != I64{0}) { return bumped }
                 }
             }
         }
@@ -3604,6 +3751,15 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
     if !alloc_layout_valid(size, align) {
         rt_trap_invalid_box_layout()
         return I64{0}
+    }
+    if (align <= I64{8}) {
+        #Raw("GS:0 is the TCB or a readable zero word; an active top arena block serves values of align <= 8 directly from its bump window") {
+            base: os_tls_base_i64()
+            if (base != I64{0}) {
+                bumped: alloc_bump_take(base, size)
+                if (bumped != I64{0}) { return bumped }
+            }
+        }
     }
     carrier: alloc_user_current(align)
     if (carrier != I64{0}) { return alloc_user_need(carrier, size, align) }
@@ -3626,6 +3782,17 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
                         os_store_i64(wrapping(block + I64{8}), block)
                         return wrapping(block + I64{16})
                     }
+                    cur: os_load_i64(wrapping(base + ALLOC_BUMP_CUR))
+                    if (cur != I64{0}) {
+                        requested: if (size == I64{0}) { I64{1} } else { size }
+                        bytes: wrapping(requested + I64{23}) & I64{-8}
+                        if (bytes <= wrapping(os_load_i64(wrapping(base + ALLOC_BUMP_END)) - cur)) {
+                            os_store_i64(wrapping(base + ALLOC_BUMP_CUR), wrapping(cur + bytes))
+                            os_store_i64(cur, I64{0})
+                            os_store_i64(wrapping(cur + I64{8}), cur)
+                            return wrapping(cur + I64{16})
+                        }
+                    }
                     return alloc_cache_fresh_value_8(base, offset, size)
                 }
             }
@@ -3635,6 +3802,15 @@ alloc_value_need: fn(size: I64, align: I64) -> I64 {
 }
 
 #Export(c) jet_rt_alloc_value_try: fn(size: I64, align: I64) -> I64 {
+    if (fault_allocation_check_code == I64{0} && size >= I64{0} && align > I64{0} && align <= I64{8} && align & wrapping(align - I64{1}) == I64{0}) {
+        #Raw("GS:0 is the TCB or a readable zero word; an active top arena block serves fallible value requests directly when no fault rail is armed") {
+            base: os_tls_base_i64()
+            if (base != I64{0}) {
+                bumped: alloc_bump_take(base, size)
+                if (bumped != I64{0}) { return bumped }
+            }
+        }
+    }
     carrier: alloc_user_current(align)
     if (carrier == I64{0}) { return alloc_try(size, align) }
     if !alloc_layout_valid(size, align) { return I64{0} }
@@ -3695,6 +3871,8 @@ priv free_bytes: fn(pointer: I64, size: I64) {
                         os_store_i64(wrapping(row + I64{8}), wrapping(count + I64{1}))
                         return
                     }
+                } else if alloc_bump_owns(base, pointer) {
+                    return
                 }
             }
         }

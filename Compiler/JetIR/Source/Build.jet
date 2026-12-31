@@ -1576,7 +1576,14 @@ apply_extra_held_symbols: fn(p: ^shared3.Program) {
     }
     if export_rows.len() > 0 {
         if p.checks.core == .Val(image) {
-            existing: String.from_bytes(image.exports) !! ""
+            existing: if image.exports.len() > 0 {
+                String.from_bytes(image.exports) !! ""
+            } else if image.index == .Val(shared_idx) {
+                guard: shared_idx.guard_read()
+                String.from_bytes(guard.value.raw) !! ""
+            } else {
+                ""
+            }
             loop line in existing.split("\n") {
                 if line != "" { export_rows.push("{line}") }
             }
@@ -1736,7 +1743,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
         ^seen_fn: [Int:Bool]{}
         loop r in built.program.kept { seen_fn[r] = true }
         ^kept_rows: replace(^built.program.kept, [Int]{})
-        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, ^kept_rows, ^seen_fn)
+        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, [Int]{}, ^kept_rows, ^seen_fn)
         built.program.kept = kept_rows
     }
     loop hook in ^^waves.program.checks.hooks {
@@ -2641,14 +2648,18 @@ priv comptime_core_type_check: fn(p: shared3.Program, ty: foundation.TypeID, cac
 priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
     n: p.functions.len()
     if p.core_bound_symbol.len() != n { return }
-    ^has_core_fn: false
-    loop sym in p.core_bound_symbol {
-        if sym.starts_with(build_core.CORE_FUNCTION_PREFIX) {
-            has_core_fn = true
-            break
+    ^visited: [Bool]{}
+    ^visit_queue: [Int]{}
+    visited.try_reserve(n) !! ()
+    loop row in 0..<n {
+        if p.core_bound_symbol[row].starts_with(build_core.CORE_FUNCTION_PREFIX) {
+            visited.push(true)
+            visit_queue.push(row)
+        } else {
+            visited.push(false)
         }
     }
-    if !has_core_fn { return }
+    if visit_queue.len() == 0 { return }
     ^unsafe: [Bool]{}
     ^callers: [[Int]]{}
     unsafe.try_reserve(n) !! ()
@@ -2658,7 +2669,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
         callers.push([Int]{})
     }
     ^ty_cache: [U32:Bool]{}
-    loop row in 0..<n {
+    ^vhead: 0
+    loop vhead < visit_queue.len() {
+        row: visit_queue[vhead]
+        vhead += 1
         f: p.functions[row]
         if f.stand_in || comptime_core_package_unsafe(build_core.core_package(f.module_name), f.module_name) {
             unsafe[row] = true
@@ -2698,6 +2712,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                 } else if node.kind == .ConstRef(symbol) {
                     if shared3.function_symbol_row(p, f.tree, symbol) == .Val(callee) && callee >= 0 && callee < n {
                         callers[callee].push(row)
+                        if !visited[callee] {
+                            visited[callee] = true
+                            visit_queue.push(callee)
+                        }
                     }
                 } else if node.kind == .Wide(slot) {
                     kind: f.tree.wide_nodes[slot]
@@ -2721,6 +2739,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                             callee: shared3.decl_row(p, id)
                             if callee >= 0 && callee < n {
                                 callers[callee].push(row)
+                                if !visited[callee] {
+                                    visited[callee] = true
+                                    visit_queue.push(callee)
+                                }
                             } else {
                                 divergent = true
                                 break
@@ -2733,6 +2755,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                         }
                         if shared3.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
                             callers[callee].push(row)
+                            if !visited[callee] {
+                                visited[callee] = true
+                                visit_queue.push(callee)
+                            }
                         } else {
                             divergent = true
                             break
@@ -2744,6 +2770,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                         }
                         if shared3.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
                             callers[callee].push(row)
+                            if !visited[callee] {
+                                visited[callee] = true
+                                visit_queue.push(callee)
+                            }
                         } else {
                             divergent = true
                             break
@@ -2753,6 +2783,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                             callee: shared3.decl_row(p, id)
                             if callee >= 0 && callee < n {
                                 callers[callee].push(row)
+                                if !visited[callee] {
+                                    visited[callee] = true
+                                    visit_queue.push(callee)
+                                }
                             } else {
                                 divergent = true
                                 break
@@ -2762,6 +2796,10 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                         callee: shared3.decl_row(p, id)
                         if callee >= 0 && callee < n {
                             callers[callee].push(row)
+                            if !visited[callee] {
+                                visited[callee] = true
+                                visit_queue.push(callee)
+                            }
                         } else {
                             divergent = true
                             break

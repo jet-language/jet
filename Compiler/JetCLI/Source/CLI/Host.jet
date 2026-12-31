@@ -780,6 +780,15 @@ NativeLinked: enum {
     Failed(failure: shared5.NativeFailure),
 }
 
+// Status returned by `native_executable_into`, which writes any linked
+// executable directly into the caller's `out_exe` so the 300+ MB image buffer
+// is never deep-copied out of a boxed enum match.
+NativeLinkStatus: enum {
+    Image,
+    Inputs(names: [String], bytes: [[U8]]),
+    Failed(failure: shared5.NativeFailure),
+}
+
 // The ICE census row of a function the native route can't build (pass,
 // rule, message), and that function's trap (jet_cli_ir_trap): selection still
 // runs over the whole module, so every later phase reports too. A key with
@@ -846,10 +855,20 @@ ice_trap: fn(census: ^[shared4.Row], program: ^shared3.Module, key: String, pass
 // `recorded`: the sources the image records it was compiled from
 // (jet_cli_build_digests).
 native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, sources: shared5.ForeignSources, options: build_options.BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[shared4.Row], file: String, root: String, hot: [String], debug_link: String?, recorded: [emission.X64DebugSource], fenced: Bool{false}, dev_meta_out: ^dev_patch.ProgramMeta?) -[IO, FS, Env, Exec, Time, FFI, State]> NativeLinked {
+    ^out_exe: memory_link.x64_executable_whole([U8]{})
+    status: native_executable_into(result, ^^inputs, harness, sources, options, runtime_dir, executable_path, base, ^census, file, root, hot, debug_link, recorded, fenced, ^dev_meta_out, ^out_exe)
+    if ^^status == {
+        .Image -> NativeLinked.Image{executable: ^^out_exe}
+        .Inputs(names, bytes) -> NativeLinked.Inputs{names: ^^names, bytes: ^^bytes}
+        .Failed(failure) -> NativeLinked.Failed{failure: ^^failure}
+    }
+}
+
+native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, sources: shared5.ForeignSources, options: build_options.BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[shared4.Row], file: String, root: String, hot: [String], debug_link: String?, recorded: [emission.X64DebugSource], fenced: Bool{false}, dev_meta_out: ^dev_patch.ProgramMeta?, out_exe: ^backend.X64Executable) -[IO, FS, Env, Exec, Time, FFI, State]> NativeLinkStatus {
     trace_sink: result.trace_sink
     checked: ^^inputs
     if harness == None && checked.entry_key == None {
-        return NativeLinked.Failed{failure: shared5.NativeFailure.NoEntry}
+        return NativeLinkStatus.Failed{failure: shared5.NativeFailure.NoEntry}
     }
     // The runtime's key and export list are read before either thread
     // starts: queued behind the closure thread's archive reads, these small
@@ -885,7 +904,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     decided: sources.libs.len() == 0 && sources.link_args.len() == 0 && (shared5.native_c_linked(foreign_link) || foreign_link.inline_c.len() > 0)
     first_facts: if decided { shared4.foreign_link_empty() } else { foreign_link.copy() }
     initial_dynamic: if shared5.link_plan(first_facts, sources, options) == {
-        .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
+        .Refused(_, what, _) -> return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
         .Planned(_, is_dynamic) -> is_dynamic
     }
     bind: base == backend.LINK_RUN_BASE && !initial_dynamic
@@ -938,7 +957,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         }
     }
     built: objects.pop() ?? panic("the native route lost its object")
-    if built.failure == .Val(failure) { return NativeLinked.Failed{failure: failure} }
+    if built.failure == .Val(failure) { return NativeLinkStatus.Failed{failure: failure} }
     dev_meta_out = ^^built.dev_patch_meta
     ^has_plugin_load: false
     loop symbol in built.imports {
@@ -954,8 +973,8 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     if trace_sink == .Val(sink) {
         sink.end("native.foreign", if realized.inputs == .Val(found) { found.names.len() } else { 0 })
     }
-    ^closure: realized.inputs.copy() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: realized.error.copy()}}
-    ^runtime: ^^realized.runtime ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: realized.runtime_error.copy()}}
+    ^closure: realized.inputs.copy() ?? return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: realized.error.copy()}}
+    ^runtime: ^^realized.runtime ?? return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: realized.runtime_error.copy()}}
     ^runtime_path: realized.runtime_path.copy()
     if realized.bound {
         // A program with no C closure binds to the prelinked runtime image
@@ -970,11 +989,12 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
             if trace_sink == .Val(sink) {
                 sink.progress("counters.native.link.bytes", bound.executable.tail_at + bound.executable.tail.len(), -1)
             }
-            return NativeLinked.Image{executable: shared5.native_with_command(^^bound.executable, result.command_record)}
+            out_exe = shared5.native_with_command(^^bound.executable, result.command_record)
+            return NativeLinkStatus.Image
         }
         // The image moved into the bind; the full link reads the pack.
         runtime_path = shared5.runtime_label(runtime_dir, shared5.RUNTIME_PACK_FILE)
-        runtime = shared5.runtime_bytes(runtime_dir, shared5.RUNTIME_PACK_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
+        runtime = shared5.runtime_bytes(runtime_dir, shared5.RUNTIME_PACK_FILE) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     }
     ^core_obj_bytes: [U8]?{None}
     if decided {
@@ -999,7 +1019,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
             core_in_query: runtime_exports.core != None
             if core_in_query {
                 q_names.push(shared5.runtime_label(runtime_dir, shared5.CORE_OBJECT_FILE))
-                q_bufs.push(shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+                q_bufs.push(shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
             }
             query: static_link.x64_link_live_undefined(q_names, q_bufs, sections)
             sections = ^^query.sections
@@ -1011,17 +1031,17 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
             object = queried.pop() ?? panic("the live symbol query lost the program object")
             kept: foreign_deps.foreign_link_live(foreign_link, query.symbols)
             if shared5.link_plan(kept, sources, options) == {
-                .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
+                .Refused(_, what, _) -> return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
                 .Planned(kept_parts, is_dynamic) -> {
                     if is_dynamic {
                         foreign_code_linked(result)
                         if sections.len() > 0 { object = backend.x64_object_sections_file(sections, false).bytes }
-                        return native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources)
+                        return native_dynamic_finish_into(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources, ^out_exe)
                     }
                     if shared5.native_c_linked(kept) || kept.inline_c.len() > 0 {
                         live_closure: native_foreign_realize(kept, sources, runtime_dir, runtime_key, false)
-                        closure = live_closure.inputs.copy() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: live_closure.error.copy()}}
-                        runtime = ^^live_closure.runtime ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
+                        closure = live_closure.inputs.copy() ?? return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: live_closure.error.copy()}}
+                        runtime = ^^live_closure.runtime ?? return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
                         runtime_path = live_closure.runtime_path.copy()
                     }
                 }
@@ -1031,9 +1051,9 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     if initial_dynamic {
         foreign_code_linked(result)
         if shared5.link_plan(first_facts, sources, options) == {
-            .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
+            .Refused(_, what, _) -> return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
             .Planned(parts, _) -> {
-                return native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, first_facts, sources, parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources)
+                return native_dynamic_finish_into(^^object, runtime_dir, runtime_exports.core != None, first_facts, sources, parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources, ^out_exe)
             }
         }
     }
@@ -1046,7 +1066,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     // link keeps the sections the program reaches; the pack lacks Core.
     if runtime_exports.core != None {
         names.push(shared5.runtime_label(runtime_dir, shared5.CORE_OBJECT_FILE))
-        core_bytes: ^^core_obj_bytes ?? (shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+        core_bytes: ^^core_obj_bytes ?? (shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
         bytes.push(core_bytes)
     }
     has_closure: closure.names.len() > 0
@@ -1054,7 +1074,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     loop name in ^^closure.names { names.push(name) }
     loop input in ^^closure.bytes { bytes.push(input) }
     // A link step links these inputs itself (LinkStep.jet).
-    if shared5.link_hooked(options) { return NativeLinked.Inputs{names: names, bytes: bytes.copy()} }
+    if shared5.link_hooked(options) { return NativeLinkStatus.Inputs{names: names, bytes: bytes.copy()} }
     input_count: names.len()
     // copy: only a C closure can refuse LINK_RUN_BASE, and the retry at LINK_RUN_LOW_BASE needs the inputs again.
     retry: if base != backend.LINK_BASE && has_closure { Val(bytes.copy()) } else { None }
@@ -1080,10 +1100,10 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     }
     if errors.len() > 0 {
         if native_unprovided(foreign_link, undefined, errors) == .Val(message) {
-            return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: message}}
+            return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: message}}
         }
         loop error in errors { shared4.record2(^census, "-", "native.link", "link", error) }
-        return NativeLinked.Failed{failure: shared5.NativeFailure.Faulted}
+        return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Faulted}
     }
     // Pre-reserve once when both `.jet_command` and plugin parts append to
     // `tail` so a large executable avoids two consecutive full-image copies.
@@ -1099,7 +1119,8 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         first_facts: ^^first_facts,
     })
     with_command: shared5.native_with_command(^^executable, result.command_record)
-    NativeLinked.Image{executable: native_with_plugin_parts(^^with_command, has_plugin_load, plugin_needs, plugin_sources)}
+    out_exe = native_with_plugin_parts(^^with_command, has_plugin_load, plugin_needs, plugin_sources)
+    NativeLinkStatus.Image
 }
 
 priv LinkGarbage: struct {
@@ -1281,16 +1302,17 @@ native_foreign_realize: fn(facts: shared4.ForeignLinkFacts, sources: shared5.For
 
 // Link a dynamically linked native executable from `object`, the Jet-only
 // runtime object, optional Core object, and settled dynamic link plan `parts`.
-native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: shared4.ForeignLinkFacts, sources: shared5.ForeignSources, parts: [shared5.LinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String], plugin_sources: [String]) -[FS, Env, Exec, Time.Wait, State]> NativeLinked {
-    runtime_obj: shared5.runtime_bytes(runtime_dir, shared5.RUNTIME_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
+priv native_dynamic_finish_into: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, facts: shared4.ForeignLinkFacts, sources: shared5.ForeignSources, parts: [shared5.LinkPart], command_record: [U8], has_plugin_load: Bool, plugin_needs: [String], plugin_sources: [String], out_exe: ^backend.X64Executable) -[FS, Env, Exec, Time.Wait, State]> NativeLinkStatus {
+    runtime_obj: shared5.runtime_bytes(runtime_dir, shared5.RUNTIME_OBJECT_FILE) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Jet runtime: {err.message}"}}
     ^core_obj: [U8]?{None}
     if with_core {
-        core_bytes: shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}}
+        core_bytes: shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}}
         core_obj = Val(core_bytes)
     }
-    bytes: shared5.dynamic_link(object, runtime_obj, core_obj, facts, sources, parts) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: err.message.copy()}}
-    with_command: shared5.native_with_command(memory_link.x64_executable_whole(bytes), command_record)
-    NativeLinked.Image{executable: native_with_plugin_parts(with_command, has_plugin_load, plugin_needs, plugin_sources)}
+    bytes: shared5.dynamic_link(object, runtime_obj, core_obj, facts, sources, parts) !! return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: err.message.copy()}}
+    with_command: shared5.native_with_command(memory_link.x64_executable_whole(^^bytes), command_record)
+    out_exe = native_with_plugin_parts(^^with_command, has_plugin_load, plugin_needs, plugin_sources)
+    NativeLinkStatus.Image
 }
 
 // The names `runtime`'s export list (JET_CLI_RUNTIME_EXPORTS_FILE) holds.
@@ -1888,6 +1910,110 @@ compile_release: fn(checked: ^^CheckedTarget) {
     released.detach()
 }
 
+// Conservative lexical pre-filter for `fast_moment_hooks`: returns false only
+// when `#On` cannot appear outside comments or plain string literals in `source`.
+// Any raw/multiline string, unterminated construct, or real `#On` token returns
+// true so the caller falls back to `tool_stages.moment_hooks(snapshot)`.
+priv source_has_code_on_marker: fn(source: String) -> Bool {
+    if !source.contains("#On") { return false }
+    bytes: source.bytes()
+    n: bytes.len()
+    ^str_depth: [Int]{}
+    ^i: 0
+    loop i < n {
+        top: str_depth.len() - 1
+        if top >= 0 && str_depth[top] == 0 {
+            b: bytes[i]
+            if b == U8{92} {
+                i += 2
+                skip
+            }
+            if b == U8{34} {
+                ^_: str_depth.pop()
+                i += 1
+                skip
+            }
+            if b == U8{123} {
+                if i + 1 < n && bytes[i + 1] == U8{123} {
+                    i += 2
+                    skip
+                }
+                str_depth[top] = 1
+                i += 1
+                skip
+            }
+            if b == U8{10} { return true }
+            i += 1
+            skip
+        }
+        b: bytes[i]
+        if b == U8{47} && i + 1 < n {
+            next: bytes[i + 1]
+            if next == U8{47} {
+                i += 2
+                loop i < n && bytes[i] != U8{10} { i += 1 }
+                skip
+            }
+            if next == U8{42} {
+                ^depth: 1
+                i += 2
+                loop i < n && depth > 0 {
+                    if bytes[i] == U8{47} && i + 1 < n && bytes[i + 1] == U8{42} {
+                        depth += 1
+                        i += 2
+                    } else if bytes[i] == U8{42} && i + 1 < n && bytes[i + 1] == U8{47} {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                skip
+            }
+        }
+        if b == U8{34} {
+            if i + 2 < n && bytes[i + 1] == U8{34} && bytes[i + 2] == U8{34} { return true }
+            if i > 0 && (bytes[i - 1] == U8{114} || bytes[i - 1] == U8{98}) { return true }
+            str_depth.push(0)
+            i += 1
+            skip
+        }
+        if b == U8{39} {
+            i += 1
+            if i < n && bytes[i] == U8{92} { i += 2 } else if i < n { i += 1 }
+            if i < n && bytes[i] == U8{39} { i += 1 } else { return true }
+            skip
+        }
+        if top >= 0 {
+            if b == U8{123} {
+                str_depth[top] = str_depth[top] + 1
+                i += 1
+                skip
+            }
+            if b == U8{125} {
+                str_depth[top] = str_depth[top] - 1
+                i += 1
+                skip
+            }
+        }
+        if b == U8{35} && i + 2 < n && bytes[i + 1] == U8{79} && bytes[i + 2] == U8{110} {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fast_moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [tool_stages.MomentHook] {
+    if snapshot.roots.len() == 0 { return [tool_stages.MomentHook]{} }
+    loop file in snapshot.roots[0].files {
+        if file.relative_path.ends_with(".jet") && source_has_code_on_marker(file.source) {
+            return tool_stages.moment_hooks(snapshot)
+        }
+    }
+    [tool_stages.MomentHook]{}
+}
+
 compile_build: fn(file: String, source: String, color: Bool, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: shared5.TraceSink?, finish: Bool{true}, notice: String{""}) -> verbs.VerbOutput Err! {
     members: shared5.build_workspace_members(file, color, options, threads, invocation, options.locked, trace_sink)!
     if members.exit_code != verbs.EXIT_OK2 { return members }
@@ -2028,17 +2154,11 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     dw_save_path: if dw_eligible { dev_world.graph_path(inc_dir, target_binary) } else { "" }
     prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
     if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
-    ^cached_moment_hooks: [tool_stages.MomentHook]{}
-    if build_core_bound == None && !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && shared5.runtime_embedded() && !shared5.rebuilds_core_flag() {
-        tc: shared5.named_toolchain(snapshot.entry_path)
-        prep_bind: #Task(.Group) {
-            verifying: #Task shared5.verified_core_binding(tc, max_threads: threads)
-            cached_moment_hooks = tool_stages.moment_hooks(snapshot)
-            build_core_bound = Val(threads_mod.compiler_threads_joined(verifying))
-        }
-    } else {
-        cached_moment_hooks = tool_stages.moment_hooks(snapshot)
-    }
+    // Fast-skip `#On` that only appear inside comments/strings so cold builds
+    // don't serially re-parse huge entry files, and leave `build_core_bound`
+    // uncomputed when None so `executable_request` overlaps Core verification
+    // with `output_hooked` and `core.jci` header lending in one `#Task(.Group)`.
+    cached_moment_hooks: fast_moment_hooks(snapshot)
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None }, known_moment_hooks: Val(cached_moment_hooks))!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
@@ -6322,6 +6442,40 @@ native_write_hashed: fn(path: String, executable: backend.X64Executable, threads
 
 native_tail_sha256: fn(executable: backend.X64Executable) -> String { plugin_crypto.sha256(executable.tail).hex() }
 
+priv native_tail_sha256_built: fn(built: Shared<Built>) -> String {
+    guard: built.guard_read()
+    if guard.value == .Image(executable, _) { plugin_crypto.sha256(executable.tail).hex() } else { "" }
+}
+
+// Like `native_write_hashed`, borrowing the linked executable through `Shared`
+// so the concurrent SHA-256 task never deep-copies the 300+ MB image buffer.
+priv native_write_hashed_built: fn(path: String, built: Shared<Built>, threads: threads_mod.CompilerThreads) -[FS, Env, FFI, State.Read, State.Replace]> NativeWritten {
+    ^written: NativeWritten{failure: None, sha256: ""}
+    ^whole: false
+    if true {
+        guard: built.guard_read()
+        if guard.value == .Image(executable, _) {
+            if executable.image_end != 0 {
+                written.failure = native_write(path, executable, threads)
+                return written
+            }
+            whole = true
+        }
+    }
+    if !whole { return written }
+    native_writing: #Task(.Group) {
+        hashing: #Task native_tail_sha256_built(built)
+        if true {
+            guard: built.guard_read()
+            if guard.value == .Image(executable, _) {
+                written.failure = native_write(path, executable, threads)
+            }
+        }
+        written.sha256 = threads_mod.compiler_threads_joined(hashing)
+    }
+    written
+}
+
 // Write the linked executable `executable` as the file `path`, and a split
 // link's side debug file as `path`.debug. The image is written to a new file
 // beside `path` and renamed over it: a program still running from the old
@@ -6865,12 +7019,14 @@ build_native: fn(file: String, command: String, options: build_options.BuildOpti
         debug_link = Val("{cli_files.basename(binary)}.debug")
     }
     sentries: known_sentries ?? package_sentries(snapshot)
-    linked: native_executable(result, inputs, None, sources, options, runtime_dir2(), binary, base, ^census, file, shared4.entry_root_path(snapshot), hot, debug_link, recorded, sentries, ^dev_meta_out)
+    ^out_exe: memory_link.x64_executable_whole([U8]{})
+    status: native_executable_into(result, ^^inputs, None, sources, options, runtime_dir2(), binary, base, ^census, file, shared4.entry_root_path(snapshot), hot, debug_link, recorded, sentries, ^dev_meta_out, ^out_exe)
     if census.len() > 0 {
+        release_executable_aside(^^out_exe)
         return Built.Failed{output: ice_census(file, census)}
     }
-    if ^^linked == {
-        .Image(executable) -> Built.Image{executable: ^^executable, path: binary.copy()}
+    if ^^status == {
+        .Image -> Built.Image{executable: ^^out_exe, path: binary.copy()}
         .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names, bytes, invocation, color, output_inputs)
         .Failed(failure) -> Built.Failed{output: native_report(file, command, failure, color)}
     }
@@ -7036,37 +7192,59 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         }
     }
     ^dev_meta: dev_patch.ProgramMeta?{None}
-    native_built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs), ^dev_meta, known_sentries: Val(sentries))
-    if ^^native_built == {
-        .Failed(output) -> Built.Failed{output: output}
-        .Image(executable, path) -> {
-            if !link_hooked(options) {
-                if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
-                written: native_write_hashed(path, executable, result.compiler_threads)
-                written_sha256 = written.sha256.copy()
-                if result.build_log == .Val(log) {
-                    log.send(shared4.ComptimeInputRecord{path: "{path}", file: if written.sha256 == "" { "" } else { "{path}" }, sha256: "{written.sha256}"}) !! ()
-                    if executable.debug_file.len() > 0 {
-                        log.send(shared4.ComptimeInputRecord{path: "{path}.debug", file: "{path}.debug", sha256: sha256.hex_of_bytes(executable.debug_file)}) !! ()
-                    }
+    ^native_built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs), ^dev_meta, known_sentries: Val(sentries))
+    ^built_failed: false
+    ^write_path: ""
+    if native_built == {
+        .Failed(_) -> { built_failed = true }
+        .Image(_, p) -> { write_path = p.copy() }
+    }
+    if built_failed { return ^^native_built }
+    if !link_hooked(options) {
+        if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
+        shared_built: Shared{^^native_built}
+        written: native_write_hashed_built(write_path, shared_built, result.compiler_threads)
+        native_built = take_shared_built(shared_built)
+        written_sha256 = written.sha256.copy()
+        ^tail_len: 0
+        if native_built == .Image(executable, path) {
+            tail_len = executable.tail.len()
+            if result.build_log == .Val(log) {
+                log.send(shared4.ComptimeInputRecord{path: "{path}", file: if written.sha256 == "" { "" } else { "{path}" }, sha256: "{written.sha256}"}) !! ()
+                if executable.debug_file.len() > 0 {
+                    log.send(shared4.ComptimeInputRecord{path: "{path}.debug", file: "{path}.debug", sha256: sha256.hex_of_bytes(executable.debug_file)}) !! ()
                 }
-                if result.trace_sink == .Val(sink) { sink.end("native.write", executable.tail.len()) }
-                if written.failure == .Val(failure) {
-                    return Built.Failed{output: native_report(file, command, failure, color)}
-                }
-                if symbols_file(snapshot.roots[0].canonical_path, executable, path, checked_inputs) == .Val(failure) {
-                    return Built.Failed{output: native_report(file, command, failure, color)}
-                }
+            }
+        }
+        if result.trace_sink == .Val(sink) { sink.end("native.write", tail_len) }
+        if written.failure == .Val(failure) {
+            release_built_aside(^^native_built)
+            return Built.Failed{output: native_report(file, command, failure, color)}
+        }
+        ^sym_fail: NativeFailure?{None}
+        if native_built == .Image(executable, path) {
+            sym_fail = symbols_file(snapshot.roots[0].canonical_path, executable, path, checked_inputs)
+            if sym_fail == None {
                 if replace(^dp_prep, dev_patch.Prep?{None}) == .Val(pv) && replace(^dev_meta, dev_patch.ProgramMeta?{None}) == .Val(mv) {
                     dev_patch.save_manifest(dp_config.cache_dir, path, dp_runtime_key, written.sha256, pv, mv, executable.tail)
                 }
             }
-            if build_options.options_value(options, "post_link") == "" {
-                return Built.Image{executable: ^^executable, path: ^^path}
-            }
-            post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs))
+        }
+        if sym_fail == .Val(failure) {
+            release_built_aside(^^native_built)
+            return Built.Failed{output: native_report(file, command, failure, color)}
         }
     }
+    if build_options.options_value(options, "post_link") == "" {
+        return ^^native_built
+    }
+    release_built_aside(^^native_built)
+    post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs))
+}
+
+priv take_shared_built: fn(shared_built: Shared<Built>) -> Built {
+    ^guard: shared_built.guard_edit()
+    replace(^guard.value, Built.Failed{output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}})
 }
 
 // Where `jet build` writes its executables: the `output_dir` build option,
@@ -7153,6 +7331,13 @@ output_removed: fn(path: String, inputs: BuildInputSet) -[FS]> {
 // long-lived sessions such as `jet dev` finish the drop on the detached task).
 priv release_executable_aside: fn(executable: ^^backend.X64Executable) {
     released: #Task ^^executable { executable.tail.len() }
+    released.detach()
+}
+
+// Drop the whole `Built` box off the main thread via a direct-local move so
+// `executable` is never copied out of an enum pattern match.
+priv release_built_aside: fn(built: ^^Built) {
+    released: #Task ^^built { if built == .Image(_, _) { 1 } else { 0 } }
     released.detach()
 }
 
@@ -7260,8 +7445,10 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
             recorded: source_digests.build_digests(snapshot, options, result.compiler_threads)
             ^written_sha256: ""
             binary_built: build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, Val(output_inputs), known_sentries: known_sentries)
-            if ^^binary_built == {
-                .Failed(failure) -> return failure
+            ^sbom_dir: ""
+            ^sbom_path: ""
+            if binary_built == {
+                .Failed(failure) -> return failure.copy()
                 .Image(executable, written_path) -> {
                     // A link or post-link hook may still move the file.
                     if output_changed(result, effective_name, ^options, color) == .Val(refused) {
@@ -7309,12 +7496,16 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                         }
                     }
                     if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
-                    release_executable_aside(^^executable)
                     if sbom {
-                        if build_output_check("{directory}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
-                        built = build_sbom(file, effective_name, source, path, color, quiet)
+                        sbom_dir = directory.copy()
+                        sbom_path = path.copy()
                     }
                 }
+            }
+            release_built_aside(^^binary_built)
+            if sbom {
+                if build_output_check("{sbom_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
+                built = build_sbom(file, effective_name, source, sbom_path, color, quiet)
             }
         }
     }

@@ -3,6 +3,7 @@
 // into. Full checked bodies remain available for every function.
 use {
     foundation: jet_foundation.common
+    names_mod: jet_foundation.names
     tasks: core.tasks
     types: jet_foundation.types
 }
@@ -141,6 +142,7 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
         seen[candidate.function] = true
     }
     ^worker: core_worker(facts)
+    core_worker_ensure(^worker, facts, false)
     ^part: CorePart{}
     loop candidate in ordered {
         at_module: candidate.at_module
@@ -168,8 +170,26 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
 }
 
 core_kept: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], parts: ^^[CorePart]) -> CoreKept {
-    key: [loop symbol in facts.func_symbol { if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
-    method: [loop symbol in facts.row_symbol { if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
+    // Materialize symbol keys only for functions and methods actually
+    // referenced by kept bodies (avoids ~40k unused symbol-key allocations).
+    ^used_fn: [loop _ in 0..<facts.func_symbol.len() { false }]
+    ^used_method: [loop _ in 0..<facts.row_symbol.len() { false }]
+    loop part in parts {
+        loop body in part.bodies {
+            if body.function >= 0 && body.function < used_fn.len() { used_fn[body.function] = true }
+            loop at in 0..<body.body.fact_kind.len() {
+                fk: body.body.fact_kind[at]
+                target: Int{body.body.fact_a[at]}
+                if fk == shared5.FACT_CALLS && target < used_fn.len() {
+                    used_fn[target] = true
+                } else if fk == shared5.FACT_ROW && target < used_method.len() {
+                    used_method[target] = true
+                }
+            }
+        }
+    }
+    key: [loop (idx, symbol) in facts.func_symbol { if !used_fn[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
+    method: [loop (idx, symbol) in facts.row_symbol { if !used_method[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
     ^source: [loop _ in graph.modules { [U8]{} }]
     ^module_tree: [loop _ in graph.modules { -1 }]
     ^trees: [foundation.ASTTables]{}
@@ -249,7 +269,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     if func.span.start < 0 || func.span.end <= func.span.start || func.span.end > program.core[0].files[at_module].source.len() { return None }
     row: core_function_row(^worker, program, environment, func, owner_key, kind, generics, ^type_delta)
     if row < 0 || row >= program.core[0].func_symbol.len() { return None }
-    if !core_machine_sig_eligible(worker[0].program, program.core[0], row) {
+    if !core_machine_sig_eligible_c(^worker[0].mc_size, ^worker[0].mc_inline, program.core[0].program, program.core[0], row) {
         ^_: core_left(^worker, func, 1108)
         return None
     }
@@ -257,10 +277,9 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         ^_: core_left(^worker, func, 1109)
         return None
     }
+    core_worker_ensure(^worker[0], program.core[0], true)
     shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
-    begun: tasks.cpu_ns()
     taken: shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func)
-    spent: tasks.cpu_ns() - begun
     if !taken {
         ^_: core_left(^worker, func, worker[0].body.why)
         return None
@@ -275,12 +294,12 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         ^_: core_left(^worker, func, owed)
         return None
     }
-    if !core_machine_eligible(worker[0].body, worker[0].program, program.core[0], tables, row, at_module) {
+    if !core_machine_eligible_c(^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module) {
         ^_: core_left(^worker, func, 1108)
         return None
     }
     stand_in: core_finish_stand_in(^worker, program, environment, tables, func, row, owner_key, ^calls, ^references) ?? return None
-    worker[0].kept.bodies.push(CoreKeptBody{body: core_body_slim(worker[0].body), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: spent})
+    worker[0].kept.bodies.push(CoreKeptBody{body: core_body_slim(worker[0].body), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: 0})
     Val(stand_in)
 }
 
@@ -327,8 +346,26 @@ core_kept_from_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [
     settled: replace(^facts.const_settled, [Bool]{})
     values: core_values_direct(graph, ^facts, landed, parts, settled)
     if values.body.len() != 1 || values.program.len() != 1 { return [CoreKept]{} }
-    key: [loop symbol in facts.func_symbol { if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
-    method: [loop symbol in facts.row_symbol { if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
+    // Materialize symbol keys only for functions and methods actually
+    // referenced by kept bodies (avoids ~40k unused symbol-key allocations).
+    ^used_fn: [loop _ in 0..<facts.func_symbol.len() { false }]
+    ^used_method: [loop _ in 0..<facts.row_symbol.len() { false }]
+    loop part in parts {
+        loop body in part.bodies {
+            if body.function >= 0 && body.function < used_fn.len() { used_fn[body.function] = true }
+            loop at in 0..<body.body.fact_kind.len() {
+                fk: body.body.fact_kind[at]
+                target: Int{body.body.fact_a[at]}
+                if fk == shared5.FACT_CALLS && target < used_fn.len() {
+                    used_fn[target] = true
+                } else if fk == shared5.FACT_ROW && target < used_method.len() {
+                    used_method[target] = true
+                }
+            }
+        }
+    }
+    key: [loop (idx, symbol) in facts.func_symbol { if !used_fn[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
+    method: [loop (idx, symbol) in facts.row_symbol { if !used_method[idx] || types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) } }]
     ^source: [loop _ in graph.modules { [U8]{} }]
     ^module_tree: [loop _ in graph.modules { -1 }]
     ^trees: [foundation.ASTTables]{}
@@ -374,166 +411,333 @@ core_machine_type_align: fn(ty: U32) -> Int {
     8
 }
 
+core_mc_ensure_int: fn(cache: ^[Int], need: Int, fill: Int) {
+    if cache.len() >= need { return }
+    cache.try_reserve(need - cache.len()) !! ()
+    loop cache.len() < need { cache.push(fill) }
+}
+
+core_mc_ensure_u8: fn(cache: ^[U8], need: Int) {
+    if cache.len() >= need { return }
+    cache.try_reserve(need - cache.len()) !! ()
+    loop cache.len() < need { cache.push(U8{0}) }
+}
+
 // Exact byte size matching `Machine/FromTypes.jet:lay`; -1 if unsupported,
 // recursive, wrapped (payload member > 48B), or marked inline payload enum.
-core_machine_type_size: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Int {
-    if depth <= 0 || ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return -1 }
+// Memoized in `mc_size`: -2 = uncomputed, -3 = visiting (cycle), >= -1 = cached.
+core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Int {
+    if depth <= 0 {
+        hit_depth = true
+        return -1
+    }
+    if ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return -1 }
     if ty == shared5.TYPE_INT || ty == shared5.TYPE_CHAR { return 8 }
     if ty == shared5.TYPE_BOOL { return 1 }
     if shared5.type_sized(ty) { return 1 << (Int{ty - shared5.TYPE_SIZED} >> 1) }
     if ty == shared5.TYPE_STRING { return 24 }
-    kind: program.type_kind[Int{ty}]
-    row: Int{program.type_row[Int{ty}]}
+    idx: Int{ty}
+    core_mc_ensure_int(^mc_size, program.type_kind.len(), -2)
+    cached: mc_size[idx]
+    if cached >= -1 { return cached }
+    if cached == -3 { return -1 }
+    mc_size[idx] = -3
+    ^sub_hit: false
+    ^res: -1
+    kind: program.type_kind[idx]
+    row: Int{program.type_row[idx]}
     if kind == shared5.KIND_LIST {
-        return if core_machine_type_size(program, facts, U32{row}, depth - 1) >= 0 { 24 } else { -1 }
-    }
-    if kind == shared5.KIND_OPTION {
-        return if core_machine_type_size(program, facts, U32{row}, depth - 1) >= 0 { 8 } else { -1 }
-    }
-    if kind == shared5.KIND_STRUCT {
-        if Int{ty} >= facts.type_id.len() || foundation.type_is_none(facts.type_id[Int{ty}]) || program.core_home.get(ty) != None { return -1 }
-        first: Int{program.struct_start[row]}
-        end: Int{program.struct_start[row + 1]}
-        ^at: 0
-        ^align: 8
-        loop align > 0 {
-            loop field in first..<end {
-                fty: program.field_type[field]
-                if fty == shared5.TYPE_NONE { return -1 }
-                if core_machine_type_align(fty) != align { skip }
-                fsize: core_machine_type_size(program, facts, fty, depth - 1)
-                if fsize < 0 { return -1 }
-                at += fsize
+        if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 24 }
+    } else if kind == shared5.KIND_OPTION {
+        if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 8 }
+    } else if kind == shared5.KIND_STRUCT {
+        if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) && program.core_home.get(ty) == None {
+            first: Int{program.struct_start[row]}
+            end: Int{program.struct_start[row + 1]}
+            ^at: 0
+            ^align: 8
+            ^ok: true
+            loop align > 0 && ok {
+                loop field in first..<end {
+                    fty: program.field_type[field]
+                    if fty == shared5.TYPE_NONE {
+                        ok = false
+                        break
+                    }
+                    if core_machine_type_align(fty) != align { skip }
+                    fsize: core_machine_type_size_rec(^mc_size, program, facts, fty, depth - 1, ^sub_hit)
+                    if fsize < 0 {
+                        ok = false
+                        break
+                    }
+                    at += fsize
+                }
+                align = align >> 1
             }
-            align = align >> 1
+            if ok { res = if at < 8 { 8 } else { (at + 7) /% 8 * 8 } }
         }
-        return if at < 8 { 8 } else { (at + 7) /% 8 * 8 }
-    }
-    if kind == shared5.KIND_ENUM {
-        if Int{ty} >= facts.type_id.len() || foundation.type_is_none(facts.type_id[Int{ty}]) || program.core_home.get(ty) != None { return -1 }
-        first: Int{program.enum_start[row]}
-        end: Int{program.enum_start[row + 1]}
-        if first >= end { return -1 }
-        if program.payload_start[first] == program.payload_start[end] { return 8 }
-        ^widest: 8
-        loop v in first..<end {
-            p_start: Int{program.payload_start[v]}
-            p_end: Int{program.payload_start[v + 1]}
-            ^cursor: 8
-            loop p in p_start..<p_end {
-                pty: program.payload_type[p]
-                psize: core_machine_type_size(program, facts, pty, depth - 1)
-                if psize < 0 || psize > 48 { return -1 }
-                palign: core_machine_type_align(pty)
-                if psize > 0 { cursor = (cursor + palign - 1) /% palign * palign }
-                cursor += psize
+    } else if kind == shared5.KIND_ENUM {
+        if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) && program.core_home.get(ty) == None {
+            first: Int{program.enum_start[row]}
+            end: Int{program.enum_start[row + 1]}
+            if first < end {
+                if program.payload_start[first] == program.payload_start[end] {
+                    res = 8
+                } else {
+                    ^widest: 8
+                    ^ok: true
+                    loop v in first..<end {
+                        p_start: Int{program.payload_start[v]}
+                        p_end: Int{program.payload_start[v + 1]}
+                        ^cursor: 8
+                        loop p in p_start..<p_end {
+                            pty: program.payload_type[p]
+                            psize: core_machine_type_size_rec(^mc_size, program, facts, pty, depth - 1, ^sub_hit)
+                            if psize < 0 || psize > 48 {
+                                ok = false
+                                break
+                            }
+                            palign: core_machine_type_align(pty)
+                            if psize > 0 { cursor = (cursor + palign - 1) /% palign * palign }
+                            cursor += psize
+                        }
+                        if !ok { break }
+                        vsize: if cursor <= 8 { 8 } else { (cursor + 7) /% 8 * 8 }
+                        if vsize > widest { widest = vsize }
+                    }
+                    if ok {
+                        if widest <= 64 {
+                            if program.layout_marked.get(ty) == None { res = widest }
+                        } else {
+                            res = 8
+                        }
+                    }
+                }
             }
-            vsize: if cursor <= 8 { 8 } else { (cursor + 7) /% 8 * 8 }
-            if vsize > widest { widest = vsize }
         }
-        if widest <= 64 {
-            if program.layout_marked.get(ty) != None { return -1 }
-            return widest
-        }
-        return 8
     }
-    -1
+    if sub_hit {
+        mc_size[idx] = -2
+        hit_depth = true
+    } else {
+        mc_size[idx] = res
+    }
+    res
 }
 
-core_machine_enum_inline: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
-    if program.type_kind[Int{ty}] != shared5.KIND_ENUM || core_machine_unit_enum(program, ty) { return false }
-    row: Int{program.type_row[Int{ty}]}
+core_machine_type_size_c: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Int {
+    ^hit: false
+    core_machine_type_size_rec(^mc_size, program, facts, ty, depth, ^hit)
+}
+
+core_machine_type_size: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Int {
+    ^mc_size: [Int]{}
+    core_machine_type_size_c(^mc_size, program, facts, ty, depth)
+}
+
+core_machine_enum_inline_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+    idx: Int{ty}
+    if idx >= program.type_kind.len() || program.type_kind[idx] != shared5.KIND_ENUM || core_machine_unit_enum(program, ty) { return false }
+    core_mc_ensure_u8(^mc_inline, program.type_kind.len())
+    cached: mc_inline[idx]
+    if cached != U8{0} { return cached == U8{2} }
+    row: Int{program.type_row[idx]}
     first: Int{program.enum_start[row]}
     end: Int{program.enum_start[row + 1]}
     ^widest: 8
+    ^ok: true
     loop v in first..<end {
         p_start: Int{program.payload_start[v]}
         p_end: Int{program.payload_start[v + 1]}
         ^cursor: 8
         loop p in p_start..<p_end {
             pty: program.payload_type[p]
-            psize: core_machine_type_size(program, facts, pty, 16)
-            if psize < 0 || psize > 48 { return false }
+            psize: core_machine_type_size_c(^mc_size, program, facts, pty, 16)
+            if psize < 0 || psize > 48 {
+                ok = false
+                break
+            }
             palign: core_machine_type_align(pty)
             if psize > 0 { cursor = (cursor + palign - 1) /% palign * palign }
             cursor += psize
         }
+        if !ok { break }
         vsize: if cursor <= 8 { 8 } else { (cursor + 7) /% 8 * 8 }
         if vsize > widest { widest = vsize }
     }
-    widest <= 64 && program.layout_marked.get(ty) == None
+    res: ok && widest <= 64 && program.layout_marked.get(ty) == None
+    mc_inline[idx] = if res { U8{2} } else { U8{1} }
+    res
+}
+
+core_machine_enum_inline: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_inline: [U8]{}
+    core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty)
+}
+
+core_machine_type_c: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+    core_machine_type_size_c(^mc_size, program, facts, ty, depth) >= 0
 }
 
 core_machine_type: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
     core_machine_type_size(program, facts, ty, depth) >= 0
 }
 
-core_machine_placed: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+core_machine_placed_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
     if ty == shared5.TYPE_STRING { return true }
     kind: program.type_kind[Int{ty}]
     if kind == shared5.KIND_LIST || kind == shared5.KIND_STRUCT { return true }
-    if kind == shared5.KIND_ENUM { return core_machine_enum_inline(program, facts, ty) }
+    if kind == shared5.KIND_ENUM { return core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) }
+    false
+}
+
+core_machine_placed: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_inline: [U8]{}
+    core_machine_placed_c(^mc_size, ^mc_inline, program, facts, ty)
+}
+
+core_machine_boxed_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    if kind == shared5.KIND_OPTION { return !core_machine_option_word(program, program.type_row[Int{ty}]) }
+    if kind == shared5.KIND_ENUM { return !core_machine_unit_enum(program, ty) && !core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) }
     false
 }
 
 core_machine_boxed: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
-    kind: program.type_kind[Int{ty}]
-    if kind == shared5.KIND_OPTION { return !core_machine_option_word(program, program.type_row[Int{ty}]) }
-    if kind == shared5.KIND_ENUM { return !core_machine_unit_enum(program, ty) && !core_machine_enum_inline(program, facts, ty) }
-    false
+    ^mc_size: [Int]{}
+    ^mc_inline: [U8]{}
+    core_machine_boxed_c(^mc_size, ^mc_inline, program, facts, ty)
+}
+
+core_machine_has_drop_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Bool {
+    if depth <= 0 {
+        hit_depth = true
+        return true
+    }
+    if ty == shared5.TYPE_INT || ty == shared5.TYPE_STRING { return true }
+    if ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || shared5.type_sized(ty) { return false }
+    idx: Int{ty}
+    core_mc_ensure_u8(^mc_drop, program.type_kind.len())
+    cached: mc_drop[idx]
+    if cached == U8{1} { return false }
+    if cached >= U8{2} { return true }
+    mc_drop[idx] = U8{3}
+    ^sub_hit: false
+    ^res: true
+    kind: program.type_kind[idx]
+    row: Int{program.type_row[idx]}
+    if kind == shared5.KIND_LIST {
+        res = true
+    } else if kind == shared5.KIND_OPTION {
+        inner: U32{row}
+        res = inner == shared5.TYPE_INT || !core_machine_option_word(program, inner)
+    } else if kind == shared5.KIND_STRUCT {
+        res = false
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+            if core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
+                res = true
+                break
+            }
+        }
+    } else if kind == shared5.KIND_ENUM {
+        if core_machine_unit_enum(program, ty) {
+            res = false
+        } else if !core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) {
+            res = true
+        } else {
+            res = false
+            first: Int{program.enum_start[row]}
+            end: Int{program.enum_start[row + 1]}
+            loop p in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
+                if core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, program.payload_type[p], depth - 1, ^sub_hit) {
+                    res = true
+                    break
+                }
+            }
+        }
+    }
+    if sub_hit {
+        mc_drop[idx] = U8{0}
+        hit_depth = true
+    } else {
+        mc_drop[idx] = if res { U8{2} } else { U8{1} }
+    }
+    res
+}
+
+core_machine_has_drop_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+    ^hit: false
+    core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, ty, depth, ^hit)
 }
 
 core_machine_has_drop: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
-    if depth <= 0 { return true }
-    if ty == shared5.TYPE_INT || ty == shared5.TYPE_STRING { return true }
-    if ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || shared5.type_sized(ty) { return false }
-    kind: program.type_kind[Int{ty}]
-    row: Int{program.type_row[Int{ty}]}
-    if kind == shared5.KIND_LIST { return true }
-    if kind == shared5.KIND_OPTION {
-        inner: U32{row}
-        return inner == shared5.TYPE_INT || !core_machine_option_word(program, inner)
-    }
-    if kind == shared5.KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-            if core_machine_has_drop(program, facts, program.field_type[field], depth - 1) { return true }
-        }
-        return false
-    }
-    if kind == shared5.KIND_ENUM {
-        if core_machine_unit_enum(program, ty) { return false }
-        if !core_machine_enum_inline(program, facts, ty) { return true }
-        first: Int{program.enum_start[row]}
-        end: Int{program.enum_start[row + 1]}
-        loop p in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
-            if core_machine_has_drop(program, facts, program.payload_type[p], depth - 1) { return true }
-        }
-        return false
-    }
-    true
+    ^mc_size: [Int]{}
+    ^mc_drop: [U8]{}
+    ^mc_inline: [U8]{}
+    core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, ty, depth)
 }
 
 // Mirrors `f.lay.ints[ty] < 0` in `Machine/FromTypes.jet`.
-core_machine_needs_settle: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
-    if depth <= 0 { return true }
+core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Bool {
+    if depth <= 0 {
+        hit_depth = true
+        return true
+    }
     if ty == shared5.TYPE_STRING { return true }
     if core_machine_simple(ty) || ty == shared5.TYPE_CHAR { return false }
-    kind: program.type_kind[Int{ty}]
-    row: Int{program.type_row[Int{ty}]}
-    if kind == shared5.KIND_LIST { return true }
-    if kind == shared5.KIND_OPTION { return !core_machine_option_word(program, U32{row}) }
-    if kind == shared5.KIND_STRUCT {
+    idx: Int{ty}
+    core_mc_ensure_u8(^mc_settle, program.type_kind.len())
+    cached: mc_settle[idx]
+    if cached == U8{1} { return false }
+    if cached >= U8{2} { return true }
+    mc_settle[idx] = U8{3}
+    ^sub_hit: false
+    ^res: true
+    kind: program.type_kind[idx]
+    row: Int{program.type_row[idx]}
+    if kind == shared5.KIND_LIST {
+        res = true
+    } else if kind == shared5.KIND_OPTION {
+        res = !core_machine_option_word(program, U32{row})
+    } else if kind == shared5.KIND_STRUCT {
+        res = false
         loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-            if core_machine_needs_settle(program, facts, program.field_type[field], depth - 1) { return true }
+            if core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
+                res = true
+                break
+            }
         }
-        return false
+    } else if kind == shared5.KIND_ENUM {
+        if core_machine_unit_enum(program, ty) {
+            res = false
+        } else if !core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) {
+            res = true
+        } else {
+            res = core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, ty, depth - 1, ^sub_hit)
+        }
     }
-    if kind == shared5.KIND_ENUM {
-        if core_machine_unit_enum(program, ty) { return false }
-        if !core_machine_enum_inline(program, facts, ty) { return true }
-        return core_machine_has_drop(program, facts, ty, depth - 1)
+    if sub_hit {
+        mc_settle[idx] = U8{0}
+        hit_depth = true
+    } else {
+        mc_settle[idx] = if res { U8{2} } else { U8{1} }
     }
-    true
+    res
+}
+
+core_machine_needs_settle_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+    ^hit: false
+    core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, depth, ^hit)
+}
+
+core_machine_needs_settle: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_drop: [U8]{}
+    ^mc_settle: [U8]{}
+    ^mc_inline: [U8]{}
+    core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, depth)
 }
 
 core_machine_far: fn(body: shared5.Body, node: Int) -> Bool {
@@ -607,17 +811,23 @@ core_machine_nonzero: fn(body: shared5.Body, facts: CoreFacts, tables: foundatio
 }
 
 // Fast O(params) signature pre-filter before resetting or walking a body.
-core_machine_sig_eligible: fn(program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
+core_machine_sig_eligible_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
     if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
     res: program.func_result[function]
     if res == shared5.TYPE_NONE || program.type_kind[Int{res}] == shared5.KIND_RESULT { return false }
-    if res != shared5.TYPE_UNIT && !core_machine_type(program, facts, res, 16) { return false }
+    if res != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, res, 16) { return false }
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
         pt: program.param_type[at]
         pty: pt & shared5.PARAM_TYPE
-        if !core_machine_type(program, facts, pty, 16) || !core_machine_param_mode_ok(program, facts, pt) { return false }
+        if !core_machine_type_c(^mc_size, program, facts, pty, 16) || !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return false }
     }
     true
+}
+
+core_machine_sig_eligible: fn(program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_inline: [U8]{}
+    core_machine_sig_eligible_c(^mc_size, ^mc_inline, program, facts, function)
 }
 
 // Fast zero-allocation AST pre-filter before `check_one` so bodies containing
@@ -684,7 +894,15 @@ core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], stmt_id: U32
                 op: Int{op_w - U32{1}}
                 if op == 3 || op == 7 || op == 19 { return false }
             }
-            core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 4], depth - 1)
+            lhs_id: tables.extra[base + 0]
+            if lhs_id >= tables.expr_base {
+                lhs_row: Int{lhs_id - tables.expr_base}
+                if lhs_row >= 0 && lhs_row < tables.expr_tag.len() {
+                    ltag: tables.expr_tag[lhs_row]
+                    if ltag != .Ident && ltag != .Field && ltag != .Index { return false }
+                }
+            }
+            core_ast_expr_ok(tables, names, lhs_id, depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 4], depth - 1)
         }
         .Return -> {
             val_id: tables.extra[Int{tables.stmt_a[row]}]
@@ -775,18 +993,27 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
         }
         .Call -> {
             c: tables.calls[Int{tables.expr_a[row]}]
+            if c.type_args.len() > 0 { return false }
             loop arg in c.args {
-                if !core_ast_expr_ok(tables, names, arg.expr.id, depth - 1) { return false }
+                if arg.spread || !core_ast_expr_ok(tables, names, arg.expr.id, depth - 1) { return false }
             }
             true
         }
         .MethodCall -> {
             base: Int{tables.expr_a[row]}
-            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            if tables.extra[base + 3] != U32{0} || tables.extra[base + 5] != U32{0} { return false }
+            rec_id: tables.extra[base + 0]
+            if rec_id >= tables.expr_base {
+                rec_row: Int{rec_id - tables.expr_base}
+                if rec_row >= 0 && rec_row < tables.expr_tag.len() && tables.expr_tag[rec_row] == .Ident && tables.expr_a[rec_row] == names_mod.NAME_TASK_FORM_RECEIVER.id {
+                    return false
+                }
+            }
+            if !core_ast_expr_ok(tables, names, rec_id, depth - 1) { return false }
             astart: Int{tables.extra[base + 6]}
             alen: Int{tables.extra[base + 7]}
             loop ai in astart..<(astart + alen) {
-                if !core_ast_expr_ok(tables, names, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
+                if tables.list_call_arg[ai].spread || !core_ast_expr_ok(tables, names, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
             }
             true
         }
@@ -855,12 +1082,12 @@ core_ast_if_val_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U
     core_ast_expr_ok(tables, names, expr_id, depth)
 }
 
-core_machine_unsafe_rhs_pattern: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
+core_machine_unsafe_rhs_pattern_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
     kind: body.node_kind[node]
     if kind == shared5.NODE_PATTERN {
         subj: Int{body.node_a[node]}
         subj_ty: body.node_type[subj]
-        if core_machine_stands(body, subj) || !core_machine_has_drop(program, facts, subj_ty, 16) { return false }
+        if core_machine_stands(body, subj) || !core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, subj_ty, 16) { return false }
         erow: core_unwrap_paren_expr(tables, body.node_expr[node])
         if erow < 0 || tables.expr_tag[erow] != .PatternTest { return true }
         pat_id: tables.expr_b[erow]
@@ -876,18 +1103,25 @@ core_machine_unsafe_rhs_pattern: fn(body: shared5.Body, program: shared5.Program
         return bound > 0
     }
     if shared5.binary_kind(kind) {
-        return core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_a[node]}) || core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_b[node]})
+        return core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, Int{body.node_a[node]}) || core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, Int{body.node_b[node]})
     }
     if kind == shared5.NODE_VALUE && body.node_type[node] == shared5.TYPE_BOOL && body.node_b[node] == U32{1} {
-        return core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_a[node]})
+        return core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, Int{body.node_a[node]})
     }
     false
 }
 
-core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
+core_machine_unsafe_rhs_pattern: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_drop: [U8]{}
+    ^mc_inline: [U8]{}
+    core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, node)
+}
+
+core_machine_method_c: fn(mc_size: ^[Int], body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
     method_row: Int{body.node_a[n]}
     ty: body.node_type[n]
-    if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type(program, facts, ty, 16)) { return false }
+    if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16)) { return false }
     if program.methods.row_min[method_row] != program.methods.row_max[method_row] { return false }
     // Join.jet:join_method resolves only rows backed by a Core symbol.
     if method_row >= facts.row_symbol.len() || types.symbol_is_none(facts.row_symbol[method_row]) { return false }
@@ -903,10 +1137,15 @@ core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: Cor
         if child <= before || body.node_kind[child] == shared5.NODE_FN { return false }
         before = child
         part: body.node_type[child]
-        if part != shared5.TYPE_UNIT && !core_machine_type(program, facts, part, 16) { return false }
+        if part != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, part, 16) { return false }
     }
     if wild && core_machine_crossed(body, program, start, count + 1, n) { return false }
     true
+}
+
+core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
+    ^mc_size: [Int]{}
+    core_machine_method_c(^mc_size, body, program, facts, n, ^wild)
 }
 
 core_machine_test_row: fn(body: shared5.Body, from: Int, node: U32) -> Int {
@@ -1037,13 +1276,19 @@ core_machine_option_word: fn(program: shared5.Program, inner: U32) -> Bool {
     core_machine_unit_enum(program, inner)
 }
 
-core_machine_param_mode_ok: fn(program: shared5.Program, facts: CoreFacts, pt: U32) -> Bool {
+core_machine_param_mode_ok_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, pt: U32) -> Bool {
     mode: pt & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)
     if mode == U32{0} { return true }
     pty: pt & shared5.PARAM_TYPE
-    if (mode & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed(program, facts, pty) { return false }
-    if (mode & shared5.PARAM_TAKE) != U32{0} && !core_machine_placed(program, facts, pty) && !core_machine_boxed(program, facts, pty) { return false }
+    if (mode & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) { return false }
+    if (mode & shared5.PARAM_TAKE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) && !core_machine_boxed_c(^mc_size, ^mc_inline, program, facts, pty) { return false }
     true
+}
+
+core_machine_param_mode_ok: fn(program: shared5.Program, facts: CoreFacts, pt: U32) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_inline: [U8]{}
+    core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt)
 }
 
 core_machine_is_none: fn(body: shared5.Body, program: shared5.Program, node: Int) -> Bool {
@@ -1185,18 +1430,26 @@ core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, is_list_
 // Rejects any construct that `FromRows.jet` or `Join.jet` cannot lower cleanly
 // so a `retained_walk` stand-in shell is never refused downstream.
 core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}) -> Bool {
+    ^mc_size: [Int]{}
+    ^mc_drop: [U8]{}
+    ^mc_settle: [U8]{}
+    ^mc_inline: [U8]{}
+    core_machine_eligible_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, body, program, facts, tables, function, at_module)
+}
+
+core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}) -> Bool {
     if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
     if body.fails != shared5.TYPE_NONE || body.opened.len() > 0 { return false }
-    if body.returns != shared5.TYPE_UNIT && !core_machine_type(program, facts, body.returns, 16) { return false }
+    if body.returns != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, body.returns, 16) { return false }
     params: Int{program.func_start[function + 1] - program.func_start[function]}
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
         pt: program.param_type[at]
         pty: pt & shared5.PARAM_TYPE
-        if !core_machine_type(program, facts, pty, 16) { return false }
-        if !core_machine_param_mode_ok(program, facts, pt) { return false }
+        if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return false }
+        if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return false }
     }
     loop ty in body.local_type {
-        if !core_machine_type(program, facts, ty, 16) { return false }
+        if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
     }
     ^chosen: 0
     ^fact: 0
@@ -1217,8 +1470,8 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
                 if ty != shared5.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
                 elem: program.type_row[Int{body.node_type[a]}]
                 if b == 0 {
-                    if core_machine_has_drop(program, facts, elem, 16) { return false }
-                } else if core_machine_needs_settle(program, facts, elem, 16) && core_machine_far_or_param(body, params, a) {
+                    if core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, elem, 16) { return false }
+                } else if core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, elem, 16) && core_machine_far_or_param(body, params, a) {
                     return false
                 }
                 is_list_op[n] = true
@@ -1226,22 +1479,22 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
             }
             fact += 1
             if b >= facts.func_symbol.len() || types.symbol_is_none(facts.func_symbol[b]) { return false }
-            if ty != shared5.TYPE_UNIT && !core_machine_type(program, facts, ty, 16) { return false }
+            if ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
             first: Int{program.func_start[b]}
             count: Int{program.func_start[b + 1]} - first
             if wild && core_machine_crossed(body, program, a, count, n) { return false }
             loop at in first..<Int{program.func_start[b + 1]} {
                 into: program.param_type[at]
-                if !core_machine_type(program, facts, into & shared5.PARAM_TYPE, 16) { return false }
+                if !core_machine_type_c(^mc_size, program, facts, into & shared5.PARAM_TYPE, 16) { return false }
                 if (into & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)) == U32{0} { skip }
-                if !core_machine_param_mode_ok(program, facts, into) { return false }
+                if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, into) { return false }
                 if (into & shared5.PARAM_WRITE) != U32{0} && ty != shared5.TYPE_UNIT { wild = true }
             }
             if program.func_marks[b] & ~(shared5.MARK_ROW | shared5.MARK_INLINE) != shared5.MARK_KNOWN { return false }
             skip
         }
         if kind == shared5.NODE_METHOD {
-            if !core_machine_method(body, program, facts, n, ^wild) { return false }
+            if !core_machine_method_c(^mc_size, body, program, facts, n, ^wild) { return false }
             skip
         }
         if kind == shared5.NODE_TEXT {
@@ -1293,7 +1546,7 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
             skip
         }
         if kind == shared5.NODE_FALLBACK {
-            if program.type_kind[Int{body.node_type[a]}] != shared5.KIND_OPTION || !core_machine_type(program, facts, ty, 16) { return false }
+            if program.type_kind[Int{body.node_type[a]}] != shared5.KIND_OPTION || !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
             erow: core_unwrap_paren_expr(tables, body.node_expr[n])
             if erow < 0 || tables.expr_tag[erow] != .OrFallback { return false }
             fbase: Int{tables.expr_a[erow]}
@@ -1320,7 +1573,7 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
             if body.node_type[a] != shared5.TYPE_STRING { return false }
             skip
         }
-        if !core_machine_type(program, facts, ty, 16) { return false }
+        if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
         if kind == shared5.NODE_FIELD {
             if b >= program.field_name.len() || !core_machine_rooted(body, n) || !core_machine_stands(body, a) { return false }
             skip
@@ -1385,7 +1638,7 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
                 return false
             }
             if op >= 4 && op <= 6 && under != shared5.TYPE_INT && !core_machine_nonzero(body, facts, tables, b) { return false }
-            if op >= 20 && core_machine_unsafe_rhs_pattern(body, program, facts, tables, b) { return false }
+            if op >= 20 && core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, b) { return false }
             if op < 20 && wild && core_machine_disturbed(body, program, a, b) { return false }
             skip
         }
@@ -1474,14 +1727,14 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
             shared5.STMT_LET | shared5.STMT_RETURN | shared5.STMT_CALL -> {}
             shared5.STMT_SET -> {
                 lty: body.node_type[local]
-                lplaced: core_machine_placed(program, facts, lty)
+                lplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, lty)
                 if body.node_kind[local] != shared5.NODE_LOCAL {
                     if body.node_kind[local] != shared5.NODE_FIELD && body.node_kind[local] != shared5.NODE_INDEX { return false }
                     if wild && !core_machine_steady(body, local) && core_machine_changes(body, program, local + 1, value) { return false }
                 } else if !lplaced {
                     if core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
                 }
-                if lplaced && core_machine_far(body, local) && core_machine_needs_settle(program, facts, lty, 16) { return false }
+                if lplaced && core_machine_far(body, local) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, lty, 16) { return false }
             }
             shared5.STMT_VALUE -> {
                 if chosen == 0 { return false }

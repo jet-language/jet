@@ -1621,6 +1621,7 @@ priv UserRuleModulePlan: struct {
     generated: [foundation.Item],
     diagnostics: [foundation.Diagnostic],
     late_names: [String],
+    late_hashes: [Int]{[Int]{}},
 }
 
 priv UserWrapExprPlan: struct {
@@ -1738,6 +1739,61 @@ priv user_tier_scan_parts: fn(graph: shared3.RegistrationGraph, bounds: [Int], a
     done
 }
 
+priv user_rule_filter_range: fn(graph: shared3.RegistrationGraph, eligible: [Bool], filter: UserMarkerFilter, from: Int, to: Int) -> [Int] {
+    ^matched: [Int]{}
+    loop mod_idx in from..<to {
+        if eligible[mod_idx] && user_module_has_rule_work(graph, mod_idx, filter) {
+            matched.push(mod_idx)
+        }
+    }
+    ^^matched
+}
+
+priv user_rule_filter_parts: fn(graph: shared3.RegistrationGraph, eligible: [Bool], filter: UserMarkerFilter, bounds: [Int], at: Int, parts: ^[[Int]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 == bounds.len() {
+        parts[at] = Val(user_rule_filter_range(graph, eligible, filter, from, to))
+        return
+    }
+    sema_user_rule_filter_group: #Task(.Group) {
+        head: #Task user_rule_filter_range(graph, eligible, filter, from, to)
+        user_rule_filter_parts(graph, eligible, filter, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv user_wrap_filter_range: fn(graph: shared3.RegistrationGraph, eligible: [Bool], filter: UserMarkerFilter, from: Int, to: Int) -> [Int] {
+    ^matched: [Int]{}
+    loop mod_idx in from..<to {
+        if eligible[mod_idx] && user_module_has_wrap_work(graph, mod_idx, filter) {
+            matched.push(mod_idx)
+        }
+    }
+    ^^matched
+}
+
+priv user_wrap_filter_parts: fn(graph: shared3.RegistrationGraph, eligible: [Bool], filter: UserMarkerFilter, bounds: [Int], at: Int, parts: ^[[Int]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 == bounds.len() {
+        parts[at] = Val(user_wrap_filter_range(graph, eligible, filter, from, to))
+        return
+    }
+    sema_user_wrap_filter_group: #Task(.Group) {
+        head: #Task user_wrap_filter_range(graph, eligible, filter, from, to)
+        user_wrap_filter_parts(graph, eligible, filter, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv user_claim_index: fn(queue: Shared<[Int]>) -> Int? {
+    ^guard: queue.guard_edit()
+    guard.value.pop()
+}
+
 priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], local_names: ^names.NameTable, has_local: ^Bool, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], module_index: Int) -> UserRuleModulePlan {
     if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] {
         return UserRuleModulePlan{module_index: module_index, chunk: nodes.ast_tables(), imports: shared3.DeriveImports{}, generated: [foundation.Item]{}, diagnostics: [foundation.Diagnostic]{}, late_names: [String]{}}
@@ -1754,22 +1810,23 @@ priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: 
     }
     user_rule_collect_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, rule_filter, reports_by_module, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
     ^late_names: [String]{}
+    ^late_hashes: [Int]{}
     if has_local && names.name_count(local_names) > base_count {
         late_names = names.name_table_slice_texts(local_names, base_count)
+        late_hashes = remap_mod.ast_late_name_hashes(late_names)
         names.name_table_truncate(^local_names, base_count)
     }
-    UserRuleModulePlan{module_index: module_index, chunk: ^^chunk, imports: ^^imports, generated: ^^generated, diagnostics: ^^diagnostics, late_names: ^^late_names}
+    UserRuleModulePlan{module_index: module_index, chunk: ^^chunk, imports: ^^imports, generated: ^^generated, diagnostics: ^^diagnostics, late_names: ^^late_names, late_hashes: ^^late_hashes}
 }
 
-priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, indices: ^^[Int]) -> [UserRuleModulePlan] {
-    ^owned: ^^indices
+priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, queue: Shared<[Int]>) -> [UserRuleModulePlan] {
     ^done: [UserRuleModulePlan]{}
     ^local_names: ^^kept
     ^has_local: false
     ^reads: shared3.ComptimeReflectionReads{}
     ^registries: [shared3.MarkerRegistry?]{}
-    loop owned.len() > 0 {
-        mod_idx: owned.pop() ?? break
+    loop {
+        mod_idx: user_claim_index(queue) ?? break
         done.push(user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_filter, rule_body_modules, reports_by_module, mod_idx))
     }
     done
@@ -1783,17 +1840,17 @@ priv user_rule_plan_place: fn(done: ^[UserRuleModulePlan], slots: ^[UserRuleModu
     }
 }
 
-priv user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], parts: ^[[Int]], spare: ^[names.NameTable], slots: ^[UserRuleModulePlan?]) Err! {
-    part: parts.pop() ?? return
+priv user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_filter: UserMarkerFilter, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], queue: Shared<[Int]>, workers: Int, spare: ^[names.NameTable], slots: ^[UserRuleModulePlan?]) Err! {
+    if workers <= 0 { return }
     kept: spare.pop() ?? names.name_table_sized(4)
-    if parts.len() == 0 {
-        ^done: user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, ^^part)
+    if workers == 1 {
+        ^done: user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, queue)
         user_rule_plan_place(^done, ^slots)
         return
     }
     sema_user_rule_group: #Task(.Group) {
-        head: #Task user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, ^^part)
-        user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^parts, ^spare, ^slots)!
+        head: #Task user_rule_plan_part(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^^kept, queue)
+        user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, queue, workers - 1, ^spare, ^slots)!
         ^done: threads_mod.compiler_threads_joined(head)
         user_rule_plan_place(^done, ^slots)
     }
@@ -1807,9 +1864,13 @@ priv user_rule_commit_plan: fn(type_delta: ^[foundation.InternerDelta], graph: ^
     imports: ^^owned.imports
     diagnostics: ^^owned.diagnostics
     late_names: ^^owned.late_names
+    late_hashes: ^^owned.late_hashes
+    if generated.len() == 0 && diagnostics.len() == 0 && imports.templates.len() == 0 && imports.expansions == 0 && late_names.len() == 0 {
+        return
+    }
     if late_names.len() > 0 {
         shared3.registration_flush_delta(^graph, ^type_delta)
-        remap: remap_mod.ast_late_names_intern(^graph.interner.names, late_names)
+        remap: if late_hashes.len() == late_names.len() { remap_mod.ast_late_names_intern_hashed(^graph.interner.names, late_names, late_hashes) } else { remap_mod.ast_late_names_intern(^graph.interner.names, late_names) }
         remap_mod.ast_tables_remap_names(^chunk, base_count, remap)
         ^remapped: [foundation.Item]{}
         remapped.try_reserve(generated.len()) !! ()
@@ -1823,11 +1884,10 @@ priv user_rule_commit_plan: fn(type_delta: ^[foundation.InternerDelta], graph: ^
     user_template_register(^type_delta, ^graph, module_index, chunk, imports, generated, diagnostics)
 }
 
-priv user_wrap_plan_part: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, indices: ^^[Int]) -> [UserWrapModulePlan] {
-    ^owned: ^^indices
+priv user_wrap_plan_part: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, queue: Shared<[Int]>) -> [UserWrapModulePlan] {
     ^done: [UserWrapModulePlan]{}
-    loop owned.len() > 0 {
-        mod_idx: owned.pop() ?? break
+    loop {
+        mod_idx: user_claim_index(queue) ?? break
         done.push(user_wrap_plan_module_with(graph, mod_idx, wrap_filter))
     }
     done
@@ -1841,16 +1901,16 @@ priv user_wrap_plan_place: fn(done: ^[UserWrapModulePlan], slots: ^[UserWrapModu
     }
 }
 
-priv user_wrap_plan_workers: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, parts: ^[[Int]], slots: ^[UserWrapModulePlan?]) Err! {
-    part: parts.pop() ?? return
-    if parts.len() == 0 {
-        ^done: user_wrap_plan_part(graph, wrap_filter, ^^part)
+priv user_wrap_plan_workers: fn(graph: shared3.RegistrationGraph, wrap_filter: UserMarkerFilter, queue: Shared<[Int]>, workers: Int, slots: ^[UserWrapModulePlan?]) Err! {
+    if workers <= 0 { return }
+    if workers == 1 {
+        ^done: user_wrap_plan_part(graph, wrap_filter, queue)
         user_wrap_plan_place(^done, ^slots)
         return
     }
     sema_user_wrap_group: #Task(.Group) {
-        head: #Task user_wrap_plan_part(graph, wrap_filter, ^^part)
-        user_wrap_plan_workers(graph, wrap_filter, ^parts, ^slots)!
+        head: #Task user_wrap_plan_part(graph, wrap_filter, queue)
+        user_wrap_plan_workers(graph, wrap_filter, queue, workers - 1, ^slots)!
         ^done: threads_mod.compiler_threads_joined(head)
         user_wrap_plan_place(^done, ^slots)
     }
@@ -2803,7 +2863,7 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
     tier_weights.try_reserve(module_count_value) !! ()
     ^tier_work: 0
     loop mod_idx in 0..<module_count_value {
-        w: graph.modules[mod_idx].program.items.len() + 1
+        w: if graph.modules[mod_idx].marker_rows.len() > 0 { graph.modules[mod_idx].program.items.len() + 64 } else { 1 }
         tier_weights.push(w)
         tier_work += w
     }
@@ -2905,15 +2965,41 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
             }
         }
         rule_filter: user_marker_filter_new(graph, ^^rule_names, rule_body_modules)
+        ^rule_filter_weights: [Int]{}
+        rule_filter_weights.try_reserve(module_count_value) !! ()
+        ^rule_filter_work: 0
+        loop mod_idx in 0..<module_count_value {
+            w: if rule_eligible[mod_idx] { 1 + graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.stmt_tag.len() /% 8 } else { 1 }
+            rule_filter_weights.push(w)
+            rule_filter_work += w
+        }
+        rule_filter_workers: threads_mod.compiler_threads_admit(threads, module_count_value, rule_filter_work, 256, 0, 0)
         ^eligible_rule_mods: [Int]{}
         ^eligible_rule_weights: [Int]{}
         ^eligible_rule_work: 0
-        loop mod_idx in 0..<module_count_value {
-            if !rule_eligible[mod_idx] || !user_module_has_rule_work(graph, mod_idx, rule_filter) { skip }
-            eligible_rule_mods.push(mod_idx)
-            w: tier_weights[mod_idx]
-            eligible_rule_weights.push(w)
-            eligible_rule_work += w
+        if rule_filter_workers <= 1 {
+            loop mod_idx in 0..<module_count_value {
+                if !rule_eligible[mod_idx] || !user_module_has_rule_work(graph, mod_idx, rule_filter) { skip }
+                eligible_rule_mods.push(mod_idx)
+                w: graph.modules[mod_idx].program.items.len() + 1
+                eligible_rule_weights.push(w)
+                eligible_rule_work += w
+            }
+        } else {
+            rf_bounds: threads_mod.compiler_threads_partition(rule_filter_weights, rule_filter_workers)
+            ^rf_parts: [[Int]?]{}
+            rf_parts.try_reserve(rf_bounds.len() - 1) !! ()
+            loop _ in 0..<(rf_bounds.len() - 1) { rf_parts.push(None) }
+            user_rule_filter_parts(graph, rule_eligible, rule_filter, rf_bounds, 0, ^rf_parts)!
+            loop p in 0..<rf_parts.len() {
+                matched: threads_mod.compiler_threads_slot_taken(replace(^rf_parts[p], [Int]?{None}))
+                loop mod_idx in matched {
+                    eligible_rule_mods.push(mod_idx)
+                    w: graph.modules[mod_idx].program.items.len() + 1
+                    eligible_rule_weights.push(w)
+                    eligible_rule_work += w
+                }
+            }
         }
         if eligible_rule_mods.len() > 0 {
             base_count: names.name_count(graph.interner.names)
@@ -2931,26 +3017,15 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                     user_rule_commit_plan(^type_delta, ^graph, base_count, ^^plan)
                 }
             } else {
-                ^rule_loads: [Int]{}
-                loop _ in 0..<rule_workers { rule_loads.push(0) }
-                ^rule_parts: [[Int]]{}
-                loop _ in 0..<rule_workers { rule_parts.push([Int]{}) }
-                loop pos in threads_mod.compiler_threads_heaviest_first(eligible_rule_weights) {
-                    mod_idx: eligible_rule_mods[pos]
-                    ^least: 0
-                    loop w in 1..<rule_workers {
-                        if rule_loads[w] < rule_loads[least] { least = w }
-                    }
-                    rule_parts[least].push(mod_idx)
-                    rule_loads[least] = rule_loads[least] + eligible_rule_weights[pos]
-                }
+                ^rule_order: [loop pos in threads_mod.compiler_threads_heaviest_first(eligible_rule_weights) { eligible_rule_mods[pos] }]
+                rule_order.reverse()
                 ^plan_slots: [UserRuleModulePlan?]{}
                 plan_slots.try_reserve(module_count_value) !! ()
                 loop _ in 0..<module_count_value { plan_slots.push(None) }
                 // The graph stands still until the plans are committed, so the
                 // workers share the root names their types show.
                 #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
-                    user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, ^rule_parts, ^spare, ^plan_slots)!
+                    user_rule_plan_workers(graph, layout_engine, base_count, rule_filter, rule_body_modules, reports_by_module, Shared{^^rule_order}, rule_workers, ^spare, ^plan_slots)!
                 }
                 loop module_index in eligible_rule_mods {
                     slot: replace(^plan_slots[module_index], UserRuleModulePlan?{None})
@@ -2983,15 +3058,41 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
             }
         }
         wrap_filter: user_marker_filter_new(graph, ^^wrap_names, wrap_or_group_modules)
+        ^wrap_filter_weights: [Int]{}
+        wrap_filter_weights.try_reserve(module_count_value) !! ()
+        ^wrap_filter_work: 0
+        loop mod_idx in 0..<module_count_value {
+            w: if wrap_eligible[mod_idx] { 1 + graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.expr_tag.len() /% 16 } else { 1 }
+            wrap_filter_weights.push(w)
+            wrap_filter_work += w
+        }
+        wrap_filter_workers: threads_mod.compiler_threads_admit(threads, module_count_value, wrap_filter_work, 256, 0, 0)
         ^eligible_wrap_mods: [Int]{}
         ^wrap_weights: [Int]{}
         ^wrap_work: 0
-        loop mod_idx in 0..<module_count_value {
-            if !wrap_eligible[mod_idx] || !user_module_has_wrap_work(graph, mod_idx, wrap_filter) { skip }
-            w: graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.expr_tag.len() + 1
-            eligible_wrap_mods.push(mod_idx)
-            wrap_weights.push(w)
-            wrap_work += w
+        if wrap_filter_workers <= 1 {
+            loop mod_idx in 0..<module_count_value {
+                if !wrap_eligible[mod_idx] || !user_module_has_wrap_work(graph, mod_idx, wrap_filter) { skip }
+                w: graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.expr_tag.len() + 1
+                eligible_wrap_mods.push(mod_idx)
+                wrap_weights.push(w)
+                wrap_work += w
+            }
+        } else {
+            wf_bounds: threads_mod.compiler_threads_partition(wrap_filter_weights, wrap_filter_workers)
+            ^wf_parts: [[Int]?]{}
+            wf_parts.try_reserve(wf_bounds.len() - 1) !! ()
+            loop _ in 0..<(wf_bounds.len() - 1) { wf_parts.push(None) }
+            user_wrap_filter_parts(graph, wrap_eligible, wrap_filter, wf_bounds, 0, ^wf_parts)!
+            loop p in 0..<wf_parts.len() {
+                matched: threads_mod.compiler_threads_slot_taken(replace(^wf_parts[p], [Int]?{None}))
+                loop mod_idx in matched {
+                    w: graph.modules[mod_idx].program.items.len() + graph.modules[mod_idx].program.tables.expr_tag.len() + 1
+                    eligible_wrap_mods.push(mod_idx)
+                    wrap_weights.push(w)
+                    wrap_work += w
+                }
+            }
         }
         if eligible_wrap_mods.len() > 0 {
             wrap_workers: threads_mod.compiler_threads_admit(threads, eligible_wrap_mods.len(), wrap_work, USER_WRAP_MIN_WORK_PER_THREAD, 0, 0)
@@ -3001,23 +3102,12 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
                     user_wrap_apply_module(^graph, ^^plan)
                 }
             } else {
-                ^wrap_loads: [Int]{}
-                loop _ in 0..<wrap_workers { wrap_loads.push(0) }
-                ^wrap_parts: [[Int]]{}
-                loop _ in 0..<wrap_workers { wrap_parts.push([Int]{}) }
-                loop pos in threads_mod.compiler_threads_heaviest_first(wrap_weights) {
-                    mod_idx: eligible_wrap_mods[pos]
-                    ^least: 0
-                    loop w in 1..<wrap_workers {
-                        if wrap_loads[w] < wrap_loads[least] { least = w }
-                    }
-                    wrap_parts[least].push(mod_idx)
-                    wrap_loads[least] = wrap_loads[least] + wrap_weights[pos]
-                }
+                ^wrap_order: [loop pos in threads_mod.compiler_threads_heaviest_first(wrap_weights) { eligible_wrap_mods[pos] }]
+                wrap_order.reverse()
                 ^wrap_slots: [UserWrapModulePlan?]{}
                 wrap_slots.try_reserve(module_count_value) !! ()
                 loop _ in 0..<module_count_value { wrap_slots.push(None) }
-                user_wrap_plan_workers(graph, wrap_filter, ^wrap_parts, ^wrap_slots)!
+                user_wrap_plan_workers(graph, wrap_filter, Shared{^^wrap_order}, wrap_workers, ^wrap_slots)!
                 loop module_index in eligible_wrap_mods {
                     slot: replace(^wrap_slots[module_index], UserWrapModulePlan?{None})
                     plan: threads_mod.compiler_threads_slot_taken(^^slot)

@@ -4219,7 +4219,12 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             // seal when its profile and flags match the seal's build.
             bound: (selected.mode == shared4.CompileMode.Check || (selected.mode == shared4.CompileMode.Doc && library_prefix == None)) && !prelude && !every_core_body && bind_request_core(^selected, snapshot.entry_path)
             // The generation probe may supply the final load.
-            if bound { core_jci_attach(^selected) }
+            if bound {
+                core_jci_attach(^selected)
+                if !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 {
+                    selected.comptime_core_index = core_exports_index_cached()
+                }
+            }
             // A Prelude source's check and `jet check Core` check no package
             // a build generates for.
             ^build_reports: [foundation.Diagnostic]{}
@@ -4302,6 +4307,34 @@ priv maybe_verify_core: fn(want: Bool, toolchain: String?, max_threads: Int?) ->
     Val(shared5.verified_core_binding(toolchain, max_threads: max_threads))
 }
 
+priv CORE_EXPORTS_CACHE: Shared{shared3.CoreExportsIndex{}}
+
+priv core_exports_cache_ready: fn() -> Bool {
+    guard: CORE_EXPORTS_CACHE.guard_read()
+    guard.value.ready
+}
+
+priv core_exports_cache_store: fn(built: ^^shared3.CoreExportsIndex) {
+    ^guard: CORE_EXPORTS_CACHE.guard_edit()
+    if !guard.value.ready {
+        guard.value = ^^built
+    }
+}
+
+priv core_exports_index_cached: fn() -> Shared<shared3.CoreExportsIndex>? {
+    if core_exports_cache_ready() { return Val(CORE_EXPORTS_CACHE.copy()) }
+    if !runtime_embedded() { return None }
+    bytes: runtime_part(CORE_EXPORTS_FILE)
+    if bytes.len() == 0 { return None }
+    core_exports_cache_store(shared3.core_exports_index_build(^^bytes))
+    Val(CORE_EXPORTS_CACHE.copy())
+}
+
+priv maybe_core_exports_index: fn(want: Bool) -> Shared<shared3.CoreExportsIndex>? {
+    if !want { return None }
+    core_exports_index_cached()
+}
+
 priv maybe_core_jci_lend: fn(want: Bool) -> CoreJCILent? {
     if !want { return None }
     core_jci_lend()
@@ -4329,13 +4362,25 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     ^has_moment_hooks: false
     ^pre_core_bound: Bool?{None}
     ^pre_jci: CoreJCILent?{None}
+    ^pre_exports_index: Shared<shared3.CoreExportsIndex>?{None}
+    want_exports: want_jci && core_bound != Val(false)
     if want_verify {
         req_prep: #Task(.Group) {
             verify_task: #Task maybe_verify_core(want_verify, tc, verify_threads)
+            exports_task: #Task maybe_core_exports_index(want_exports)
             hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
             has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
             pre_jci = maybe_core_jci_lend(want_jci)
             pre_core_bound = threads_mod.compiler_threads_joined(verify_task)
+            pre_exports_index = threads_mod.compiler_threads_joined(exports_task)
+        }
+    } else if want_exports {
+        req_prep_exports: #Task(.Group) {
+            exports_task: #Task maybe_core_exports_index(true)
+            hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
+            has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
+            pre_jci = maybe_core_jci_lend(want_jci)
+            pre_exports_index = threads_mod.compiler_threads_joined(exports_task)
         }
     } else {
         hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
@@ -4388,6 +4433,11 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
             selected.host_hooks.core_jci_records = ^^lent.records
         } else if !want_jci {
             core_jci_attach(^selected)
+        }
+        if pre_exports_index == .Val(idx) {
+            selected.comptime_core_index = Val(idx)
+        } else if !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 {
+            selected.comptime_core_index = core_exports_index_cached()
         }
     }
     // A `jet build` compile already carries what its build generated.

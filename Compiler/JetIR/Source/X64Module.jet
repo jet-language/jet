@@ -2473,8 +2473,9 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     ^m: ^^program
     joining: retained_selection_enabled() && program_only && m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
     ^values: JoinedValues{}
+    ^text_data: [Int:Int]{}
     if joining {
-        join_names(^m, kept)
+        text_data = join_names(^m, kept)
         values = join_values(^m, kept)
     }
     ^has_ir_ops: false
@@ -2532,9 +2533,10 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     turn: keyed_function(m, STOP_TURN_KEY) ?? -1
     zone_plot: interned_name(m, "jet_perf_plot_float") ?? -1
     zone_frame: interned_name(m, "jet_perf_frame") ?? -1
-    roots: if joining { join_roots(m, kept) } else { [Int]{} }
+    ^prep: if joining { join_prep(m, kept) } else { JoinPrep{} }
+    roots: if joining { replace(^prep.roots, [Int]{}) } else { [Int]{} }
     live: if program_only { x64_program_live(m, names, poll, trap, turn, roots) } else { [Bool]{} }
-    joined: if joining { join_inputs(m, kept, live, values) } else { JoinInputs{} }
+    joined: if joining { join_inputs(m, ^^kept, live, ^^values, ^^text_data, ^^prep, threads, has_text_data: true) } else { JoinInputs{} }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.select", "", -1, -1) }
     ^weights: [Int]{}
     weights.try_reserve(count) !! ()
@@ -2606,6 +2608,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
             variables.push(^^compiled.variables)
         }
         if fast.use_indexed_rt { tables.runtime_symbols = ^^fast.runtime_symbols }
+        if joining { release_join_aside(replace(^fast.join, JoinInputs{})) }
         if trace_sink == .Val(sink) { sink.end("ir.x64.select", wanted) }
         if trace_sink == .Val(sink) { sink.begin("ir.x64.tables_finish", "", -1, -1) }
         x64_tables_finish(m, ^tables)
@@ -2630,6 +2633,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     ^runs: x64_select_runs(m, names, ^inputs, workers, [IRX64FunctionResult?]{}, ^stops, ^tables_box, live, trace_sink)
     // All retry rounds have joined. Scattering needs only the results.
     inputs.fast.tails = IRX64Tails{}
+    if joining { release_join_aside(replace(^inputs.fast.join, JoinInputs{})) }
     if trace_sink == .Val(sink) { sink.end("ir.x64.select", wanted) }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
     program_back: ^^m

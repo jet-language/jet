@@ -135,9 +135,9 @@ ParseStream: struct {
 }
 
 // A file this long outlasts the rest of the load when it waits its turn, so
-// it goes to a worker as soon as the load meets it, and its lex, which gives
-// the same tokens for any split, runs on every thread.
-PARSE_LONG_BYTES: 1048576
+// it goes to a worker as soon as the load meets it, heaviest-first, and both
+// its lex and chunked parse run in parallel across compiler threads.
+PARSE_LONG_BYTES: 131072
 
 // Rank a bounded window, not the whole load: the earliest outstanding
 // merge can never be starved by heavy jobs from subsequent imports.
@@ -204,7 +204,7 @@ parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sende
             job: ^^claimed.job ?? skip
             lex_threads: threads.CompilerThreads{cap: Val(claimed.lex_threads), cores: claimed.lex_threads, memory_available: None}
             lexed: shared4.lex_unit_inc(^^job, lex_threads, seed_names, false, claimed.incremental_dir, claimed.compiler_identity)!
-            shared4.parse_local(^^lexed, threads.compiler_threads_single())!
+            shared4.parse_local(^^lexed, lex_threads)!
         }
         late_hashes: if merged { [Int]{} } else { remap_mod.ast_late_name_hashes(unit.parsed.late_names) }
         parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(^^unit), late_hashes: late_hashes}) !! break
@@ -392,10 +392,20 @@ parse_stream_send: fn(
             parse_stream_spawn(group, beside - stream.threads, claims, done)!
             stream.threads = beside
         }
+        ^longs: [Int]{}
+        ^long_weights: [Int]{}
         loop long in stream.next_issue..<stream.slots.len() {
             if stream.slots[long].weight < PARSE_LONG_BYTES || stream.slots[long].source.len() == 0 { skip }
-            stream.slots[long].early = true
-            parse_stream_issue(^stream, jobs, parse_cache_dir(request), long)
+            longs.push(long)
+            long_weights.push(stream.slots[long].weight)
+        }
+        if longs.len() > 0 {
+            inc_dir_early: parse_cache_dir(request)
+            loop rank in threads.compiler_threads_heaviest_first(long_weights) {
+                long: longs[rank]
+                stream.slots[long].early = true
+                parse_stream_issue(^stream, jobs, inc_dir_early, long)
+            }
         }
         parse_stream_refill(^stream, jobs, parse_cache_dir(request))
     }

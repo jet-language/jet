@@ -326,6 +326,8 @@ State2: struct {
     join_diff_bools: [Int]{[Int]{}},
     join_owners: [Int]{[Int]{}},
     join_edge_bools: [Int]{[Int]{}},
+    join_free_flags: [Int]{[Int]{}},
+    has_edge_guards: Bool{false},
     // Rows read, written or passed over by forks, joins and exit checks.
     row_visits: Int{0},
 }
@@ -344,6 +346,10 @@ priv VerifyScratch: struct {
     fast_arm_slot: [Int],
     fast_arm_val: [I64],
     fast_move_mask: [Int],
+    fast_move_touched: [Int],
+    fast_op_flags: [U8],
+    fast_op_touched: [Int],
+    fast_loop_dead: [Int],
     fast_blk_kind: [Int],
     fast_blk_jbase: [Int],
     fast_blk_has_exit: [Bool],
@@ -615,6 +621,10 @@ priv verify_own_scratch_new: fn() -> VerifyScratch {
         fast_arm_slot: [Int]{},
         fast_arm_val: [I64]{},
         fast_move_mask: [Int]{},
+        fast_move_touched: [Int]{},
+        fast_op_flags: [U8]{},
+        fast_op_touched: [Int]{},
+        fast_loop_dead: [Int]{},
         fast_blk_kind: [Int]{},
         fast_blk_jbase: [Int]{},
         fast_blk_has_exit: [Bool]{},
@@ -1168,6 +1178,7 @@ priv verify_own_state_reset: fn(state: ^State2, slot_count: Int, param_count: In
     state.last_retained_slot = -1
     state.mark = -1
     state.row_visits = 0
+    state.has_edge_guards = false
     state.pending_results.clear()
     state.journal_len = 0
     state.guard_lists.clear()
@@ -2258,6 +2269,7 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
             bm: if rights[ri].truth == OWN_BOOL_TRUE { consts_b } else if rights[ri].truth == OWN_BOOL_FALSE { I64{0} } else { rights[ri].edge_live_mask & consts_b }
             out.edge_guard_slot = e64
             out.edge_live_mask = am | bm
+            state.has_edge_guards = true
             break
         }
         if state.join_edge_cands.len() == 0 && lefts[li].edge_guard_slot >= I64{0} && lefts[li].edge_guard_slot == rights[ri].edge_guard_slot && lefts[li].edge_live_mask == rights[ri].edge_live_mask {
@@ -2423,6 +2435,7 @@ priv verify_own_join_facts: fn(state: ^State2, lefts: [SlotFacts], rights: [Slot
         bm: if sb == OWN_LIVE { consts_b } else if sb == OWN_MAYBE { rights[ri].edge_live_mask & consts_b } else { I64{0} }
         out.edge_guard_slot = e64
         out.edge_live_mask = am | bm
+        state.has_edge_guards = true
         break
     }
     out
@@ -2536,8 +2549,23 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
     // One row for each of `a`, in its order, so `left_at` finds them too.
     ^joined: verify_own_rows_take(^state)
     joined.try_reserve(a.rows.len()) !! ()
+    no_edge_cands: state.join_edge_cands.len() == 0
     loop li in 0..<a.rows.len() {
-        right_idx: state.right_at[Int{a.rows[li].slot}]
+        slot_li: Int{a.rows[li].slot}
+        right_idx: state.right_at[slot_li]
+        if no_edge_cands && verify_own_facts_equal_at(state.guard_lists, a.rows, li, b.rows, right_idx) {
+            if !owned_slot[slot_li] {
+                joined.push(a.rows[li].copy())
+                skip
+            }
+            sa: a.rows[li].own
+            if (sa != OWN_LIVE || verify_own_guard_len(a.rows[li].guards) == 0)
+                && (sa != OWN_MAYBE || a.rows[li].edge_guard_slot < I64{0})
+                && (sa != OWN_DEAD || a.rows[li].parts_left == I64{0}) {
+                joined.push(a.rows[li].copy())
+                skip
+            }
+        }
         joined.push(verify_own_join_facts(^state, a.rows, b.rows, li, right_idx, owned_slot))
     }
     loop bi in 0..<b.rows.len() { state.right_at[Int{b.rows[bi].slot}] = -1 }
@@ -2551,17 +2579,18 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
     // not its truth.
     if state.join_diff_bools.len() > 1 {
         ^base_flag: -1
-        ^free_flags: [Int]{}
+        state.join_free_flags.clear()
         loop di in 0..<state.join_diff_bools.len() {
             slot: state.join_diff_bools[di]
             if !state.is_bool[slot] || joined[state.left_at[slot]].bool_alias != I64{0} { skip }
             if !verify_own_names_a_flag(state, joined, slot) {
-                free_flags.push(slot)
+                state.join_free_flags.push(slot)
             } else if base_flag < 0 {
                 base_flag = slot
             }
         }
-        loop slot in free_flags {
+        loop fi in 0..<state.join_free_flags.len() {
+            slot: state.join_free_flags[fi]
             if base_flag < 0 {
                 base_flag = slot
                 skip
@@ -2575,45 +2604,47 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
 
     // V13: match any edge-guarded MAYBE slot against a boolean slot with the
     // exact same (or complementary) edge-word live mask (`ir_loop_join`).
-    state.join_owners.clear()
-    state.join_edge_bools.clear()
-    loop ji in 0..<joined.len() {
-        if joined[ji].edge_guard_slot < I64{0} { skip }
-        slot: Int{joined[ji].slot}
-        if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if joined[ji].own == OWN_MAYBE { state.join_owners.push(slot) }
-    }
-    loop wi in 0..<state.watched.len() {
-        slot: state.watched[wi]
-        if state.left_at[slot] >= 0 || state.rows[slot].edge_guard_slot < I64{0} { skip }
-        if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if state.rows[slot].own == OWN_MAYBE { state.join_owners.push(slot) }
-    }
-    loop oi in 0..<state.join_owners.len() {
-        slot: state.join_owners[oi]
-        ^at: state.left_at[slot]
-        e64: if at >= 0 { joined[at].edge_guard_slot } else { state.rows[slot].edge_guard_slot }
-        e: Int{e64}
-        poss: verify_own_arm_consts(state, joined, state.left_at, e)
-        if poss == I64{0} { skip }
-        want: (if at >= 0 { joined[at].edge_live_mask } else { state.rows[slot].edge_live_mask }) & poss
-        state.row_visits += state.join_edge_bools.len()
-        loop bi in 0..<state.join_edge_bools.len() {
-            cand: state.join_edge_bools[bi]
-            from: state.left_at[cand]
-            word: if from >= 0 { joined[from].edge_guard_slot } else { state.rows[cand].edge_guard_slot }
-            if word != e64 { skip }
-            cmask: (if from >= 0 { joined[from].edge_live_mask } else { state.rows[cand].edge_live_mask }) & poss
-            pair: if cmask == want { I64{1} } else if (poss - cmask) == want { I64{2} } else { I64{0} }
-            // The merge names the flag actively, so a passive entry changes too.
-            cand64: I64{cand}
-            held: if at >= 0 { verify_own_guard_get(state.guard_lists, joined[at].guards, cand64) } else { verify_own_guard_get(state.guard_lists, state.rows[slot].guards, cand64) }
-            if pair == I64{0} || (held & (pair | OWN_GUARD_PASSIVE)) == pair { skip }
-            if at < 0 {
-                at = joined.len()
-                state.left_at[slot] = at
-                joined.push(verify_own_facts(state, slot))
+    if state.has_edge_guards {
+        state.join_owners.clear()
+        state.join_edge_bools.clear()
+        loop ji in 0..<joined.len() {
+            if joined[ji].edge_guard_slot < I64{0} { skip }
+            slot: Int{joined[ji].slot}
+            if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if joined[ji].own == OWN_MAYBE { state.join_owners.push(slot) }
+        }
+        loop wi in 0..<state.watched.len() {
+            slot: state.watched[wi]
+            if state.left_at[slot] >= 0 || state.rows[slot].edge_guard_slot < I64{0} { skip }
+            if !owned_slot[slot] { state.join_edge_bools.push(slot) } else if state.rows[slot].own == OWN_MAYBE { state.join_owners.push(slot) }
+        }
+        loop oi in 0..<state.join_owners.len() {
+            slot: state.join_owners[oi]
+            ^at: state.left_at[slot]
+            e64: if at >= 0 { joined[at].edge_guard_slot } else { state.rows[slot].edge_guard_slot }
+            e: Int{e64}
+            poss: verify_own_arm_consts(state, joined, state.left_at, e)
+            if poss == I64{0} { skip }
+            want: (if at >= 0 { joined[at].edge_live_mask } else { state.rows[slot].edge_live_mask }) & poss
+            state.row_visits += state.join_edge_bools.len()
+            loop bi in 0..<state.join_edge_bools.len() {
+                cand: state.join_edge_bools[bi]
+                from: state.left_at[cand]
+                word: if from >= 0 { joined[from].edge_guard_slot } else { state.rows[cand].edge_guard_slot }
+                if word != e64 { skip }
+                cmask: (if from >= 0 { joined[from].edge_live_mask } else { state.rows[cand].edge_live_mask }) & poss
+                pair: if cmask == want { I64{1} } else if (poss - cmask) == want { I64{2} } else { I64{0} }
+                // The merge names the flag actively, so a passive entry changes too.
+                cand64: I64{cand}
+                held: if at >= 0 { verify_own_guard_get(state.guard_lists, joined[at].guards, cand64) } else { verify_own_guard_get(state.guard_lists, state.rows[slot].guards, cand64) }
+                if pair == I64{0} || (held & (pair | OWN_GUARD_PASSIVE)) == pair { skip }
+                if at < 0 {
+                    at = joined.len()
+                    state.left_at[slot] = at
+                    joined.push(verify_own_facts(state, slot))
+                }
+                jg: joined[at].guards
+                joined[at].guards = verify_own_guard_with(^state.guard_lists, jg, cand64, pair)
             }
-            jg: joined[at].guards
-            joined[at].guards = verify_own_guard_with(^state.guard_lists, jg, cand64, pair)
         }
     }
     loop ji in 0..<joined.len() {
@@ -2625,7 +2656,7 @@ priv verify_own_path_join: fn(state: ^State2, base: Int, a: ^PathFacts, b: ^Path
             flag: Int{verify_own_guard_at(state.guard_lists, g, gi) >> I64{4}}
             verify_own_refer(^state, flag, slot)
         }
-        verify_own_refer(^state, Int{joined[ji].edge_guard_slot}, slot)
+        if state.has_edge_guards { verify_own_refer(^state, Int{joined[ji].edge_guard_slot}, slot) }
     }
     PathFacts{reachable: true, unsafe_depth: if a.unsafe_depth < b.unsafe_depth { a.unsafe_depth } else { b.unsafe_depth }, rows: joined}
 }
@@ -4381,12 +4412,16 @@ priv verify_own_step: fn(
                     }
                 } else {
                     src_root: if a >= 0 && a < slot_count && state.rows[a].offset_root >= I64{0} { Int{state.rows[a].offset_root} } else { a }
-                    src_off: if a >= 0 && a < slot_count && state.rows[a].offset_root >= I64{0} { state.rows[a].offset_delta + I64{b} } else { I64{b} }
-                    verify_own_clear_slot_meta(^state, dst, false)
-                    state.rows[dst].truth = OWN_BOOL_UNKNOWN
-                    state.rows[dst].load_source = I64{src_root}
-                    state.rows[dst].load_offset = src_off
-                    verify_own_refer_load(^state, src_root, dst)
+                    if src_root >= 0 && src_root < slot_count && owned_slot[src_root] {
+                        src_off: if a >= 0 && a < slot_count && state.rows[a].offset_root >= I64{0} { state.rows[a].offset_delta + I64{b} } else { I64{b} }
+                        verify_own_clear_slot_meta(^state, dst, false)
+                        state.rows[dst].truth = OWN_BOOL_UNKNOWN
+                        state.rows[dst].load_source = I64{src_root}
+                        state.rows[dst].load_offset = src_off
+                        verify_own_refer_load(^state, src_root, dst)
+                    } else {
+                        verify_own_clear_non_owned_unknown(^state, dst)
+                    }
                 }
             }
         }
@@ -5118,6 +5153,17 @@ priv verify_own_step: fn(
     }
 }
 
+priv FAST_OP_BORROW_MOVE: U8{1}
+priv FAST_OP_OWNED_LOAD: U8{2}
+priv FAST_OP_TRANSFER_COPY: U8{4}
+priv FAST_OP_BORROW_COPY: U8{8}
+
+// Non-owned pointer provenance tags stored in `fast_own[slot]` (unused for
+// non-owned slots and distinct from owned lattice states 0..6).
+priv FAST_NON_OWN_PLAIN: I64{0}
+priv FAST_NON_OWN_STACK: I64{10}
+priv FAST_NON_OWN_OWNED_OFF: I64{11}
+
 priv FastWalkState: struct {
     j_len: Int,
     arm_len: Int,
@@ -5128,6 +5174,11 @@ priv FastWalkState: struct {
     pending_prev: I64,
     last_poll_slot: Int,
     has_move_masks: Bool,
+    has_op_flags: Bool,
+    loop_blk: Int,
+    loop_allow_retry: Bool,
+    loop_needs_retry: Bool,
+    loop_took_outer: Bool,
 }
 
 priv verify_own_fast_clear_marks: fn(fast_mark: ^[Int], fast_dropped: ^[Int]) {
@@ -5200,7 +5251,7 @@ priv verify_own_fast_set: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, journ
         }
         vscratch.fast_own[slot] = val
     }
-    if val == OWN_LIVE && !vscratch.fast_in_live[slot] {
+    if val == OWN_LIVE && vscratch.owned_slot[slot] && !vscratch.fast_in_live[slot] {
         vscratch.fast_in_live[slot] = true
         vscratch.fast_live.push(slot)
     }
@@ -5218,7 +5269,38 @@ priv verify_own_fast_rewind: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, j0
 priv verify_own_fast_join_val: fn(a: I64, b: I64) -> I64 {
     if a == b { return a }
     if (a == OWN_UNINIT && b == OWN_DEAD) || (a == OWN_DEAD && b == OWN_UNINIT) { return OWN_DEAD }
+    if a >= FAST_NON_OWN_STACK || b >= FAST_NON_OWN_STACK { return FAST_NON_OWN_OWNED_OFF }
     I64{-1}
+}
+
+// Verifies a loop back-edge against the loop header's ownership state. Any
+// slot differing from header fails fast, except `OWN_UNINIT -> OWN_DEAD` on
+// Pass 1 (`fs.loop_allow_retry`), which schedules one Pass 2 with those slots
+// initialized to `OWN_DEAD`.
+priv verify_own_fast_check_back_edge: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, target: Int) -> Bool {
+    jbase: vscratch.fast_blk_jbase[target]
+    loop k in jbase..<fs.j_len {
+        s: vscratch.fast_j_slot[k]
+        if vscratch.fast_mark[s] == -1 {
+            vscratch.fast_mark[s] = k
+            vscratch.fast_dropped.push(s)
+        }
+    }
+    loop di in 0..<vscratch.fast_dropped.len() {
+        s: vscratch.fast_dropped[di]
+        pre: vscratch.fast_j_prev[vscratch.fast_mark[s]]
+        cur: vscratch.fast_own[s]
+        if cur == pre { skip }
+        if fs.loop_allow_retry && vscratch.owned_slot[s] && pre == OWN_UNINIT && cur == OWN_DEAD {
+            vscratch.fast_loop_dead.push(s)
+            fs.loop_needs_retry = true
+            skip
+        }
+        verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+        return false
+    }
+    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+    true
 }
 
 priv verify_own_fast_record_block_exit: fn(vscratch: ^VerifyScratch, fs: ^FastWalkState, target: Int) -> Bool {
@@ -5543,7 +5625,72 @@ priv verify_own_fast_walk: fn(
             at = close + 1
             skip
         }
-        if op == .Loop || op == .Else || op == .End {
+        if op == .Loop {
+            close: f.a[at]
+            if close <= at || close >= end_pos { return false }
+            if !reachable {
+                at = close + 1
+                skip
+            }
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            j0: fs.j_len
+            exit0: fs.exit_len
+            dead0: vscratch.fast_loop_dead.len()
+            outer_top: fs.top_blk
+            outer_had_exit: outer_top >= 0 && vscratch.fast_blk_has_exit[outer_top]
+            outer_loop: fs.loop_blk
+            outer_allow_retry: fs.loop_allow_retry
+            outer_needs_retry: fs.loop_needs_retry
+            outer_took_outer: fs.loop_took_outer
+            loop_blk: verify_own_fast_blk_push(^vscratch, ^fs, OWN_FRAME_LOOP, j0, exit0)
+            fs.loop_blk = loop_blk
+            fs.loop_allow_retry = true
+            fs.loop_needs_retry = false
+            fs.loop_took_outer = false
+            ^loop_reach: true
+            if !verify_own_fast_walk(context, f, at + 1, close, ^loop_reach, ^vscratch, ^fs, true, depth + 1) {
+                loop vscratch.fast_loop_dead.len() > dead0 { _: vscratch.fast_loop_dead.pop() }
+                return false
+            }
+            if fs.loop_needs_retry {
+                if fs.loop_took_outer && outer_had_exit {
+                    loop vscratch.fast_loop_dead.len() > dead0 { _: vscratch.fast_loop_dead.pop() }
+                    return false
+                }
+                if fs.loop_took_outer && outer_top >= 0 {
+                    vscratch.fast_blk_has_exit[outer_top] = false
+                    vscratch.fast_blk_exit_len[outer_top] = 0
+                    fs.exit_len = exit0
+                }
+                verify_own_fast_rewind(^vscratch, ^fs, j0)
+                loop di in dead0..<vscratch.fast_loop_dead.len() {
+                    verify_own_fast_set(^vscratch, ^fs, journaling, vscratch.fast_loop_dead[di], OWN_DEAD)
+                }
+                loop vscratch.fast_loop_dead.len() > dead0 { _: vscratch.fast_loop_dead.pop() }
+                vscratch.fast_blk_jbase[loop_blk] = fs.j_len
+                fs.loop_allow_retry = false
+                fs.loop_needs_retry = false
+                fs.loop_took_outer = false
+                loop_reach = true
+                if !verify_own_fast_walk(context, f, at + 1, close, ^loop_reach, ^vscratch, ^fs, true, depth + 1) {
+                    return false
+                }
+            }
+            if !journaling { fs.j_len = j0 }
+            took_outer: fs.loop_took_outer
+            fs.blk_len = loop_blk
+            fs.loop_blk = outer_loop
+            fs.loop_allow_retry = outer_allow_retry
+            fs.loop_needs_retry = outer_needs_retry
+            fs.loop_took_outer = outer_took_outer || took_outer
+            reachable = loop_reach
+            fs.pending_root = -1
+            fs.last_poll_slot = -1
+            at = close + 1
+            skip
+        }
+        if op == .Else || op == .End {
             return false
         }
         if !reachable {
@@ -5571,10 +5718,15 @@ priv verify_own_fast_walk: fn(
             }
             .Br -> {
                 target: fs.blk_len - 1 - a
-                if a < 0 || target < 0 || target != fs.top_blk || vscratch.fast_blk_kind[target] != OWN_FRAME_BLOCK {
+                if a < 0 || target < 0 { return false }
+                if target == fs.top_blk && vscratch.fast_blk_kind[target] == OWN_FRAME_BLOCK {
+                    if fs.loop_blk >= 0 && target < fs.loop_blk { fs.loop_took_outer = true }
+                    if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
+                } else if target == fs.loop_blk && vscratch.fast_blk_kind[target] == OWN_FRAME_LOOP {
+                    if !verify_own_fast_check_back_edge(^vscratch, ^fs, target) { return false }
+                } else {
                     return false
                 }
-                if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
                 reachable = false
             }
             .BrIf -> {
@@ -5582,10 +5734,15 @@ priv verify_own_fast_walk: fn(
                     return false
                 }
                 target: fs.blk_len - 1 - b
-                if b < 0 || target < 0 || target != fs.top_blk || vscratch.fast_blk_kind[target] != OWN_FRAME_BLOCK {
+                if b < 0 || target < 0 { return false }
+                if target == fs.top_blk && vscratch.fast_blk_kind[target] == OWN_FRAME_BLOCK {
+                    if fs.loop_blk >= 0 && target < fs.loop_blk { fs.loop_took_outer = true }
+                    if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
+                } else if target == fs.loop_blk && vscratch.fast_blk_kind[target] == OWN_FRAME_LOOP {
+                    if !verify_own_fast_check_back_edge(^vscratch, ^fs, target) { return false }
+                } else {
                     return false
                 }
-                if !verify_own_fast_record_block_exit(^vscratch, ^fs, target) { return false }
                 fs.pending_root = -1
                 fs.last_poll_slot = -1
             }
@@ -5603,9 +5760,13 @@ priv verify_own_fast_walk: fn(
                 reachable = false
             }
             .Const | .ConstText | .Lt | .Le | .Gt | .Ge | .Convert | .FunctionAddress | .DataAddress | .Sqrt | .IntBig -> {
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
-                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
+                    }
                 }
             }
             .ConstBigInt -> {
@@ -5615,53 +5776,75 @@ priv verify_own_fast_walk: fn(
                 }
             }
             .Not | .Ne | .Eq -> {
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] { return false }
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] { return false }
+                    if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
+                    }
+                }
             }
             .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg -> {
                 if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
                 if op != .Neg && b >= 0 && b < slot_count && vscratch.owned_slot[b] && vscratch.fast_own[b] == OWN_DEAD { return false }
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
-                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                    wraps: op != .Neg && shared3.overflow_wraps(c)
-                    can_trap: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .Shl || op == .Shr
-                    if can_trap && !wraps {
-                        if fs.pending_root >= 0 && fs.pending_root != dst { return false }
-                        if fs.pending_root < 0 {
-                            fs.pending_root = dst
-                            fs.pending_prev = vscratch.fast_own[dst]
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        wraps: op != .Neg && shared3.overflow_wraps(c)
+                        can_trap: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .Shl || op == .Shr
+                        if can_trap && !wraps {
+                            if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                            if fs.pending_root < 0 {
+                                fs.pending_root = dst
+                                fs.pending_prev = vscratch.fast_own[dst]
+                            }
                         }
-                    }
-                    if wraps {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
-                    } else {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        if wraps {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                        } else {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        }
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
                     }
                 }
             }
             .Copy -> {
                 if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
-                    if a < 0 || a >= slot_count || !vscratch.owned_slot[a] {
-                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
-                    } else {
-                        a_row: f.slot_type[a]
-                        is_int_clone: a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row]
-                        if is_int_clone {
-                            src_st: vscratch.fast_own[a]
-                            if dst != a && vscratch.fast_own[dst] == OWN_LIVE { return false }
-                            if src_st == OWN_IMMORTAL {
-                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
-                            } else {
-                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
-                            }
-                        } else if dst != a {
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if a < 0 || a >= slot_count || !vscratch.owned_slot[a] {
                             if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                            src_st: vscratch.fast_own[a]
-                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, src_st)
-                            if src_st == OWN_LIVE {
-                                verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                        } else {
+                            a_row: f.slot_type[a]
+                            is_int_clone: a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row]
+                            if is_int_clone {
+                                src_st: vscratch.fast_own[a]
+                                if dst != a && vscratch.fast_own[dst] == OWN_LIVE { return false }
+                                if src_st == OWN_IMMORTAL {
+                                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_IMMORTAL)
+                                } else {
+                                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                                }
+                            } else if dst != a {
+                                if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                                src_st: vscratch.fast_own[a]
+                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, src_st)
+                                if src_st == OWN_LIVE {
+                                    verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                                }
                             }
+                        }
+                    } else {
+                        next_tag: if a < 0 || a >= slot_count {
+                            FAST_NON_OWN_PLAIN
+                        } else if vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == OWN_BORROWED { FAST_NON_OWN_PLAIN } else { FAST_NON_OWN_OWNED_OFF }
+                        } else {
+                            vscratch.fast_own[a]
+                        }
+                        if vscratch.fast_own[dst] != next_tag {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, next_tag)
                         }
                     }
                 }
@@ -5669,12 +5852,35 @@ priv verify_own_fast_walk: fn(
             .Move -> {
                 if a >= 0 && a < slot_count && dst >= 0 && dst < slot_count && a != dst {
                     if vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
-                    if vscratch.owned_slot[dst] {
+                    if fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_BORROW_MOVE) != U8{0} {
+                        if vscratch.owned_slot[dst] {
+                            if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
+                        } else {
+                            next_tag: if vscratch.owned_slot[a] {
+                                if vscratch.fast_own[a] == OWN_BORROWED { FAST_NON_OWN_PLAIN } else { FAST_NON_OWN_OWNED_OFF }
+                            } else {
+                                vscratch.fast_own[a]
+                            }
+                            if vscratch.fast_own[dst] != next_tag {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, dst, next_tag)
+                            }
+                        }
+                    } else if vscratch.owned_slot[dst] {
                         if vscratch.fast_own[dst] == OWN_LIVE { return false }
                         src_st: if vscratch.owned_slot[a] { vscratch.fast_own[a] } else { OWN_IMMORTAL }
                         verify_own_fast_set(^vscratch, ^fs, journaling, dst, src_st)
                         if vscratch.owned_slot[a] && src_st == OWN_LIVE {
                             verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_DEAD)
+                        }
+                    } else {
+                        next_tag: if vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == OWN_BORROWED { FAST_NON_OWN_PLAIN } else { FAST_NON_OWN_OWNED_OFF }
+                        } else {
+                            vscratch.fast_own[a]
+                        }
+                        if vscratch.fast_own[dst] != next_tag {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, next_tag)
                         }
                     }
                 }
@@ -5690,16 +5896,130 @@ priv verify_own_fast_walk: fn(
                     }
                 }
             }
+            .StackAddress -> {
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_UNINIT)
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_STACK {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_STACK)
+                    }
+                }
+            }
+            .Offset -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        if fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_OWNED_LOAD) != U8{0} {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        } else if a >= 0 && a < slot_count && ((vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_BORROWED) || (!vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN)) {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
+                        } else {
+                            return false
+                        }
+                    } else {
+                        next_tag: if a < 0 || a >= slot_count {
+                            FAST_NON_OWN_PLAIN
+                        } else if vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == OWN_BORROWED { FAST_NON_OWN_PLAIN } else { FAST_NON_OWN_OWNED_OFF }
+                        } else {
+                            vscratch.fast_own[a]
+                        }
+                        if vscratch.fast_own[dst] != next_tag {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, next_tag)
+                        }
+                    }
+                }
+            }
             .Load -> {
                 if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] { return false }
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        if fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_OWNED_LOAD) != U8{0} {
+                            if a >= 0 && a < slot_count && !vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_STACK && b == 0 {
+                                return false
+                            }
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        } else if a >= 0 && a < slot_count && ((vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_BORROWED) || (!vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN)) {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
+                        } else {
+                            return false
+                        }
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
+                    }
+                }
+            }
+            .Store | .StreamStore -> {
+                if a >= 0 && a < slot_count && vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_DEAD { return false }
+                if c >= 0 && c < slot_count && vscratch.owned_slot[c] && vscratch.fast_own[c] == OWN_DEAD { return false }
+                a_ok_plain: a >= 0 && a < slot_count && ((vscratch.owned_slot[a] && vscratch.fast_own[a] == OWN_BORROWED) || (!vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN))
+                a_ok_scalar: a_ok_plain || (a >= 0 && a < slot_count && !vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_STACK)
+                if c < 0 || c >= slot_count || !vscratch.owned_slot[c] {
+                    if !a_ok_scalar { return false }
+                } else {
+                    is_borrow_store: fs.has_op_flags && (vscratch.fast_op_flags[at] & FAST_OP_BORROW_COPY) != U8{0}
+                    if is_borrow_store {
+                        if !a_ok_scalar { return false }
+                    } else {
+                        if !a_ok_plain { return false }
+                        if vscratch.fast_own[c] == OWN_LIVE {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, c, OWN_DEAD)
+                        }
+                    }
+                }
+            }
+            .CopyBytes -> {
+                if b >= 0 && b < slot_count && vscratch.owned_slot[b] && vscratch.fast_own[b] == OWN_DEAD { return false }
+                if a >= 0 && a < slot_count && b >= 0 && b < slot_count && a != b {
+                    fl: if fs.has_op_flags { vscratch.fast_op_flags[at] } else { U8{0} }
+                    if (fl & FAST_OP_BORROW_COPY) != U8{0} {
+                        if !vscratch.owned_slot[a] {
+                            if vscratch.fast_own[a] == FAST_NON_OWN_OWNED_OFF { return false }
+                        } else {
+                            if vscratch.fast_own[a] == OWN_LIVE { return false }
+                            if vscratch.fast_own[a] != OWN_BORROWED {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_BORROWED)
+                            }
+                        }
+                    } else if (fl & FAST_OP_TRANSFER_COPY) != U8{0} {
+                        if vscratch.owned_slot[a] && vscratch.owned_slot[b] {
+                            if vscratch.fast_own[a] == OWN_LIVE { return false }
+                            b_st: vscratch.fast_own[b]
+                            if b_st != OWN_LIVE && b_st != OWN_IMMORTAL { return false }
+                            if vscratch.fast_own[a] != OWN_BORROWED {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, a, OWN_LIVE)
+                            }
+                            if b_st == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, b, OWN_DEAD)
+                            }
+                        } else if !vscratch.owned_slot[a] && vscratch.fast_own[a] == FAST_NON_OWN_PLAIN && vscratch.owned_slot[b] {
+                            b_st: vscratch.fast_own[b]
+                            if b_st == OWN_LIVE {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, b, OWN_DEAD)
+                            } else if b_st != OWN_IMMORTAL {
+                                return false
+                            }
+                        } else {
+                            return false
+                        }
+                    } else {
+                        return false
+                    }
+                }
             }
             .Call -> {
                 if is_stop_poll {
                     if fs.pending_root >= 0 { fs.last_poll_slot = dst }
+                    if dst >= 0 && dst < slot_count && !vscratch.owned_slot[dst] && vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
+                    }
                     at += 1
                     skip
                 }
+                if dst < 0 && c == 1 && a >= 0 && a < context.is_runtime_glue.len() && context.is_runtime_glue[a] { return false }
                 if a >= 0 && a < context.table_copy_functions.len() && context.table_copy_functions[a] { return false }
                 if a >= 0 && a < context.unique_functions.len() && context.unique_functions[a] { return false }
                 if a >= 0 && a < context.copy_functions.len() && context.copy_functions[a] { return false }
@@ -5716,14 +6036,18 @@ priv verify_own_fast_walk: fn(
                         }
                     }
                 }
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
-                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                    if fs.pending_root >= 0 && fs.pending_root != dst { return false }
-                    if fs.pending_root < 0 {
-                        fs.pending_root = dst
-                        fs.pending_prev = vscratch.fast_own[dst]
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                        if fs.pending_root < 0 {
+                            fs.pending_root = dst
+                            fs.pending_prev = vscratch.fast_own[dst]
+                        }
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
                     }
-                    verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
                 }
             }
             .CallRuntime -> {
@@ -5762,58 +6086,78 @@ priv verify_own_fast_walk: fn(
                         if vscratch.owned_slot[arg] && vscratch.fast_own[arg] == OWN_DEAD { return false }
                     }
                 }
-                if into >= 0 && into < slot_count && vscratch.owned_slot[into] {
-                    prev: vscratch.fast_own[into]
-                    if prev != OWN_UNINIT && prev != OWN_DEAD && !(prev == OWN_IMMORTAL && is_init_into) {
+                if into >= 0 && into < slot_count {
+                    if vscratch.owned_slot[into] {
+                        prev: vscratch.fast_own[into]
+                        if prev == OWN_BORROWED {
+                            // Mutating a borrowed owner in place leaves it borrowed.
+                        } else {
+                            if prev != OWN_UNINIT && prev != OWN_DEAD && !(prev == OWN_IMMORTAL && is_init_into) {
+                                return false
+                            }
+                            if fs.pending_root >= 0 && fs.pending_root != into { return false }
+                            if fs.pending_root < 0 {
+                                fs.pending_root = into
+                                fs.pending_prev = prev
+                            }
+                            if is_frame_into {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_BORROWED)
+                            } else if is_immortal_into {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_IMMORTAL)
+                            } else {
+                                verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_LIVE)
+                            }
+                        }
+                    } else if vscratch.fast_own[into] == FAST_NON_OWN_OWNED_OFF {
                         return false
                     }
-                    if fs.pending_root >= 0 && fs.pending_root != into { return false }
-                    if fs.pending_root < 0 {
-                        fs.pending_root = into
-                        fs.pending_prev = prev
-                    }
-                    if is_frame_into {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_BORROWED)
-                    } else if is_immortal_into {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_IMMORTAL)
-                    } else {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, into, OWN_LIVE)
-                    }
                 }
-                if dst >= 0 && dst < slot_count && vscratch.owned_slot[dst] {
-                    if vscratch.fast_own[dst] == OWN_LIVE { return false }
-                    is_stop_owned: a >= 0 && a < context.stop_owned_names.len() && context.stop_owned_names[a]
-                    if !is_stop_owned {
-                        if fs.pending_root >= 0 && fs.pending_root != dst { return false }
-                        if fs.pending_root < 0 {
-                            fs.pending_root = dst
-                            fs.pending_prev = vscratch.fast_own[dst]
+                if dst >= 0 && dst < slot_count {
+                    if vscratch.owned_slot[dst] {
+                        if vscratch.fast_own[dst] == OWN_LIVE { return false }
+                        is_stop_owned: a >= 0 && a < context.stop_owned_names.len() && context.stop_owned_names[a]
+                        if !is_stop_owned {
+                            if fs.pending_root >= 0 && fs.pending_root != dst { return false }
+                            if fs.pending_root < 0 {
+                                fs.pending_root = dst
+                                fs.pending_prev = vscratch.fast_own[dst]
+                            }
                         }
-                    }
-                    if is_borrow_ret {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
-                    } else {
-                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        if is_borrow_ret {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_BORROWED)
+                        } else {
+                            verify_own_fast_set(^vscratch, ^fs, journaling, dst, OWN_LIVE)
+                        }
+                    } else if vscratch.fast_own[dst] != FAST_NON_OWN_PLAIN {
+                        verify_own_fast_set(^vscratch, ^fs, journaling, dst, FAST_NON_OWN_PLAIN)
                     }
                 }
             }
-            .StackAddress | .Offset | .Store | .StreamStore | .CopyBytes | .CallIndirect | .Block | .Loop | .If | .Else | .End -> return false
+            .CallIndirect | .Block | .Loop | .If | .Else | .End -> return false
         }
         at += 1
     }
     true
 }
 
-// Single-pass acyclic ownership fast-path supporting straight-line code, O0
-// stop-poll `If`s, `.CallRuntime` `call_move_masks`, nested acyclic
-// `If`/`Else`/`End`, and `Block`/`Br`/`BrIf` targeting the innermost `Block`.
+// Fast ownership path supporting straight-line code, O0 stop-poll `If`s,
+// `.CallRuntime` `call_move_masks`, `borrow_moves`, `owned_loads`,
+// `transfer_copies`, `borrow_copies`, borrowed/plain memory ops, nested
+// `If`/`Else`/`End`, `Block`/`Br`/`BrIf`, and invariant 1-or-2-pass `Loop`s.
 // Tracks one 8-byte `I64` ownership state per slot (26x smaller than 208-byte
 // `SlotFacts`) with reusable zero-allocation scratch arrays on `VerifyScratch`.
-// Soundness: returns `true` ONLY when every instruction and branch join is
-// directly verified clean with zero findings and `opened == false`. Any loop,
-// raw/unsafe op, memory/offset/CopyBytes op, branch skew requiring guards, or
-// potential ownership finding immediately returns `false` and falls back to
-// the exact general verifier.
+// Soundness: returns `true` ONLY when every instruction, loop back-edge, and
+// branch join is directly verified clean with zero findings and
+// `opened == false`. Any unsafe range, prefill/retire store, non-invariant
+// loop, branch skew requiring guards, or potential finding immediately returns
+// `false` and falls back to the exact general verifier.
+priv verify_own_fast_mark_op: fn(vscratch: ^VerifyScratch, idx: Int, bit: U8) {
+    if vscratch.fast_op_flags[idx] == U8{0} {
+        vscratch.fast_op_touched.push(idx)
+    }
+    vscratch.fast_op_flags[idx] = vscratch.fast_op_flags[idx] | bit
+}
+
 priv verify_own_try_fast_linear: fn(
     context: Context3,
     f: shared3.Function,
@@ -5821,9 +6165,7 @@ priv verify_own_try_fast_linear: fn(
     key: String,
     vscratch: ^VerifyScratch,
 ) -> Bool {
-    if f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
-        || f.transfer_copies.len() > 0 || f.prefill_copies.len() > 0 || f.borrow_copies.len() > 0
-        || f.retire_stores.len() > 0 {
+    if f.unsafe_ranges.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0 {
         return false
     }
     slot_count: vscratch.owned_slot.len()
@@ -5831,6 +6173,7 @@ priv verify_own_try_fast_linear: fn(
     vscratch.fast_own.clear()
     vscratch.fast_live.clear()
     vscratch.fast_dropped.clear()
+    vscratch.fast_loop_dead.clear()
     vscratch.fast_own.try_reserve(slot_count) !! ()
     if vscratch.fast_mark.len() < slot_count {
         need: slot_count - vscratch.fast_mark.len()
@@ -5843,15 +6186,40 @@ priv verify_own_try_fast_linear: fn(
     }
     has_move_masks: f.call_move_masks.len() > 0
     if has_move_masks {
-        vscratch.fast_move_mask.clear()
-        vscratch.fast_move_mask.try_reserve(n) !! ()
-        loop _ in 0..<n { vscratch.fast_move_mask.push(0) }
+        if vscratch.fast_move_mask.len() < n {
+            need: n - vscratch.fast_move_mask.len()
+            vscratch.fast_move_mask.try_reserve(need) !! ()
+            loop _ in 0..<need { vscratch.fast_move_mask.push(0) }
+        }
         ^mi: 0
         loop mi + 1 < f.call_move_masks.len() {
             idx: f.call_move_masks[mi]
             mask: f.call_move_masks[mi + 1]
-            if idx >= 0 && idx < n { vscratch.fast_move_mask[idx] = mask }
+            if idx >= 0 && idx < n && mask != 0 {
+                if vscratch.fast_move_mask[idx] == 0 { vscratch.fast_move_touched.push(idx) }
+                vscratch.fast_move_mask[idx] = mask
+            }
             mi += 2
+        }
+    }
+    has_op_flags: f.borrow_moves.len() > 0 || f.owned_loads.len() > 0 || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
+    if has_op_flags {
+        if vscratch.fast_op_flags.len() < n {
+            need: n - vscratch.fast_op_flags.len()
+            vscratch.fast_op_flags.try_reserve(need) !! ()
+            loop _ in 0..<need { vscratch.fast_op_flags.push(U8{0}) }
+        }
+        loop idx in f.borrow_moves {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_BORROW_MOVE) }
+        }
+        loop idx in f.owned_loads {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_OWNED_LOAD) }
+        }
+        loop idx in f.transfer_copies {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_TRANSFER_COPY) }
+        }
+        loop idx in f.borrow_copies {
+            if idx >= 0 && idx < n { verify_own_fast_mark_op(^vscratch, idx, FAST_OP_BORROW_COPY) }
         }
     }
     has_pstart: fn_row >= 0 && fn_row + 1 < context.param_consumed_start.len()
@@ -5885,6 +6253,11 @@ priv verify_own_try_fast_linear: fn(
         pending_prev: OWN_UNINIT,
         last_poll_slot: -1,
         has_move_masks: has_move_masks,
+        has_op_flags: has_op_flags,
+        loop_blk: -1,
+        loop_allow_retry: false,
+        loop_needs_retry: false,
+        loop_took_outer: false,
     }
     ^reachable: true
     ok: verify_own_fast_walk(context, f, 0, n, ^reachable, ^vscratch, ^fs, false, 0)
@@ -5906,6 +6279,15 @@ priv verify_own_try_fast_linear: fn(
     loop li in 0..<vscratch.fast_live.len() {
         vscratch.fast_in_live[vscratch.fast_live[li]] = false
     }
+    loop ti in 0..<vscratch.fast_op_touched.len() {
+        vscratch.fast_op_flags[vscratch.fast_op_touched[ti]] = U8{0}
+    }
+    vscratch.fast_op_touched.clear()
+    loop ti in 0..<vscratch.fast_move_touched.len() {
+        vscratch.fast_move_mask[vscratch.fast_move_touched[ti]] = 0
+    }
+    vscratch.fast_move_touched.clear()
+    vscratch.fast_loop_dead.clear()
     final_ok
 }
 

@@ -647,11 +647,157 @@ core_open: fn(p: Program, m: Module, callers: [[Int]]) -> [Bool] {
     core_spread(callers, holds)
 }
 
+// Pre-indexed hash table over `core.exports` bytes (`symbol\tkey\tsignature`),
+// built once per process with zero per-row String allocations so
+// `core_image_index`, `core_image_index_exact`, and `core_cells_bind` bind
+// only the functions/cells present in a program in O(p.functions.len()).
+CoreExportsIndex: struct {
+    ready: Bool{false},
+    raw: [U8]{[U8]{}},
+    // Open-addressing hash table keyed by the key column slice.
+    // 0 is empty; occupied slot packs `((hash & 0x3fffffff) << 32) | (entry + 1)`.
+    slots: [Int]{[Int]{}},
+    mask: Int{0},
+    sym_start: [Int]{[Int]{}},
+    sym_end: [Int]{[Int]{}},
+    key_start: [Int]{[Int]{}},
+    key_end: [Int]{[Int]{}},
+    sig_start: [Int]{[Int]{}},
+    sig_end: [Int]{[Int]{}},
+}
+
+core_exports_bytes_eq: fn(a: [U8], a_start: Int, a_end: Int, b: [U8], b_start: Int, b_end: Int) -> Bool {
+    len: a_end - a_start
+    if len != b_end - b_start { return false }
+    if len == 0 { return true }
+    if a[a_start] != b[b_start] { return false }
+    last: len - 1
+    if last == 0 { return true }
+    if a[a_start + last] != b[b_start + last] { return false }
+    loop i in 1..<last {
+        if a[a_start + i] != b[b_start + i] { return false }
+    }
+    true
+}
+
+core_exports_is_data: fn(raw: [U8], start: Int, end: Int) -> Bool {
+    end - start == 4 && raw[start] == U8{100} && raw[start + 1] == U8{97} && raw[start + 2] == U8{116} && raw[start + 3] == U8{97}
+}
+
+core_exports_index_build: fn(exports: ^^[U8]) -> CoreExportsIndex {
+    raw: ^^exports
+    len: raw.len()
+    approx: len /% 80 + 16
+    ^sym_start: [Int]{}
+    ^sym_end: [Int]{}
+    ^key_start: [Int]{}
+    ^key_end: [Int]{}
+    ^sig_start: [Int]{}
+    ^sig_end: [Int]{}
+    ^hashes: [Int]{}
+    sym_start.try_reserve(approx) !! ()
+    sym_end.try_reserve(approx) !! ()
+    key_start.try_reserve(approx) !! ()
+    key_end.try_reserve(approx) !! ()
+    sig_start.try_reserve(approx) !! ()
+    sig_end.try_reserve(approx) !! ()
+    hashes.try_reserve(approx) !! ()
+    ^pos: 0
+    loop pos < len {
+        ^line_end: pos
+        loop line_end < len && raw[line_end] != (U8{10}) { line_end += 1 }
+        ^tab1: pos
+        loop tab1 < line_end && raw[tab1] != (U8{9}) { tab1 += 1 }
+        if tab1 > pos && tab1 < line_end {
+            ^tab2: tab1 + 1
+            loop tab2 < line_end && raw[tab2] != (U8{9}) { tab2 += 1 }
+            if tab2 > tab1 + 1 && tab2 + 1 < line_end {
+                sym_start.push(pos)
+                sym_end.push(tab1)
+                key_start.push(tab1 + 1)
+                key_end.push(tab2)
+                sig_start.push(tab2 + 1)
+                sig_end.push(line_end)
+                hashes.push(names.name_hash(raw, tab1 + 1, tab2))
+            }
+        }
+        pos = line_end + 1
+    }
+    count: key_start.len()
+    if count == 0 {
+        return CoreExportsIndex{ready: true, raw: ^^raw}
+    }
+    ^cap: 16
+    loop cap < count * 2 + 4 { cap *= 2 }
+    mask: cap - 1
+    ^slots: [Int]{}
+    slots.try_reserve(cap) !! ()
+    loop _ in 0..<cap { slots.push(0) }
+    loop i in 0..<count {
+        h: hashes[i]
+        ks: key_start[i]
+        ke: key_end[i]
+        ^slot: h & mask
+        loop {
+            entry: slots[slot]
+            if entry == 0 {
+                slots[slot] = (h << 32) | (i + 1)
+                break
+            }
+            if (entry >> 32) == h {
+                existing: (entry & 0xffffffff) - 1
+                if core_exports_bytes_eq(raw, key_start[existing], key_end[existing], raw, ks, ke) {
+                    slots[slot] = (h << 32) | (i + 1)
+                    break
+                }
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    CoreExportsIndex{
+        ready: true,
+        raw: ^^raw,
+        slots: ^^slots,
+        mask: mask,
+        sym_start: ^^sym_start,
+        sym_end: ^^sym_end,
+        key_start: ^^key_start,
+        key_end: ^^key_end,
+        sig_start: ^^sig_start,
+        sig_end: ^^sig_end,
+    }
+}
+
+core_exports_index_find: fn(idx: CoreExportsIndex, key: String) -> Int {
+    if idx.mask == 0 || key.is_empty() { return -1 }
+    h: names.name_text_hash(key)
+    key_len: key.count_bytes()
+    ^key_bytes: [U8]{}
+    mask: idx.mask
+    ^slot: h & mask
+    loop {
+        entry: idx.slots[slot]
+        if entry == 0 { return -1 }
+        if (entry >> 32) == h {
+            row: (entry & 0xffffffff) - 1
+            ks: idx.key_start[row]
+            ke: idx.key_end[row]
+            if ke - ks == key_len {
+                if key_bytes.len() == 0 && key_len > 0 { key_bytes = key.bytes() }
+                if core_exports_bytes_eq(idx.raw, ks, ke, key_bytes, 0, key_len) { return row }
+            }
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
 // The Core exports of the runtime image a program binds to (IRChecks.core):
 // the image's export list as the toolchain build wrote it
-// (ir_core_exports_text, JetCLI Host.jet JET_CLI_CORE_EXPORTS_FILE).
+// (ir_core_exports_text, JetCLI Host.jet JET_CLI_CORE_EXPORTS_FILE), and an
+// optional pre-parsed process-shared hash index (`index`) for O(batch) lookup.
 CoreImage: struct {
-    exports: [U8],
+    exports: [U8]{[U8]{}},
+    index: Shared<CoreExportsIndex>?{None},
 }
 
 // The row of `symbol` in `exports` (sorted by symbol), found by a binary
@@ -699,6 +845,61 @@ core_image_fits: fn(p: Program) -> Bool {
     p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && names.name_count(p.coverage.keys) <= 1 && names.name_count(p.branches.keys) <= 1 && !p.checks.release && !p.checks.harden && names.name_count(p.checks.deep_keys) <= 1
 }
 
+core_image_index_from_table: fn(p: ^Program, idx: CoreExportsIndex, exact: Bool) {
+    n: p.functions.len()
+    ^syms: [String]{}
+    ^sigs: [String]{}
+    syms.try_reserve(n) !! ()
+    sigs.try_reserve(n) !! ()
+    loop _ in 0..<n {
+        syms.push("")
+        sigs.push("")
+    }
+    loop row in 0..<n {
+        key: p.functions[row].key
+        hit: core_exports_index_find(idx, key)
+        if hit >= 0 && !core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) {
+            sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! ""
+            if sym != "" && (exact || sym == core_symbol(key)) {
+                sig: String.from_bytes(idx.raw[idx.sig_start[hit]..<idx.sig_end[hit]]) !! ""
+                if sig != "" {
+                    syms[row] = sym
+                    sigs[row] = sig
+                }
+            }
+        }
+    }
+    p.core_bound_symbol = ^^syms
+    p.core_bound_sig = ^^sigs
+}
+
+core_bound_from_table: fn(m: ^Module, p: Program, b: Builder, row: Int, slots: [Int], span: foundation.Span, idx: CoreExportsIndex) -> String {
+    key: p.functions[row].key
+    hit: core_exports_index_find(idx, key)
+    if hit < 0 || core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) { return "" }
+    sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! return ""
+    sig: String.from_bytes(idx.raw[idx.sig_start[hit]..<idx.sig_end[hit]]) !! return ""
+    if sym != core_symbol(key) || sig != core_call_signature(^m, p, b, row, slots, span) {
+        return ""
+    }
+    sym
+}
+
+core_cells_bind_from_table: fn(m: ^Module, idx: CoreExportsIndex) {
+    loop id in 0..<m.constant_rows.len() {
+        local: m.constant_rows[id]
+        if local < 0 || !core_cell_key(m.constant_rows_keys.texts[id]) { skip }
+        cell_key: m.constant_rows_keys.texts[id]
+        hit: core_exports_index_find(idx, cell_key)
+        if hit < 0 || !core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) { skip }
+        sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! skip
+        if sym == core_cell_symbol(cell_key) {
+            name: name_of(^m, sym)
+            m.core_cells[local] = name
+        }
+    }
+}
+
 // Pre-indexes `p.checks.core.exports` into row-indexed arrays on `p` so
 // `core_bound` checks whether a direct call binds to the image in O(1)
 // without computing SHA-256 or binary-searching `exports` on every call.
@@ -709,6 +910,11 @@ core_image_index: fn(p: ^Program) {
         return
     }
     if p.checks.core == .Val(image) {
+        if image.index == .Val(shared_idx) {
+            guard: shared_idx.guard_read()
+            core_image_index_from_table(^p, guard.value, false)
+            return
+        }
         n: p.functions.len()
         ^syms: [String]{}
         ^sigs: [String]{}
@@ -762,6 +968,11 @@ core_image_index_exact: fn(p: ^Program) {
         return
     }
     if p.checks.core == .Val(image) {
+        if image.index == .Val(shared_idx) {
+            guard: shared_idx.guard_read()
+            core_image_index_from_table(^p, guard.value, true)
+            return
+        }
         n: p.functions.len()
         ^syms: [String]{}
         ^sigs: [String]{}
@@ -825,6 +1036,10 @@ core_bound: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundat
         return sym.copy()
     }
     if p.checks.core == .Val(image) {
+        if image.index == .Val(shared_idx) {
+            guard: shared_idx.guard_read()
+            return core_bound_from_table(^m, p, b, row, slots, span, guard.value)
+        }
         symbol: core_symbol(p.functions[row].key)
         found: core_image_row(image.exports, symbol) ?? return ""
         if found.key != p.functions[row].key || found.signature != core_call_signature(^m, p, b, row, slots, span) {
@@ -866,6 +1081,11 @@ held_bound: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundat
 // each writable Core cell (ir_core_cell_key) the image exports under its
 // key, so the code the program builds and the image's code share one.
 core_cells_bind: fn(m: ^Module, image: CoreImage) {
+    if image.index == .Val(shared_idx) {
+        guard: shared_idx.guard_read()
+        core_cells_bind_from_table(^m, guard.value)
+        return
+    }
     loop id in 0..<m.constant_rows.len() {
         local: m.constant_rows[id]
         if local < 0 || !core_cell_key(m.constant_rows_keys.texts[id]) { skip }

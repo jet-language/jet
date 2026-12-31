@@ -16,16 +16,40 @@ CoreWorker: struct {
     marks: CoreMarks,
     kept: CorePart{CorePart{}},
     kept_trees: [Int:Int]{[Int:Int]{}},
+    program_ready: Bool{false},
+    mc_size: [Int]{[Int]{}},
+    mc_drop: [U8]{[U8]{}},
+    mc_settle: [U8]{[U8]{}},
+    mc_inline: [U8]{[U8]{}},
 }
 
 core_worker: fn(facts: CoreFacts) -> CoreWorker {
-    ^made: CoreWorker{program: facts.program.copy(), body: shared5.body_new(), marks: CoreMarks{}}
+    CoreWorker{program: shared5.program_empty(), body: shared5.body_new(), marks: CoreMarks{}, program_ready: false}
+}
+
+core_worker_ensure: fn(worker: ^CoreWorker, facts: CoreFacts, keep_direct: Bool) {
+    if worker.program_ready { return }
+    worker.program = shared5.program_worker_copy(facts.program, keep_direct)
     if facts.plain_nominal.len() > 0 {
-        made.body.plain_nominal = facts.plain_nominal.copy()
+        worker.body.plain_nominal = facts.plain_nominal.copy()
     } else {
-        shared5.plain_nominals(^made.body, made.program)
+        shared5.plain_nominals(^worker.body, worker.program)
     }
-    made
+    worker.program_ready = true
+}
+
+priv CoreWorkerGarbage: struct {
+    program: shared5.Program,
+    body: shared5.Body,
+    mc_size: [Int],
+    mc_drop: [U8],
+    mc_settle: [U8],
+    mc_inline: [U8],
+}
+
+priv release_worker_garbage_aside: fn(garbage: ^^CoreWorkerGarbage) {
+    released: #Task ^^garbage { garbage.mc_size.len() }
+    released.detach()
 }
 
 // Which fields the taken bodies read, which cases they build and which types
@@ -71,12 +95,26 @@ core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
 core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
     ^owned: ^^worker
     core_marks_join(^into, owned.marks)
-    if owned.kept.bodies.len() > 0 {
+    ^stripped: shared5.program_empty()
+    if owned.kept.bodies.len() > 0 && owned.program_ready {
         owned.kept.bodies.sort_by(fn(x: CoreKeptBody, y: CoreKeptBody) {
             if x.at_module != y.at_module { x.at_module <=> y.at_module } else if x.start != y.start { x.start <=> y.start } else { x.function <=> y.function }
         })
+        stripped = shared5.program_strip_for_kept(^owned.program)
         owned.kept.program.push(^^owned.program)
         into.parts.push(^^owned.kept)
+    } else if owned.program_ready {
+        stripped = ^^owned.program
+    }
+    if owned.program_ready || owned.mc_size.len() > 0 {
+        release_worker_garbage_aside(CoreWorkerGarbage{
+            program: ^^stripped,
+            body: ^^owned.body,
+            mc_size: ^^owned.mc_size,
+            mc_drop: ^^owned.mc_drop,
+            mc_settle: ^^owned.mc_settle,
+            mc_inline: ^^owned.mc_inline,
+        })
     }
 }
 
@@ -513,6 +551,7 @@ core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeE
     if worker.len() != 1 || program.core.len() != 1 || row < 0 || row >= program.core[0].func_symbol.len() { return None }
     at_module: scope_caller_row(environment, program.registration_graph)
     if at_module < 0 || at_module >= program.core[0].files.len() { return None }
+    core_worker_ensure(^worker[0], program.core[0], false)
     shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
     if !shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func) {
         ^_: core_left(^worker, func, worker[0].body.why)

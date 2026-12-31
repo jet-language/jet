@@ -138,6 +138,34 @@ Full chronological timeline of `Compiler/JetCLI` O0 (`29.86s` baseline) shows `~
    - Targeted final wave (`#6796` intra-file parallel parse for giant files + `sema.effects` + driver gaps) to cross **`<10.0s`** cleanly on `Compiler/JetCLI` O0.
    - **Immediately upon `<10.0s`:** Ship pure-Jet `Tools/Perf/ColdSpeedRatchet.jet` + `cold-speed-ratchet.tsv` gating `Compiler/JetCLI` O0 `<10.0s` & `b40` O0, then pivot to verified Tower card closures (`#6966` + completed speed/feature cards).
 
+### Waves 21–24 — New-Pipeline Foundations & Measured Proof (VERIFIED, PROMOTED & COMMITTED)
+- **Wave 21–23B (`2424f08c10d`):** Comptime helper residency, lazy derives, flat `effects.pure` (`326 -> 2.1ms`), `ir.build` `-544ms`, `JetRuntime` short-move kernel helpers (`Compiler/JetCLI` O0 `28.054s`, `b40` T20 `4.258s`, `b40` T1 `25.376s`, `Stage 2 -O2` `35.70s`).
+- **Wave 24 (Full 2-Stage `-O2` Self-Hosted Bootstrap, Promoted):**
+  - **24A:** Zero-alloc open-addressing `CoreExportsIndex` (`Shared<CoreExportsIndex>`) pre-built on `#Task(.Group)` during `req_prep` so pure Core comptime calls bind directly to `-O2` `jet_core.o` (`CORE_BUILTIN_DATA` dropped to `179.6ms`), plus `comptime.precheck` (`1050 -> 813ms`, `-237ms`).
+  - **24B:** 3-instruction TCB inline bump-pointer arena fast path in `JetRuntime` (`Thread.jet` + `Alloc.jet`) for `#Context(allocator: arena)` (`ARENA_PARITY=True` across O0/O2/Direct), expanded `VerifyOwn` fast-path, hoisted `BodyPasses` guards.
+  - **24C:** Fixed `#6796` intra-file parallel chunked parser bailout (`PARSE_LONG_BYTES 1MB -> 128KB`, deterministic `local_to_old` remap, lossless file-level `applied_rules`/`no_prelude` merge), `register.jci_decode` (`360 -> 200ms`, `-160ms`).
+  - **24D:** Cut `JET_KEEP_DIRECT=1` `ir.x64` overhead from **`+413ms -> +66ms`** on `JetCLI` (`ir.x64.select` `-1.6ms`), eliminated 3× 311 MB `Host.jet` CLI buffer copies, lazy `CoreWorker` + stripped `Program` tables.
+  - **Measured Results (`w24-stage2-pkg/jet`):**
+    - **Self-hosted `-O2` (`Stage 2`):** **`34.34s`** (new all-time record, down from `35.70s`).
+    - **`pure100k` (100,143 LOC, 100% New Direct Pipeline):** T20 **`0.956s`** (`104.8k LOC/s`, beats legacy `1.054s`), T1 **`2.227s` vs `4.305s` (`1.93x` end-to-end; middle-end `4.2x` faster!)**, Peak RSS **`663 MB` vs `722 MB`** (`-59 MB`), `T1==T20` SHA-256 & stdout parity = **100% match**.
+    - **`b40` (326.3k LOC):** T20 **`4.194s`** on New Direct (`77.8k LOC/s`, first time beating BOTH default `4.216s` & canon `4.435s`, smaller binary `97.91 MB` vs `101.68 MB`), T1 **`23.662s` vs `25.836s` (`-2.174s`)**, stdout match = True.
+    - **`Compiler/JetCLI` O0 T20 (1,094,620 LOC):** **`28.378s`** default vs `29.365s` paired canon (`-0.987s`), `28.623s` direct (only ~2% direct coverage because `.Place` `^^x` was excluded in `Keep.jet:1073` plus `Map`/Core types/`Err!` gates).
+    - **Gates:** `IncrementalRatchet --check --b40` **PASS** (`edit1=982ms`, `edit2=1252ms`, `unchanged=480ms`, 4/4 `#6966` traps), zero new failures across all 5 unit test suites (`JetBackend`, `JetEval`, `JetSema/Source`, `JetIR/Source`, `Jetpack/PackageModel`).
+
+### Wave 25+ — New-Pipeline-First: Prove Speed & Output Quality, Then Remove Legacy Pipeline
+Owner directive: **ZERO further legacy-pipeline micro-optimizations.** Prove the new pipeline (`Sema/Walk -> JetIR/Machine`, 3-instruction TCB bump arenas, `-O2` Core-bound comptime, `#6796` parallel frontend) is **strictly better on BOTH speed AND output quality** (wall time, peak RSS, binary size, runtime speed, diagnostics, T1==T20 SHA-256 determinism, all suites green), then **remove the old legacy pipeline completely**.
+- **Wave 25A (Fix Direct Determinism + Unlock `Compiler/JetCLI` Direct Coverage -> Flip Default ON):**
+  1. Fix `b40` `T1 == T20` direct determinism (`CheckProgram.jet:185` + `638` giving `CoreWorker` to non-streamed/lead-thread modules when `keep_direct`, plus `Join.jet:393` using `given.program[0]`).
+  2. Emit `core_left` refusal histogram in trace (`Finalize.jet:2569`), fix `.Place` (`^^x`) accidental exclusion in `Keep.jet:1073`, and lift the highest-impact `Keep.jet` + `Machine/FromRows.jet` gates (`Map`/`KIND_CORE`, `core_home` structs/enums, `^T` scalar write-borrows, `loop (i, x) in xs`, `Result`/`Err!`) to drive `Compiler/JetCLI` direct coverage from `2% -> 60%+`!
+- **Wave 25B (Zero-Cost `core_facts` + TCB Bump Arenas Wired Into New Pipeline):**
+  1. Precompute `Walk/Facts.jet` embedded Core record/method tables at `#run` comptime (eliminating re-parsing 24 Core files on every cold compile) and eliminate upfront 60 MB `source_bytes.copy()` (`core_facts` `+350ms -> <30ms`).
+  2. Wire `#Context(allocator: arena)` (powered by Wave 24B's 3-instruction TCB bump path) around worker-local scratch allocations in the new pipeline (`Walk`, `Machine`, `Register`, `Effects`).
+- **Wave 25C (Comptime Single-Round Collapse):**
+  1. Eliminate remaining `comptime.prefetch` (`852ms`), `comptime.body.dirty` (`1,060ms`), and multi-round `comptime.precheck` (`813ms`) overhead on `Compiler/JetCLI`.
+- **Wave 26 (Full Proof Matrix & Legacy Pipeline Removal):**
+  1. Prove the new pipeline strictly beats legacy on BOTH speed AND output quality across `pure100k`, `b40`, `Compiler/JetCLI`, and all test suites (O0 + O2 parity, determinism, runtime benchmarks, diagnostics).
+  2. Remove the old legacy middle-end completely (zero dual-path mixing or clutter), ship `Tools/Perf/ColdSpeedRatchet.jet` upon `<10.0s`, and pivot to verified Tower card closures (`#6966` + completed speed/feature cards).
+
 ---
 
 ## Ideas / Backlog Park (Never Lose)
