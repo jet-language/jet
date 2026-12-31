@@ -477,12 +477,20 @@ State: struct {
     // one stays a name.
     bound_size_rows: Int{0},
     // Pipes (`head |> step`): each token's bracket depth (built on first use),
+    // whether the token stream holds any `|>` (`-1` unchecked, `0` no, `1` yes),
     // the depths whose expression already owns its `|>` steps, and the open
     // steps, innermost last, with how many times each has read its `<>`.
     token_depths: [Int]{[Int]{}},
+    has_pipe: Int{-1},
     pipe_owner_depths: [Int]{[Int]{}},
     pipe_step_names: [String]{[String]{}},
     pipe_step_reads: [Int]{[Int]{}},
+    // Reusable LIFO scratch stacks for temporary AST child lists built during
+    // parsing (mark length on entry, drain back to mark on every exit).
+    scratch_exprs: [foundation.ExprNode]{[foundation.ExprNode]{}},
+    scratch_stmts: [foundation.StmtNode]{[foundation.StmtNode]{}},
+    scratch_fields: [foundation.ExprField]{[foundation.ExprField]{}},
+    scratch_call_args: [foundation.CallArg]{[foundation.CallArg]{}},
     // Where the body of the typed literal being read starts
     // (parser_mark_head_body); quoted text there is the head's body.
     head_text_at: Int{-1},
@@ -518,13 +526,69 @@ word_ids_for: fn(tables: lexer.TokenTables) -> WordIds {
 
 // First UTF-8 byte of `token.decoded`, or -1 when empty, without allocating.
 decoded_first_byte: fn(state: State, token: lexer.Token) -> Int {
+    name_first_byte(state, token.decoded)
+}
+
+// First UTF-8 byte of `name`, or -1 when empty, without allocating.
+name_first_byte: fn(state: State, name: names_mod.Name) -> Int {
     if state.tables.len() == 0 { return -1 }
-    id: names_mod.name_index(tokens.token_local_name(state.tables[0], token.decoded))
+    id: names_mod.name_index(tokens.token_local_name(state.tables[0], name))
     if id <= 0 { return -1 }
     names: state.tables[0].names
     start: names_mod.name_start(names, id)
     if start >= names.ends[id] { return -1 }
     Int{names.bytes[start]}
+}
+
+// UTF-8 byte length of `name` without allocating a `String`.
+name_byte_len: fn(state: State, name: names_mod.Name) -> Int {
+    if state.tables.len() == 0 { return 0 }
+    id: names_mod.name_index(tokens.token_local_name(state.tables[0], name))
+    if id <= 0 { return 0 }
+    names: state.tables[0].names
+    names.ends[id] - names_mod.name_start(names, id)
+}
+
+drain_scratch_exprs: fn(state: ^State, mark: Int) -> [foundation.ExprNode] {
+    count: state.scratch_exprs.len() - mark
+    if count <= 0 { return [foundation.ExprNode]{} }
+    ^out: [foundation.ExprNode]{}
+    out.try_reserve(count) !! ()
+    loop i in mark..<state.scratch_exprs.len() { out.push(state.scratch_exprs[i]) }
+    loop state.scratch_exprs.len() > mark { ^_: state.scratch_exprs.pop() }
+    out
+}
+
+drain_scratch_stmts: fn(state: ^State, mark: Int) -> [foundation.StmtNode] {
+    count: state.scratch_stmts.len() - mark
+    if count <= 0 { return [foundation.StmtNode]{} }
+    ^out: [foundation.StmtNode]{}
+    out.try_reserve(count) !! ()
+    loop i in mark..<state.scratch_stmts.len() { out.push(state.scratch_stmts[i]) }
+    loop state.scratch_stmts.len() > mark { ^_: state.scratch_stmts.pop() }
+    out
+}
+
+drain_scratch_fields: fn(state: ^State, mark: Int) -> [foundation.ExprField] {
+    count: state.scratch_fields.len() - mark
+    if count <= 0 { return [foundation.ExprField]{} }
+    ^out: [foundation.ExprField]{}
+    out.try_reserve(count) !! ()
+    loop i in mark..<state.scratch_fields.len() { out.push(state.scratch_fields[i]) }
+    loop state.scratch_fields.len() > mark { ^_: state.scratch_fields.pop() }
+    out
+}
+
+drain_scratch_call_args: fn(state: ^State, mark: Int) -> [foundation.CallArg] {
+    count: state.scratch_call_args.len() - mark
+    if count <= 0 { return [foundation.CallArg]{} }
+    ^out: [foundation.CallArg]{}
+    out.try_reserve(count) !! ()
+    loop state.scratch_call_args.len() > mark {
+        if state.scratch_call_args.pop() == .Val(arg) { out.push(^^arg) }
+    }
+    out.reverse()
+    out
 }
 
 // One authored piece of a classic branch chain: an arm's condition and body,
@@ -1378,13 +1442,17 @@ else_arm_span: fn(state: State, table: foundation.Span, open_end: Int, last_arm_
 // A keyword token: a written word the lexer reads as a keyword. A marker
 // parameter may be named by any written word.
 is_keyword_token: fn(state: State, token: lexer.Token) -> Bool {
-    text: text2(state, token)
-    if token.kind == lexer.TOKEN_IDENT || text.len() == 0 { return false }
-    bytes: text.bytes()
-    first: Int{bytes[0]}
+    if token.kind == lexer.TOKEN_IDENT || state.tables.len() == 0 { return false }
+    id: names_mod.name_index(tokens.token_local_name(state.tables[0], token.text))
+    if id <= 0 { return false }
+    names: state.tables[0].names
+    start: names_mod.name_start(names, id)
+    end: names.ends[id]
+    if start >= end { return false }
+    first: Int{names.bytes[start]}
     if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
-    loop byte in bytes {
-        if !is_identifier_byte(Int{byte}) { return false }
+    loop index in start..<end {
+        if !is_identifier_byte(Int{names.bytes[index]}) { return false }
     }
     true
 }

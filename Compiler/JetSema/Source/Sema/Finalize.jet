@@ -647,6 +647,29 @@ FailureRecheckState: struct {
 
 // Runs the failure solve and post-failure body recheck over `bodies`, leaving
 // `bodies` unstamped so the driver may land any newly eligible body comptime
+priv failure_recheck_module_batch: fn(graph: shared3.RegistrationGraph, source: shared3.RegistrationModule) -> shared3.Batch {
+    identity: names_mod.module_text(graph.module_table, source.module_identity)
+    ^batch: shared3.Batch{}
+    loop (index, item) in source.program.items {
+        if item == .Func(func) {
+            key: shared3.check_top_level_key(identity, shared3.graph_name_text(graph, func.name))
+            if names_mod.name_find(graph.core_wave_rows, key) != None { batch.tops.push(index) }
+        }
+    }
+    ^scratch: [foundation.InternerDelta]{}
+    ^scanned: 0
+    batch.methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
+    batch
+}
+
+priv failure_recheck_batches: fn(graph: shared3.RegistrationGraph, modules: [Int]) -> [shared3.Batch] {
+    ^batches: [loop _ in graph.modules { shared3.Batch{} }]
+    loop m in modules {
+        batches[m] = failure_recheck_module_batch(graph, graph.modules[m])
+    }
+    ^^batches
+}
+
 // sites before `program_after_recheck` runs side checks and effect solving.
 failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> FailureRecheckState Err! {
     ^after_body_graph: ^^owned
@@ -684,7 +707,8 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
     after_body_graph.failure_solved = true
     if trace_sink == .Val(sink) { sink.end("sema.failure", inferred_infallible.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.recheck", "", -1, -1) }
-    recheck: shared3.failure_recheck_modules(after_body_graph, bodies.modules, unions, infallible)
+    plan: shared3.failure_recheck_plan(after_body_graph, bodies.modules, unions, infallible)
+    recheck: plan.modules
     rechecked_any: recheck.len() > 0
     final_graph: if {
         rechecked_any -> {
@@ -696,7 +720,6 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
                     core_cache.inc_bodies[r] = None
                 }
             }
-            ^rechecked: [shared3.GraphModuleResult]{}
             ^recheck_facts: [shared3.PassFacts]{}
             if bodies.carried.len() > 0 {
                 prev: replace(^bodies.carried[0], shared3.pass_facts_new())
@@ -723,14 +746,65 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
                 }
             }
             seal: after_body_graph.core_seal
-            after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, bodies.checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
-            bodies.carried = ^^recheck_facts
-            loop row in 0..<rechecked.len() {
-                ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
-                if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^bodies.modules[recheck[row]].core_bodies) }
-                ^_: replace(^bodies.modules[recheck[row]], ^^checked)
+            tracing: if trace_sink == .Val(sink) { sink.functions() } else { false }
+            ^exact: [Int]{}
+            ^exact_positions: [Int]{}
+            ^full_recheck: [Int]{}
+            ^wave: names_mod.name_table_sized(16)
+            loop (idx, m) in recheck {
+                capturing: seal || (m < after_body_graph.inc_capture_modules.len() && after_body_graph.inc_capture_modules[m])
+                if !tracing && !capturing && plan.owners[idx].len() > 0 {
+                    exact.push(m)
+                    exact_positions.push(idx)
+                    loop key in plan.owners[idx] { ^_: names_mod.name_intern(^wave, key) }
+                } else {
+                    full_recheck.push(m)
+                }
             }
-            rechecked.clear()
+            ^work_graph: ^^after_body_graph
+            if exact.len() > 0 {
+                work_graph.core_wave_rows = ^^wave
+                batches: failure_recheck_batches(work_graph, exact)
+                previous_active: replace(^work_graph.core_demand.active, ^^batches)
+                held: shared3.module_body_rows_take(^bodies.modules, exact)
+                work_graph = shared3.check_modules(^type_delta, ^^work_graph, values, bodies.checked_types, exact, false, host_hooks, ^core_cache, threads, "sema.recheck.owners", trace_sink, ^recheck_facts, ^bodies.modules)!
+                ^after_rows: shared3.module_body_rows_take(^bodies.modules, exact)
+                work_graph.core_demand.active = ^^previous_active
+                work_graph.core_wave_rows = names_mod.name_table_sized(4)
+                shared3.module_body_rows_put(^bodies.modules, ^^held)
+                ^evicted_keys: [String:Bool]{}
+                empty_replay: [shared3.ModuleBodyRows]{}
+                loop (row, m) in exact {
+                    owner_keys: plan.owners[exact_positions[row]]
+                    if shared3.sema_merge_body_owners(^bodies.modules[m], owner_keys, empty_replay, -1, ^after_rows[row], allow_failure_change: true) {
+                        if work_graph.keep_direct && work_graph.core_kept.len() > 0 {
+                            loop key in owner_keys {
+                                if key != "" { evicted_keys[key.copy()] = true }
+                            }
+                        }
+                    } else {
+                        full_recheck.push(m)
+                    }
+                }
+                if evicted_keys.len() > 0 {
+                    shared3.evict_core_kept(^work_graph, [Int:Bool]{}, evicted_keys)
+                }
+            }
+            after_recheck_graph: if full_recheck.len() > 0 {
+                full_recheck.sort()
+                ^rechecked: [shared3.GraphModuleResult]{}
+                next_graph: shared3.check_modules(^type_delta, ^^work_graph, values, bodies.checked_types, full_recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
+                loop row in 0..<rechecked.len() {
+                    ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
+                    if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^bodies.modules[full_recheck[row]].core_bodies) }
+                    ^_: replace(^bodies.modules[full_recheck[row]], ^^checked)
+                }
+                rechecked.clear()
+                ^^next_graph
+            } else {
+                ^^work_graph
+            }
+            bodies.carried = ^^recheck_facts
             loop r in recheck {
                 if r < bodies.core_tally.read_functions.len() { bodies.core_tally.read_functions[r] = 0 }
                 if r < bodies.core_tally.read_facts.len() { bodies.core_tally.read_facts[r] = 0 }
@@ -2912,7 +2986,7 @@ pass_open: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGrap
     can_reuse_values: if values_unchanged {
         values_carried && values.len() >= carried_len
     } else {
-        comptime_carried_prefix_matches(values_carried, carried_body, carried_constants, values, program.registration_graph.symbols, threads)
+        comptime_carried_prefix_matches(values_carried, carried_body, carried_constants, values, program.registration_graph.symbols, threads, verify: false)
     }
     body_values: if can_reuse_values {
         carried_body.work = ^^work
@@ -3474,7 +3548,7 @@ priv apply_unkeyed_splice: fn<T>(held: ^[T], fresh: ^[T], plan: UnkeyedSplicePla
 // unstamped table. Use O(M log F) span-based owner-keyed splicing when
 // function spans are disjoint, falling back to contiguous unkeyed splicing
 // otherwise; never retain a partial merge or guess which diagnostics to drop.
-priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], replay: [ModuleBodyRows], prior: Int, fresh: ^ModuleBodyRows) -> Bool {
+priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], replay: [ModuleBodyRows], prior: Int, fresh: ^ModuleBodyRows, allow_failure_change: Bool{false}) -> Bool {
     if result.faults.len() > 0 || !fresh.complete || fresh.eval_answers.len() > 0 { return false }
     has_prior: prior >= 0
     // Validate unkeyed aggregates BEFORE mutating `result`.
@@ -3513,7 +3587,12 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
         slot: comptime_key_row(slots, body.key) ?? -1
         if slot <= last || !owned.has_key(slot) { return false }
         if prior >= 0 && replay[prior].functions[i] != result.functions[slot] { return false }
-        if sema_body_signature_changed(result.functions[slot], body) { return false }
+        if allow_failure_change {
+            if result.functions[slot].params.len() != body.params.len() || result.functions[slot].receiver_footprint != body.receiver_footprint || !function_view_maps_equal(result.functions[slot].return_view_provenance, body.return_view_provenance) { return false }
+            loop (pi, param) in result.functions[slot].params {
+                if param.ty != body.params[pi].ty || param.convention != body.params[pi].convention { return false }
+            }
+        } else if sema_body_signature_changed(result.functions[slot], body) { return false }
         last = slot
     }
     diag_unchanged: if has_prior {

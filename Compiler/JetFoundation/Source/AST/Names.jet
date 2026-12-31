@@ -86,24 +86,47 @@ name_start: fn(table: NameTable, id: Int) -> Int {
 name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int {
     len: I64{end - start}
     ^hash: wrapping(len * I64{-7046029254386353131}) ~ I64{-3750763034362895579}
-    words: len & I64{-8}
-    ^at: I64{0}
-    loop at < words {
-        base: start + Int{at}
-        word: I64{bytes[base]} | (I64{bytes[base + 1]} << I64{8}) | (I64{bytes[base + 2]} << I64{16}) | (I64{bytes[base + 3]} << I64{24}) | (I64{bytes[base + 4]} << I64{32}) | (I64{bytes[base + 5]} << I64{40}) | (I64{bytes[base + 6]} << I64{48}) | (I64{bytes[base + 7]} << I64{56})
-        mixed: wrapping((hash ~ word) * I64{-7046029254386353131})
-        hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
-        at = wrapping(at + I64{8})
-    }
-    if at < len {
-        ^tail: I64{0}
-        ^pos: len
-        loop pos > at {
-            pos = wrapping(pos - I64{1})
-            tail = (tail << I64{8}) | I64{bytes[start + Int{pos}]}
+    words: Int{len & I64{-8}}
+    word_end: start + words
+    ^base: start
+    if start >= 0 && end >= start && end <= bytes.len() {
+        #Raw("start >= 0 and end <= bytes.len(), so base + 0..7 and tail pos lie in bounds") {
+            #Unchecked(bounds) {
+                loop base < word_end {
+                    word: I64{bytes[base]} | (I64{bytes[base + 1]} << I64{8}) | (I64{bytes[base + 2]} << I64{16}) | (I64{bytes[base + 3]} << I64{24}) | (I64{bytes[base + 4]} << I64{32}) | (I64{bytes[base + 5]} << I64{40}) | (I64{bytes[base + 6]} << I64{48}) | (I64{bytes[base + 7]} << I64{56})
+                    mixed: wrapping((hash ~ word) * I64{-7046029254386353131})
+                    hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+                    base += 8
+                }
+                if base < end {
+                    ^tail: I64{0}
+                    ^pos: end
+                    loop pos > base {
+                        pos -= 1
+                        tail = (tail << I64{8}) | I64{bytes[pos]}
+                    }
+                    mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})
+                    hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+                }
+            }
         }
-        mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})
-        hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+    } else {
+        loop base < word_end {
+            word: I64{bytes[base]} | (I64{bytes[base + 1]} << I64{8}) | (I64{bytes[base + 2]} << I64{16}) | (I64{bytes[base + 3]} << I64{24}) | (I64{bytes[base + 4]} << I64{32}) | (I64{bytes[base + 5]} << I64{40}) | (I64{bytes[base + 6]} << I64{48}) | (I64{bytes[base + 7]} << I64{56})
+            mixed: wrapping((hash ~ word) * I64{-7046029254386353131})
+            hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+            base += 8
+        }
+        if base < end {
+            ^tail: I64{0}
+            ^pos: end
+            loop pos > base {
+                pos -= 1
+                tail = (tail << I64{8}) | I64{bytes[pos]}
+            }
+            mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})
+            hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
+        }
     }
     hash ~= (hash >> I64{33}) & I64{2147483647}
     hash = wrapping(hash * I64{-49064778989728563})
@@ -119,6 +142,36 @@ name_bytes_match: fn(table: NameTable, id: Int, bytes: [U8], start: Int, end: In
     len: end - start
     if table.ends[id] - first != len { return false }
     if len == 0 { return true }
+    if first >= 0 && first + len <= table.bytes.len() && start >= 0 && end <= bytes.len() {
+        #Raw("first + len <= table.bytes.len() and start + len <= bytes.len(), so all compared byte offsets lie in bounds") {
+            #Unchecked(bounds) {
+                if table.bytes[first] != bytes[start] { return false }
+                last: len - 1
+                if last == 0 { return true }
+                if table.bytes[first + last] != bytes[start + last] { return false }
+                ^offset: 1
+                loop offset + 8 <= last {
+                    a: first + offset
+                    b: start + offset
+                    diff: (table.bytes[a] ~ bytes[b]) | (table.bytes[a + 1] ~ bytes[b + 1]) | (table.bytes[a + 2] ~ bytes[b + 2]) | (table.bytes[a + 3] ~ bytes[b + 3]) | (table.bytes[a + 4] ~ bytes[b + 4]) | (table.bytes[a + 5] ~ bytes[b + 5]) | (table.bytes[a + 6] ~ bytes[b + 6]) | (table.bytes[a + 7] ~ bytes[b + 7])
+                    if diff != (U8{0}) { return false }
+                    offset += 8
+                }
+                loop offset + 4 <= last {
+                    a: first + offset
+                    b: start + offset
+                    diff: (table.bytes[a] ~ bytes[b]) | (table.bytes[a + 1] ~ bytes[b + 1]) | (table.bytes[a + 2] ~ bytes[b + 2]) | (table.bytes[a + 3] ~ bytes[b + 3])
+                    if diff != (U8{0}) { return false }
+                    offset += 4
+                }
+                loop offset < last {
+                    if table.bytes[first + offset] != bytes[start + offset] { return false }
+                    offset += 1
+                }
+                return true
+            }
+        }
+    }
     if table.bytes[first] != bytes[start] { return false }
     last: len - 1
     if last == 0 { return true }
@@ -143,6 +196,22 @@ name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) ->
     mask: I64{table.mask}
     hash_tag: I64{hash & 0x3fffffff}
     ^slot: hash_tag & mask
+    if table.mask >= 0 && table.mask < table.slots.len() {
+        #Raw("table.mask < table.slots.len() and slot = x & mask lies in 0..=table.mask") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: I64{table.slots[Int{slot}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == hash_tag {
+                        id: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+                        if name_bytes_match(table, id, bytes, start, end) { return Int{slot} }
+                    }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
+            }
+        }
+        return Int{slot}
+    }
     loop {
         entry: I64{table.slots[Int{slot}]}
         if entry == I64{0} { break }
@@ -163,6 +232,23 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int {
     // String equality checks byte lengths before the bytes (jet_rt_string_eq).
     // text.len() counts scalars and text.bytes() would allocate a list.
     ^slot: hash_tag & mask
+    if table.mask >= 0 && table.mask < table.slots.len() {
+        text_count: table.texts.len()
+        #Raw("table.mask < table.slots.len() so masked slot is in bounds; id < text_count is checked before table.texts[id]") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: I64{table.slots[Int{slot}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == hash_tag {
+                        id: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+                        if id >= 0 && id < text_count && table.texts[id] == text { return id }
+                    }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
+            }
+        }
+        return -Int{slot} - 1
+    }
     loop {
         entry: I64{table.slots[Int{slot}]}
         if entry == I64{0} { break }
@@ -195,7 +281,7 @@ name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> N
     slot: name_slot(table, hash, bytes, start, end)
     entry: table.slots[slot]
     if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
-    name_insert(^table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) !! panic("name_intern_bytes: a name span of UTF-8 text is UTF-8"))
+    name_insert(^table, slot, hash, bytes, start, end, String.from_bytes(bytes[start..<end]) !! panic("name_intern_bytes: a name span of UTF-8 text is UTF-8"))
 }
 
 name_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }

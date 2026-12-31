@@ -123,6 +123,7 @@ Ask: struct {
 Answer: struct {
     word: Int{0},
     bound: memory_link.X64BindResult?{None},
+    direct_bound: direct_bind.X64DirectBindResult?{None},
     defined: [Bool]{[Bool]{}},
     child: Child?{None},
 }
@@ -167,6 +168,7 @@ Image: struct {
 ImageReader: trait {
     read: fn(self, file: String) -[FS.Read, Env, FFI, Time.Wait, State]> loader.X64ImageFile?,
     loaded: fn(self, pid: Int, listing: String) -[FS, Env]>,
+    wants_listing: fn(self) -[Env]> Bool,
 }
 
 // One warm sealed replica process retained across waves in a session Child.
@@ -197,6 +199,7 @@ Child: struct {
     residents: Residents{Residents{}},
     consts: ConstStore{ConstStore{}},
     replicas: [Replica]{[Replica]{}},
+    wants_listing: Bool{false},
 }
 
 // Addresses belong to one sealed child, never to the relocatable cache.
@@ -326,7 +329,7 @@ session_answer: fn(image: ^Image, sealed: ^ChildHome, runtime: ^ChildHome, ask: 
                 answer2(owned.answer, Answer{})
                 return
             }
-            answer2(owned.answer, Answer{bound: bind_batch_image(^image, batch, owned.base, owned.debug)})
+            answer2(owned.answer, Answer{direct_bound: bind_batch_image(^image, batch, owned.base, owned.debug)})
         }
         .Steps -> {
             image_read(^image)
@@ -337,11 +340,13 @@ session_answer: fn(image: ^Image, sealed: ^ChildHome, runtime: ^ChildHome, ask: 
             if owned.listing != "" { image.reader.loaded(owned.pid, owned.listing) }
         }
         .Lend -> {
-            if owned.runtime { home_lend(^runtime, owned.answer) } else { home_lend(^sealed, owned.answer) }
+            wants: image.reader.wants_listing()
+            if owned.runtime { home_lend(^runtime, owned.answer, wants) } else { home_lend(^sealed, owned.answer, wants) }
         }
         .Return -> {
             back: ^^owned.child ?? return
-            if owned.runtime { home_return(^runtime, back) } else { home_return(^sealed, back) }
+            wants: image.reader.wants_listing()
+            if owned.runtime { home_return(^runtime, ^^back, wants) } else { home_return(^sealed, ^^back, wants) }
         }
         .Close -> {
             home_close(^sealed)
@@ -359,23 +364,26 @@ answer2: fn(to: Sender<Answer>?, answer: ^^Answer) {
 
 // Lends the child of `home` to the asker `to`, or has it wait while the
 // child is lent.
-home_lend: fn(home: ^ChildHome, to: Sender<Answer>?) {
+home_lend: fn(home: ^ChildHome, to: Sender<Answer>?, wants_listing: Bool) {
     asker: to.copy() ?? return
-    held: home.child.pop() ?? {
+    ^held: home.child.pop() ?? {
         home.waiting.push(asker)
         return
     }
-    answer2(Val(asker), Answer{child: Val(held)})
+    held.wants_listing = wants_listing
+    answer2(Val(asker), Answer{child: Val(^^held)})
 }
 
 // The lent child `back` of `home` comes home when no ask waits for it, or
 // goes on to the first ask waiting.
-home_return: fn(home: ^ChildHome, back: ^^Child) {
+home_return: fn(home: ^ChildHome, back: ^^Child, wants_listing: Bool) {
     if home.waiting.len() == 0 {
-        home.child.push(back)
+        home.child.push(^^back)
         return
     }
-    answer2(home.waiting.remove(0, .Slot), Answer{child: Val(^^back)})
+    ^returned: ^^back
+    returned.wants_listing = wants_listing
+    answer2(home.waiting.remove(0, .Slot), Answer{child: Val(^^returned)})
 }
 
 priv replicas_close: fn(replicas: ^[Replica]) {
@@ -485,18 +493,22 @@ bind_image: fn(image: ^Image, object: ^^[U8]) -> memory_link.X64BindResult? {
 // the image already. With `debug` it binds with its debug facts
 // (x64_bind_functions_debug_at), whose loaded bytes are the same. None when
 // the image can't be read.
-bind_batch: fn(session: shared.Session, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool{false}) -> memory_link.X64BindResult? {
+bind_batch: fn(session: shared.Session, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool{false}) -> direct_bind.X64DirectBindResult? {
     answer: session_ask(session, Ask{kind: .BindBatch, batch: Val(^^built), base: base, debug: debug_value}) ?? return None
-    ^^answer.bound
+    ^^answer.direct_bound
 }
 
-bind_batch_image: fn(image: ^Image, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool) -> memory_link.X64BindResult? {
+bind_batch_image: fn(image: ^Image, built: ^^x64_module.IRX64Program, base: Int, debug_value: Bool) -> direct_bind.X64DirectBindResult? {
     image_read(^image)
     runtime: image.bytes.pop() ?? return None
-    ^bound: if debug_value { direct_bind.x64_bind_functions_debug_at("jet-comptime", ^^built.program, ^^built.functions, ^^built.debug, built.threads, ^^runtime, base, image.gap_at, image.gap) } else { direct_bind.x64_bind_functions_at("jet-comptime", ^^built.program, ^^built.functions, ^^built.debug, built.threads, ^^runtime, base, image.gap_at, image.gap) }
-    image.bytes.push(^^bound.executable.image)
-    bound.executable.image = [U8]{}
-    Val(^^bound)
+    ^result: if debug_value {
+        direct_bind.X64DirectBindResult{bound: direct_bind.x64_bind_functions_debug_at("jet-comptime", ^^built.program, ^^built.functions, ^^built.debug, built.threads, ^^runtime, base, image.gap_at, image.gap)}
+    } else {
+        direct_bind.x64_bind_functions_comptime_at("jet-comptime", ^^built.program, ^^built.functions, ^^built.debug, built.threads, ^^runtime, base, image.gap_at, image.gap)
+    }
+    image.bytes.push(^^result.bound.executable.image)
+    result.bound.executable.image = [U8]{}
+    Val(^^result)
 }
 
 // The address of the child's step word (JetRuntime ComptimeServe.jet
@@ -588,7 +600,7 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
         high: linux.os_page_round(plan.high)
         if high > c.base { c.base = high }
         c.stub = ^^bound.executable
-        c.stub_listing = stub_listing(c.stub)
+        c.stub_listing = if c.wants_listing { stub_listing(c.stub) } else { "" }
     }
     replicas_close(^c.replicas)
     session_host.x64_comptime_close(^c.child)
@@ -617,6 +629,22 @@ priv native_spawn_bare: fn(c: Child, session: shared.Session) -> session_host.X6
     spawned.stderr = [U8]{}
     loaded2(session, spawned.pid, c.stub_listing)
     spawned
+}
+
+// Spawns `count` bare sealed replicas sharing one stub image mapping so all
+// `count` children boot concurrently before handshake and resident catchup.
+priv native_spawn_bare_many: fn(c: Child, session: shared.Session, count: Int) -> [session_host.X64ComptimeChild] {
+    ^spawned_list: session_host.x64_comptime_spawn_many(c.stub, count, false, build_debug.debug_tracer())
+    loop idx in 0..<spawned_list.len() {
+        if spawned_list[idx].failure != "" || spawned_list[idx].pid <= 0 {
+            session_host.x64_comptime_close(^spawned_list[idx])
+            skip
+        }
+        spawned_list[idx].stdout = [U8]{}
+        spawned_list[idx].stderr = [U8]{}
+        loaded2(session, spawned_list[idx].pid, c.stub_listing)
+    }
+    spawned_list
 }
 
 // A replacement session child needs every resident image for future batches.
@@ -831,6 +859,14 @@ priv native_forward_code: fn(target: Int) -> [U8] {
     code
 }
 
+priv native_is_oneoff_root: fn(m: shared3.Module, row: Int) -> Bool {
+    f: m.functions[row]
+    name: m.names.texts[Int{f.name.id}]
+    if name.starts_with(PREFIX) || name == "__comptime_item" { return true }
+    key: m.names.texts[Int{f.key.id}]
+    key.starts_with(PREFIX) || key.contains(".__comptime_item.")
+}
+
 priv native_probe: fn(m: shared3.Module, digests: incremental_x64.IRX64IncModuleDigests, probe: NativeProbe, start: Int, end: Int) -> NativeProbePart {
     ^part: NativeProbePart{}
     n: end - start
@@ -841,7 +877,7 @@ priv native_probe: fn(m: shared3.Module, digests: incremental_x64.IRX64IncModule
     fn_count: m.functions.len()
     data_count: m.data_len.len()
     loop row in start..<end {
-        is_helper: probe.live[row] && row != probe.entry && !probe.items.has_key(row) && (row < probe.helper_end || row > probe.entry)
+        is_helper: probe.live[row] && row != probe.entry && !probe.items.has_key(row) && (row < probe.helper_end || row > probe.entry) && !native_is_oneoff_root(m, row)
         if !is_helper {
             part.keys.push(None)
             part.eligible.push(false)
@@ -1272,7 +1308,7 @@ priv NativeBinding: struct {
 // by exact transitive SCC-closed content hashes so callers of other resident
 // or closed-SCC helpers stay resident in the persistent child process across
 // batches; non-closed helpers fall back to the relocatable fragment cache.
-priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^NativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?) -> x64_module.IRX64Result {
+priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^NativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?, pre_live: [Bool]?{None}) -> x64_module.IRX64Result {
     ^m: ^^program
     shared3.tail_calls(^m, threads)
     count: m.functions.len()
@@ -1320,9 +1356,20 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^helpers: 0
     ^hits: 0
     ^bytes: 0
-    // The synthetic entry roots every wrapper. Use the closed-program walk
-    // after mandatory inlining and tail lowering, before even keying helpers.
-    probe: NativeProbe{helper_end: helper_end, entry: m.entry, items: ^^items, live: shared3.x64_program_live(m, [String]{}, poll, trap, turn), type_drop_fn: ^^type_drop_fn, symbol_unique: ^^symbol_unique, poll: poll, trap: trap, turn: turn, plot: plot, frame: frame}
+    // Reuse the caller's precomputed liveness walk when provided (extending
+    // for wrappers, the synthetic entry, and any tail-call variants appended
+    // after `load_staged:1565`) instead of recomputing `x64_program_live`.
+    live: if pre_live == .Val(known) {
+        ^extended: known.copy()
+        if extended.len() < count {
+            extended.try_reserve(count) !! ()
+            loop extended.len() < count { extended.push(true) }
+        }
+        ^^extended
+    } else {
+        shared3.x64_program_live(m, [String]{}, poll, trap, turn)
+    }
+    probe: NativeProbe{helper_end: helper_end, entry: m.entry, items: ^^items, live: ^^live, type_drop_fn: ^^type_drop_fn, symbol_unique: ^^symbol_unique, poll: poll, trap: trap, turn: turn, plot: plot, frame: frame}
     weights.try_reserve(count) !! ()
     loop row in 0..<count {
         if !probe.live[row] {
@@ -1753,7 +1800,7 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     ^compiled: if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
         incremental_x64.x64_compile_module_incremental(code, threads, [String]{}, None, x64_inc)
     } else if fragments.enabled && !watched && !program.runtime_execution && helper_end > item_rows.len() {
-        native_select_staged(code, threads, ^fragments, c.residents, ^binding, helper_end, item_rows, trace_sink)
+        native_select_staged(code, threads, ^fragments, c.residents, ^binding, helper_end, item_rows, trace_sink, pre_live: Val(live))
     } else {
         shared3.x64_compile_module_logged(code, threads, [String]{}, None, true)
     }
@@ -1763,6 +1810,7 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     // (JetEvalNativeProgram). They are read from the compiled module: its
     // tail calls jump to owning variants (JetIR TailCalls.jet) the batch as
     // built doesn't have, and a stop's frame runs in one.
+    wants_listing: c.wants_listing
     fn_count: compiled.program.functions.len()
     ^symbols: names_mod.name_table_sized(fn_count * 2)
     ^labels: [String]{}
@@ -1771,7 +1819,7 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     ^symbol_ids: [Int]{}
     labels.try_reserve(fn_count + 1) !! ()
     files.try_reserve(fn_count + 1) !! ()
-    fn_lines.try_reserve(fn_count + 1) !! ()
+    if wants_listing { fn_lines.try_reserve(fn_count + 1) !! () }
     symbol_ids.try_reserve(fn_count) !! ()
     loop function in compiled.program.functions {
         named_idx: if {
@@ -1784,12 +1832,12 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         loop labels.len() <= id {
             labels.push("")
             files.push("")
-            fn_lines.push(0)
+            if wants_listing { fn_lines.push(0) }
         }
         if labels[id] == "" {
             labels[id] = shared3.name2(compiled.program, function.name)
             files[id] = shared3.name2(compiled.program, function.source_file)
-            fn_lines[id] = function.line
+            if wants_listing { fn_lines[id] = function.line }
         }
     }
     ^line_rows: [[emission.X64LineRow]]{}
@@ -1817,22 +1865,39 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     }
     // The batch binds to the session's image itself, not a copy, and only
     // its program part is put together: the child runs the image already.
-    bound: bind_batch(session, ^^prepared, c.base, watched) ?? {
+    bound_direct: bind_batch(session, ^^prepared, c.base, watched) ?? {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = ^^entries
         return
     }
-    if bound.errors.len() > 0 {
-        doing: if bound.unwritten { "compile to x86-64" } else { "bind to the runtime image" }
-        program.failure = "the batch doesn't {doing}: {bound.errors.join("; ")}"
+    if bound_direct.bound.errors.len() > 0 {
+        doing: if bound_direct.bound.unwritten { "compile to x86-64" } else { "bind to the runtime image" }
+        program.failure = "the batch doesn't {doing}: {bound_direct.bound.errors.join("; ")}"
         program.entries = ^^entries
         return
     }
-    // The binder emits every wrapper as a function under its IR symbol,
-    // including in debug batches. Resolve entries from the same symbol
-    // walk as stop frames, not a second scan of the whole bound image.
-    program.functions = session_host.x64_comptime_functions(backend.x64_executable_header(bound.executable), bound.executable.tail, bound.executable.tail_at, ^symbols)
+    // On the direct comptime path (`!watched`), the binder returns sorted
+    // function ranges directly without serializing or re-parsing `.symtab`.
+    if bound_direct.has_direct_functions {
+        ^direct_fns: [session_host.X64ComptimeFunction]{}
+        direct_fns.try_reserve(bound_direct.direct_functions.len()) !! ()
+        loop df in bound_direct.direct_functions {
+            sid: if df.id >= 0 && df.id < symbol_ids.len() {
+                symbol_ids[df.id]
+            } else if df.id == -1 && names_mod.name_find(symbols, "main") == .Val(sym) {
+                names_mod.name_index(sym)
+            } else {
+                -1
+            }
+            if sid >= 0 {
+                direct_fns.push(session_host.X64ComptimeFunction{start: df.start, end: df.end, name: sid})
+            }
+        }
+        program.functions = ^^direct_fns
+    } else {
+        program.functions = session_host.x64_comptime_functions(backend.x64_executable_header(bound_direct.bound.executable), bound_direct.bound.executable.tail, bound_direct.bound.executable.tail_at, ^symbols)
+    }
     ^addresses: [loop _ in labels { 0 }]
     loop function in program.functions { addresses[function.name] = function.start }
     loop (index, name) in names {
@@ -1845,23 +1910,25 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         }
     }
     program.entries = ^^entries
-    program.code = session_host.x64_comptime_code(bound.executable, c.base)
+    program.code = session_host.x64_comptime_code(bound_direct.bound.executable, c.base)
     if program.code.failure != "" {
         program.failure = "the bound batch is not an image: {program.code.failure}"
         return
     }
     if watched {
-        program.facts = session_host.x64_comptime_facts(bound.executable)
+        program.facts = session_host.x64_comptime_facts(bound_direct.bound.executable)
         program.steps = steps_word(session)
     }
-    ^listed: [String]{}
-    listed.try_reserve(program.functions.len()) !! ()
-    loop function in program.functions {
-        if labels[function.name] != "" {
-            listed.push("{function.start}\t{function.end}\t{fn_lines[function.name]}\t{files[function.name]}\t{labels[function.name]}\n")
+    if wants_listing {
+        ^listed: [String]{}
+        listed.try_reserve(program.functions.len()) !! ()
+        loop function in program.functions {
+            if labels[function.name] != "" {
+                listed.push("{function.start}\t{function.end}\t{fn_lines[function.name]}\t{files[function.name]}\t{labels[function.name]}\n")
+            }
         }
+        program.listing = listed.join("")
     }
-    program.listing = listed.join("")
     program.function_names = ^^labels
     program.function_files = ^^files
     program.function_lines = ^^line_rows
@@ -2774,30 +2841,52 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
     }
     existing: batch.idle.len() + to_catchup.len()
     ^need: 0
-    // Reuse already-warm replicas and allow spawning replicas for any 2+ item
-    // wave (up to 15 replicas / 16 parallel lanes, matching `ways <= 16`) so
-    // small heavy constant waves (e.g. 2-4 independent core/driver builders)
-    // execute concurrently instead of serializing on 1 lane.
-    allow_spawn: has_rule || valid_len >= 2
+    // Reuse already-warm replicas freely, and scale new OS replica spawns
+    // smoothly with actual batch work so tiny constant waves do not pay 15
+    // eager child process spawns up front while heavy rule/builder waves still
+    // run wide in parallel.
+    allow_spawn: has_rule || valid_len >= 4 || program.code.bytes.len() >= 32768
     if allow_spawn && !batch.limited && want > existing {
         budget: 15 - batch.spawned
         if budget > 0 {
             diff: want - existing
-            need = if diff > budget { budget } else { diff }
+            step_cap: if has_rule {
+                budget
+            } else if program.code.bytes.len() >= 32768 || valid_len >= 8 {
+                4
+            } else {
+                2
+            }
+            cap: if step_cap < budget { step_cap } else { budget }
+            need = if diff > cap { cap } else { diff }
         }
     }
-    // Spawn bare replicas sequentially (Loader maps the stub at its fixed vaddr),
-    // then load all missing resident/batch images into them in parallel.
-    loop _ in 0..<need {
+    // Spawn bare replicas sharing one stub mapping when `need > 1`, then load
+    // all missing resident/batch images into them in parallel.
+    if need == 1 {
         ^child: native_spawn_bare(batch.held[0], session)
         if child.failure != "" {
             session_host.x64_comptime_close(^child)
             batch.limited = true
-            break
+        } else {
+            batch.spawned += 1
+            batch.held[0].lane_seq += 1
+            to_catchup.push(Replica{child: ^^child, child_id: batch.held[0].lane_seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
         }
-        batch.spawned += 1
-        batch.held[0].lane_seq += 1
-        to_catchup.push(Replica{child: child, child_id: batch.held[0].lane_seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
+    } else if need > 1 {
+        ^spawned_list: native_spawn_bare_many(batch.held[0], session, need)
+        spawned_list.reverse()
+        loop spawned_list.len() > 0 {
+            ^child: spawned_list.pop() ?? break
+            if child.failure != "" || child.pid <= 0 {
+                session_host.x64_comptime_close(^child)
+                batch.limited = true
+            } else {
+                batch.spawned += 1
+                batch.held[0].lane_seq += 1
+                to_catchup.push(Replica{child: ^^child, child_id: batch.held[0].lane_seq, residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
+            }
+        }
     }
     if to_catchup.len() > 0 {
         ^caught: [Lane]{}

@@ -302,7 +302,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         ^_: core_left(^worker, func, owed)
         return None
     }
-    if !core_machine_eligible_c(^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module) {
+    if !core_machine_eligible_c(^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module, program.boxed_edges) {
         ^_: core_left(^worker, func, 1110)
         return None
     }
@@ -431,9 +431,45 @@ core_mc_ensure_u8: fn(cache: ^[U8], need: Int) {
     loop cache.len() < need { cache.push(U8{0}) }
 }
 
-// Exact byte size matching `Machine/FromTypes.jet:lay`; -1 if unsupported,
-// recursive, wrapped (payload member > 48B), or marked inline payload enum.
-// Memoized in `mc_size`: -2 = uncomputed, -3 = visiting (cycle), >= -1 = cached.
+CORE_SIZE_UNCOMPUTED: -2
+CORE_SIZE_VISITING: -3
+// Eligible user struct/enum whose exact byte layout is bridged from JetIR `m.types`
+// + `m.debug_members` in `Join.jet` (e.g. contains Set/Shared/Fn/Tuple/Result/
+// boxed recursive edge/wrapped >48B enum/layout_marked/depth > 16).
+CORE_SIZE_EXTERNAL_STRUCT: -4
+CORE_SIZE_EXTERNAL_ENUM: -5
+
+core_machine_size_ok: fn(sz: Int) -> Bool {
+    sz >= 0 || sz == CORE_SIZE_EXTERNAL_STRUCT || sz == CORE_SIZE_EXTERNAL_ENUM
+}
+
+core_machine_is_external_enum_c: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
+    if Int{ty} >= program.type_kind.len() || program.type_kind[Int{ty}] != shared5.KIND_ENUM { return false }
+    core_machine_type_size_c(^mc_size, program, facts, ty, 16) == CORE_SIZE_EXTERNAL_ENUM
+}
+
+core_machine_field_boxed: fn(program: shared5.Program, facts: CoreFacts, boxed_edges: [U32:[String]], struct_ty: U32, field_row: Int) -> Bool {
+    idx: Int{struct_ty}
+    if idx >= facts.type_symbol.len() || types.symbol_is_none(facts.type_symbol[idx]) { return true }
+    if boxed_edges.get(facts.type_symbol[idx].id) == .Val(edges) {
+        fname: facts.names.texts[Int{program.field_name[field_row]}]
+        return edges.contains(fname)
+    }
+    false
+}
+
+core_machine_struct_has_boxed: fn(facts: CoreFacts, boxed_edges: [U32:[String]], struct_ty: U32) -> Bool {
+    idx: Int{struct_ty}
+    if idx >= facts.type_symbol.len() || types.symbol_is_none(facts.type_symbol[idx]) { return true }
+    if boxed_edges.get(facts.type_symbol[idx].id) == .Val(edges) { return edges.len() > 0 }
+    false
+}
+
+// Exact byte size matching `Machine/FromTypes.jet:lay`, or CORE_SIZE_EXTERNAL_*
+// for eligible user structs/enums whose layout is seeded from JetIR `m.types`
+// in `Join.jet`; -1 if ineligible.
+// Memoized in `mc_size`: -2 = uncomputed, -3 = visiting (cycle), -4 = external
+// struct, -5 = external payload enum, -1 = ineligible, >= 0 = exact byte size.
 core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int, hit_depth: ^Bool) -> Int {
     if depth <= 0 {
         hit_depth = true
@@ -445,21 +481,21 @@ core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts:
     if shared5.type_sized(ty) { return 1 << (Int{ty - shared5.TYPE_SIZED} >> 1) }
     if ty == shared5.TYPE_STRING { return 24 }
     idx: Int{ty}
-    core_mc_ensure_int(^mc_size, program.type_kind.len(), -2)
+    core_mc_ensure_int(^mc_size, program.type_kind.len(), CORE_SIZE_UNCOMPUTED)
     cached: mc_size[idx]
-    if cached >= -1 { return cached }
-    if cached == -3 { return -1 }
-    mc_size[idx] = -3
+    if cached == CORE_SIZE_VISITING { return -1 }
+    if cached != CORE_SIZE_UNCOMPUTED { return cached }
+    mc_size[idx] = CORE_SIZE_VISITING
     ^sub_hit: false
     ^res: -1
     kind: program.type_kind[idx]
     row: Int{program.type_row[idx]}
     if kind == shared5.KIND_LIST {
-        if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 24 }
+        if core_machine_size_ok(core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit)) { res = 24 }
     } else if kind == shared5.KIND_CORE && program.core_head[row] == program.heads.map {
         if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) { res = 24 }
     } else if kind == shared5.KIND_OPTION {
-        if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 8 }
+        if core_machine_size_ok(core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit)) { res = 8 }
     } else if kind == shared5.KIND_STRUCT {
         if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) && program.core_home.get(ty) == None {
             first: Int{program.struct_start[row]}
@@ -484,7 +520,7 @@ core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts:
                 }
                 align = align >> 1
             }
-            if ok { res = if at < 8 { 8 } else { (at + 7) /% 8 * 8 } }
+            if ok { res = if at < 8 { 8 } else { (at + 7) /% 8 * 8 } } else { res = CORE_SIZE_EXTERNAL_STRUCT }
         }
     } else if kind == shared5.KIND_ENUM {
         if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) && program.core_home.get(ty) == None {
@@ -517,17 +553,19 @@ core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts:
                     }
                     if ok {
                         if widest <= 64 {
-                            if program.layout_marked.get(ty) == None { res = widest }
+                            if program.layout_marked.get(ty) == None { res = widest } else { res = CORE_SIZE_EXTERNAL_ENUM }
                         } else {
                             res = 8
                         }
+                    } else {
+                        res = CORE_SIZE_EXTERNAL_ENUM
                     }
                 }
             }
         }
     }
     if sub_hit {
-        mc_size[idx] = -2
+        mc_size[idx] = CORE_SIZE_UNCOMPUTED
         hit_depth = true
     } else {
         mc_size[idx] = res
@@ -587,11 +625,11 @@ core_machine_enum_inline: fn(program: shared5.Program, facts: CoreFacts, ty: U32
 }
 
 core_machine_type_c: fn(mc_size: ^[Int], program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
-    core_machine_type_size_c(^mc_size, program, facts, ty, depth) >= 0
+    core_machine_size_ok(core_machine_type_size_c(^mc_size, program, facts, ty, depth))
 }
 
 core_machine_type: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
-    core_machine_type_size(program, facts, ty, depth) >= 0
+    core_machine_size_ok(core_machine_type_size(program, facts, ty, depth))
 }
 
 core_machine_placed_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, ty: U32) -> Bool {
@@ -645,11 +683,15 @@ core_machine_has_drop_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8],
         inner: U32{row}
         res = inner == shared5.TYPE_INT || !core_machine_option_word(program, inner)
     } else if kind == shared5.KIND_STRUCT {
-        res = false
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-            if core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
-                res = true
-                break
+        if core_machine_type_size_c(^mc_size, program, facts, ty, 16) == CORE_SIZE_EXTERNAL_STRUCT {
+            res = true
+        } else {
+            res = false
+            loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+                if core_machine_has_drop_rec(^mc_size, ^mc_drop, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
+                    res = true
+                    break
+                }
             }
         }
     } else if kind == shared5.KIND_ENUM {
@@ -713,11 +755,15 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
     } else if kind == shared5.KIND_OPTION {
         res = !core_machine_option_word(program, U32{row})
     } else if kind == shared5.KIND_STRUCT {
-        res = false
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
-            if core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
-                res = true
-                break
+        if core_machine_type_size_c(^mc_size, program, facts, ty, 16) == CORE_SIZE_EXTERNAL_STRUCT {
+            res = true
+        } else {
+            res = false
+            loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+                if core_machine_needs_settle_rec(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, program.field_type[field], depth - 1, ^sub_hit) {
+                    res = true
+                    break
+                }
             }
         }
     } else if kind == shared5.KIND_ENUM {
@@ -1195,14 +1241,41 @@ core_machine_write_arg_ok_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8
     akind == shared5.NODE_FIELD || akind == shared5.NODE_INDEX
 }
 
+priv core_shape_has_param: fn(methods: shared5.MethodTable, shape: U32, depth: Int) -> Bool {
+    if shape < shared5.SHAPE_FIRST || depth <= 0 { return false }
+    idx: Int{shape - shared5.SHAPE_FIRST}
+    if idx < 0 || idx >= methods.shape_kind.len() { return false }
+    if methods.shape_kind[idx] == shared5.SHAPE_PARAM { return true }
+    first: Int{methods.shape_start[idx]}
+    end: Int{methods.shape_start[idx + 1]}
+    loop at in first..<end {
+        if core_shape_has_param(methods, methods.shape_part[at], depth - 1) { return true }
+    }
+    false
+}
+
 core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool) -> Bool {
     method_row: Int{body.node_a[n]}
     ty: body.node_type[n]
     if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16)) { return false }
     if program.methods.row_min[method_row] != program.methods.row_max[method_row] { return false }
-    // Join.jet:join_method resolves only rows backed by a Core symbol.
+    // Join.jet:join_method resolves only non-generic rows backed by a Core symbol.
     if method_row >= facts.row_symbol.len() || types.symbol_is_none(facts.row_symbol[method_row]) { return false }
-    written: program.methods.row_owner[method_row] >= shared5.OWNER_NAMED && (method_row < program.methods.static_first || method_row >= program.methods.static_end)
+    owner_raw: program.methods.row_owner[method_row]
+    if owner_raw >= shared5.OWNER_NAMED {
+        owner_idx: Int{owner_raw - shared5.OWNER_NAMED}
+        if owner_idx >= 0 && owner_idx < facts.names.texts.len() {
+            owner_name: facts.names.texts[owner_idx]
+            if owner_name == "Map" || owner_name == "Set" || owner_name == "core.collections.map.Map" || owner_name == "core.collections.set.Set" { return false }
+        }
+    }
+    if core_shape_has_param(program.methods, program.methods.row_result[method_row], 8) { return false }
+    arg_first: Int{program.methods.row_start[method_row]}
+    arg_end: Int{program.methods.row_start[method_row + 1]}
+    loop ai in arg_first..<arg_end {
+        if core_shape_has_param(program.methods, program.methods.arg_shape[ai], 8) { return false }
+    }
+    written: owner_raw >= shared5.OWNER_NAMED && (method_row < program.methods.static_first || method_row >= program.methods.static_end)
     if !core_machine_simple(ty) && ty != shared5.TYPE_CHAR && ty != shared5.TYPE_FLOAT && (program.methods.row_lends[method_row] != U8{0} || (written && program.methods.row_lent[method_row])) { return false }
     if program.methods.row_access[method_row] == shared5.ACCESS_CHANGE { wild = true }
     count: Int{program.methods.row_max[method_row]}
@@ -1214,10 +1287,21 @@ core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], bod
         if child <= before || body.node_kind[child] == shared5.NODE_FN { return false }
         before = child
         part: body.node_type[child]
-        if part != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, part, 16) { return false }
+        if part != shared5.TYPE_UNIT {
+            if !core_machine_type_c(^mc_size, program, facts, part, 16) { return false }
+            if at == 0 {
+                pk: program.type_kind[Int{part}]
+                if pk == shared5.KIND_APPLY || pk == shared5.KIND_LIST || pk == shared5.KIND_OPTION || pk == shared5.KIND_RESULT { return false }
+                if pk == shared5.KIND_CORE {
+                    head: program.core_head[Int{program.type_row[Int{part}]}]
+                    if head == program.heads.map || head == program.heads.set { return false }
+                }
+            }
+        }
         access: if at == 0 { program.methods.row_access[method_row] } else { program.methods.arg_access[Int{program.methods.row_start[method_row]} + at - 1] }
         if part != shared5.TYPE_UNIT && access == shared5.ACCESS_CHANGE {
             wild = true
+            if core_machine_is_external_enum_c(^mc_size, program, facts, part) { return false }
             if !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, part) {
                 if !core_machine_write_arg_ok_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, child, part) { return false }
             }
@@ -1366,6 +1450,7 @@ core_machine_param_mode_ok_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: sha
     mode: pt & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)
     if mode == U32{0} { return true }
     pty: pt & shared5.PARAM_TYPE
+    if (mode & shared5.PARAM_WRITE) != U32{0} && core_machine_is_external_enum_c(^mc_size, program, facts, pty) { return false }
     if (mode & shared5.PARAM_TAKE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) && !core_machine_boxed_c(^mc_size, ^mc_inline, program, facts, pty) { return false }
     true
 }
@@ -1543,7 +1628,7 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
     core_machine_eligible_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, body, program, facts, tables, function, at_module)
 }
 
-core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}) -> Bool {
+core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}, boxed_edges: [U32:[String]]{[U32:[String]]{}}) -> Bool {
     if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
     if body.fails != shared5.TYPE_NONE || body.opened.len() > 0 { return false }
     if body.returns != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, body.returns, 16) { return false }
@@ -1622,7 +1707,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             if b == 0 {
                 p_row: Int{body.list[a]}
                 v_row: Int{body.list[a + 1]}
-                if ty == shared5.TYPE_UNIT || !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
+                if ty == shared5.TYPE_UNIT || !core_machine_type_c(^mc_size, program, facts, ty, 16) || core_machine_is_external_enum_c(^mc_size, program, facts, ty) { return false }
                 if body.node_type[p_row] != ty || body.node_type[v_row] != ty { return false }
                 pkind: body.node_kind[p_row]
                 if pkind != shared5.NODE_LOCAL && pkind != shared5.NODE_FIELD && pkind != shared5.NODE_INDEX { return false }
@@ -1641,7 +1726,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 p1: Int{body.list[a]}
                 p2: Int{body.list[a + 1]}
                 ety: body.node_type[p1]
-                if ety == shared5.TYPE_UNIT || body.node_type[p2] != ety || !core_machine_type_c(^mc_size, program, facts, ety, 16) { return false }
+                if ety == shared5.TYPE_UNIT || body.node_type[p2] != ety || !core_machine_type_c(^mc_size, program, facts, ety, 16) || core_machine_is_external_enum_c(^mc_size, program, facts, ety) { return false }
                 k1: body.node_kind[p1]
                 k2: body.node_kind[p2]
                 if (k1 != shared5.NODE_LOCAL && k1 != shared5.NODE_FIELD && k1 != shared5.NODE_INDEX) || (k2 != shared5.NODE_LOCAL && k2 != shared5.NODE_FIELD && k2 != shared5.NODE_INDEX) { return false }
@@ -1741,6 +1826,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
         if kind == shared5.NODE_FIELD {
             if b >= program.field_name.len() || !core_machine_rooted(body, n) || !core_machine_stands(body, a) { return false }
+            if program.type_kind[Int{body.node_type[a]}] != shared5.KIND_STRUCT || core_machine_field_boxed(program, facts, boxed_edges, body.node_type[a], b) { return false }
             skip
         }
         if kind == shared5.NODE_INDEX {
@@ -1769,6 +1855,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             sub_ty: body.node_type[a]
             sub_kind: program.type_kind[Int{sub_ty}]
             if sub_kind != shared5.KIND_ENUM && sub_kind != shared5.KIND_OPTION { return false }
+            if sub_kind == shared5.KIND_ENUM && core_machine_is_external_enum_c(^mc_size, program, facts, sub_ty) { return false }
             erow: core_unwrap_paren_expr(tables, body.node_expr[n])
             if erow < 0 || tables.expr_tag[erow] != .PatternTest { return false }
             if !core_machine_pattern_ok(body, program, tables, tables.expr_b[erow], sub_ty, b) { return false }
@@ -1872,6 +1959,11 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             }
             if tkind == shared5.KIND_STRUCT {
                 if wild && core_machine_crossed(body, program, a, b, n) { return false }
+                if core_machine_struct_has_boxed(facts, boxed_edges, ty) { return false }
+                srow: Int{program.type_row[Int{ty}]}
+                loop fld in Int{program.struct_start[srow]}..<Int{program.struct_start[srow + 1]} {
+                    if program.field_type[fld] == shared5.TYPE_NONE { return false }
+                }
                 loop at in a..<(a + b) { if body.list[at] == shared5.FIELD_OPEN { return false } }
                 skip
             }
@@ -1881,6 +1973,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 skip
             }
             if tkind == shared5.KIND_ENUM {
+                if core_machine_is_external_enum_c(^mc_size, program, facts, ty) { return false }
                 owner: Int{program.type_row[Int{ty}]}
                 if b < Int{program.enum_start[owner]} || b >= Int{program.enum_start[owner + 1]} { return false }
                 pcount: Int{program.payload_start[b + 1] - program.payload_start[b]}
@@ -1918,6 +2011,10 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 } else if !lplaced && !indirect_loc {
                     if core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
                 }
+                if core_machine_is_external_enum_c(^mc_size, program, facts, lty) {
+                    if core_machine_far(body, local) { return false }
+                    if body.node_kind[local] == shared5.NODE_LOCAL && core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
+                }
                 if lplaced && core_machine_far(body, local) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, lty, 16) { return false }
             }
             shared5.STMT_VALUE -> {
@@ -1946,8 +2043,10 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 frames[h - 1] = 1
             }
             shared5.STMT_MATCH -> {
-                sub_kind: program.type_kind[Int{body.node_type[value]}]
+                sub_ty: body.node_type[value]
+                sub_kind: program.type_kind[Int{sub_ty}]
                 if sub_kind != shared5.KIND_ENUM && sub_kind != shared5.KIND_OPTION { return false }
+                if sub_kind == shared5.KIND_ENUM && core_machine_is_external_enum_c(^mc_size, program, facts, sub_ty) { return false }
                 frames.push(CORE_FRAME_MATCH)
                 frames.push(s)
                 frames.push(-1)

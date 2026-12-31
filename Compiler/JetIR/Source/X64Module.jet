@@ -1199,8 +1199,8 @@ x64_main_rows_collect: fn(owned: ^IRX64Result, functions: ^[emission.X64Compiled
     if owned.errors.len() > 0 { return foundation.compiler_take_rows<String>(^owned.errors) }
     entry: owned.program.entry
     if entry < 0 && owned.program.kept.len() > 0 {
-        debug_value.extend(foundation.compiler_take_rows<emission.X64FunctionDebug>(^owned.debug))
-        functions.extend(foundation.compiler_take_rows<emission.X64CompiledFunction>(^owned.functions))
+        debug_value = foundation.compiler_take_rows<emission.X64FunctionDebug>(^owned.debug)
+        functions = foundation.compiler_take_rows<emission.X64CompiledFunction>(^owned.functions)
         return [String]{}
     }
     if entry < 0 || entry >= owned.program.functions.len() {
@@ -1302,7 +1302,9 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
         loop _ in 0..<data.len() { data_reached.push(false) }
     }
     ^work: [Int]{}
+    work.try_reserve(functions.len()) !! ()
     ^data_work: [Int]{}
+    if data.len() > 0 { data_work.try_reserve(data.len()) !! () }
     if main && functions.len() > 0 {
         work.push(functions[0].id.value)
         reached[functions[0].id.value + 1] = true
@@ -1355,19 +1357,22 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
             }
         }
     }
-    ^all_kept: true
+    ^kept_count: 0
     loop function in functions {
         at: function.id.value + 1
-        if at < 0 || !reached[at] {
-            all_kept = false
-            break
+        if at >= 0 && reached[at] {
+            kept_count += 1
         }
     }
-    if all_kept {
+    if kept_count == functions.len() {
         return
     }
     ^kept: [emission.X64CompiledFunction]{}
     ^kept_debug: [emission.X64FunctionDebug]{}
+    if kept_count > 0 {
+        kept.try_reserve(kept_count) !! ()
+        kept_debug.try_reserve(kept_count) !! ()
+    }
     loop functions.len() > 0 {
         function: functions.pop() ?? {
             break
@@ -1375,14 +1380,14 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
         facts: debug_value.pop() ?? panic("the object writer lost a debug row")
         at: function.id.value + 1
         if at >= 0 && reached[at] {
-            kept.push(function)
-            kept_debug.push(facts)
+            kept.push(^^function)
+            kept_debug.push(^^facts)
         }
     }
     kept.reverse()
     kept_debug.reverse()
-    foundation.compiler_transfer_rows<emission.X64CompiledFunction>(^functions, ^kept)
-    foundation.compiler_transfer_rows<emission.X64FunctionDebug>(^debug_value, ^kept_debug)
+    functions = ^^kept
+    debug_value = ^^kept_debug
 }
 
 // Dropping an IR function's instructions costs about this much per
@@ -1449,7 +1454,9 @@ x64_hot_order: fn(compiled: ^IRX64Result, hot: [String]) -> Int {
     // Per function its rank, -1 when not listed; per rank whether a
     // function has its name.
     ^found: [Int]{}
+    found.try_reserve(count) !! ()
     ^named: [Bool]{}
+    named.try_reserve(hot.len()) !! ()
     loop _ in 0..<hot.len() { named.push(false) }
     loop index in 0..<count {
         listed: shared3.x64_text_rows_get(ranks, compiled.functions[index].name)
@@ -1481,10 +1488,9 @@ x64_hot_order: fn(compiled: ^IRX64Result, hot: [String]) -> Int {
     if positions.len() > 0 {
         loop index in 0..<count {
             if found[index] >= 0 { skip }
-            name: compiled.functions[index].name
-            start: x64_hash_start(name)
+            start: x64_hash_start(compiled.functions[index].name)
             if start < 0 { skip }
-            bucket: shared3.x64_text_rows_get(stems, name.slice(0, start))
+            bucket: shared3.x64_text_rows_get(stems, compiled.functions[index].name.slice(0, start))
             // One excess candidate rules this stem out permanently.
             if bucket >= 0 && candidates[bucket].len() <= positions[bucket].len() {
                 candidates[bucket].push(index)
@@ -1498,12 +1504,14 @@ x64_hot_order: fn(compiled: ^IRX64Result, hot: [String]) -> Int {
     // Per rank where its functions start in the new order (a counting sort
     // keeps function order within a rank).
     ^starts: [Int]{}
+    starts.try_reserve(hot.len() + 1) !! ()
     loop _ in 0..<hot.len() + 1 { starts.push(0) }
     loop level in found {
         if level >= 0 { starts[level + 1] = starts[level + 1] + 1 }
     }
     loop place in 0..<hot.len() { starts[place + 1] = starts[place + 1] + starts[place] }
     ^order: [Int]{}
+    order.try_reserve(count) !! ()
     loop _ in 0..<count { order.push(0) }
     ^cold: starts[hot.len()]
     loop index in 0..<count {
@@ -1630,23 +1638,23 @@ priv x64_source_range: fn(m: shared3.Module, tables: shared3.IRX64Tables, glue: 
     ^sources: [emission.X64FunctionSource]{}
     sources.try_reserve(end - start) !! ()
     loop index in start..<end {
-        f: m.functions[index]
-        file: x64_file_row(tables, f.source_file)
+        file: x64_file_row(tables, m.functions[index].source_file)
         ^inlines: [emission.X64InlineSite]{}
-        loop site in 1..<(f.inline_sites.len() /% shared3.INLINE_SITE_WORDS + 1) {
+        site_count: m.functions[index].inline_sites.len() /% shared3.INLINE_SITE_WORDS
+        if site_count > 0 { inlines.try_reserve(site_count) !! () }
+        loop site in 1..<(site_count + 1) {
             word: shared3.INLINE_SITE_WORDS * (site - 1)
-            row: f.inline_sites[word]
-            parent: shared3.inline_site_parent(f, site)
-            call_line: f.inline_sites[word + 2]
+            row: m.functions[index].inline_sites[word]
+            parent: shared3.inline_site_parent(m.functions[index], site)
+            call_line: m.functions[index].inline_sites[word + 2]
             if row < 0 || row >= m.functions.len() {
                 inlines.push(emission.X64InlineSite{function: -1, name: "?", file: -1, line: 0, parent: parent, call_line: call_line})
                 skip
             }
-            callee: m.functions[row]
-            name: x64_glue_name(m, callee, glue) ?? x64_source_name(m, callee.name)
-            inlines.push(emission.X64InlineSite{function: row, name: name, file: x64_file_row(tables, callee.source_file), line: callee.line, parent: parent, call_line: call_line})
+            name: x64_glue_name(m, m.functions[row], glue) ?? x64_source_name(m, m.functions[row].name)
+            inlines.push(emission.X64InlineSite{function: row, name: name, file: x64_file_row(tables, m.functions[row].source_file), line: m.functions[row].line, parent: parent, call_line: call_line})
         }
-        sources.push(emission.X64FunctionSource{name: x64_debug_name(m, f, file, glue), file: file, line: f.line, variables: [emission.X64DebugVariable]{}, inlines: ^^inlines})
+        sources.push(emission.X64FunctionSource{name: x64_debug_name(m, m.functions[index], file, glue), file: file, line: m.functions[index].line, variables: [emission.X64DebugVariable]{}, inlines: ^^inlines})
     }
     sources
 }
@@ -2426,17 +2434,17 @@ x64_program_live: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int
     ^data_work: [Int]{}
     if m.relocs.len() > 0 {
         data_live.try_reserve(m.data_start.len()) !! ()
+        data_work.try_reserve(m.data_start.len()) !! ()
         loop _ in 0..<m.data_start.len() { data_live.push(false) }
     }
     loop work.len() > 0 || data_work.len() > 0 {
         loop work.len() > 0 {
             row: work.pop() ?? break
-            f: m.functions[row]
-            loop (at, op) in f.op {
+            loop (at, op) in m.functions[row].op {
                 if op == .Call || op == .FunctionAddress {
-                    x64_enqueue(^live, ^work, f.a[at])
+                    x64_enqueue(^live, ^work, m.functions[row].a[at])
                 } else if (op == .DataAddress || op == .ConstText) && data_live.len() > 0 {
-                    d: f.a[at]
+                    d: m.functions[row].a[at]
                     if d >= 0 && d < data_live.len() && !data_live[d] {
                         data_live[d] = true
                         data_work.push(d)

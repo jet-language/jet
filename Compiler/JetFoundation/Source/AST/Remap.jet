@@ -4,44 +4,249 @@
 
 use names: "Names.jet"
 
-ast_remap_pool: fn<T>(items: ^[T], base: Int, remap: [names.Name], f: fn(^^T, Int, [names.Name]) -> T) {
-    if items.len() == 0 { return }
-    ^out: [T]{}
-    items.reverse()
-    loop items.len() > 0 {
-        el: items.pop() ?? break
-        out.push(f(^^el, base, remap))
+// In-place pool name remappers: mutate every element directly inside
+// `ASTTables`' contiguous flat columns with zero duplicate pool allocations.
+
+priv remap_bindname_ip: fn(bn: ^common.BindName, base: Int, remap: [names.Name]) {
+    bn.name = common.ast_remap_name(bn.name, base, remap)
+    if bn.rename.in_place() == .Val(r) {
+        r.name = common.ast_remap_name(r.name, base, remap)
     }
-    loop el in ^^out { items.push(el) }
+}
+
+priv remap_callarg_ip: fn(arg: ^common.CallArg, base: Int, remap: [names.Name]) {
+    if arg.flags.template_items.in_place() == .Val(items) {
+        ^remapped: [common.DeriveBodyItem]{}
+        remapped.try_reserve(items.len()) !! ()
+        items.reverse()
+        loop items.len() > 0 {
+            el: items.pop() ?? break
+            remapped.push(ast_remap_derivebodyitem(^^el, base, remap))
+        }
+        items = ^^remapped
+    }
+    loop i in 0..<arg.flags.binder_refs.len() {
+        arg.flags.binder_refs[i].name = common.ast_remap_name(arg.flags.binder_refs[i].name, base, remap)
+    }
+    if arg.label.in_place() == .Val(lbl) {
+        lbl.name = common.ast_remap_name(lbl.name, base, remap)
+    }
+}
+
+priv remap_strpart_ip: fn(part: ^common.StrPart, base: Int, remap: [names.Name]) {
+    if part.in_place() == {
+        .Lit(text) -> { text = common.ast_remap_name(text, base, remap) }
+        .Interp(_, format) -> {
+            if format.in_place() == .Val(sel) {
+                sel.name = common.ast_remap_name(sel.name, base, remap)
+                loop i in 0..<sel.args.len() {
+                    if sel.args[i].in_place() == {
+                        .Text(v) -> { v = common.ast_remap_name(v, base, remap) }
+                        .Word(n) -> { n = common.ast_remap_name(n, base, remap) }
+                        .Number(_) | .Computed -> {}
+                    }
+                }
+            }
+        }
+        .Byte(_) -> {}
+    }
+}
+
+priv remap_patslot_ip: fn(slot: ^common.PatSlot, base: Int, remap: [names.Name]) {
+    if slot.in_place() == {
+        .Bind(name, _) -> { name = common.ast_remap_name(name, base, remap) }
+        .Named(field, _, inner) -> {
+            field = common.ast_remap_name(field, base, remap)
+            remap_patslot_ip(^inner, base, remap)
+        }
+        .Wildcard | .Range(_, _) | .Nested(_) | .Rest(_) | .Value(_) -> {}
+    }
+}
+
+priv remap_marker_ip: fn(marker: ^common.Marker, base: Int, remap: [names.Name]) {
+    marker.name = common.ast_remap_name(marker.name, base, remap)
+    loop i in 0..<marker.arg_labels.len() {
+        if marker.arg_labels[i].in_place() == .Val(lbl) {
+            lbl.name = common.ast_remap_name(lbl.name, base, remap)
+        }
+    }
+}
+
+priv remap_orfallback_ip: fn(fb: ^common.OrFallback, base: Int, remap: [names.Name]) {
+    if fb.in_place() == {
+        .Panic(_, args) -> {
+            loop i in 0..<args.len() { remap_callarg_ip(^args[i], base, remap) }
+        }
+        .BreakLabel(name, _) -> { name = common.ast_remap_name(name, base, remap) }
+        .ContinueLabel(name, _) -> { name = common.ast_remap_name(name, base, remap) }
+        .Value(_) | .Block(_, _, _) | .Return(_, _) | .Break(_) | .Continue(_) -> {}
+    }
+}
+
+priv remap_binding_ip: fn(binding: ^common.Binding, base: Int, remap: [names.Name]) {
+    loop i in 0..<binding.markers.len() { remap_marker_ip(^binding.markers[i], base, remap) }
+    if binding.meta.in_place() == .Val(meta) {
+        loop i in 0..<meta.fields.len() {
+            if meta.fields[i].in_place() == .Unknown(name, _, _) {
+                name = common.ast_remap_name(name, base, remap)
+            }
+        }
+    }
+    binding.name = common.ast_remap_name(binding.name, base, remap)
+    if binding.pattern.in_place() == .Val(bp) {
+        if bp.in_place() == {
+            .Struct(type_name, _, fields, _, _) -> {
+                type_name = common.ast_remap_name(type_name, base, remap)
+                loop i in 0..<fields.len() { remap_bindname_ip(^fields[i], base, remap) }
+            }
+            .List(elems, _) -> {
+                loop i in 0..<elems.len() { remap_bindname_ip(^elems[i], base, remap) }
+            }
+            .Tuple(elems, _) -> {
+                loop i in 0..<elems.len() { remap_bindname_ip(^elems[i], base, remap) }
+            }
+            .Refutable(_, fallback, bnames, _) -> {
+                remap_orfallback_ip(^fallback, base, remap)
+                loop i in 0..<bnames.len() { remap_bindname_ip(^bnames[i], base, remap) }
+            }
+        }
+    }
+}
+
+priv remap_lambda_ip: fn(lambda: ^common.Lambda, base: Int, remap: [names.Name]) {
+    loop i in 0..<lambda.take_names.len() {
+        lambda.take_names[i].name = common.ast_remap_name(lambda.take_names[i].name, base, remap)
+    }
+    loop i in 0..<lambda.write_names.len() {
+        lambda.write_names[i].name = common.ast_remap_name(lambda.write_names[i].name, base, remap)
+    }
+    loop i in 0..<lambda.params.len() {
+        lambda.params[i].name = common.ast_remap_name(lambda.params[i].name, base, remap)
+    }
+    if lambda.meta.loop_label.in_place() == .Val(lbl) {
+        lbl.name = common.ast_remap_name(lbl.name, base, remap)
+    }
+}
+
+priv remap_typedlitbody_ip: fn(body: ^common.TypedLitBody, base: Int, remap: [names.Name]) {
+    if body.in_place() == {
+        .Fields(fields) -> {
+            loop i in 0..<fields.len() {
+                fields[i].name = common.ast_remap_name(fields[i].name, base, remap)
+            }
+        }
+        .ByteText(parts) -> {
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == {
+                    .Lit(text) -> { text = common.ast_remap_name(text, base, remap) }
+                    .DSL(raw, _, _) -> { raw = common.ast_remap_name(raw, base, remap) }
+                    .Bytes(_) -> {}
+                }
+            }
+        }
+        .Elements(_) | .Entries(_) | .Value(_) | .Empty -> {}
+    }
+}
+
+priv remap_loophead_ip: fn(head: ^common.LoopHead, base: Int, remap: [names.Name]) {
+    if head.in_place() == {
+        .For(var, _, var2, _, _) -> {
+            var = common.ast_remap_name(var, base, remap)
+            if var2.in_place() == .Val(ns) {
+                ns.name = common.ast_remap_name(ns.name, base, remap)
+            }
+        }
+        .Counted(init, _, _) -> { remap_binding_ip(^init, base, remap) }
+        .Forever | .While(_) -> {}
+    }
+}
+
+priv remap_markedkind_ip: fn(kind: ^common.MarkedKind, base: Int, remap: [names.Name]) {
+    if kind.in_place() == {
+        .Unsafe(audit, _) -> { audit = common.ast_remap_name(audit, base, remap) }
+        .Impure(reason, _) -> { reason = common.ast_remap_name(reason, base, remap) }
+        .Switched(marker) -> { remap_marker_ip(^marker, base, remap) }
+        .Region(name, _) -> { name = common.ast_remap_name(name, base, remap) }
+        .Layout(name, _) -> { name = common.ast_remap_name(name, base, remap) }
+        .ContextBlock(fields) -> {
+            loop i in 0..<fields.len() {
+                fields[i].name = common.ast_remap_name(fields[i].name, base, remap)
+            }
+        }
+        .AssumeDet(reason, _) -> { reason = common.ast_remap_name(reason, base, remap) }
+        .Reactive | .Shield | .Policy(_) | .Live | .Transact(_) -> {}
+    }
 }
 
 ast_tables_remap_names: fn(tables: ^common.ASTTables, base: Int, remap: [names.Name]) {
     if remap.len() == 0 { return }
     common.ast_tables_remap_node_names(^tables, base, remap)
-    ast_remap_pool(^tables.list_call_arg, base, remap, ast_remap_callarg)
-    ast_remap_pool(^tables.list_str_part, base, remap, ast_remap_strpart)
-    ast_remap_pool(^tables.list_str_match_part, base, remap, ast_remap_strmatchpart)
-    ast_remap_pool(^tables.list_bin_match_part, base, remap, ast_remap_binmatchpart)
-    ast_remap_pool(^tables.list_expr_field, base, remap, ast_remap_exprfield)
-    ast_remap_pool(^tables.list_enum_lit_arg, base, remap, ast_remap_enumlitarg)
-    ast_remap_pool(^tables.list_tuple_field, base, remap, ast_remap_tuplefield)
-    ast_remap_pool(^tables.list_pipe_step, base, remap, ast_remap_pipestep)
-    ast_remap_pool(^tables.list_switch_arm, base, remap, ast_remap_switcharm)
-    ast_remap_pool(^tables.list_named_span, base, remap, ast_remap_namedspan)
-    ast_remap_pool(^tables.list_pat_slot, base, remap, ast_remap_patslot)
-    ast_remap_pool(^tables.list_struct_pat_field, base, remap, ast_remap_structpatfield)
-    ast_remap_pool(^tables.list_map_pat_entry, base, remap, ast_remap_mappatentry)
-    ast_remap_pool(^tables.calls, base, remap, ast_remap_call)
-    ast_remap_pool(^tables.typed_lit_bodies, base, remap, ast_remap_typedlitbody)
-    ast_remap_pool(^tables.or_fallbacks, base, remap, ast_remap_orfallback)
-    ast_remap_pool(^tables.lambdas, base, remap, ast_remap_lambda)
-    ast_remap_pool(^tables.bindings, base, remap, ast_remap_binding)
-    ast_remap_pool(^tables.loop_heads, base, remap, ast_remap_loophead)
-    ast_remap_pool(^tables.marked_kinds, base, remap, ast_remap_markedkind)
-    ast_remap_pool(^tables.markers, base, remap, ast_remap_marker)
-    ast_remap_pool(^tables.task_group_args, base, remap, ast_remap_taskgroupargs)
-    ast_remap_pool(^tables.pattern_type_heads, base, remap, ast_remap_patterntypehead)
-    ast_remap_pool(^tables.list_pat_rests, base, remap, ast_remap_listpatrest)
+    loop i in 0..<tables.list_call_arg.len() { remap_callarg_ip(^tables.list_call_arg[i], base, remap) }
+    loop i in 0..<tables.list_str_part.len() { remap_strpart_ip(^tables.list_str_part[i], base, remap) }
+    loop i in 0..<tables.list_str_match_part.len() {
+        if tables.list_str_match_part[i].in_place() == {
+            .Lit(text) -> { text = common.ast_remap_name(text, base, remap) }
+            .Hole(name, _, _) -> { name = common.ast_remap_name(name, base, remap) }
+        }
+    }
+    loop i in 0..<tables.list_bin_match_part.len() {
+        if tables.list_bin_match_part[i].in_place() == .Hole(name, _, _) {
+            name = common.ast_remap_name(name, base, remap)
+        }
+    }
+    loop i in 0..<tables.list_expr_member.len() {
+        tables.list_expr_member[i].name = common.ast_remap_name(tables.list_expr_member[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_expr_field.len() {
+        tables.list_expr_field[i].name = common.ast_remap_name(tables.list_expr_field[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_enum_lit_arg.len() {
+        if tables.list_enum_lit_arg[i].in_place() == .Named(label, _) {
+            label = common.ast_remap_name(label, base, remap)
+        }
+    }
+    loop i in 0..<tables.list_tuple_field.len() {
+        tables.list_tuple_field[i].name = common.ast_remap_name(tables.list_tuple_field[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_pipe_step.len() {
+        tables.list_pipe_step[i].name = common.ast_remap_name(tables.list_pipe_step[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_named_span.len() {
+        tables.list_named_span[i].name = common.ast_remap_name(tables.list_named_span[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_pat_slot.len() { remap_patslot_ip(^tables.list_pat_slot[i], base, remap) }
+    loop i in 0..<tables.list_struct_pat_field.len() {
+        if tables.list_struct_pat_field[i].in_place() == {
+            .Bind(field, _, local, _) -> {
+                field = common.ast_remap_name(field, base, remap)
+                local = common.ast_remap_name(local, base, remap)
+            }
+            .Value(field, _, _) -> { field = common.ast_remap_name(field, base, remap) }
+            .Nested(field, _, _) -> { field = common.ast_remap_name(field, base, remap) }
+        }
+    }
+    loop i in 0..<tables.list_map_pat_entry.len() {
+        remap_patslot_ip(^tables.list_map_pat_entry[i].slot, base, remap)
+    }
+    loop i in 0..<tables.calls.len() {
+        tables.calls[i].name = common.ast_remap_name(tables.calls[i].name, base, remap)
+        loop j in 0..<tables.calls[i].args.len() { remap_callarg_ip(^tables.calls[i].args[j], base, remap) }
+    }
+    loop i in 0..<tables.typed_lit_bodies.len() { remap_typedlitbody_ip(^tables.typed_lit_bodies[i], base, remap) }
+    loop i in 0..<tables.or_fallbacks.len() { remap_orfallback_ip(^tables.or_fallbacks[i], base, remap) }
+    loop i in 0..<tables.lambdas.len() { remap_lambda_ip(^tables.lambdas[i], base, remap) }
+    loop i in 0..<tables.bindings.len() { remap_binding_ip(^tables.bindings[i], base, remap) }
+    loop i in 0..<tables.loop_heads.len() { remap_loophead_ip(^tables.loop_heads[i], base, remap) }
+    loop i in 0..<tables.marked_kinds.len() { remap_markedkind_ip(^tables.marked_kinds[i], base, remap) }
+    loop i in 0..<tables.markers.len() { remap_marker_ip(^tables.markers[i], base, remap) }
+    loop i in 0..<tables.pattern_type_heads.len() {
+        tables.pattern_type_heads[i].name = common.ast_remap_name(tables.pattern_type_heads[i].name, base, remap)
+    }
+    loop i in 0..<tables.list_pat_rests.len() {
+        if tables.list_pat_rests[i].name.in_place() == .Val(bn) {
+            remap_bindname_ip(^bn, base, remap)
+        }
+    }
 }
 
 ast_program_remap_names: fn(program: ^^common.Program, base: Int, remap: [names.Name]) -> common.Program {

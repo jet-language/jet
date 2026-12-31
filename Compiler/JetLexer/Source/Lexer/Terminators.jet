@@ -103,23 +103,25 @@ newline_between: fn(source: [U8], start: Int, end: Int) -> Bool {
     if start < 0 || start >= end || end > source.len() { return false }
     if end - start == 1 { return source[start] == (U8{10}) }
     ^cursor: start
-    loop cursor + 8 <= end {
-        w: I64{source[cursor]} | (I64{source[cursor + 1]} << I64{8}) | (I64{source[cursor + 2]} << I64{16}) | (I64{source[cursor + 3]} << I64{24}) | (I64{source[cursor + 4]} << I64{32}) | (I64{source[cursor + 5]} << I64{40}) | (I64{source[cursor + 6]} << I64{48}) | (I64{source[cursor + 7]} << I64{56})
-        x: w ~ I64{0x0a0a0a0a0a0a0a0a}
-        if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) != I64{0} {
-            return true
+    #Raw("0 <= start <= cursor < end <= source.len(), so cursor + 0..7 lies in bounds") {
+        #Unchecked(bounds) {
+            loop cursor + 8 <= end {
+                if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) || source[cursor + 4] == (U8{10}) || source[cursor + 5] == (U8{10}) || source[cursor + 6] == (U8{10}) || source[cursor + 7] == (U8{10}) {
+                    return true
+                }
+                cursor += 8
+            }
+            loop cursor + 4 <= end {
+                if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) {
+                    return true
+                }
+                cursor += 4
+            }
+            loop cursor < end {
+                if source[cursor] == (U8{10}) { return true }
+                cursor += 1
+            }
         }
-        cursor += 8
-    }
-    loop cursor + 4 <= end {
-        if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) {
-            return true
-        }
-        cursor += 4
-    }
-    loop cursor < end {
-        if source[cursor] == (U8{10}) { return true }
-        cursor += 1
     }
     false
 }
@@ -151,7 +153,7 @@ scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
 leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
     kind: shared.kind_at(facts, index)
     if kind == shared.TOKEN_NULL { return true }
-    kind == shared.TOKEN_IDENT && facts[index * 4 + 3] == 1
+    kind == shared.TOKEN_IDENT && (facts[index * 4 + 3] & shared.FACT_CASE_NAME_START) != 0
 }
 
 // A leading-dot variant (`.Continue`, `.Stop`, `.Ok(v)`) at line start begins
@@ -159,7 +161,7 @@ leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
 // previous token is a type name (`TypeName\n.Variant`).
 leading_dot_variant_starts_at: fn(facts: [Int], previous: Int, index: Int) -> Bool {
     if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
-    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && facts[previous * 4 + 3] == 1 {
+    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && (facts[previous * 4 + 3] & shared.FACT_CASE_NAME_START) != 0 {
         return false
     }
     leading_dot_variant(facts, skip_comment_tokens(facts, index + 1))
@@ -306,7 +308,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
 // one instance (`Box<Int, String>`); -1 when no arm name starts at `index`.
 arm_name_end: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index
-    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && facts[cursor * 4 + 3] != 1 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
+    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && (facts[cursor * 4 + 3] & shared.FACT_CASE_NAME_START) == 0 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
         cursor += 2
     }
     if !leading_dot_variant(facts, cursor) { return -1 }
@@ -474,7 +476,7 @@ lex_with_terminators: fn(source: [U8], config_surface: Bool, allow_reserved_iden
     tables.has_paste = scanned.has_paste
     events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
-    lexed: shared.lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
+    lexed: shared.lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
     ^diagnostics: ^^lexed.diagnostics
     diagnostics.extend(terminator_diagnostics)
     shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}
@@ -490,7 +492,7 @@ lex_with_dsl_overrides: fn(source: [U8], dsl_overrides: [foundation.Span]) -> sh
     tables.has_paste = scanned.has_paste
     events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
-    lexed: shared.lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
+    lexed: shared.lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
     ^diagnostics: ^^lexed.diagnostics
     diagnostics.extend(terminator_diagnostics)
     shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}
@@ -507,7 +509,9 @@ lex_generated: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, f
 // with the statement before it. `jet eval` and the REPL part their one line
 // by these starts.
 statement_starts: fn(tokens: [shared.Token]) -> [Int] {
-    ^starts: [Int]{0}
+    ^starts: [Int]{}
+    if tokens.len() > 8 { starts.try_reserve((tokens.len() >> 3) + 2) !! () }
+    starts.push(0)
     ^depth: 0
     ^ended: false
     loop token in tokens {
@@ -603,85 +607,93 @@ kind_at: fn(facts: [Int], index: Int) -> Int {
 
 terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
     facts_len: facts.len()
-    source_len: source.len()
     ^events: [Int]{}
     if facts_len > 32 { events.try_reserve(facts_len >> 2) !! () }
     ^last_code: -1
     ^last_code_kind: 0
     ^last_code_end: 0
     ^last_ends: false
+    ^saw_ignored_semi: false
     ^index: 0
     ^base: 0
-    loop base < facts_len {
-        kind: facts[base]
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
-            index += 1
-            base += 4
-            skip
-        }
-        if kind == TOKEN_EOF {
-            if last_code >= 0 && last_code_kind != TOKEN_RBRACE && last_ends {
-                events.push(1)
-                events.push(index)
-                events.push(last_code_end)
-            }
-            index += 1
-            base += 4
-            skip
-        }
-        // Every authored `;` is an event and never lands as itself: an
-        // accepted one becomes the terminator a line break would be.
-        if kind == TOKEN_SEMI {
-            event: authored_semicolon_event(source, facts, last_code, index)
-            events.push(event)
-            events.push(index)
-            events.push(facts[base + 1])
-            if event == 3 {
-                last_code = index
-                last_code_kind = TOKEN_SEMI
-                last_code_end = facts[base + 2]
-                last_ends = false
-            }
-            index += 1
-            base += 4
-            skip
-        }
-        if last_ends {
-            start: facts[base + 1]
-            if start > last_code_end {
-                has_nl: if start - last_code_end == 1 && last_code_end >= 0 && start <= source_len {
-                    source[last_code_end] == (U8{10})
-                } else {
-                    newline_between(source, start: last_code_end, end: start)
+    #Raw("base + 4 <= facts_len == facts.len(), and 0 <= kind < 128 for ENDS_STATEMENT_TABLE") {
+        #Unchecked(bounds) {
+            loop base + 4 <= facts_len {
+                kind: facts[base]
+                if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+                    index += 1
+                    base += 4
+                    skip
                 }
-                if has_nl {
-                    event: line_break_event_known(source, facts, last_code, last_code_kind, index, kind)
-                    if event == {
-                        1 -> {
-                            events.push(1)
-                            events.push(index)
-                            events.push(last_code_end)
+                if kind == TOKEN_EOF {
+                    if last_code >= 0 && last_code_kind != TOKEN_RBRACE && last_ends {
+                        events.push(1)
+                        events.push(index)
+                        events.push(last_code_end)
+                    }
+                    index += 1
+                    base += 4
+                    skip
+                }
+                // Every authored `;` is an event and never lands as itself: an
+                // accepted one becomes the terminator a line break would be.
+                if kind == TOKEN_SEMI {
+                    event: authored_semicolon_event(source, facts, last_code, index)
+                    events.push(event)
+                    events.push(index)
+                    events.push(facts[base + 1])
+                    if event == 3 {
+                        last_code = index
+                        last_code_kind = TOKEN_SEMI
+                        last_code_end = facts[base + 2]
+                        last_ends = false
+                        saw_ignored_semi = false
+                    } else {
+                        saw_ignored_semi = true
+                    }
+                    index += 1
+                    base += 4
+                    skip
+                }
+                if last_ends {
+                    start: facts[base + 1]
+                    if start > last_code_end {
+                        has_nl: if saw_ignored_semi {
+                            newline_between(source, start: last_code_end, end: start)
+                        } else {
+                            (facts[base + 3] & FACT_AFTER_NEWLINE) != 0
                         }
-                        2 -> {
-                            events.push(2)
-                            events.push(index)
-                            events.push(start)
+                        if has_nl {
+                            event: line_break_event_known(source, facts, last_code, last_code_kind, index, kind)
+                            if event == {
+                                1 -> {
+                                    events.push(1)
+                                    events.push(index)
+                                    events.push(last_code_end)
+                                }
+                                2 -> {
+                                    events.push(2)
+                                    events.push(index)
+                                    events.push(start)
+                                }
+                                else -> {}
+                            }
                         }
-                        else -> {}
                     }
                 }
+                saw_ignored_semi = false
+                last_code = index
+                last_code_kind = kind
+                last_code_end = facts[base + 2]
+                last_ends = if kind == TOKEN_STAR {
+                    base >= 4 && facts[base - 4] == TOKEN_DOT
+                } else {
+                    kind >= 0 && kind < 128 && ENDS_STATEMENT_TABLE[kind] != (U8{0})
+                }
+                index += 1
+                base += 4
             }
         }
-        last_code = index
-        last_code_kind = kind
-        last_code_end = facts[base + 2]
-        last_ends = if kind == TOKEN_STAR {
-            base >= 4 && facts[base - 4] == TOKEN_DOT
-        } else {
-            kind >= 0 && kind < 128 && ENDS_STATEMENT_TABLE[kind] != (U8{0})
-        }
-        index += 1
-        base += 4
     }
     events
 }

@@ -369,10 +369,15 @@ type_take: fn(f: ^Feed, program: check.Program, ty: U32) -> Int {
         if !lay(^f.lay, program, ty) { return ROW_LAYOUT }
         return 0
     }
-    kind: program.type_kind[Int{ty}]
-    is_map: kind == check.KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map
+    at: Int{ty}
+    kind: program.type_kind[at]
+    if at < f.lay.known.len() && f.lay.known[at] == LAY_KNOWN {
+        if kind == check.KIND_LIST && !lay(^f.lay, program, program.type_row[at]) { return ROW_LAYOUT }
+        return 0
+    }
+    is_map: kind == check.KIND_CORE && program.core_head[Int{program.type_row[at]}] == program.heads.map
     if kind != check.KIND_LIST && kind != check.KIND_STRUCT && kind != check.KIND_ENUM && kind != check.KIND_OPTION && !is_map { return ROW_TYPE }
-    if !lay(^f.lay, program, ty) || (kind == check.KIND_LIST && !lay(^f.lay, program, program.type_row[Int{ty}])) { return ROW_LAYOUT }
+    if !lay(^f.lay, program, ty) || (kind == check.KIND_LIST && !lay(^f.lay, program, program.type_row[at])) { return ROW_LAYOUT }
     0
 }
 
@@ -482,6 +487,17 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         f.some.push(false)
     }
     loop flag in body.clean_flag { if flag != U32{0} { f.some[Int{flag} - 1] = true } }
+    // A mutable owned local that is conditionally moved out and reassigned
+    // needs zero-on-move (`f.some`) even without a scope-exit clean_flag.
+    loop s in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[s] == check.STMT_SET {
+            dst: Int{body.stmt_local[s]}
+            if dst >= 0 && dst < body.node_kind.len() && body.node_kind[dst] == check.NODE_LOCAL {
+                loc: Int{body.node_a[dst]}
+                if loc >= 0 && loc < f.some.len() { f.some[loc] = true }
+            }
+        }
+    }
     f.fixed = false
     f.parts = false
     f.wild = false
@@ -668,6 +684,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         if kind == check.NODE_FIELD {
             // a part of a value just made would need a home for the rest of it
             if !rooted(body, n) || !stands(body, a) { return ROW_PLACE }
+            if b >= f.lay.offset.len() || f.lay.offset[b] < 0 { return ROW_LAYOUT }
             f.value.push(made_of(f, ^w, ty))
             if placed_type(f, ty) || boxed_type(f, ty) {
                 if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
@@ -728,6 +745,13 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             }
             if tkind == check.KIND_STRUCT {
                 if f.wild && crossed(body, program, a, b, n) { return ROW_ORDER }
+                srow: Int{program.type_row[Int{ty}]}
+                sfirst: Int{program.struct_start[srow]}
+                send: Int{program.struct_start[srow + 1]}
+                if send > f.lay.offset.len() { return ROW_LAYOUT }
+                loop fld in sfirst..<send {
+                    if f.lay.offset[fld] < 0 { return ROW_LAYOUT }
+                }
                 if !literal_room(^f, ^w, body, program, n, ty, a, b) { return ROW_VALUE }
                 skip
             }
@@ -1194,6 +1218,9 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 subj_ty: body.node_type[value]
                 skind: program.type_kind[Int{subj_ty}]
                 if skind != check.KIND_ENUM && skind != check.KIND_OPTION { return ROW_STATEMENT }
+                if skind == check.KIND_ENUM && !is_unit_enum(f, program, subj_ty) {
+                    if Int{subj_ty} >= f.lay.enum_payloads_known.len() || !f.lay.enum_payloads_known[Int{subj_ty}] { return ROW_LAYOUT }
+                }
                 f.frames.push(FRAME_MATCH)
                 f.frames.push(s)
                 f.frames.push(-1)
@@ -2393,6 +2420,7 @@ enum_ctor_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.
         f.value.push(made_of(f, ^w, ty))
         return 0
     }
+    if Int{ty} >= f.lay.enum_payloads_known.len() || !f.lay.enum_payloads_known[Int{ty}] { return ROW_LAYOUT }
     p_start: Int{program.payload_start[b]}
     count: Int{program.payload_start[b + 1]} - p_start
     if count > 0 && f.wild && crossed(body, program, a, count, n) { return ROW_ORDER }
@@ -2446,6 +2474,9 @@ pattern_node_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: che
     subj_ty: body.node_type[a]
     skind: program.type_kind[Int{subj_ty}]
     if skind != check.KIND_ENUM && skind != check.KIND_OPTION { return ROW_VALUE }
+    if skind == check.KIND_ENUM && !is_unit_enum(f, program, subj_ty) {
+        if Int{subj_ty} >= f.lay.enum_payloads_known.len() || !f.lay.enum_payloads_known[Int{subj_ty}] { return ROW_LAYOUT }
+    }
     pat_id: tables.expr_b[row]
     f.value.push(value_made(^w, check.TYPE_BOOL))
     f.more[n] = w.vals.len()

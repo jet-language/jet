@@ -48,14 +48,14 @@ parse_volume: fn() -> ParseVolume {
 // Scheduling and tracing both use the borrowed UTF-8 byte count.
 parse_load: fn(job: shared4.ParseJob, volume: ^ParseVolume) -> ParseLoad {
     if job.kind == {
-        .Source | .Prelude -> parse_load_user(job.text, ^volume)
-        .RuntimeEntry | .Core | .CoreInterfaced -> ParseLoad{user: false, core_bytes: job.text.count_bytes()}
+        .Source | .Prelude -> parse_load_user_bytes(shared4.parse_job_bytes(job), ^volume)
+        .RuntimeEntry | .Core | .CoreInterfaced -> ParseLoad{user: false, core_bytes: shared4.parse_job_bytes(job)}
         .Missing -> ParseLoad{user: false, core_bytes: -1}
     }
 }
 
-parse_load_user: fn(text: String, volume: ^ParseVolume) -> ParseLoad {
-    volume.user_input_bytes += text.count_bytes()
+parse_load_user_bytes: fn(bytes: Int, volume: ^ParseVolume) -> ParseLoad {
+    volume.user_input_bytes += bytes
     volume.user_source_units += 1
     ParseLoad{user: true, core_bytes: -1}
 }
@@ -203,7 +203,7 @@ parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sende
         } else {
             job: ^^claimed.job ?? skip
             lex_threads: threads.CompilerThreads{cap: Val(claimed.lex_threads), cores: claimed.lex_threads, memory_available: None}
-            parse_threads: if claimed.lex_threads > 1 && job.text.len() >= 1048576 { lex_threads.copy() } else { threads.compiler_threads_single() }
+            parse_threads: if claimed.lex_threads > 1 && shared4.parse_job_bytes(job) >= PARSE_LONG_BYTES { lex_threads.copy() } else { threads.compiler_threads_single() }
             lexed: shared4.lex_unit_inc(^^job, lex_threads, seed_names, false, claimed.incremental_dir, claimed.compiler_identity)!
             shared4.parse_local(^^lexed, parse_threads)!
         }
@@ -364,10 +364,11 @@ parse_stream_send: fn(
     ^largest: 0
     ^parallel: stream.outstanding > 0 || stream.next_issue < first || (stream.threads > 0 && count > 1)
     ^checkpoint: lookahead
+    inc_cache_off: parse_cache_dir(request) == ""
     loop position in first..<pending.len() {
         index: pending[position]
         captured: if core_capture(source_units, generated, index) == .Val(at) { Val(generated[at].source.copy()) } else { None }
-        job: parse_job(request, source_units[index], index == runtime_entry, index == prelude_entry, ^interface, ^^captured)
+        job: parse_job(request, source_units[index], index == runtime_entry, index == prelude_entry, ^interface, ^^captured, want_bytes_only: inc_cache_off)
         bytes: parse_job_bytes(job)
         total += bytes
         if bytes > largest { largest = bytes }

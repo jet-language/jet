@@ -902,6 +902,7 @@ priv SitePatchKind: enum {
     FromLiteral,
     DefaultArg,
     AcceptedRule,
+    LocalBinding,
 }
 
 priv SitePatch: struct {
@@ -910,6 +911,7 @@ priv SitePatch: struct {
     value: Int,
     stmt_row: Int{-1},
     node_row: Int{-1},
+    node_rows: [Int]{[Int]{}},
     new_span: foundation.Span{foundation.Span{start: 0, end: 0}},
     children: [Int]{[Int]{}},
 }
@@ -1409,7 +1411,7 @@ landed_splice_sites: fn(
         eligible: loop i in owner_sources {
             source: checked.comptime_body_sources[i]
             pair: shared3.comptime_key_set_pair(landed, source.module_identity, source.key) ?? skip
-            if source.local_binding || source.site_owner != None || source.module_identity != checked.module_identity { break false }
+            if source.site_owner != None || source.module_identity != checked.module_identity { break false }
             if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break false }
             // Case 0: accepted `#Rule` site (no rejection, no held errors) makes
             // zero AST/BodyTree changes and only removes itself from pending sites.
@@ -1522,6 +1524,71 @@ landed_splice_sites: fn(
                 patches.push(SitePatch{kind: SitePatchKind.LocalValue, source: i, value: vi, stmt_row: at, node_row: init_row, new_span: source.span, children: ^^children})
                 skip
             }
+            // Case 2b: explicit `name: #run expr` (`local_binding`) landing to
+            // a scalar/String/Bytes/Unit literal. Replace every `.Local(local)`
+            // read of this binding directly with the literal node kind.
+            if source.local_binding {
+                if source.eval_module != None { break false }
+                is_scalar: values[vi].value == .Int(_) || values[vi].value == .Float(_, _) || values[vi].value == .Bool(_) || values[vi].value == .Char(_) || values[vi].value == .Unit
+                is_owned_lit: values[vi].value == .String(_) || values[vi].value == .Bytes(_)
+                if !is_scalar && !(is_owned_lit && checked.copy_events.len() == 0) { break false }
+                ^later_unlanded: false
+                loop j in unlanded_sources {
+                    if checked.comptime_body_sources[j].site_span.end >= source.site_span.start {
+                        later_unlanded = true
+                        break
+                    }
+                }
+                if later_unlanded { break false }
+                ^matched_rows: [Int]{}
+                ^matched_ids: [Int:Bool]{}
+                ^conflict: false
+                loop nr in 0..<checked.functions[slot].tree.nodes.len() {
+                    kind: body_mod.kind_at(checked.functions[slot].tree, nr)
+                    if kind == .Local(local) {
+                        if local.span == source.site_span && local.name == source.name {
+                            if local.generated || local.mutable || local.ty != source.expected_type || patched_nodes.has_key(nr) {
+                                conflict = true
+                                break
+                            }
+                            if foundation.expr_type_id(checked.functions[slot].tree.expr_types, checked.functions[slot].tree.nodes[nr].id) != Val(source.expected_type) {
+                                conflict = true
+                                break
+                            }
+                            matched_rows.push(nr)
+                            matched_ids[checked.functions[slot].tree.nodes[nr].id] = true
+                        }
+                    }
+                }
+                if conflict { break false }
+                if matched_rows.len() == 0 && source.name != "_" { break false }
+                if is_owned_lit && matched_rows.len() > 1 { break false }
+                if matched_ids.len() > 0 {
+                    ^place_use: false
+                    loop nr in 0..<checked.functions[slot].tree.nodes.len() {
+                        kind: body_mod.kind_at(checked.functions[slot].tree, nr)
+                        if kind == .Move(inner) {
+                            if matched_ids.has_key(inner) { place_use = true; break }
+                        } else if kind == .Borrow(inner, _) {
+                            if matched_ids.has_key(inner) { place_use = true; break }
+                        } else if kind == .RawAddressOf(place) {
+                            if place == .Expr(inner) {
+                                if matched_ids.has_key(inner) { place_use = true; break }
+                            } else if place == .Local(local) {
+                                if local.span == source.site_span && local.name == source.name { place_use = true; break }
+                            }
+                        } else if kind == .ExplicitCopy(inner) {
+                            if matched_ids.has_key(inner) { place_use = true; break }
+                        } else if kind == .Clone(inner, _) {
+                            if matched_ids.has_key(inner) { place_use = true; break }
+                        }
+                    }
+                    if place_use { break false }
+                }
+                loop nr in matched_rows { patched_nodes[nr] = true }
+                patches.push(SitePatch{kind: SitePatchKind.LocalBinding, source: i, value: vi, node_rows: ^^matched_rows})
+                skip
+            }
             // Case 3: pure `from_literal` hook landing.
             if source.name == "from_literal" {
                 if source.eval_module != None || source.span != source.site_span { break false }
@@ -1589,6 +1656,14 @@ landed_splice_sites: fn(
                     local.run_time_reason = shared3.comptime_local_value_reason(values[patch.value].value)
                 }
                 body_mod.set_stmt(^checked.functions[slot].tree, patch.stmt_row, ^^stmt)
+                done[patch.source] = true
+                skip
+            }
+            if patch.kind == .LocalBinding {
+                loop nr in patch.node_rows {
+                    lb_kind: splice_value_node_kind(interner, values[patch.value].value, values[patch.value].ty) ?? panic("validated splice value lost its node kind")
+                    body_mod.set_kind(^checked.functions[slot].tree, nr, ^^lb_kind)
+                }
                 done[patch.source] = true
                 skip
             }
@@ -1789,13 +1864,18 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String]) -> Bool
         return true
     }
     if result.exact_int_reachable { return false }
-    // Avoid span-keying without replay if any function carries macro templates
-    // or any body comptime site evaluates in a foreign module.
+    ^dirty_keys: [String:Bool]{}
+    loop key in keys { dirty_keys[key.copy()] = true }
+    // Avoid span-keying without replay only if a dirty owner carries macro
+    // templates or (when unkeyed diagnostics/requests exist) a foreign-module
+    // body site; unaffected owners already passed the span-owner check below.
     loop f in result.functions {
-        if f.tree.templates.len() > 0 { return false }
+        if dirty_keys.has_key(f.key) && f.tree.templates.len() > 0 { return false }
     }
-    loop source in result.comptime_body_sources {
-        if source.eval_module != None { return false }
+    if result.comptime_requests.len() > 0 || result.diagnostics.len() > 0 {
+        loop source in result.comptime_body_sources {
+            if dirty_keys.has_key(source.function_key) && source.eval_module != None { return false }
+        }
     }
     span_map: shared3.sema_span_owner_map(result)
     if !span_map.disjoint { return false }
@@ -1831,23 +1911,27 @@ priv LocalSpliceBatchRow: struct {
     batch: shared3.Batch,
 }
 
+priv local_splice_module_batch: fn(graph: shared3.RegistrationGraph, source: shared3.RegistrationModule) -> shared3.Batch {
+    identity: names_mod.module_text(graph.module_table, source.module_identity)
+    ^batch: shared3.Batch{}
+    loop (index, item) in source.program.items {
+        if item == .Func(func) {
+            key: shared3.check_top_level_key(identity, shared3.graph_name_text(graph, func.name))
+            if names_mod.name_find(graph.core_wave_rows, key) != None { batch.tops.push(index) }
+        }
+    }
+    ^scratch: [foundation.InternerDelta]{}
+    ^scanned: 0
+    batch.methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
+    batch
+}
+
 priv local_splice_batches_range: fn(graph: shared3.RegistrationGraph, modules: [Int], first: Int, last: Int) -> [LocalSpliceBatchRow] {
     ^rows: [LocalSpliceBatchRow]{}
     rows.try_reserve(last - first) !! ()
     loop pos in first..<last {
         m: modules[pos]
-        source: graph.modules[m]
-        identity: names_mod.module_text(graph.module_table, source.module_identity)
-        ^batch: shared3.Batch{}
-        loop (index, item) in source.program.items {
-            if item == .Func(func) {
-                key: shared3.check_top_level_key(identity, shared3.graph_name_text(graph, func.name))
-                if names_mod.name_find(graph.core_wave_rows, key) != None { batch.tops.push(index) }
-            }
-        }
-        ^scratch: [foundation.InternerDelta]{}
-        ^scanned: 0
-        batch.methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
+        batch: local_splice_module_batch(graph, graph.modules[m])
         rows.push(LocalSpliceBatchRow{module_index: m, batch: ^^batch})
     }
     rows

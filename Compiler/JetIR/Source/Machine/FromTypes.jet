@@ -33,6 +33,8 @@ Layouts: struct {
     // payload enums: inline aggregate (<=64B, no wrapper) vs 8B heap box pointer
     enum_inline: [Bool]{[Bool]{}},
     enum_boxed: [Bool]{[Bool]{}},
+    // whether payload_offset/variant_size were computed by lay_enum (false for externally seeded enums)
+    enum_payloads_known: [Bool]{[Bool]{}},
     // what ends a value (machine.DROP_*, or the symbol of its GLUE_FREE)
     drop: [Int]{[Int]{}},
     // how many exact Ints it holds when they are all it owns, else -1
@@ -83,6 +85,20 @@ list_growth: fn(stride: Int) -> {first: Int, step: Int} {
 // The bytes from one item of a list to the next.
 stride: fn(l: Layouts, ty: U32) -> Int { l.size[Int{ty}] }
 
+lay_ensure: fn(l: ^Layouts, at: Int) {
+    loop l.known.len() <= at {
+        l.known.push(0)
+        l.size.push(0)
+        l.align.push(0)
+        l.placed.push(false)
+        l.enum_inline.push(false)
+        l.enum_boxed.push(false)
+        l.enum_payloads_known.push(false)
+        l.drop.push(machine.DROP_NONE)
+        l.ints.push(0)
+    }
+}
+
 lay_set: fn(l: ^Layouts, ty: U32, size: Int, align: Int, drop: Int, ints: Int) -> Bool {
     at: Int{ty}
     l.known[at] = LAY_KNOWN
@@ -93,19 +109,31 @@ lay_set: fn(l: ^Layouts, ty: U32, size: Int, align: Int, drop: Int, ints: Int) -
     true
 }
 
+// Seeds layout directly from JetIR's `m.types[row]` for types `lay` cannot
+// recursively compute (external/opaque/recursive/complex-field structs, enums,
+// Core types, etc.). Leaves `enum_payloads_known[at] = false`.
+lay_seed_external: fn(l: ^Layouts, program: check.Program, ty: U32, size: Int, align: Int, placed: Bool, has_drop: Bool, enum_inline: Bool, enum_boxed: Bool, has_copy: Bool{true}) {
+    _: program.type_kind.len()
+    at: Int{ty}
+    lay_ensure(^l, at)
+    l.placed[at] = placed
+    l.enum_inline[at] = enum_inline
+    l.enum_boxed[at] = enum_boxed
+    l.enum_payloads_known[at] = false
+    drop: if has_drop { glue(l, ty, GLUE_FREE) } else { machine.DROP_NONE }
+    ints: if !has_drop { 0 } else if placed && !has_copy { 0 } else { -1 }
+    ^_: lay_set(^l, ty, size, align, drop, ints)
+}
+
+lay_set_field_offset: fn(l: ^Layouts, field: Int, off: Int) {
+    loop l.offset.len() <= field { l.offset.push(-1) }
+    l.offset[field] = off
+}
+
 // Whether the bytes of `ty` are known; its row is filled then.
 lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
     at: Int{ty}
-    loop l.known.len() <= at {
-        l.known.push(0)
-        l.size.push(0)
-        l.align.push(0)
-        l.placed.push(false)
-        l.enum_inline.push(false)
-        l.enum_boxed.push(false)
-        l.drop.push(machine.DROP_NONE)
-        l.ints.push(0)
-    }
+    lay_ensure(^l, at)
     if l.known[at] != 0 { return l.known[at] == LAY_KNOWN }
     // A record inside itself is a box of its own, which nothing here knows.
     l.known[at] = LAY_UNKNOWN
@@ -186,9 +214,11 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
         if program.layout_marked.get(ty) != None { return false }
         l.placed[at] = true
         l.enum_inline[at] = true
+        l.enum_payloads_known[at] = true
         return lay_set(^l, ty, widest, 8, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
     }
     l.enum_boxed[at] = true
+    l.enum_payloads_known[at] = true
     lay_set(^l, ty, 8, 8, free, -1)
 }
 
@@ -196,7 +226,7 @@ lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
 lay_record: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
     first: Int{program.struct_start[row]}
     end: Int{program.struct_start[row + 1]}
-    loop l.offset.len() < end { l.offset.push(0) }
+    loop l.offset.len() < end { l.offset.push(-1) }
     ^ints: 0
     loop field in first..<end {
         part: program.field_type[field]

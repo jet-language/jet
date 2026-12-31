@@ -118,29 +118,31 @@ line_starts2: fn(source: [U8], from: Int, to: Int, first: Bool) -> [Int] {
     if to > from { starts.try_reserve((to - from) /% 32 + 2) !! () }
     if first { starts.push(0) }
     ^index: from
-    loop index + 8 <= to {
-        w: I64{source[index]} | (I64{source[index + 1]} << I64{8}) | (I64{source[index + 2]} << I64{16}) | (I64{source[index + 3]} << I64{24}) | (I64{source[index + 4]} << I64{32}) | (I64{source[index + 5]} << I64{40}) | (I64{source[index + 6]} << I64{48}) | (I64{source[index + 7]} << I64{56})
-        x: w ~ I64{0x0a0a0a0a0a0a0a0a}
-        m: (wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}
-        if m != I64{0} {
-            if (m & I64{0x80808080}) != I64{0} {
-                if source[index] == (U8{10}) { starts.push(index + 1) }
-                if source[index + 1] == (U8{10}) { starts.push(index + 2) }
-                if source[index + 2] == (U8{10}) { starts.push(index + 3) }
-                if source[index + 3] == (U8{10}) { starts.push(index + 4) }
-            }
-            if ((m >> I64{32}) & I64{0x80808080}) != I64{0} {
-                if source[index + 4] == (U8{10}) { starts.push(index + 5) }
-                if source[index + 5] == (U8{10}) { starts.push(index + 6) }
-                if source[index + 6] == (U8{10}) { starts.push(index + 7) }
-                if source[index + 7] == (U8{10}) { starts.push(index + 8) }
+    if from >= 0 && to <= source.len() {
+        #Raw("0 <= from <= index and to <= source.len(), so index + 0..7 and tail index lie in bounds") {
+            #Unchecked(bounds) {
+                loop index + 8 <= to {
+                    if source[index] == (U8{10}) { starts.push(index + 1) }
+                    if source[index + 1] == (U8{10}) { starts.push(index + 2) }
+                    if source[index + 2] == (U8{10}) { starts.push(index + 3) }
+                    if source[index + 3] == (U8{10}) { starts.push(index + 4) }
+                    if source[index + 4] == (U8{10}) { starts.push(index + 5) }
+                    if source[index + 5] == (U8{10}) { starts.push(index + 6) }
+                    if source[index + 6] == (U8{10}) { starts.push(index + 7) }
+                    if source[index + 7] == (U8{10}) { starts.push(index + 8) }
+                    index += 8
+                }
+                loop index < to {
+                    if source[index] == (U8{10}) { starts.push(index + 1) }
+                    index += 1
+                }
             }
         }
-        index += 8
-    }
-    loop index < to {
-        if source[index] == (U8{10}) { starts.push(index + 1) }
-        index += 1
+    } else {
+        loop index < to {
+            if source[index] == (U8{10}) { starts.push(index + 1) }
+            index += 1
+        }
     }
     starts
 }
@@ -186,17 +188,7 @@ chunk_head_after: fn(source: [U8], cut: Int) -> Bool {
             skip
         }
         if at + 1 < count && (Int{source[at]}) == shared.LINE_COMMENT_FIRST && (Int{source[at + 1]}) == shared.LINE_COMMENT_SECOND {
-            line = at + 2
-            loop line + 8 <= count {
-                w: I64{source[line]} | (I64{source[line + 1]} << I64{8}) | (I64{source[line + 2]} << I64{16}) | (I64{source[line + 3]} << I64{24}) | (I64{source[line + 4]} << I64{32}) | (I64{source[line + 5]} << I64{40}) | (I64{source[line + 6]} << I64{48}) | (I64{source[line + 7]} << I64{56})
-                x: w ~ I64{0x0a0a0a0a0a0a0a0a}
-                if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) == I64{0} {
-                    line += 8
-                    skip
-                }
-                break
-            }
-            loop line < count && source[line] != (U8{10}) { line += 1 }
+            line = scan.skip_to_newline(source, at + 2, count)
             if line < count {
                 at = line + 1
                 skip
@@ -238,15 +230,42 @@ chunk_cut: fn(source: [U8], target: Int) -> Int {
     ^at: if target < 3 { 3 } else { target }
     count: source.len()
     loop at < count {
-        loop at + 7 <= count {
-            base: at - 1
-            w: I64{source[base]} | (I64{source[base + 1]} << I64{8}) | (I64{source[base + 2]} << I64{16}) | (I64{source[base + 3]} << I64{24}) | (I64{source[base + 4]} << I64{32}) | (I64{source[base + 5]} << I64{40}) | (I64{source[base + 6]} << I64{48}) | (I64{source[base + 7]} << I64{56})
-            x: w ~ I64{0x0a0a0a0a0a0a0a0a}
-            if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) == I64{0} {
-                at += 8
-                skip
+        #Raw("at >= 3 and at + 7 <= count == source.len(), so at - 1 + 0..7 lies in bounds") {
+            #Unchecked(bounds) {
+                loop at + 7 <= count {
+                    base: at - 1
+                    if source[base] == (U8{10}) { break }
+                    if source[base + 1] == (U8{10}) {
+                        at += 1
+                        break
+                    }
+                    if source[base + 2] == (U8{10}) {
+                        at += 2
+                        break
+                    }
+                    if source[base + 3] == (U8{10}) {
+                        at += 3
+                        break
+                    }
+                    if source[base + 4] == (U8{10}) {
+                        at += 4
+                        break
+                    }
+                    if source[base + 5] == (U8{10}) {
+                        at += 5
+                        break
+                    }
+                    if source[base + 6] == (U8{10}) {
+                        at += 6
+                        break
+                    }
+                    if source[base + 7] == (U8{10}) {
+                        at += 7
+                        break
+                    }
+                    at += 8
+                }
             }
-            break
         }
         if at >= count { break }
         if source[at - 1] == (U8{10}) {
@@ -455,32 +474,36 @@ chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
     ^parens: I64{0}
     ^brackets: I64{0}
     ^braces: I64{0}
-    ^pos: first * 4
-    loop pos < facts_len {
-        kind: facts[pos]
-        if kind >= shared.TOKEN_RPAREN && kind <= shared.TOKEN_RBRACE {
-            if kind == {
-                shared.TOKEN_RPAREN -> {
-                    parens = wrapping(parens - I64{1})
-                    if parens < I64{0} { return false }
+    ^pos: if first < 0 { 0 } else { first * 4 }
+    #Raw("0 <= pos < facts_len == facts.len()") {
+        #Unchecked(bounds) {
+            loop pos < facts_len {
+                kind: facts[pos]
+                if kind >= shared.TOKEN_RPAREN && kind <= shared.TOKEN_RBRACE {
+                    if kind == {
+                        shared.TOKEN_RPAREN -> {
+                            parens = wrapping(parens - I64{1})
+                            if parens < I64{0} { return false }
+                        }
+                        shared.TOKEN_RBRACKET -> {
+                            brackets = wrapping(brackets - I64{1})
+                            if brackets < I64{0} { return false }
+                        }
+                        else -> {
+                            braces = wrapping(braces - I64{1})
+                            if braces < I64{0} { return false }
+                        }
+                    }
+                } else if kind >= shared.TOKEN_LBRACE && kind <= shared.TOKEN_LBRACKET {
+                    if kind == {
+                        shared.TOKEN_LBRACE -> braces = wrapping(braces + I64{1})
+                        shared.TOKEN_LPAREN -> parens = wrapping(parens + I64{1})
+                        else -> brackets = wrapping(brackets + I64{1})
+                    }
                 }
-                shared.TOKEN_RBRACKET -> {
-                    brackets = wrapping(brackets - I64{1})
-                    if brackets < I64{0} { return false }
-                }
-                else -> {
-                    braces = wrapping(braces - I64{1})
-                    if braces < I64{0} { return false }
-                }
-            }
-        } else if kind >= shared.TOKEN_LBRACE && kind <= shared.TOKEN_LBRACKET {
-            if kind == {
-                shared.TOKEN_LBRACE -> braces = wrapping(braces + I64{1})
-                shared.TOKEN_LPAREN -> parens = wrapping(parens + I64{1})
-                else -> brackets = wrapping(brackets + I64{1})
+                pos += 4
             }
         }
-        pos += 4
     }
     !closed || (parens == I64{0} && brackets == I64{0} && braces == I64{0})
 }
@@ -516,7 +539,7 @@ lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
     events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
     ^bidi_diagnostics: [foundation.Diagnostic]{}
-    lexed: payload.lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
+    lexed: payload.lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
     ChunkOutput{start: from, end: to, tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^lexed.diagnostics, bidi_diagnostics: ^^bidi_diagnostics, terminator_diagnostics: ^^terminator_diagnostics, line_starts: line_starts2(source, from, to, from == 0), clean: clean, bodies_local: !seed || scanned.bodies_local, map: [names.Name]{}, literal_base: 0}
 }
 

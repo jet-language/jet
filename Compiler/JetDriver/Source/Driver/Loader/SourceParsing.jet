@@ -100,7 +100,7 @@ parse_one: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThread
 lex_unit: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool{true}) -> LexedUnit Err! {
     job: ^^job_input
     if job.kind == {
-        .Source -> lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+        .Source -> lex_user_unit_bytes(job.text, ^^job.source_bytes, job.has_package_word, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
         .RuntimeEntry -> {
             ^lexed: lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
             lexed.text = ^^job.text
@@ -131,14 +131,21 @@ lex_unit: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads
 
 // Step 1 for a user source unit.
 lex_user_unit: fn(text: String, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
-    // The one copy of the file's bytes: the carrier scan reads it, the mask
-    // blanks it in place, the lexer and parser read it.
-    ^source: text.bytes()
-    carrier: shared4.inline_package_threads(text, source, threads)!
-    if carrier.error == .Val(diagnostic) {
-        return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{diagnostic}}, demand: shared4.empty_core_identifier_demand()})}
+    lex_user_unit_bytes(text, [U8]{}, true, threads, compilation_names, retain_demand: retain_demand, do_resolve: do_resolve)!
+}
+
+lex_user_unit_bytes: fn(text: String, source_in: ^^[U8], has_package_word: Bool, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
+    // The one copy of the file's bytes: when the job already moved raw bytes
+    // in (`source_in`) without an inline package carrier, reuse it directly
+    // without copying `text.bytes()`.
+    ^source: if source_in.len() > 0 || text.count_bytes() == 0 { ^^source_in } else { text.bytes() }
+    if has_package_word && source.len() > 0 {
+        carrier: shared4.inline_package_threads(text, source, threads)!
+        if carrier.error == .Val(diagnostic) {
+            return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{diagnostic}}, demand: shared4.empty_core_identifier_demand()})}
+        }
+        if carrier.found { shared4.blank_bytes(^source, carrier.start, carrier.end) }
     }
-    if carrier.found { shared4.blank_bytes(^source, carrier.start, carrier.end) }
     lexed: chunks.lex_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
     lines: lexed.line_starts.len() - 1
@@ -506,7 +513,8 @@ parse_user_unit: fn(text: String, retain_demand: Bool, core_source: Bool{false})
     if carrier.error == .Val(diagnostic) {
         return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{diagnostic}}, demand: empty_core_identifier_demand()}
     }
-    source: if carrier.found { mask_inline_package(text, carrier).bytes() } else { text.bytes() }
+    ^source: text.bytes()
+    if carrier.found { blank_bytes(^source, carrier.start, carrier.end) }
     lexed: if core_source { terminators.lex_generated(source) } else { terminators.lex(source) }
     ^demand: empty_core_identifier_demand()
     if retain_demand {
@@ -534,6 +542,8 @@ parse_user_source: fn(text: String) -> foundation.ParseResult {
 ParseJob: struct {
     kind: ParseJobKind,
     text: String{""},
+    source_bytes: [U8]{[U8]{}},
+    has_package_word: Bool{true},
     module_name: String{""},
     owned_members: [String]{[String]{}},
     runtime: Bool{false},
@@ -658,8 +668,20 @@ is_build_manifest: fn(relative_path: String, source: String) -> Bool {
 
 // `interface` is what the load has read of the host's Core interface: an
 // embedded library unit of a load that reads it takes its block along.
-parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^Index2, captured: ^^String?) -> ParseJob {
+parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^Index2, captured: ^^String?, want_bytes_only: Bool{false}) -> ParseJob {
     if !unit.embedded {
+        if !prelude_entry && !runtime_entry && want_bytes_only && unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < request.authorized_sources.roots.len() {
+            files: request.authorized_sources.roots[unit.root_index].files
+            if unit.file_index >= 0 && unit.file_index < files.len() {
+                file_entry: files[unit.file_index]
+                if !file_has_replaced(request, file_entry.path) && unit.relative_path != "package.jet" {
+                    if !file_entry.source.contains("package") {
+                        return ParseJob{kind: ParseJobKind.Source, source_bytes: file_entry.source.bytes(), has_package_word: false}
+                    }
+                    return ParseJob{kind: ParseJobKind.Source, text: file_entry.source.copy(), has_package_word: true}
+                }
+            }
+        }
         ^parsed_text: source_unit_text(request, unit) ?? return ParseJob{kind: ParseJobKind.Missing}
         // A `package.jet` unit parses as its `build: fn` declarations alone, at
         // their own byte offsets (the manifest blocks are blanked).
@@ -688,7 +710,8 @@ parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, pr
 }
 
 parse_job_bytes: fn(job: ParseJob) -> Int {
-    if job.kind == .Missing { 0 } else { job.text.count_bytes() }
+    if job.kind == .Missing { return 0 }
+    if job.source_bytes.len() > 0 { job.source_bytes.len() } else { job.text.count_bytes() }
 }
 
 // Step 2 (deterministic serial, in `pending` order): merges one lexed unit's

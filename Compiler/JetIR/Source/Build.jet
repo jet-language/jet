@@ -743,6 +743,22 @@ priv collect_rebind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], d
     }
 }
 
+priv program_set_decl_symbols: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
+    want: decls.rows.len()
+    if p.decl_symbols.len() < want {
+        p.decl_symbols.try_reserve(want - p.decl_symbols.len()) !! ()
+        loop p.decl_symbols.len() < want { p.decl_symbols.push(foundation.symbol_none()) }
+    }
+    loop id in decls.ids {
+        idx: id.row.index()
+        if idx >= 0 && idx < want { p.decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+    loop id in decls.pending {
+        idx: id.row.index()
+        if idx >= 0 && idx < want { p.decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+}
+
 priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^BindIndex, tables: ^^BindTables) -> BodyScanPart {
     p.rows = ^^index.rows
     p.trait_methods = ^^tables.traits
@@ -750,6 +766,7 @@ priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decl
     ^render_impls: ^^tables.render
     decl_parts: ^^index.parts
     program_reset_decl_rows(^p, decls.rows.len())
+    program_set_decl_symbols(^p, decls)
     p.rows.hashes.try_reserve(owned.len()) !! ()
     loop part in ^^decl_parts {
         p.rows.hashes.extend(^^part.hashes)
@@ -993,6 +1010,7 @@ operator_hook_key: fn(p: shared3.Program, render_impls: ^BindingRows, trait_shor
 // key's first function row, as `rows` holds it.
 program_bind_decls: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
     program_reset_decl_rows(^p, decls.rows.len())
+    program_set_decl_symbols(^p, decls)
     loop (row, function) in p.functions {
         if types_mod.decl_table_find(decls, p.symbols, function.key) == .Val(id) {
             idx: id.row.index()
@@ -2637,6 +2655,47 @@ priv comptime_core_type_check: fn(p: shared3.Program, ty: foundation.TypeID, cac
     result
 }
 
+priv comptime_symbol_key: fn(p: shared3.Program, tree: foundation.Tree, id: foundation.SymbolID) -> String {
+    if types_mod.symbol_is_none(id) { return "" }
+    if types_mod.symbol_is_local(id) { return types_mod.symbol_local_keys_text(tree.symbols, id) }
+    shared3.symbol_key2(p, id)
+}
+
+priv comptime_core_key_safe: fn(key: String) -> Bool {
+    if !key.starts_with("function:<corelib>/") { return false }
+    tail: key.slice(19, key.len())
+    mod_name: if tail.split_once(".type:") == .Val(cut) {
+        cut.before.copy()
+    } else if tail.cut_last(".") == .Val(cut) {
+        cut.before.copy()
+    } else {
+        tail.copy()
+    }
+    !comptime_core_package_unsafe(build_core.core_package(mod_name), mod_name)
+}
+
+priv comptime_core_export_safe_in: fn(idx: shared3.CoreExportsIndex, key: String) -> Bool {
+    if key == "" { return false }
+    hit: shared3.core_exports_index_find(idx, key)
+    if hit < 0 || shared3.core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) { return false }
+    sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! return false
+    if sym == "" { return false }
+    if !sym.starts_with(build_core.CORE_FUNCTION_PREFIX) { return true }
+    comptime_core_key_safe(key)
+}
+
+priv comptime_core_export_safe: fn(p: shared3.Program, local_idx: [shared3.CoreExportsIndex], key: String) -> Bool {
+    if key == "" { return false }
+    if local_idx.len() > 0 { return comptime_core_export_safe_in(local_idx[0], key) }
+    if p.checks.core == .Val(image) {
+        if image.index == .Val(shared_idx) {
+            guard: shared_idx.guard_read()
+            return comptime_core_export_safe_in(guard.value, key)
+        }
+    }
+    false
+}
+
 // Filters runtime-compiled `jet_core_fn_*` bindings on `p` when building
 // compile-time code: any Core function that uses `Type`/host values, phase or
 // lineage ops, `#FFI`/service calls, ambient-refused runtime routes, `debug`,
@@ -2659,6 +2718,12 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
         }
     }
     if visit_queue.len() == 0 { return }
+    ^local_idx: [shared3.CoreExportsIndex]{}
+    if p.checks.core == .Val(image) {
+        if image.index == None && image.exports.len() > 0 {
+            local_idx.push(shared3.core_exports_index_build(image.exports.copy()))
+        }
+    }
     ^unsafe: [Bool]{}
     ^callers: [[Int]]{}
     unsafe.try_reserve(n) !! ()
@@ -2742,7 +2807,7 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                                     visited[callee] = true
                                     visit_queue.push(callee)
                                 }
-                            } else {
+                            } else if !comptime_core_export_safe(p, local_idx, comptime_symbol_key(p, f.tree, shared3.decl_symbol(p, id))) {
                                 divergent = true
                                 break
                             }
@@ -2758,7 +2823,7 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                                 visited[callee] = true
                                 visit_queue.push(callee)
                             }
-                        } else {
+                        } else if !comptime_core_export_safe(p, local_idx, comptime_symbol_key(p, f.tree, method.symbol)) {
                             divergent = true
                             break
                         }
@@ -2773,7 +2838,7 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                                 visited[callee] = true
                                 visit_queue.push(callee)
                             }
-                        } else {
+                        } else if !comptime_core_export_safe(p, local_idx, comptime_symbol_key(p, f.tree, method.symbol)) {
                             divergent = true
                             break
                         }
@@ -2786,7 +2851,7 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                                     visited[callee] = true
                                     visit_queue.push(callee)
                                 }
-                            } else {
+                            } else if !comptime_core_export_safe(p, local_idx, comptime_symbol_key(p, f.tree, shared3.decl_symbol(p, id))) {
                                 divergent = true
                                 break
                             }
@@ -2799,7 +2864,7 @@ priv comptime_filter_core_bound: fn(p: ^shared3.Program) {
                                 visited[callee] = true
                                 visit_queue.push(callee)
                             }
-                        } else {
+                        } else if !comptime_core_export_safe(p, local_idx, comptime_symbol_key(p, f.tree, shared3.decl_symbol(p, id))) {
                             divergent = true
                             break
                         }
@@ -5530,6 +5595,7 @@ Program: struct {
     // (-1: none) and its checked foreign row in `foreign_rows` (-1: none).
     // A direct call (NodeKind.Call) finds its callee here, by no key.
     decl_rows: [Int]{[Int]{}},
+    decl_symbols: [foundation.SymbolID]{[foundation.SymbolID]{}},
     bound_decl_indices: [Int]{[Int]{}},
     decl_foreign: [Int]{[Int]{}},
     bound_foreign_indices: [Int]{[Int]{}},
@@ -6026,6 +6092,13 @@ decl_row: fn(p: Program, id: foundation.DeclID) -> Int {
     index: id.row.index()
     if index >= p.decl_rows.len() { return -1 }
     p.decl_rows[index]
+}
+
+// The run-wide SymbolID of declaration `id`, or none if unavailable.
+decl_symbol: fn(p: Program, id: foundation.DeclID) -> foundation.SymbolID {
+    index: id.row.index()
+    if index < 0 || index >= p.decl_symbols.len() { return foundation.symbol_none() }
+    p.decl_symbols[index]
 }
 
 // The `foreign_rows` row of declaration `id` (-1: not a checked foreign
@@ -6750,17 +6823,33 @@ priv kept_type_id: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, progra
 priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, seen: ^[Int:Bool]) {
     if ty < 0 || ty >= program.type_kind.len() || seen.get(ty) != None { return }
     seen[ty] = true
+    tkind: program.type_kind[ty]
+    if tkind == walk_mod.KIND_LIST || tkind == walk_mod.KIND_OPTION {
+        kept_register_type(^m, p, ^b, kept, program, Int{program.type_row[ty]}, ^seen)
+    } else if tkind == walk_mod.KIND_STRUCT {
+        srow: Int{program.type_row[ty]}
+        loop fidx in Int{program.struct_start[srow]}..<Int{program.struct_start[srow + 1]} {
+            kept_register_type(^m, p, ^b, kept, program, Int{program.field_type[fidx]}, ^seen)
+        }
+    } else if tkind == walk_mod.KIND_ENUM {
+        erow: Int{program.type_row[ty]}
+        loop v in Int{program.enum_start[erow]}..<Int{program.enum_start[erow + 1]} {
+            loop pidx in Int{program.payload_start[v]}..<Int{program.payload_start[v + 1]} {
+                kept_register_type(^m, p, ^b, kept, program, Int{program.payload_type[pidx]}, ^seen)
+            }
+        }
+    }
     tid: kept_type_id(^m, p, kept, program, ty)
     if foundation.type_is_none(tid) || unit_type(m, p, tid) || never_type(m, p, tid) { return }
     ty_row: value_type2(^m, p, tid) ?? return
     ^_: slot2(^b.f, ty_row, SlotKind.Temp, -1, 0)
-    if program.type_kind[ty] == walk_mod.KIND_LIST {
+    if tkind == walk_mod.KIND_LIST {
         ^_: build_own.unique_helper(^m, p, ^b, ty_row)
     }
     if m.types[ty_row].kind == .Aggregate && copy_needs(^m, p, ty_row) {
         ^_: build_own.copy_helper(^m, p, ^b, ty_row)
     }
-    if m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0} && (program.type_kind[ty] == walk_mod.KIND_OPTION || program.type_kind[ty] == walk_mod.KIND_ENUM) {
+    if m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0} && (tkind == walk_mod.KIND_OPTION || tkind == walk_mod.KIND_ENUM) {
         ^_: build_own.box_copy_helper(^m, p, ^b, ty_row)
     }
 }
@@ -6841,6 +6930,9 @@ priv build_retained_walk_shell: fn(m: ^Module, p: Program, b: ^Builder, row: Int
         }
     }
     ^seen_ty: [Int:Bool]{}
+    if given.body.returns != walk_mod.TYPE_UNIT && given.body.returns != walk_mod.TYPE_NONE {
+        kept_register_type(^m, p, ^b, kept, program_walk, Int{given.body.returns}, ^seen_ty)
+    }
     loop ty in given.body.local_type {
         kept_register_type(^m, p, ^b, kept, program_walk, Int{ty}, ^seen_ty)
     }

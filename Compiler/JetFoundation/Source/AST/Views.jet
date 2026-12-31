@@ -3918,6 +3918,1071 @@ ast_equal_map_pat_entry: fn(t1: common.ASTTables, a: common.MapPatEntry, t2: com
     a.optional == b.optional && a.span == b.span && ast_expr_equal(t1, a.key, t2, b.key) && ast_equal_pat_slot(t1, a.slot, t2, b.slot)
 }
 
+// --- Zero-tree-copy flat SoA chunk merge & in-place offset relocation ---
+// Merges parallel-parsed chunk `ASTTables` into the destination `ASTTables` by
+// pre-reserving exact totals once, applying a single linear offset-relocation
+// pass over each chunk's flat columns, side pools, items, script_body, and
+// applied rules, and bulk-transferring every column via `compiler_transfer_rows`.
+// Preserves shared DAG node identity (e.g., `.Paren` dispatch subjects).
+
+ASTTableOffsets: struct {
+    expr: U32{U32{0}},
+    stmt: U32{U32{0}},
+    pattern: U32{U32{0}},
+    extra: U32{U32{0}},
+    ints: U32{U32{0}},
+    floats: U32{U32{0}},
+    strings: U32{U32{0}},
+    list_expr: U32{U32{0}},
+    list_stmt: U32{U32{0}},
+    list_pattern: U32{U32{0}},
+    list_type: U32{U32{0}},
+    list_call_arg: U32{U32{0}},
+    list_str_part: U32{U32{0}},
+    list_str_match_part: U32{U32{0}},
+    list_bin_match_part: U32{U32{0}},
+    list_expr_member: U32{U32{0}},
+    list_expr_pair: U32{U32{0}},
+    list_bin_op: U32{U32{0}},
+    list_bool: U32{U32{0}},
+    list_expr_field: U32{U32{0}},
+    list_enum_lit_arg: U32{U32{0}},
+    list_tuple_field: U32{U32{0}},
+    list_pipe_step: U32{U32{0}},
+    list_switch_arm: U32{U32{0}},
+    list_named_span: U32{U32{0}},
+    list_pat_slot: U32{U32{0}},
+    list_struct_pat_field: U32{U32{0}},
+    list_map_pat_entry: U32{U32{0}},
+    index_kinds: U32{U32{0}},
+    calls: U32{U32{0}},
+    typed_lit_bodies: U32{U32{0}},
+    try_converts: U32{U32{0}},
+    or_fallbacks: U32{U32{0}},
+    lambdas: U32{U32{0}},
+    ct_values: U32{U32{0}},
+    bindings: U32{U32{0}},
+    loop_heads: U32{U32{0}},
+    marked_kinds: U32{U32{0}},
+    markers: U32{U32{0}},
+    task_group_args: U32{U32{0}},
+    pattern_type_heads: U32{U32{0}},
+    list_pat_rests: U32{U32{0}},
+}
+
+ast_table_offsets_zero: fn() -> ASTTableOffsets { ASTTableOffsets{} }
+
+ast_table_offsets_add: fn(totals: ^ASTTableOffsets, t: common.ASTTables) {
+    totals.expr = totals.expr + U32{t.expr_tag.len()}
+    totals.stmt = totals.stmt + U32{t.stmt_tag.len()}
+    totals.pattern = totals.pattern + U32{t.pattern_tag.len()}
+    totals.extra = totals.extra + U32{t.extra.len()}
+    totals.ints = totals.ints + U32{t.ints.len()}
+    totals.floats = totals.floats + U32{t.floats.len()}
+    totals.strings = totals.strings + U32{t.strings.len()}
+    totals.list_expr = totals.list_expr + U32{t.list_expr.len()}
+    totals.list_stmt = totals.list_stmt + U32{t.list_stmt.len()}
+    totals.list_pattern = totals.list_pattern + U32{t.list_pattern.len()}
+    totals.list_type = totals.list_type + U32{t.list_type.len()}
+    totals.list_call_arg = totals.list_call_arg + U32{t.list_call_arg.len()}
+    totals.list_str_part = totals.list_str_part + U32{t.list_str_part.len()}
+    totals.list_str_match_part = totals.list_str_match_part + U32{t.list_str_match_part.len()}
+    totals.list_bin_match_part = totals.list_bin_match_part + U32{t.list_bin_match_part.len()}
+    totals.list_expr_member = totals.list_expr_member + U32{t.list_expr_member.len()}
+    totals.list_expr_pair = totals.list_expr_pair + U32{t.list_expr_pair.len()}
+    totals.list_bin_op = totals.list_bin_op + U32{t.list_bin_op.len()}
+    totals.list_bool = totals.list_bool + U32{t.list_bool.len()}
+    totals.list_expr_field = totals.list_expr_field + U32{t.list_expr_field.len()}
+    totals.list_enum_lit_arg = totals.list_enum_lit_arg + U32{t.list_enum_lit_arg.len()}
+    totals.list_tuple_field = totals.list_tuple_field + U32{t.list_tuple_field.len()}
+    totals.list_pipe_step = totals.list_pipe_step + U32{t.list_pipe_step.len()}
+    totals.list_switch_arm = totals.list_switch_arm + U32{t.list_switch_arm.len()}
+    totals.list_named_span = totals.list_named_span + U32{t.list_named_span.len()}
+    totals.list_pat_slot = totals.list_pat_slot + U32{t.list_pat_slot.len()}
+    totals.list_struct_pat_field = totals.list_struct_pat_field + U32{t.list_struct_pat_field.len()}
+    totals.list_map_pat_entry = totals.list_map_pat_entry + U32{t.list_map_pat_entry.len()}
+    totals.index_kinds = totals.index_kinds + U32{t.index_kinds.len()}
+    totals.calls = totals.calls + U32{t.calls.len()}
+    totals.typed_lit_bodies = totals.typed_lit_bodies + U32{t.typed_lit_bodies.len()}
+    totals.try_converts = totals.try_converts + U32{t.try_converts.len()}
+    totals.or_fallbacks = totals.or_fallbacks + U32{t.or_fallbacks.len()}
+    totals.lambdas = totals.lambdas + U32{t.lambdas.len()}
+    totals.ct_values = totals.ct_values + U32{t.ct_values.len()}
+    totals.bindings = totals.bindings + U32{t.bindings.len()}
+    totals.loop_heads = totals.loop_heads + U32{t.loop_heads.len()}
+    totals.marked_kinds = totals.marked_kinds + U32{t.marked_kinds.len()}
+    totals.markers = totals.markers + U32{t.markers.len()}
+    totals.task_group_args = totals.task_group_args + U32{t.task_group_args.len()}
+    totals.pattern_type_heads = totals.pattern_type_heads + U32{t.pattern_type_heads.len()}
+    totals.list_pat_rests = totals.list_pat_rests + U32{t.list_pat_rests.len()}
+}
+
+ast_tables_reserve_more: fn(t: ^common.ASTTables, more: ASTTableOffsets) {
+    if more.expr > U32{0} {
+        n: Int{more.expr}
+        t.expr_tag.try_reserve(n) !! ()
+        t.expr_span_start.try_reserve(n) !! ()
+        t.expr_span_end.try_reserve(n) !! ()
+        t.expr_fact_id.try_reserve(n) !! ()
+        t.expr_a.try_reserve(n) !! ()
+        t.expr_b.try_reserve(n) !! ()
+    }
+    if more.stmt > U32{0} {
+        n: Int{more.stmt}
+        t.stmt_tag.try_reserve(n) !! ()
+        t.stmt_a.try_reserve(n) !! ()
+        t.stmt_b.try_reserve(n) !! ()
+    }
+    if more.pattern > U32{0} {
+        n: Int{more.pattern}
+        t.pattern_tag.try_reserve(n) !! ()
+        t.pattern_a.try_reserve(n) !! ()
+        t.pattern_b.try_reserve(n) !! ()
+    }
+    if more.extra > U32{0} { t.extra.try_reserve(Int{more.extra}) !! () }
+    if more.ints > U32{0} { t.ints.try_reserve(Int{more.ints}) !! () }
+    if more.floats > U32{0} { t.floats.try_reserve(Int{more.floats}) !! () }
+    if more.strings > U32{0} { t.strings.try_reserve(Int{more.strings}) !! () }
+    if more.list_expr > U32{0} { t.list_expr.try_reserve(Int{more.list_expr}) !! () }
+    if more.list_stmt > U32{0} { t.list_stmt.try_reserve(Int{more.list_stmt}) !! () }
+    if more.list_pattern > U32{0} { t.list_pattern.try_reserve(Int{more.list_pattern}) !! () }
+    if more.list_type > U32{0} { t.list_type.try_reserve(Int{more.list_type}) !! () }
+    if more.list_call_arg > U32{0} { t.list_call_arg.try_reserve(Int{more.list_call_arg}) !! () }
+    if more.list_str_part > U32{0} { t.list_str_part.try_reserve(Int{more.list_str_part}) !! () }
+    if more.list_str_match_part > U32{0} { t.list_str_match_part.try_reserve(Int{more.list_str_match_part}) !! () }
+    if more.list_bin_match_part > U32{0} { t.list_bin_match_part.try_reserve(Int{more.list_bin_match_part}) !! () }
+    if more.list_expr_member > U32{0} { t.list_expr_member.try_reserve(Int{more.list_expr_member}) !! () }
+    if more.list_expr_pair > U32{0} { t.list_expr_pair.try_reserve(Int{more.list_expr_pair}) !! () }
+    if more.list_bin_op > U32{0} { t.list_bin_op.try_reserve(Int{more.list_bin_op}) !! () }
+    if more.list_bool > U32{0} { t.list_bool.try_reserve(Int{more.list_bool}) !! () }
+    if more.list_expr_field > U32{0} { t.list_expr_field.try_reserve(Int{more.list_expr_field}) !! () }
+    if more.list_enum_lit_arg > U32{0} { t.list_enum_lit_arg.try_reserve(Int{more.list_enum_lit_arg}) !! () }
+    if more.list_tuple_field > U32{0} { t.list_tuple_field.try_reserve(Int{more.list_tuple_field}) !! () }
+    if more.list_pipe_step > U32{0} { t.list_pipe_step.try_reserve(Int{more.list_pipe_step}) !! () }
+    if more.list_switch_arm > U32{0} { t.list_switch_arm.try_reserve(Int{more.list_switch_arm}) !! () }
+    if more.list_named_span > U32{0} { t.list_named_span.try_reserve(Int{more.list_named_span}) !! () }
+    if more.list_pat_slot > U32{0} { t.list_pat_slot.try_reserve(Int{more.list_pat_slot}) !! () }
+    if more.list_struct_pat_field > U32{0} { t.list_struct_pat_field.try_reserve(Int{more.list_struct_pat_field}) !! () }
+    if more.list_map_pat_entry > U32{0} { t.list_map_pat_entry.try_reserve(Int{more.list_map_pat_entry}) !! () }
+    if more.index_kinds > U32{0} { t.index_kinds.try_reserve(Int{more.index_kinds}) !! () }
+    if more.calls > U32{0} { t.calls.try_reserve(Int{more.calls}) !! () }
+    if more.typed_lit_bodies > U32{0} { t.typed_lit_bodies.try_reserve(Int{more.typed_lit_bodies}) !! () }
+    if more.try_converts > U32{0} { t.try_converts.try_reserve(Int{more.try_converts}) !! () }
+    if more.or_fallbacks > U32{0} { t.or_fallbacks.try_reserve(Int{more.or_fallbacks}) !! () }
+    if more.lambdas > U32{0} { t.lambdas.try_reserve(Int{more.lambdas}) !! () }
+    if more.ct_values > U32{0} { t.ct_values.try_reserve(Int{more.ct_values}) !! () }
+    if more.bindings > U32{0} { t.bindings.try_reserve(Int{more.bindings}) !! () }
+    if more.loop_heads > U32{0} { t.loop_heads.try_reserve(Int{more.loop_heads}) !! () }
+    if more.marked_kinds > U32{0} { t.marked_kinds.try_reserve(Int{more.marked_kinds}) !! () }
+    if more.markers > U32{0} { t.markers.try_reserve(Int{more.markers}) !! () }
+    if more.task_group_args > U32{0} { t.task_group_args.try_reserve(Int{more.task_group_args}) !! () }
+    if more.pattern_type_heads > U32{0} { t.pattern_type_heads.try_reserve(Int{more.pattern_type_heads}) !! () }
+    if more.list_pat_rests > U32{0} { t.list_pat_rests.try_reserve(Int{more.list_pat_rests}) !! () }
+}
+
+priv reloc_opt_word: fn(w: U32, off: U32) -> U32 {
+    if w == U32{0} { U32{0} } else { w + off }
+}
+
+priv reloc_opt_range: fn(w: U32, off: U32) -> U32 {
+    if w == common.AST_NO_RANGE { common.AST_NO_RANGE } else { w + off }
+}
+
+priv reloc_expr: fn(n: common.ExprNode, eo: U32) -> common.ExprNode {
+    if n.id == U32{0} { n } else { common.ExprNode{id: n.id + eo} }
+}
+
+priv reloc_stmt: fn(n: common.StmtNode, so: U32) -> common.StmtNode {
+    if n.id == U32{0} { n } else { common.StmtNode{id: n.id + so} }
+}
+
+priv reloc_pattern: fn(n: common.PatternNode, po: U32) -> common.PatternNode {
+    if n.id == U32{0} { n } else { common.PatternNode{id: n.id + po} }
+}
+
+priv reloc_opt_expr: fn(opt: ^common.ExprNode?, eo: U32) {
+    if opt.in_place() == .Val(n) { n = reloc_expr(n, eo) }
+}
+
+priv reloc_opt_stmt: fn(opt: ^common.StmtNode?, so: U32) {
+    if opt.in_place() == .Val(n) { n = reloc_stmt(n, so) }
+}
+
+priv reloc_opt_pattern: fn(opt: ^common.PatternNode?, po: U32) {
+    if opt.in_place() == .Val(n) { n = reloc_pattern(n, po) }
+}
+
+priv reloc_expr_list: fn(items: ^[common.ExprNode], eo: U32) {
+    loop i in 0..<items.len() { items[i] = reloc_expr(items[i], eo) }
+}
+
+priv reloc_stmt_list: fn(items: ^[common.StmtNode], so: U32) {
+    loop i in 0..<items.len() { items[i] = reloc_stmt(items[i], so) }
+}
+
+priv reloc_pattern_list: fn(items: ^[common.PatternNode], po: U32) {
+    loop i in 0..<items.len() { items[i] = reloc_pattern(items[i], po) }
+}
+
+priv reloc_opt_stmt_list: fn(opt: ^[common.StmtNode]?, so: U32) {
+    if opt.in_place() == .Val(items) { reloc_stmt_list(^items, so) }
+}
+
+priv reloc_str_part: fn(part: ^common.StrPart, eo: U32) {
+    if part.in_place() == .Interp(expr, _) { expr = reloc_expr(expr, eo) }
+}
+
+priv reloc_call_arg: fn(arg: ^common.CallArg, eo: U32, so: U32, po: U32) {
+    arg.expr = reloc_expr(arg.expr, eo)
+    if arg.flags.template_items.in_place() == .Val(items) {
+        loop i in 0..<items.len() { reloc_derive_body_item(^items[i], eo, so, po) }
+    }
+}
+
+priv reloc_call: fn(call: ^common.Call, eo: U32, so: U32, po: U32) {
+    loop i in 0..<call.args.len() { reloc_call_arg(^call.args[i], eo, so, po) }
+}
+
+priv reloc_typed_lit_body: fn(body: ^common.TypedLitBody, eo: U32) {
+    if body.in_place() == {
+        .Fields(fields) -> {
+            loop i in 0..<fields.len() { fields[i].value = reloc_expr(fields[i].value, eo) }
+        }
+        .Elements(elements) -> { reloc_expr_list(^elements, eo) }
+        .Entries(entries) -> {
+            loop i in 0..<entries.len() {
+                entries[i].key = reloc_expr(entries[i].key, eo)
+                entries[i].value = reloc_expr(entries[i].value, eo)
+            }
+        }
+        .Value(value) -> { value = reloc_expr(value, eo) }
+        .ByteText(_) | .Empty -> {}
+    }
+}
+
+priv reloc_enum_lit_arg: fn(arg: ^common.EnumLitArg, eo: U32) {
+    if arg.in_place() == {
+        .Positional(value) -> { value = reloc_expr(value, eo) }
+        .Named(_, expr) -> { expr = reloc_expr(expr, eo) }
+    }
+}
+
+priv reloc_or_fallback: fn(fb: ^common.OrFallback, eo: U32, so: U32, po: U32) {
+    if fb.in_place() == {
+        .Value(value) -> { value = reloc_expr(value, eo) }
+        .Block(body, value, _) -> {
+            reloc_stmt_list(^body, so)
+            reloc_opt_expr(^value, eo)
+        }
+        .Return(value, _) -> { reloc_opt_expr(^value, eo) }
+        .Panic(_, args) -> {
+            loop i in 0..<args.len() { reloc_call_arg(^args[i], eo, so, po) }
+        }
+        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+    }
+}
+
+priv reloc_lambda: fn(lambda: ^common.Lambda, eo: U32, so: U32) {
+    if lambda.body.in_place() == {
+        .Expr(value) -> { value = reloc_expr(value, eo) }
+        .Block(stmts) -> { reloc_stmt_list(^stmts, so) }
+    }
+}
+
+priv reloc_ct_value: fn(value: ^common.CtValue, eo: U32, so: U32) {
+    if value.in_place() == {
+        .List(values) -> {
+            loop i in 0..<values.len() { reloc_ct_value(^values[i], eo, so) }
+        }
+        .Map(entries) -> {
+            loop i in 0..<entries.len() { reloc_ct_value(^entries[i].value, eo, so) }
+        }
+        .Struct(_, fields) -> {
+            loop i in 0..<fields.len() { reloc_ct_value(^fields[i].value, eo, so) }
+        }
+        .Enum(_, _, args) -> {
+            loop i in 0..<args.len() { reloc_ct_value(^args[i].value, eo, so) }
+        }
+        .Present(inner) -> { reloc_ct_value(^inner, eo, so) }
+        .Failed(report) -> {
+            if report.in_place() == .Told(inner) { reloc_ct_value(^inner, eo, so) }
+        }
+        .Closure(closure) -> {
+            reloc_lambda(^closure.lambda, eo, so)
+            loop i in 0..<closure.captured.len() { reloc_ct_value(^closure.captured[i].value, eo, so) }
+        }
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Unit -> {}
+    }
+}
+
+priv reloc_opt_ct_value: fn(opt: ^common.CtValue?, eo: U32, so: U32) {
+    if opt.in_place() == .Val(inner) { reloc_ct_value(^inner, eo, so) }
+}
+
+priv reloc_marker: fn(marker: ^common.Marker, eo: U32, so: U32) {
+    loop i in 0..<marker.args.len() {
+        if marker.args[i].in_place() == .Expr(value) { value = reloc_expr(value, eo) }
+    }
+    reloc_opt_ct_value(^marker.ct, eo, so)
+}
+
+priv reloc_markers: fn(markers: ^[common.Marker], eo: U32, so: U32) {
+    loop i in 0..<markers.len() { reloc_marker(^markers[i], eo, so) }
+}
+
+priv reloc_opt_meta_attr: fn(meta: ^common.MetaAttr?, eo: U32) {
+    if meta.in_place() == .Val(m) {
+        loop i in 0..<m.fields.len() {
+            if m.fields[i].in_place() == {
+                .Category(value, _) -> { value = reloc_expr(value, eo) }
+                .Maturity(value, _) -> { value = reloc_expr(value, eo) }
+                .Unknown(_, value, _) -> { reloc_opt_expr(^value, eo) }
+                .Tunable(_) -> {}
+            }
+        }
+    }
+}
+
+priv reloc_binding: fn(binding: ^common.Binding, eo: U32, so: U32, po: U32) {
+    reloc_markers(^binding.markers, eo, so)
+    reloc_opt_meta_attr(^binding.meta, eo)
+    if binding.pattern.in_place() == .Val(bp) {
+        if bp.in_place() == .Refutable(pattern, fallback, _, _) {
+            pattern = reloc_pattern(pattern, po)
+            reloc_or_fallback(^fallback, eo, so, po)
+        }
+    }
+    binding.init = reloc_expr(binding.init, eo)
+    reloc_opt_ct_value(^binding.ct, eo, so)
+}
+
+priv reloc_for_kind: fn(kind: ^common.ForKind, eo: U32) {
+    if kind.in_place() == {
+        .Range(start, end, step, _) -> {
+            start = reloc_expr(start, eo)
+            end = reloc_expr(end, eo)
+            reloc_opt_expr(^step, eo)
+        }
+        .In(collection, step, _) -> {
+            collection = reloc_expr(collection, eo)
+            reloc_opt_expr(^step, eo)
+        }
+        .InMut(collection, step, _) -> {
+            collection = reloc_expr(collection, eo)
+            reloc_opt_expr(^step, eo)
+        }
+    }
+}
+
+priv reloc_loop_head: fn(head: ^common.LoopHead, eo: U32, so: U32, po: U32) {
+    if head.in_place() == {
+        .Forever -> {}
+        .While(cond) -> { cond = reloc_expr(cond, eo) }
+        .For(_, _, _, kind, _) -> { reloc_for_kind(^kind, eo) }
+        .Counted(init, cond, step) -> {
+            reloc_binding(^init, eo, so, po)
+            cond = reloc_expr(cond, eo)
+            reloc_opt_stmt(^step, so)
+        }
+    }
+}
+
+priv reloc_marked_kind: fn(kind: ^common.MarkedKind, eo: U32, so: U32) {
+    if kind.in_place() == {
+        .Unsafe(_, audit_expr) -> { reloc_opt_expr(^audit_expr, eo) }
+        .Impure(_, reason_expr) -> { reloc_opt_expr(^reason_expr, eo) }
+        .Switched(marker) -> { reloc_marker(^marker, eo, so) }
+        .ContextBlock(fields) -> {
+            loop i in 0..<fields.len() { fields[i].value = reloc_expr(fields[i].value, eo) }
+        }
+        .AssumeDet(_, reason_expr) -> { reason_expr = reloc_expr(reason_expr, eo) }
+        .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+    }
+}
+
+priv reloc_pat_slot: fn(slot: ^common.PatSlot, eo: U32, po: U32) {
+    if slot.in_place() == {
+        .Nested(pattern) -> { pattern = reloc_pattern(pattern, po) }
+        .Named(_, _, inner) -> { reloc_pat_slot(^inner, eo, po) }
+        .Value(value) -> { value = reloc_expr(value, eo) }
+        .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> {}
+    }
+}
+
+priv reloc_struct_pat_field: fn(field: ^common.StructPatField, eo: U32, po: U32) {
+    if field.in_place() == {
+        .Value(_, _, value) -> { value = reloc_expr(value, eo) }
+        .Nested(_, _, pattern) -> { pattern = reloc_pattern(pattern, po) }
+        .Bind(_, _, _, _) -> {}
+    }
+}
+
+priv reloc_param: fn(param: ^common.Param, eo: U32) {
+    reloc_opt_expr(^param.default, eo)
+}
+
+priv reloc_contract_clause: fn(clause: ^common.ContractClause, eo: U32) {
+    clause.cond = reloc_expr(clause.cond, eo)
+    clause.message_expr = reloc_expr(clause.message_expr, eo)
+}
+
+priv reloc_func: fn(func: ^common.Func, eo: U32, so: U32, po: U32) {
+    reloc_opt_meta_attr(^func.meta, eo)
+    reloc_opt_pattern(^func.head_pattern, po)
+    loop i in 0..<func.params.len() { reloc_param(^func.params[i], eo) }
+    loop i in 0..<func.pre.len() { reloc_contract_clause(^func.pre[i], eo) }
+    loop i in 0..<func.post.len() { reloc_contract_clause(^func.post[i], eo) }
+    reloc_markers(^func.markers, eo, so)
+    reloc_stmt_list(^func.body, so)
+}
+
+priv reloc_field: fn(field: ^common.Field, eo: U32, so: U32) {
+    reloc_markers(^field.serde_markers, eo, so)
+    reloc_opt_expr(^field.computed, eo)
+    reloc_opt_expr(^field.default, eo)
+    reloc_opt_ct_value(^field.default_ct, eo, so)
+}
+
+priv reloc_trait_impl_block: fn(block: ^common.TraitImplBlock, eo: U32, so: U32, po: U32) {
+    loop i in 0..<block.methods.len() { reloc_func(^block.methods[i], eo, so, po) }
+    loop i in 0..<block.constants.len() { block.constants[i].value = reloc_expr(block.constants[i].value, eo) }
+    reloc_markers(^block.markers, eo, so)
+}
+
+priv reloc_effect_impl: fn(eff: ^common.EffectImpl, eo: U32) {
+    reloc_opt_expr(^eff.irreversible, eo)
+    reloc_opt_expr(^eff.expert, eo)
+    reloc_opt_expr(^eff.access, eo)
+}
+
+priv reloc_derive_body_item: fn(item: ^common.DeriveBodyItem, eo: U32, so: U32, po: U32) {
+    if item.in_place() == {
+        .Item(inner) -> { reloc_item(^inner, eo, so, po) }
+        .Stmt(inner) -> { inner = reloc_stmt(inner, so) }
+        .If(cond, _, then_body, else_body, _) -> {
+            cond = reloc_expr(cond, eo)
+            loop i in 0..<then_body.len() { reloc_derive_body_item(^then_body[i], eo, so, po) }
+            if else_body.in_place() == .Val(eb) {
+                loop i in 0..<eb.len() { reloc_derive_body_item(^eb[i], eo, so, po) }
+            }
+        }
+        .Use(_, _) -> {}
+    }
+}
+
+priv reloc_role_impl: fn(decl: ^common.RoleImpl, eo: U32, so: U32, po: U32) {
+    if decl.group.in_place() == .Val(g) { reloc_markers(^g, eo, so) }
+    loop i in 0..<decl.params.len() { reloc_opt_expr(^decl.params[i].value, eo) }
+    if decl.body.in_place() == .Val(b) {
+        loop i in 0..<b.len() { reloc_derive_body_item(^b[i], eo, so, po) }
+    }
+}
+
+priv reloc_test_def: fn(def: ^common.TestDef, eo: U32, so: U32) {
+    reloc_opt_expr(^def.name_expr, eo)
+    reloc_opt_expr(^def.faults_expr, eo)
+    reloc_opt_expr(^def.expected_fail_expr, eo)
+    reloc_opt_expr(^def.reruns_expr, eo)
+    loop i in 0..<def.params.len() { reloc_param(^def.params[i], eo) }
+    reloc_stmt_list(^def.body, so)
+    loop i in 0..<def.pre.len() { reloc_contract_clause(^def.pre[i], eo) }
+}
+
+priv reloc_contrib_value: fn(cv: ^common.ContribValue, eo: U32) {
+    if cv.in_place() == {
+        .Expr(value) -> { value = reloc_expr(value, eo) }
+        .Env(value) -> {
+            loop i in 0..<value.fields.len() { value.fields[i].value = reloc_expr(value.fields[i].value, eo) }
+            loop i in 0..<value.services.len() {
+                loop j in 0..<value.services[i].fields.len() {
+                    value.services[i].fields[j].value = reloc_expr(value.services[i].fields[j].value, eo)
+                }
+            }
+        }
+        .Image(value) -> {
+            loop i in 0..<value.fields.len() {
+                if value.fields[i].value.in_place() == .Other(e) { e = reloc_expr(e, eo) }
+            }
+        }
+        .Profile(value) -> {
+            loop i in 0..<value.fields.len() { value.fields[i].value = reloc_expr(value.fields[i].value, eo) }
+        }
+        .Perf(value) -> {
+            loop i in 0..<value.budgets.len() {
+                loop j in 0..<value.budgets[i].fields.len() {
+                    value.budgets[i].fields[j].value = reloc_expr(value.budgets[i].fields[j].value, eo)
+                }
+            }
+            loop i in 0..<value.compile_workloads.len() {
+                value.compile_workloads[i].target = reloc_expr(value.compile_workloads[i].target, eo)
+                value.compile_workloads[i].patch = reloc_expr(value.compile_workloads[i].patch, eo)
+            }
+        }
+    }
+}
+
+priv reloc_item: fn(item: ^common.Item, eo: U32, so: U32, po: U32) {
+    if item.in_place() == {
+        .Func(value) -> { reloc_func(^value, eo, so, po) }
+        .Struct(def) -> {
+            loop i in 0..<def.fields.len() { reloc_field(^def.fields[i], eo, so) }
+            loop i in 0..<def.field_loops.len() {
+                def.field_loops[i].source = reloc_expr(def.field_loops[i].source, eo)
+                loop j in 0..<def.field_loops[i].fields.len() { reloc_field(^def.field_loops[i].fields[j], eo, so) }
+            }
+            loop i in 0..<def.methods.len() { reloc_func(^def.methods[i], eo, so, po) }
+            loop i in 0..<def.cli_bindings.len() {
+                reloc_markers(^def.cli_bindings[i].markers, eo, so)
+                def.cli_bindings[i].target = reloc_expr(def.cli_bindings[i].target, eo)
+            }
+            loop i in 0..<def.trait_impls.len() { reloc_trait_impl_block(^def.trait_impls[i], eo, so, po) }
+            reloc_markers(^def.serde_markers, eo, so)
+            reloc_markers(^def.type_markers, eo, so)
+            if def.marker.in_place() == .Val(m) { reloc_role_impl(^m, eo, so, po) }
+            if def.effect_impl.in_place() == .Val(e) { reloc_effect_impl(^e, eo) }
+            if def.fact.in_place() == .Val(f) { reloc_role_impl(^f, eo, so, po) }
+        }
+        .Enum(def) -> {
+            loop i in 0..<def.variants.len() {
+                reloc_opt_expr(^def.variants[i].discriminant_expr, eo)
+                reloc_markers(^def.variants[i].serde_markers, eo, so)
+            }
+            loop i in 0..<def.methods.len() { reloc_func(^def.methods[i], eo, so, po) }
+            loop i in 0..<def.trait_impls.len() { reloc_trait_impl_block(^def.trait_impls[i], eo, so, po) }
+            reloc_markers(^def.serde_markers, eo, so)
+            reloc_markers(^def.type_markers, eo, so)
+            if def.effect_impl.in_place() == .Val(e) { reloc_effect_impl(^e, eo) }
+            loop i in 0..<def.fields.len() { reloc_field(^def.fields[i], eo, so) }
+        }
+        .Distinct(def) -> { reloc_markers(^def.type_markers, eo, so) }
+        .TypeAlias(def) -> {
+            loop i in 0..<def.choices.len() { reloc_opt_expr(^def.choices[i].cond, eo) }
+        }
+        .UnitFamily(def) -> {
+            if def.dimension.in_place() == .Val(dim) {
+                if dim.in_place() == .Derived(expr) { expr = reloc_expr(expr, eo) }
+            }
+        }
+        .Trait(def) -> {
+            loop i in 0..<def.constants.len() { reloc_opt_expr(^def.constants[i].default, eo) }
+            loop i in 0..<def.methods.len() {
+                loop j in 0..<def.methods[i].params.len() { reloc_param(^def.methods[i].params[j], eo) }
+                reloc_opt_stmt_list(^def.methods[i].default_body, so)
+                reloc_markers(^def.methods[i].markers, eo, so)
+            }
+            reloc_markers(^def.markers, eo, so)
+            loop i in 0..<def.laws.len() { reloc_test_def(^def.laws[i], eo, so) }
+        }
+        .Impl(def) -> {
+            loop i in 0..<def.methods.len() { reloc_func(^def.methods[i], eo, so, po) }
+            loop i in 0..<def.constants.len() { def.constants[i].value = reloc_expr(def.constants[i].value, eo) }
+            reloc_markers(^def.markers, eo, so)
+            if def.derive.in_place() == .Val(d) { reloc_role_impl(^d, eo, so, po) }
+        }
+        .Const(def) -> {
+            def.value = reloc_expr(def.value, eo)
+            reloc_opt_meta_attr(^def.meta, eo)
+            reloc_markers(^def.markers, eo, so)
+            reloc_opt_ct_value(^def.ct, eo, so)
+        }
+        .Test(def) -> { reloc_test_def(^def, eo, so) }
+        .Module(def) -> {
+            loop i in 0..<def.args.len() {
+                if def.args[i].in_place() == .Value(expr, _) { expr = reloc_expr(expr, eo) }
+            }
+            if def.body.in_place() == .Val(items) {
+                loop i in 0..<items.len() { reloc_item(^items[i], eo, so, po) }
+            }
+            if def.config.in_place() == .Val(config) {
+                reloc_expr_list(^config.imports, eo)
+                reloc_expr_list(^config.members, eo)
+                loop i in 0..<config.contributions.len() { reloc_contrib_value(^config.contributions[i].value, eo) }
+            }
+            if def.foreign.in_place() == .Val(foreign) {
+                loop i in 0..<foreign.functions.len() {
+                    loop j in 0..<foreign.functions[i].params.len() { reloc_param(^foreign.functions[i].params[j], eo) }
+                }
+            }
+            reloc_markers(^def.markers, eo, so)
+        }
+        .Comptime(def) -> {
+            if def.origin.in_place() == .TemplateLoop(_, _, source) { source = reloc_expr(source, eo) }
+            loop i in 0..<def.body.len() { reloc_derive_body_item(^def.body[i], eo, so, po) }
+        }
+    }
+}
+
+priv reloc_applied_rules: fn(rules: ^[common.AppliedRuleApplication], eo: U32, so: U32) {
+    loop i in 0..<rules.len() { reloc_marker(^rules[i].marker, eo, so) }
+}
+
+priv ast_tables_relocate_in_place: fn(tables: ^common.ASTTables, off: ASTTableOffsets) {
+    eo: off.expr
+    so: off.stmt
+    po: off.pattern
+    loop row in 0..<tables.expr_tag.len() {
+        if tables.expr_tag[row] == {
+            .Str -> { tables.expr_a[row] = tables.expr_a[row] + off.list_str_part }
+            .StrMatchLit -> { tables.expr_a[row] = tables.expr_a[row] + off.list_str_match_part }
+            .BinMatchLit -> { tables.expr_a[row] = tables.expr_a[row] + off.list_bin_match_part }
+            .Int -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.ints
+            }
+            .Float -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.floats
+            }
+            .ListLit -> { tables.expr_a[row] = tables.expr_a[row] + off.list_expr }
+            .MemberSpread -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_expr_member
+            }
+            .Spread -> { tables.expr_a[row] = reloc_opt_word(tables.expr_a[row], eo) }
+            .MapLit -> { tables.expr_a[row] = tables.expr_a[row] + off.list_expr_pair }
+            .Index -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], eo)
+                tables.extra[b + 2] = tables.extra[b + 2] + off.index_kinds
+            }
+            .Slice -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], eo)
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], eo)
+                tables.extra[b + 3] = reloc_opt_word(tables.extra[b + 3], eo)
+            }
+            .Range -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], eo)
+            }
+            .Call -> { tables.expr_a[row] = tables.expr_a[row] + off.calls }
+            .Unary -> { tables.expr_b[row] = reloc_opt_word(tables.expr_b[row], eo) }
+            .Binary -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], eo)
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], eo)
+            }
+            .CompareChain -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_expr
+                tables.extra[b + 2] = tables.extra[b + 2] + off.list_bin_op
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_bool
+            }
+            .UnitLit -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], off.ints)
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], off.floats)
+            }
+            .Deref | .RawOf | .Copy | .Place | .Field | .Tainted | .Present | .Ok | .Err | .Paren -> {
+                tables.expr_a[row] = reloc_opt_word(tables.expr_a[row], eo)
+            }
+            .OptField -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+            }
+            .MethodCall -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 2] = tables.extra[b + 2] + off.list_type
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_type
+                tables.extra[b + 6] = tables.extra[b + 6] + off.list_call_arg
+            }
+            .OptMethodCall -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 2] = tables.extra[b + 2] + off.list_type
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_call_arg
+            }
+            .StructLit -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_type
+                tables.extra[b + 5] = tables.extra[b + 5] + off.list_expr_field
+            }
+            .TypedLit -> {
+                tables.expr_a[row] = reloc_opt_word(tables.expr_a[row], off.list_type)
+                tables.expr_b[row] = tables.expr_b[row] + off.typed_lit_bodies
+            }
+            .EnumLit -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_enum_lit_arg
+            }
+            .Todo -> { tables.expr_a[row] = reloc_opt_word(tables.expr_a[row], off.strings) }
+            .PatternTest -> {
+                tables.expr_a[row] = reloc_opt_word(tables.expr_a[row], eo)
+                tables.expr_b[row] = reloc_opt_word(tables.expr_b[row], po)
+            }
+            .Try -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.try_converts
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], eo)
+            }
+            .OrFallback -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.or_fallbacks
+            }
+            .If -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_stmt
+                tables.extra[b + 3] = reloc_opt_word(tables.extra[b + 3], eo)
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_stmt
+                tables.extra[b + 6] = reloc_opt_word(tables.extra[b + 6], eo)
+            }
+            .TupleLit -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_tuple_field
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], off.list_type)
+            }
+            .Lambda -> { tables.expr_a[row] = tables.expr_a[row] + off.lambdas }
+            .CallValue -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_call_arg
+            }
+            .PtrFromAddr -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 3] = tables.extra[b + 3] + off.list_type
+                tables.extra[b + 4] = reloc_opt_word(tables.extra[b + 4], eo)
+            }
+            .ComptimeName -> { tables.expr_b[row] = reloc_opt_word(tables.expr_b[row], off.ct_values) }
+            .TypeValue -> { tables.expr_a[row] = tables.expr_a[row] + off.list_type }
+            .Pipe -> {
+                b: Int{tables.expr_a[row]}
+                tables.expr_a[row] = tables.expr_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_pipe_step
+            }
+            .Bool | .Unit | .Char | .Ident | .Absent | .NoElse -> {}
+        }
+    }
+    loop row in 0..<tables.stmt_tag.len() {
+        if tables.stmt_tag[row] == {
+            .Expr -> { tables.stmt_a[row] = reloc_opt_word(tables.stmt_a[row], eo) }
+            .Val -> { tables.stmt_a[row] = tables.stmt_a[row] + off.bindings }
+            .Assign -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 4] = reloc_opt_word(tables.extra[b + 4], eo)
+            }
+            .Return -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+            }
+            .Switch -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_switch_arm
+                tables.extra[b + 3] = reloc_opt_range(tables.extra[b + 3], off.list_stmt)
+            }
+            .Jump -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 1] = reloc_opt_word(tables.extra[b + 1], off.list_named_span)
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], eo)
+            }
+            .Loop -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.loop_heads
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_stmt
+                tables.extra[b + 6] = reloc_opt_word(tables.extra[b + 6], off.list_named_span)
+            }
+            .Marked -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], off.markers)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.marked_kinds
+                tables.extra[b + 2] = tables.extra[b + 2] + off.list_stmt
+            }
+            .TaskGroup -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 3] = tables.extra[b + 3] + off.task_group_args
+                tables.extra[b + 4] = tables.extra[b + 4] + off.list_stmt
+            }
+            .AuthorityScope -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_named_span
+                tables.extra[b + 4] = reloc_opt_word(tables.extra[b + 4], off.list_named_span)
+                tables.extra[b + 5] = tables.extra[b + 5] + off.list_stmt
+            }
+            .ComptimeIf -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 3] = tables.extra[b + 3] + off.list_stmt
+                tables.extra[b + 5] = reloc_opt_range(tables.extra[b + 5], off.list_stmt)
+            }
+            .ComptimeSwitch -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_switch_arm
+                tables.extra[b + 3] = reloc_opt_range(tables.extra[b + 3], off.list_stmt)
+            }
+            .ComptimeBlock -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_stmt
+            }
+            .Emit -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+            }
+            .ScopeMember -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 3] = tables.extra[b + 3] + off.list_expr
+                tables.extra[b + 7] = tables.extra[b + 7] + off.list_stmt
+            }
+            .DeferClose -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 0] = reloc_opt_word(tables.extra[b + 0], eo)
+            }
+            .Defer -> {
+                b: Int{tables.stmt_a[row]}
+                tables.stmt_a[row] = tables.stmt_a[row] + off.extra
+                tables.extra[b + 7] = tables.extra[b + 7] + off.list_stmt
+            }
+        }
+    }
+    loop row in 0..<tables.pattern_tag.len() {
+        if tables.pattern_tag[row] == {
+            .Variant -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 1] = tables.extra[b + 1] + off.list_pat_slot
+            }
+            .Present | .Ok | .Err -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 3] = reloc_opt_word(tables.extra[b + 3], po)
+            }
+            .Absent -> {}
+            .Range -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.ints
+                tables.extra[b + 1] = tables.extra[b + 1] + off.ints
+            }
+            .Or -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_pattern
+            }
+            .Struct -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_struct_pat_field
+                tables.extra[b + 6] = reloc_opt_word(tables.extra[b + 6], off.pattern_type_heads)
+            }
+            .List -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_pat_slot
+                tables.extra[b + 2] = reloc_opt_word(tables.extra[b + 2], off.list_pat_rests)
+            }
+            .Map -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_map_pat_entry
+            }
+            .StrMatch -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_str_match_part
+            }
+            .BinMatch -> {
+                b: Int{tables.pattern_a[row]}
+                tables.pattern_a[row] = tables.pattern_a[row] + off.extra
+                tables.extra[b + 0] = tables.extra[b + 0] + off.list_bin_match_part
+            }
+        }
+    }
+    reloc_expr_list(^tables.list_expr, eo)
+    reloc_stmt_list(^tables.list_stmt, so)
+    reloc_pattern_list(^tables.list_pattern, po)
+    loop i in 0..<tables.list_call_arg.len() { reloc_call_arg(^tables.list_call_arg[i], eo, so, po) }
+    loop i in 0..<tables.list_str_part.len() { reloc_str_part(^tables.list_str_part[i], eo) }
+    loop i in 0..<tables.list_expr_pair.len() {
+        tables.list_expr_pair[i].key = reloc_expr(tables.list_expr_pair[i].key, eo)
+        tables.list_expr_pair[i].value = reloc_expr(tables.list_expr_pair[i].value, eo)
+    }
+    loop i in 0..<tables.list_expr_field.len() {
+        tables.list_expr_field[i].value = reloc_expr(tables.list_expr_field[i].value, eo)
+    }
+    loop i in 0..<tables.list_enum_lit_arg.len() { reloc_enum_lit_arg(^tables.list_enum_lit_arg[i], eo) }
+    loop i in 0..<tables.list_tuple_field.len() {
+        tables.list_tuple_field[i].value = reloc_expr(tables.list_tuple_field[i].value, eo)
+    }
+    loop i in 0..<tables.list_pipe_step.len() {
+        tables.list_pipe_step[i].value = reloc_expr(tables.list_pipe_step[i].value, eo)
+    }
+    loop i in 0..<tables.list_switch_arm.len() {
+        tables.list_switch_arm[i].cond = reloc_expr(tables.list_switch_arm[i].cond, eo)
+        reloc_stmt_list(^tables.list_switch_arm[i].body, so)
+    }
+    loop i in 0..<tables.list_pat_slot.len() { reloc_pat_slot(^tables.list_pat_slot[i], eo, po) }
+    loop i in 0..<tables.list_struct_pat_field.len() { reloc_struct_pat_field(^tables.list_struct_pat_field[i], eo, po) }
+    loop i in 0..<tables.list_map_pat_entry.len() {
+        tables.list_map_pat_entry[i].key = reloc_expr(tables.list_map_pat_entry[i].key, eo)
+        reloc_pat_slot(^tables.list_map_pat_entry[i].slot, eo, po)
+    }
+    loop i in 0..<tables.calls.len() { reloc_call(^tables.calls[i], eo, so, po) }
+    loop i in 0..<tables.typed_lit_bodies.len() { reloc_typed_lit_body(^tables.typed_lit_bodies[i], eo) }
+    loop i in 0..<tables.or_fallbacks.len() { reloc_or_fallback(^tables.or_fallbacks[i], eo, so, po) }
+    loop i in 0..<tables.lambdas.len() { reloc_lambda(^tables.lambdas[i], eo, so) }
+    loop i in 0..<tables.ct_values.len() { reloc_ct_value(^tables.ct_values[i], eo, so) }
+    loop i in 0..<tables.bindings.len() { reloc_binding(^tables.bindings[i], eo, so, po) }
+    loop i in 0..<tables.loop_heads.len() { reloc_loop_head(^tables.loop_heads[i], eo, so, po) }
+    loop i in 0..<tables.marked_kinds.len() { reloc_marked_kind(^tables.marked_kinds[i], eo, so) }
+    loop i in 0..<tables.markers.len() { reloc_marker(^tables.markers[i], eo, so) }
+    loop i in 0..<tables.task_group_args.len() {
+        reloc_opt_expr(^tables.task_group_args[i].limit, eo)
+        reloc_opt_expr(^tables.task_group_args[i].stack, eo)
+    }
+}
+
+ast_tables_merge_relocate: fn(
+    dst: ^common.ASTTables,
+    src_program: ^common.Program,
+    statement_rules: ^[common.AppliedRuleApplication],
+) {
+    off: ASTTableOffsets{
+        expr: (dst.expr_base + U32{dst.expr_tag.len()}) - src_program.tables.expr_base,
+        stmt: (dst.stmt_base + U32{dst.stmt_tag.len()}) - src_program.tables.stmt_base,
+        pattern: (dst.pattern_base + U32{dst.pattern_tag.len()}) - src_program.tables.pattern_base,
+        extra: U32{dst.extra.len()},
+        ints: U32{dst.ints.len()},
+        floats: U32{dst.floats.len()},
+        strings: U32{dst.strings.len()},
+        list_expr: U32{dst.list_expr.len()},
+        list_stmt: U32{dst.list_stmt.len()},
+        list_pattern: U32{dst.list_pattern.len()},
+        list_type: U32{dst.list_type.len()},
+        list_call_arg: U32{dst.list_call_arg.len()},
+        list_str_part: U32{dst.list_str_part.len()},
+        list_str_match_part: U32{dst.list_str_match_part.len()},
+        list_bin_match_part: U32{dst.list_bin_match_part.len()},
+        list_expr_member: U32{dst.list_expr_member.len()},
+        list_expr_pair: U32{dst.list_expr_pair.len()},
+        list_bin_op: U32{dst.list_bin_op.len()},
+        list_bool: U32{dst.list_bool.len()},
+        list_expr_field: U32{dst.list_expr_field.len()},
+        list_enum_lit_arg: U32{dst.list_enum_lit_arg.len()},
+        list_tuple_field: U32{dst.list_tuple_field.len()},
+        list_pipe_step: U32{dst.list_pipe_step.len()},
+        list_switch_arm: U32{dst.list_switch_arm.len()},
+        list_named_span: U32{dst.list_named_span.len()},
+        list_pat_slot: U32{dst.list_pat_slot.len()},
+        list_struct_pat_field: U32{dst.list_struct_pat_field.len()},
+        list_map_pat_entry: U32{dst.list_map_pat_entry.len()},
+        index_kinds: U32{dst.index_kinds.len()},
+        calls: U32{dst.calls.len()},
+        typed_lit_bodies: U32{dst.typed_lit_bodies.len()},
+        try_converts: U32{dst.try_converts.len()},
+        or_fallbacks: U32{dst.or_fallbacks.len()},
+        lambdas: U32{dst.lambdas.len()},
+        ct_values: U32{dst.ct_values.len()},
+        bindings: U32{dst.bindings.len()},
+        loop_heads: U32{dst.loop_heads.len()},
+        marked_kinds: U32{dst.marked_kinds.len()},
+        markers: U32{dst.markers.len()},
+        task_group_args: U32{dst.task_group_args.len()},
+        pattern_type_heads: U32{dst.pattern_type_heads.len()},
+        list_pat_rests: U32{dst.list_pat_rests.len()},
+    }
+    ast_tables_relocate_in_place(^src_program.tables, off)
+    loop i in 0..<src_program.items.len() { reloc_item(^src_program.items[i], off.expr, off.stmt, off.pattern) }
+    reloc_stmt_list(^src_program.script_body, off.stmt)
+    reloc_applied_rules(^src_program.applied_rules, off.expr, off.stmt)
+    reloc_applied_rules(^src_program.rule_facts, off.expr, off.stmt)
+    reloc_applied_rules(^statement_rules, off.expr, off.stmt)
+    common.compiler_transfer_rows<common.ASTExprKind>(^dst.expr_tag, ^src_program.tables.expr_tag)
+    common.compiler_transfer_rows<U32>(^dst.expr_span_start, ^src_program.tables.expr_span_start)
+    common.compiler_transfer_rows<U32>(^dst.expr_span_end, ^src_program.tables.expr_span_end)
+    common.compiler_transfer_rows<Int>(^dst.expr_fact_id, ^src_program.tables.expr_fact_id)
+    common.compiler_transfer_rows<U32>(^dst.expr_a, ^src_program.tables.expr_a)
+    common.compiler_transfer_rows<U32>(^dst.expr_b, ^src_program.tables.expr_b)
+    common.compiler_transfer_rows<common.ASTStmtKind>(^dst.stmt_tag, ^src_program.tables.stmt_tag)
+    common.compiler_transfer_rows<U32>(^dst.stmt_a, ^src_program.tables.stmt_a)
+    common.compiler_transfer_rows<U32>(^dst.stmt_b, ^src_program.tables.stmt_b)
+    common.compiler_transfer_rows<common.ASTPatternKind>(^dst.pattern_tag, ^src_program.tables.pattern_tag)
+    common.compiler_transfer_rows<U32>(^dst.pattern_a, ^src_program.tables.pattern_a)
+    common.compiler_transfer_rows<U32>(^dst.pattern_b, ^src_program.tables.pattern_b)
+    common.compiler_transfer_rows<U32>(^dst.extra, ^src_program.tables.extra)
+    common.compiler_transfer_rows<Int>(^dst.ints, ^src_program.tables.ints)
+    common.compiler_transfer_rows<Float>(^dst.floats, ^src_program.tables.floats)
+    common.compiler_transfer_rows<String>(^dst.strings, ^src_program.tables.strings)
+    common.compiler_transfer_rows<common.ExprNode>(^dst.list_expr, ^src_program.tables.list_expr)
+    common.compiler_transfer_rows<common.StmtNode>(^dst.list_stmt, ^src_program.tables.list_stmt)
+    common.compiler_transfer_rows<common.PatternNode>(^dst.list_pattern, ^src_program.tables.list_pattern)
+    common.compiler_transfer_rows<common.Type>(^dst.list_type, ^src_program.tables.list_type)
+    common.compiler_transfer_rows<common.CallArg>(^dst.list_call_arg, ^src_program.tables.list_call_arg)
+    common.compiler_transfer_rows<common.StrPart>(^dst.list_str_part, ^src_program.tables.list_str_part)
+    common.compiler_transfer_rows<common.StrMatchPart>(^dst.list_str_match_part, ^src_program.tables.list_str_match_part)
+    common.compiler_transfer_rows<common.BinMatchPart>(^dst.list_bin_match_part, ^src_program.tables.list_bin_match_part)
+    common.compiler_transfer_rows<common.ExprMember>(^dst.list_expr_member, ^src_program.tables.list_expr_member)
+    common.compiler_transfer_rows<common.ExprPair>(^dst.list_expr_pair, ^src_program.tables.list_expr_pair)
+    common.compiler_transfer_rows<common.BinOp>(^dst.list_bin_op, ^src_program.tables.list_bin_op)
+    common.compiler_transfer_rows<Bool>(^dst.list_bool, ^src_program.tables.list_bool)
+    common.compiler_transfer_rows<common.ExprField>(^dst.list_expr_field, ^src_program.tables.list_expr_field)
+    common.compiler_transfer_rows<common.EnumLitArg>(^dst.list_enum_lit_arg, ^src_program.tables.list_enum_lit_arg)
+    common.compiler_transfer_rows<common.TupleField>(^dst.list_tuple_field, ^src_program.tables.list_tuple_field)
+    common.compiler_transfer_rows<common.PipeStep>(^dst.list_pipe_step, ^src_program.tables.list_pipe_step)
+    common.compiler_transfer_rows<common.SwitchArm>(^dst.list_switch_arm, ^src_program.tables.list_switch_arm)
+    common.compiler_transfer_rows<common.NamedSpan>(^dst.list_named_span, ^src_program.tables.list_named_span)
+    common.compiler_transfer_rows<common.PatSlot>(^dst.list_pat_slot, ^src_program.tables.list_pat_slot)
+    common.compiler_transfer_rows<common.StructPatField>(^dst.list_struct_pat_field, ^src_program.tables.list_struct_pat_field)
+    common.compiler_transfer_rows<common.MapPatEntry>(^dst.list_map_pat_entry, ^src_program.tables.list_map_pat_entry)
+    common.compiler_transfer_rows<common.IndexKind>(^dst.index_kinds, ^src_program.tables.index_kinds)
+    common.compiler_transfer_rows<common.Call>(^dst.calls, ^src_program.tables.calls)
+    common.compiler_transfer_rows<common.TypedLitBody>(^dst.typed_lit_bodies, ^src_program.tables.typed_lit_bodies)
+    common.compiler_transfer_rows<common.TryConvert>(^dst.try_converts, ^src_program.tables.try_converts)
+    common.compiler_transfer_rows<common.OrFallback>(^dst.or_fallbacks, ^src_program.tables.or_fallbacks)
+    common.compiler_transfer_rows<common.Lambda>(^dst.lambdas, ^src_program.tables.lambdas)
+    common.compiler_transfer_rows<common.CtValue>(^dst.ct_values, ^src_program.tables.ct_values)
+    common.compiler_transfer_rows<common.Binding>(^dst.bindings, ^src_program.tables.bindings)
+    common.compiler_transfer_rows<common.LoopHead>(^dst.loop_heads, ^src_program.tables.loop_heads)
+    common.compiler_transfer_rows<common.MarkedKind>(^dst.marked_kinds, ^src_program.tables.marked_kinds)
+    common.compiler_transfer_rows<common.Marker>(^dst.markers, ^src_program.tables.markers)
+    common.compiler_transfer_rows<common.TaskGroupArgs>(^dst.task_group_args, ^src_program.tables.task_group_args)
+    common.compiler_transfer_rows<common.PatternTypeHead>(^dst.pattern_type_heads, ^src_program.tables.pattern_type_heads)
+    common.compiler_transfer_rows<common.ListPatRest>(^dst.list_pat_rests, ^src_program.tables.list_pat_rests)
+}
+
 common: module {
 // A reader's stop when its node is not the case it reads. Every reader is
 // reached only after its kind test (`ast_expr_kind(tables, node) == .Binary`,

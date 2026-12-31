@@ -574,6 +574,192 @@ failure_recheck_modules: fn(graph: RegistrationGraph, modules: [GraphModuleResul
     selected
 }
 
+// Per-module recheck plan for `failure_recheck`: parallel to `modules`, a
+// non-empty `owners[i]` lists the exact functions in `modules[i]` affected by
+// projected union contracts or surviving failure obligations, allowing
+// owner-granular rechecking; an empty `owners[i]` requests a full-module recheck.
+FailureRecheckPlan: struct {
+    modules: [Int],
+    owners: [[String]],
+}
+
+failure_recheck_plan: fn(graph: RegistrationGraph, modules: [GraphModuleResult], unions: Projected, infallible: [String]) -> FailureRecheckPlan {
+    ^union_ids: [U32:Bool]{}
+    ^union_keys: names_mod.name_table_sized(unions.keys.len() + 1)
+    loop key in unions.keys {
+        ^_: names_mod.name_intern(^union_keys, key)
+        if types.symbol_find(graph.symbols, key) == .Val(id) { union_ids[id.id] = true }
+    }
+    ^declaring: [Bool]{}
+    loop _ in modules { declaring.push(false) }
+    loop module_index_value in unions.modules { declaring[module_index_value] = true }
+    ^plain_keys: names_mod.name_table_sized(infallible.len() + 1)
+    loop key in infallible { ^_: names_mod.name_intern(^plain_keys, key) }
+    mark: failure_obligation_mark()
+    ^selected: [Int]{}
+    ^owners: [[String]]{}
+    loop (module_index_value, module_result) in modules {
+        ^recheck: declaring[module_index_value]
+        if !recheck && union_ids.len() > 0 {
+            recheck = failure_module_references(module_result, union_ids)
+        }
+        if !recheck {
+            loop diagnostic in module_result.diagnostics {
+                if diagnostic.severity != diagnostic_mod.ERROR { skip }
+                callee: failure_obligation_callee(diagnostic, mark)
+                recheck = if callee == .Val(key) { key == "" || names_mod.name_find(plain_keys, key) == None } else { unions.minted }
+                if recheck { break }
+            }
+        }
+        if !recheck { skip }
+        selected.push(module_index_value)
+        // Only owner-narrow clean non-Core modules when no union enum was minted.
+        ^full: unions.minted || names_mod.module_is_core(module_result.module_identity) || !module_result.complete || module_result.incomplete_reasons.len() > 0 || module_result.faults.len() > 0 || module_result.eval_answers.len() > 0 || module_result.exact_int_reachable || module_result.injected_function_keys.len() != module_result.tests.len() || module_result.functions.len() < 4
+        if !full && (module_result.injected_function_keys.len() > 0 || module_result.tests.len() > 0) {
+            loop test_fact in module_result.tests {
+                if !module_result.injected_function_keys.contains(test_fact.function.key) {
+                    full = true
+                    break
+                }
+            }
+        }
+        if full {
+            owners.push([String]{})
+            skip
+        }
+        has_unkeyed: module_result.diagnostics.len() > 0 || module_result.comptime_requests.len() > 0 || module_result.copy_events.len() > 0
+        span_map: sema_span_owner_map(module_result)
+        if has_unkeyed {
+            if !span_map.disjoint {
+                full = true
+            } else {
+                ^prev: -1
+                loop d in module_result.diagnostics {
+                    slot: sema_diagnostic_owner_slot(span_map, module_result.source_file, d)
+                    if slot < 0 || slot < prev {
+                        full = true
+                        break
+                    }
+                    prev = slot
+                }
+                if !full {
+                    prev = -1
+                    loop r in module_result.comptime_requests {
+                        slot: sema_span_owner_slot(span_map, r.span)
+                        if slot < 0 || slot < prev {
+                            full = true
+                            break
+                        }
+                        prev = slot
+                    }
+                }
+                if !full {
+                    prev = -1
+                    loop e in module_result.copy_events {
+                        slot: sema_span_owner_slot(span_map, e.span)
+                        if slot < 0 || slot < prev {
+                            full = true
+                            break
+                        }
+                        prev = slot
+                    }
+                }
+            }
+        }
+        if full {
+            owners.push([String]{})
+            skip
+        }
+        ^seen: [String:Bool]{}
+        ^keys: [String]{}
+        if declaring[module_index_value] {
+            loop f in module_result.functions {
+                if names_mod.name_find(union_keys, f.key) != None && !seen.has_key(f.key) {
+                    seen[f.key.copy()] = true
+                    keys.push(f.key.copy())
+                }
+            }
+        }
+        if union_ids.len() > 0 {
+            loop fact in module_result.call_facts {
+                if fact.callee == .Val(callee) && !types.symbol_is_local(callee) && union_ids.get(callee.id) != None {
+                    if fact.caller_key == "" {
+                        full = true
+                        break
+                    }
+                    if !seen.has_key(fact.caller_key) {
+                        seen[fact.caller_key.copy()] = true
+                        keys.push(fact.caller_key.copy())
+                    }
+                }
+            }
+            if !full {
+                loop reference in module_result.name_references {
+                    if !types.symbol_is_local(reference.symbol.id) && union_ids.get(reference.symbol.id.id) != None {
+                        if reference.body == "" {
+                            full = true
+                            break
+                        }
+                        if !seen.has_key(reference.body) {
+                            seen[reference.body.copy()] = true
+                            keys.push(reference.body.copy())
+                        }
+                    }
+                }
+            }
+        }
+        if !full {
+            loop diagnostic in module_result.diagnostics {
+                if diagnostic.severity != diagnostic_mod.ERROR { skip }
+                callee: failure_obligation_callee(diagnostic, mark)
+                if callee == .Val(key) && (key == "" || names_mod.name_find(plain_keys, key) == None) {
+                    slot: sema_diagnostic_owner_slot(span_map, module_result.source_file, diagnostic)
+                    if slot < 0 || slot >= module_result.functions.len() {
+                        full = true
+                        break
+                    }
+                    owner_key: module_result.functions[slot].key
+                    if owner_key == "" {
+                        full = true
+                        break
+                    }
+                    if !seen.has_key(owner_key) {
+                        seen[owner_key.copy()] = true
+                        keys.push(owner_key.copy())
+                    }
+                }
+            }
+        }
+        if !full && (keys.len() == 0 || keys.len() * 2 >= module_result.functions.len()) {
+            full = true
+        }
+        if !full {
+            slots: slots2(module_result.functions)
+            loop key in keys {
+                slot: comptime_key_row(slots, key) ?? -1
+                if slot < 0 || module_result.functions[slot].stand_in || module_result.functions[slot].tree.templates.len() > 0 || module_result.injected_function_keys.contains(key) {
+                    full = true
+                    break
+                }
+            }
+        }
+        if !full && (module_result.comptime_requests.len() > 0 || module_result.diagnostics.len() > 0) {
+            loop source in module_result.comptime_body_sources {
+                if seen.has_key(source.function_key) && source.eval_module != None {
+                    full = true
+                    break
+                }
+            }
+        }
+        if full {
+            owners.push([String]{})
+        } else {
+            owners.push(^^keys)
+        }
+    }
+    FailureRecheckPlan{modules: ^^selected, owners: ^^owners}
+}
+
 // Every body is checked once and the `T Never!` projection is reconciled
 // afterwards. A module checked before the solve projected `projected` takes it
 // here: each projected function's checked signature names the `T Never!`

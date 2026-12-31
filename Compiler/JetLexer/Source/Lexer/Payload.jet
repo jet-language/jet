@@ -477,7 +477,7 @@ shifted_span: fn(span: foundation.Span, offset: Int) -> foundation.Span {
 // recording E0088 bidirectional-control diagnostics in `bidi_diagnostics` so
 // chunked lexing keeps payload, bidi and terminator diagnostics in exact
 // one-thread order.
-lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, skip_first: Bool, tables: ^shared.TokenTables, terminator_diagnostics: ^[foundation.Diagnostic], bidi_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
+lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, skip_first: Bool, has_non_ascii: Bool, has_gap_issue: Bool, tables: ^shared.TokenTables, terminator_diagnostics: ^[foundation.Diagnostic], bidi_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
     facts_len: facts.len()
     fact_count: facts_len >> 2
     events_len: events.len()
@@ -520,20 +520,27 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
         kind: facts[base]
         start: facts[base + 1]
         end: facts[base + 2]
-        if cursor < start {
+        flags: facts[base + 3]
+        if has_gap_issue && cursor < start {
             if cursor + 1 == start && start <= source_len && ASCII_WS_TABLE[Int{source[cursor]}] != (U8{0}) {
                 cursor = start
             } else {
                 // Fast path: skip ordinary ASCII whitespace inline without entering gap_diagnostic.
                 limit: if start < source_len { start } else { source_len }
-                loop cursor + 8 <= limit && ((source[cursor] ~ (U8{32})) | (source[cursor + 1] ~ (U8{32})) | (source[cursor + 2] ~ (U8{32})) | (source[cursor + 3] ~ (U8{32})) | (source[cursor + 4] ~ (U8{32})) | (source[cursor + 5] ~ (U8{32})) | (source[cursor + 6] ~ (U8{32})) | (source[cursor + 7] ~ (U8{32}))) == (U8{0}) {
-                    cursor += 8
-                }
-                loop cursor + 4 <= limit && ((source[cursor] ~ (U8{32})) | (source[cursor + 1] ~ (U8{32})) | (source[cursor + 2] ~ (U8{32})) | (source[cursor + 3] ~ (U8{32}))) == (U8{0}) {
-                    cursor += 4
-                }
-                loop cursor < limit && ASCII_WS_TABLE[Int{source[cursor]}] != (U8{0}) {
-                    cursor += 1
+                if cursor >= 0 {
+                    #Raw("0 <= cursor <= limit <= source.len(), and ASCII_WS_TABLE has 256 U8 entries") {
+                        #Unchecked(bounds) {
+                            loop cursor + 8 <= limit && ((source[cursor] ~ (U8{32})) | (source[cursor + 1] ~ (U8{32})) | (source[cursor + 2] ~ (U8{32})) | (source[cursor + 3] ~ (U8{32})) | (source[cursor + 4] ~ (U8{32})) | (source[cursor + 5] ~ (U8{32})) | (source[cursor + 6] ~ (U8{32})) | (source[cursor + 7] ~ (U8{32}))) == (U8{0}) {
+                                cursor += 8
+                            }
+                            loop cursor + 4 <= limit && ((source[cursor] ~ (U8{32})) | (source[cursor + 1] ~ (U8{32})) | (source[cursor + 2] ~ (U8{32})) | (source[cursor + 3] ~ (U8{32}))) == (U8{0}) {
+                                cursor += 4
+                            }
+                            loop cursor < limit && ASCII_WS_TABLE[Int{source[cursor]}] != (U8{0}) {
+                                cursor += 1
+                            }
+                        }
+                    }
                 }
                 if cursor < start {
                     gap_diagnostic(source, facts, cursor, start, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
@@ -550,10 +557,19 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
                 tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             kind == shared.TOKEN_IDENT -> {
-                text: intern_identifier_nfc(^tables, source, start, end)
-                if !allow_reserved_identifiers && end - start >= 2 && source[start] == (U8{95}) && source[start + 1] == (U8{95}) {
+                text: if (flags & shared.FACT_ASCII_IDENT) != 0 {
+                    bounded_end: if end > source_len { source_len } else { end }
+                    if start >= bounded_end { names.name_empty() } else { names.name_intern_bytes(^tables.names, source, start, bounded_end) }
+                } else {
+                    intern_identifier_nfc(^tables, source, start, end)
+                }
+                if !allow_reserved_identifiers && end - start >= 2 && start >= 0 && start + 1 < source_len && source[start] == (U8{95}) && source[start + 1] == (U8{95}) {
                     ^_: identifier_respelling(source, start, end, allow_reserved_identifiers, ^diagnostics)
                 }
+                tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
+            }
+            kind == shared.TOKEN_LINE_COMMENT -> {
+                text: intern_source(^tables, source, start, end)
                 tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             else -> {
@@ -569,7 +585,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
         index += 1
         base += 4
     }
-    if cursor < to {
+    if has_gap_issue && cursor < to {
         limit: if to < source_len { to } else { source_len }
         loop cursor < limit && ASCII_WS_TABLE[Int{source[cursor]}] != (U8{0}) {
             cursor += 1
@@ -579,8 +595,8 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
         }
     }
     // An interpolation's nested source is a copy of bytes the depth-0 range
-    // already covers.
-    if depth == 0 { report_bidi_controls(source, from, to, ^bidi_diagnostics) }
+    // already covers. Pure-ASCII sources cannot contain UTF-8 bidi controls (0xE2 ...).
+    if depth == 0 && has_non_ascii { report_bidi_controls(source, from, to, ^bidi_diagnostics) }
     LexedTokens{tokens: ^^tokens, diagnostics: ^^diagnostics}
 }
 
@@ -648,14 +664,15 @@ preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fact_cou
     path_start: facts[start_index * 4 + 1]
     ^prev_end: facts[start_index * 4 + 2]
     ^cursor: start_index + 1
-    ^touching_ascii: range_is_ascii(source, path_start, prev_end)
+    ^touching_ascii: (facts[start_index * 4 + 3] & shared.FACT_ASCII_IDENT) != 0 || range_is_ascii(source, path_start, prev_end)
     ^joined: ""
     loop cursor + 1 < fact_count && facts[cursor * 4] == shared.TOKEN_DOT && facts[cursor * 4 + 1] == prev_end && facts[(cursor + 1) * 4] == shared.TOKEN_IDENT {
         dot_end: facts[cursor * 4 + 2]
         seg_start: facts[(cursor + 1) * 4 + 1]
         seg_end: facts[(cursor + 1) * 4 + 2]
+        seg_ascii: (facts[(cursor + 1) * 4 + 3] & shared.FACT_ASCII_IDENT) != 0 || range_is_ascii(source, seg_start, seg_end)
         if {
-            touching_ascii && seg_start == dot_end && range_is_ascii(source, seg_start, seg_end) -> {
+            touching_ascii && seg_start == dot_end && seg_ascii -> {
                 ^_: names.name_intern_bytes(^tables.names, source, path_start, seg_end)
             }
             else -> {
@@ -674,23 +691,27 @@ preintern_dotted_path: fn(source: [U8], facts: [Int], start_index: Int, fact_cou
 }
 
 range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
-    ^at: start
+    ^at: if start < 0 { 0 } else { start }
     limit: if end < source.len() { end } else { source.len() }
-    loop at + 8 <= limit {
-        if ((source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]) & (U8{128})) != (U8{0}) {
-            return false
+    #Raw("0 <= at <= limit <= source.len(), so at + 0..7 lies in bounds") {
+        #Unchecked(bounds) {
+            loop at + 8 <= limit {
+                if ((source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]) & (U8{128})) != (U8{0}) {
+                    return false
+                }
+                at += 8
+            }
+            loop at + 4 <= limit {
+                if ((source[at] | source[at + 1] | source[at + 2] | source[at + 3]) & (U8{128})) != (U8{0}) {
+                    return false
+                }
+                at += 4
+            }
+            loop at < limit {
+                if (source[at] & (U8{128})) != (U8{0}) { return false }
+                at += 1
+            }
         }
-        at += 8
-    }
-    loop at + 4 <= limit {
-        if ((source[at] | source[at + 1] | source[at + 2] | source[at + 3]) & (U8{128})) != (U8{0}) {
-            return false
-        }
-        at += 4
-    }
-    loop at < limit {
-        if (source[at] & (U8{128})) != (U8{0}) { return false }
-        at += 1
     }
     true
 }
@@ -710,20 +731,23 @@ bidi_control_at: fn(source: [U8], at: Int) -> Bool {
 // (high bit set), so 16-byte / 8-byte ASCII blocks skip in one check.
 report_bidi_controls: fn(source: [U8], from: Int, to: Int, diagnostics: ^[foundation.Diagnostic]) {
     limit: if to < source.len() { to } else { source.len() }
-    ^at: from
+    ^at: if from < 0 { 0 } else { from }
     loop at < limit {
-        loop at + 16 <= limit {
-            lo: source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]
-            hi: source[at + 8] | source[at + 9] | source[at + 10] | source[at + 11] | source[at + 12] | source[at + 13] | source[at + 14] | source[at + 15]
-            if ((lo | hi) & (U8{128})) == (U8{0}) {
-                at += 16
-                skip
+        #Raw("0 <= at <= limit <= source.len(), so at + 0..15 lies in bounds") {
+            #Unchecked(bounds) {
+                loop at + 16 <= limit {
+                    lo: source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]
+                    hi: source[at + 8] | source[at + 9] | source[at + 10] | source[at + 11] | source[at + 12] | source[at + 13] | source[at + 14] | source[at + 15]
+                    if ((lo | hi) & (U8{128})) == (U8{0}) {
+                        at += 16
+                        skip
+                    }
+                    break
+                }
+                if at + 8 <= limit && ((source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]) & (U8{128})) == (U8{0}) {
+                    at += 8
+                }
             }
-            break
-        }
-        if at + 8 <= limit && ((source[at] | source[at + 1] | source[at + 2] | source[at + 3] | source[at + 4] | source[at + 5] | source[at + 6] | source[at + 7]) & (U8{128})) == (U8{0}) {
-            at += 8
-            skip
         }
         if at >= limit { break }
         if source[at] == (U8{226}) && bidi_control_at(source, at) {
@@ -743,7 +767,7 @@ lex_payload_at_depth: fn(source: [U8], config_surface: Bool, allow_reserved_iden
     scanned: shared.raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     if scanned.has_paste { tables.has_paste = true }
     ^unused: [foundation.Diagnostic]{}
-    shared.lex_payload_from_facts(source, facts, [Int]{}, config_surface, allow_reserved_identifiers, depth, 0, source.len(), ^tables, ^unused)
+    shared.lex_payload_from_facts(source, facts, [Int]{}, config_surface, allow_reserved_identifiers, depth, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^unused)
 }
 
 lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, span: foundation.Span, tables: ^shared.TokenTables, diagnostics: ^[foundation.Diagnostic]) -> [shared.Token] {
@@ -911,15 +935,19 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             if literal_start == start && literal.len() == 0 { literal_start = cursor }
         }
         // Bulk-copy plain ASCII runs inline.
-        if cursor < end && cursor < source_len && DECODE_ASCII_OK[Int{source[cursor]}] != (U8{0}) {
+        if cursor >= 0 && cursor < end && cursor < source_len && DECODE_ASCII_OK[Int{source[cursor]}] != (U8{0}) {
             run_start: cursor
             cursor += 1
             limit: if end < source_len { end } else { source_len }
-            loop cursor + 4 <= limit && (DECODE_ASCII_OK[Int{source[cursor]}] & DECODE_ASCII_OK[Int{source[cursor + 1]}] & DECODE_ASCII_OK[Int{source[cursor + 2]}] & DECODE_ASCII_OK[Int{source[cursor + 3]}]) != (U8{0}) {
-                cursor += 4
-            }
-            loop cursor < limit && DECODE_ASCII_OK[Int{source[cursor]}] != (U8{0}) {
-                cursor += 1
+            #Raw("0 <= cursor <= limit <= source.len(), and DECODE_ASCII_OK has 256 U8 entries") {
+                #Unchecked(bounds) {
+                    loop cursor + 4 <= limit && (DECODE_ASCII_OK[Int{source[cursor]}] & DECODE_ASCII_OK[Int{source[cursor + 1]}] & DECODE_ASCII_OK[Int{source[cursor + 2]}] & DECODE_ASCII_OK[Int{source[cursor + 3]}]) != (U8{0}) {
+                        cursor += 4
+                    }
+                    loop cursor < limit && DECODE_ASCII_OK[Int{source[cursor]}] != (U8{0}) {
+                        cursor += 1
+                    }
+                }
             }
             literal.extend(source[run_start..<cursor])
             decoded.extend(source[run_start..<cursor])
@@ -1436,7 +1464,7 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[foundation.Diagn
 // arithmetic for literals up to 60 bits and promotes seamlessly to exact
 // arbitrary-precision Int for larger literals.
 parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
-    if start >= end { return None }
+    if start < 0 || start >= end || end > source.len() { return None }
     ^radix: I64{10}
     ^max_fast_digits: I64{18}
     ^i: start
@@ -1464,39 +1492,43 @@ parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
     ^saw_digit: false
     ^acc: I64{0}
     ^sig_digits: I64{0}
-    loop i < end {
-        b: source[i]
-        if b == (U8{95}) {
-            i += 1
-            skip
-        }
-        dv: DIGIT_VAL_TABLE[Int{b}]
-        if dv == (U8{255}) || I64{dv} >= radix { return None }
-        d: I64{dv}
-        saw_digit = true
-        if sig_digits < max_fast_digits {
-            acc = wrapping(wrapping(acc * radix) + d)
-            if acc != I64{0} { sig_digits = wrapping(sig_digits + I64{1}) }
-            i += 1
-            skip
-        }
-        // Promote to exact arbitrary-precision Int for >60-bit integer literals.
-        ^big: Int{acc}
-        big_radix: Int{radix}
-        big = big * big_radix + Int{dv}
-        i += 1
-        loop i < end {
-            bb: source[i]
-            if bb == (U8{95}) {
+    #Raw("0 <= i <= end <= source.len(), and DIGIT_VAL_TABLE has 256 U8 entries") {
+        #Unchecked(bounds) {
+            loop i < end {
+                b: source[i]
+                if b == (U8{95}) {
+                    i += 1
+                    skip
+                }
+                dv: DIGIT_VAL_TABLE[Int{b}]
+                if dv == (U8{255}) || I64{dv} >= radix { return None }
+                d: I64{dv}
+                saw_digit = true
+                if sig_digits < max_fast_digits {
+                    acc = wrapping(wrapping(acc * radix) + d)
+                    if acc != I64{0} { sig_digits = wrapping(sig_digits + I64{1}) }
+                    i += 1
+                    skip
+                }
+                // Promote to exact arbitrary-precision Int for >60-bit integer literals.
+                ^big: Int{acc}
+                big_radix: Int{radix}
+                big = big * big_radix + Int{dv}
                 i += 1
-                skip
+                loop i < end {
+                    bb: source[i]
+                    if bb == (U8{95}) {
+                        i += 1
+                        skip
+                    }
+                    bdv: DIGIT_VAL_TABLE[Int{bb}]
+                    if bdv == (U8{255}) || I64{bdv} >= radix { return None }
+                    big = big * big_radix + Int{bdv}
+                    i += 1
+                }
+                return Val(big)
             }
-            bdv: DIGIT_VAL_TABLE[Int{bb}]
-            if bdv == (U8{255}) || I64{bdv} >= radix { return None }
-            big = big * big_radix + Int{bdv}
-            i += 1
         }
-        return Val(big)
     }
     if !saw_digit { return None }
     Val(Int{acc})
@@ -1714,6 +1746,30 @@ for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: names.Name, con
         return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
     }
     if kind == shared.TOKEN_STRING {
+        if (facts[index * 4 + 3] & shared.FACT_PLAIN_STR_OK) != 0 && end >= start + 2 {
+            c_start: start + 1
+            c_end: end - 1
+            decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
+            return {
+                decoded: decoded_name,
+                keep: true,
+                literal: literal_row(
+                    ^tables,
+                    text_literal(
+                        0,
+                        [shared.StringPart]{
+                            shared.StringPart{
+                                kind: shared.STRING_PART_TEXT,
+                                span: foundation.Span{start: c_start, end: c_end},
+                                text: decoded_name,
+                                byte: 0,
+                                tokens: [shared.Token]{},
+                            },
+                        },
+                    ),
+                ),
+            }
+        }
         triple: end - start >= 6 && source[start] == (U8{34}) && source[start + 1] == (U8{34}) && source[start + 2] == (U8{34})
         if triple && shared.raw_foreign_body_at(source, facts, index) {
             body_name: intern_source(^tables, source, start + 3, end - 3)
@@ -1745,11 +1801,17 @@ for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: names.Name, con
             c_start: start + 1
             c_end: end - 1
             ^scan_at: c_start
-            loop scan_at + 4 <= c_end && (PLAIN_PAYLOAD_OK[Int{source[scan_at]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 1]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 2]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 3]}]) != (U8{0}) {
-                scan_at += 4
-            }
-            loop scan_at < c_end && PLAIN_PAYLOAD_OK[Int{source[scan_at]}] != (U8{0}) {
-                scan_at += 1
+            if c_start >= 0 && c_end <= source.len() {
+                #Raw("0 <= c_start <= scan_at <= c_end <= source.len(), and PLAIN_PAYLOAD_OK has 256 U8 entries") {
+                    #Unchecked(bounds) {
+                        loop scan_at + 4 <= c_end && (PLAIN_PAYLOAD_OK[Int{source[scan_at]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 1]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 2]}] & PLAIN_PAYLOAD_OK[Int{source[scan_at + 3]}]) != (U8{0}) {
+                            scan_at += 4
+                        }
+                        loop scan_at < c_end && PLAIN_PAYLOAD_OK[Int{source[scan_at]}] != (U8{0}) {
+                            scan_at += 1
+                        }
+                    }
+                }
             }
             if scan_at == c_end {
                 decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
@@ -1789,7 +1851,7 @@ for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: names.Name, con
         }
         return {decoded: names.name_intern(^tables.names, decode_char(foundation.byte_text(source, start, end), start, ^diagnostics)), keep: true, literal: -1}
     }
-    if kind == shared.TOKEN_BLOCK_COMMENT && shared.scan_block_comment_end(source, start) < 0 {
+    if kind == shared.TOKEN_BLOCK_COMMENT && (facts[index * 4 + 3] & shared.FACT_UNCLOSED_BLOCK_COMMENT) != 0 {
         add_diagnostic(^diagnostics, "E0002", start, end, "this `{syntax_registry.BLOCK_COMMENT_OPEN}` comment never gets a closing `{syntax_registry.BLOCK_COMMENT_CLOSE}`", "a block comment starts with `{syntax_registry.BLOCK_COMMENT_OPEN}` and runs until a matching `{syntax_registry.BLOCK_COMMENT_CLOSE}`", "add a `{syntax_registry.BLOCK_COMMENT_CLOSE}` to close the comment")
     }
     {decoded: text, keep: true, literal: -1}
@@ -1912,9 +1974,9 @@ shifted_diagnostic: fn(diagnostic: ^foundation.Diagnostic, offset: Int) {
 // `events` of the same facts apply in the same walk: each event's `;`
 // lands before its fact's token, and its diagnostics go to
 // `terminator_diagnostics`.
-lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, tables: ^TokenTables, terminator_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
+lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_surface: Bool, allow_reserved_identifiers: Bool, depth: Int, from: Int, to: Int, has_non_ascii: Bool, has_gap_issue: Bool, tables: ^TokenTables, terminator_diagnostics: ^[foundation.Diagnostic]) -> LexedTokens {
     ^bidi_diagnostics: [foundation.Diagnostic]{}
-    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, depth, from, to, false, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
+    lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, depth, from, to, false, has_non_ascii, has_gap_issue, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
     if bidi_diagnostics.len() > 0 {
         ^diagnostics: ^^lexed.diagnostics
         diagnostics.extend(bidi_diagnostics)

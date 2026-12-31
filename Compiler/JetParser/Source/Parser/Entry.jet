@@ -1333,28 +1333,25 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], base_tables: ^lexer.To
         foundation.compiler_transfer_rows<foundation.ImportDecl>(^program.imports, ^outputs[index].program.imports)
         if index == 0 {
             nodes.ast_tables_transfer(^program.tables, ^outputs[0].program.tables)
+            if outputs.len() > 1 {
+                ^more: views.ast_table_offsets_zero()
+                loop k in 1..<outputs.len() {
+                    views.ast_table_offsets_add(^more, outputs[k].program.tables)
+                }
+                views.ast_tables_reserve_more(^program.tables, more)
+            }
             foundation.compiler_transfer_rows<foundation.Item>(^program.items, ^outputs[index].program.items)
             foundation.compiler_transfer_rows<foundation.StmtNode>(^program.script_body, ^outputs[index].program.script_body)
             foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^program.applied_rules, ^outputs[index].program.applied_rules)
             foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^program.rule_facts, ^outputs[index].program.rule_facts)
             foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
         } else {
-            chunk_ast: outputs[index].program.tables
-            loop item in outputs[index].program.items {
-                program.items.push(views.ast_copy_item(chunk_ast, chunk_ast, item, ^program.tables))
-            }
-            loop stmt in outputs[index].program.script_body {
-                program.script_body.push(views.ast_copy_stmt(chunk_ast, chunk_ast, stmt, ^program.tables))
-            }
-            loop rule in outputs[index].program.applied_rules {
-                program.applied_rules.push(views.ast_copy_applied_rule(chunk_ast, chunk_ast, rule, ^program.tables))
-            }
-            loop rule in outputs[index].program.rule_facts {
-                program.rule_facts.push(views.ast_copy_applied_rule(chunk_ast, chunk_ast, rule, ^program.tables))
-            }
-            loop rule in outputs[index].statement_rules {
-                statement_rules.push(views.ast_copy_applied_rule(chunk_ast, chunk_ast, rule, ^program.tables))
-            }
+            views.ast_tables_merge_relocate(^program.tables, ^outputs[index].program, ^outputs[index].statement_rules)
+            foundation.compiler_transfer_rows<foundation.Item>(^program.items, ^outputs[index].program.items)
+            foundation.compiler_transfer_rows<foundation.StmtNode>(^program.script_body, ^outputs[index].program.script_body)
+            foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^program.applied_rules, ^outputs[index].program.applied_rules)
+            foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^program.rule_facts, ^outputs[index].program.rule_facts)
+            foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
         }
         foundation.compiler_transfer_rows<foundation.PolicyDeclaration>(^program.policy_declarations, ^outputs[index].program.policy_declarations)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^outputs[index].diagnostics)
@@ -1471,6 +1468,26 @@ import_roots: fn(tables: lexer.TokenTables, imports: [foundation.ImportDecl], it
     }
 }
 
+priv has_core_mem_import: fn(tables: lexer.TokenTables, imports: [foundation.ImportDecl]) -> Bool {
+    loop declaration in imports {
+        if declaration.kind == {
+            .Module(name, _) -> {
+                if name == names.NAME_CORE_MEM { return true }
+            }
+            .Unqualified(module_alias, _, items, _, _) -> {
+                if module_alias == names.NAME_CORE_MEM && items.len() > 0 { return true }
+                if lexer.token_name_text(tables, module_alias) == "core" {
+                    loop item in items {
+                        if lexer.token_name_text(tables, item.original) == "mem" { return true }
+                    }
+                }
+            }
+            .File(_, _) -> {}
+        }
+    }
+    false
+}
+
 // L0103 an import's local name is read when the file spells it outside every
 // import declaration, interpolations included. The module root of a member
 // import (`b` in `use b.[f]`) reads that name as well. A body-less
@@ -1487,9 +1504,12 @@ used_import_names: fn(tokens: [lexer.Token], tables: lexer.TokenTables, imports:
     }
     indexed_spans: import_span_index(import_spans)
     // Per name id: whether the name is a candidate, and whether it is used.
+    total_names: names.name_count(tables.names)
     ^candidate_ids: [Bool]{}
     ^used_ids: [Bool]{}
-    loop _ in 0..<names.name_count(tables.names) {
+    candidate_ids.try_reserve(total_names) !! ()
+    used_ids.try_reserve(total_names) !! ()
+    loop _ in 0..<total_names {
         candidate_ids.push(false)
         used_ids.push(false)
     }
@@ -1501,9 +1521,100 @@ used_import_names: fn(tokens: [lexer.Token], tables: lexer.TokenTables, imports:
     loop name in used {
         if names.name_find(tables.names, name) == .Val(found) { used_ids[names.name_index(found)] = true }
     }
-    collect_used_import_names(tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
-    collect_marker_import_names(tokens, tables, candidates, ^used)
-    if low_level_tier_spelled(tokens, tables) {
+    // Pre-resolve PascalCase marker qualifier spellings to local Name ids so
+    // the fused single pass checks marker heads without String allocations.
+    ^marker_aliases: [String]{}
+    ^marker_spelling_ids: [Int]{}
+    ^marker_matched: [Bool]{}
+    loop candidate in candidates {
+        spelled: casing.sema_casing_marker_qualifier(candidate)
+        if spelled != candidate {
+            if names.name_find(tables.names, spelled) == .Val(found_spelled) {
+                marker_aliases.push(candidate.copy())
+                marker_spelling_ids.push(names.name_index(found_spelled))
+                marker_matched.push(false)
+            }
+        }
+    }
+    has_markers: marker_aliases.len() > 0
+    needs_low_level: has_core_mem_import(tables, imports)
+    uninit_id: if needs_low_level { if lexer.token_find_name(tables, "uninit") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    ptr_id: if needs_low_level { if lexer.token_find_name(tables, "Ptr") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    asm_id: if needs_low_level { if lexer.token_find_name(tables, "asm") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    ffi_id: if needs_low_level { if lexer.token_find_name(tables, marker_names.MARKER_FFI) == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    has_asm_ffi: asm_id >= 0 && ffi_id >= 0
+    has_ll_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
+    ^low_level: false
+    ^depth: 0
+    count: tokens.len()
+    loop index in 0..<count {
+        token: tokens[index]
+        kind: token.kind
+        if has_markers {
+            if {
+                depth > 0 -> {
+                    if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LPAREN { depth += 1 }
+                    if kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RPAREN { depth -= 1 }
+                }
+                kind == lexer.TOKEN_LBRACKET && index > 0 && tokens[index - 1].kind == lexer.TOKEN_HASH -> {
+                    depth = 1
+                }
+            }
+        }
+        if {
+            kind == lexer.TOKEN_IDENT -> {
+                local_id: names.name_index(tokens_mod.token_local_name(tables, token.decoded))
+                if local_id < total_names && candidate_ids[local_id] && !used_ids[local_id] {
+                    if !inside_import_span(indexed_spans, token.span) {
+                        used_ids[local_id] = true
+                        used.push(lexer.token_decoded(tables, token))
+                    }
+                }
+                if has_markers && index > 0 && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_DOT {
+                    before: tokens[index - 1].kind
+                    if before == lexer.TOKEN_HASH || (depth == 1 && (before == lexer.TOKEN_LBRACKET || before == lexer.TOKEN_COMMA)) {
+                        loop pos in 0..<marker_spelling_ids.len() {
+                            if !marker_matched[pos] && marker_spelling_ids[pos] == local_id {
+                                marker_matched[pos] = true
+                                if names.name_find(tables.names, marker_aliases[pos]) == .Val(alias_name) {
+                                    used_ids[names.name_index(alias_name)] = true
+                                }
+                                if !used.contains(marker_aliases[pos]) {
+                                    used.push(marker_aliases[pos].copy())
+                                }
+                            }
+                        }
+                    }
+                }
+                if needs_low_level && !low_level && has_ll_idents {
+                    id: names.name_index(token.decoded)
+                    if id == uninit_id || id == ptr_id {
+                        low_level = true
+                    } else if has_asm_ffi && id == asm_id && index >= 2 && tokens[index - 1].kind == lexer.TOKEN_LPAREN && tokens[index - 2].kind == lexer.TOKEN_IDENT && names.name_index(tokens[index - 2].decoded) == ffi_id {
+                        low_level = true
+                    }
+                }
+            }
+            needs_low_level && !low_level && kind == lexer.TOKEN_STAR -> {
+                if index == 0 {
+                    low_level = true
+                } else {
+                    before: tokens[index - 1].kind
+                    value_end: before == lexer.TOKEN_IDENT || before == lexer.TOKEN_RAW_STRING || before == lexer.TOKEN_STRING || before == lexer.TOKEN_INT || before == lexer.TOKEN_FLOAT || before == lexer.TOKEN_UNIT_NUMBER || before == lexer.TOKEN_CHAR || before == lexer.TOKEN_TRUE || before == lexer.TOKEN_FALSE || before == lexer.TOKEN_SELF || before == lexer.TOKEN_RPAREN || before == lexer.TOKEN_RBRACKET || before == lexer.TOKEN_RBRACE
+                    if !value_end { low_level = true }
+                }
+            }
+        }
+        if token.literal >= 0 {
+            loop part in tables.literals[token.literal].string_parts {
+                if part.kind == lexer.STRING_PART_INTERPOLATION {
+                    collect_used_import_names(part.tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
+                    collect_selector_import_names(part.tokens, tables, candidate_ids, ^used_ids, ^used)
+                }
+            }
+        }
+    }
+    if low_level {
         collect_core_mem_gate_names(tables, imports, ^used)
     }
     // A set, in name order: a layout change that reorders spellings (`jet
@@ -1781,17 +1892,8 @@ call_closes2: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [nodes.Cal
 
 collect_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTables, closes: ^[nodes.CallClose]) {
     count: tokens.len()
-    ^matched: [Int]{}
-    matched.try_reserve(count) !! ()
+    start_len: closes.len()
     ^opens: [Int]{}
-    loop index in 0..<count {
-        matched.push(-1)
-        if tokens[index].kind == lexer.TOKEN_LPAREN { opens.push(index) }
-        if tokens[index].kind == lexer.TOKEN_RPAREN && opens.len() > 0 {
-            open: opens.pop() ?? -1
-            matched[open] = index
-        }
-    }
     loop index in 0..<count {
         token: tokens[index]
         if token.literal >= 0 {
@@ -1799,9 +1901,28 @@ collect_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTables, closes
                 if part.kind == lexer.STRING_PART_INTERPOLATION { collect_call_closes(part.tokens, tables, ^closes) }
             }
         }
-        if token.kind != lexer.TOKEN_LPAREN || matched[index] < 0 { skip }
-        name: call_close_name(tokens, index) ?? skip
-        closes.push(nodes.CallClose{name_start: tokens[name].span.start, close_end: tokens[matched[index]].span.end})
+        kind: token.kind
+        if kind == lexer.TOKEN_LPAREN {
+            if call_close_name(tokens, index) == .Val(name) {
+                opens.push(closes.len())
+                closes.push(nodes.CallClose{name_start: tokens[name].span.start, close_end: -1})
+            } else {
+                opens.push(-1)
+            }
+        } else if kind == lexer.TOKEN_RPAREN && opens.len() > 0 {
+            slot: opens.pop() ?? -1
+            if slot >= 0 { closes[slot].close_end = token.span.end }
+        }
+    }
+    if opens.len() > 0 {
+        ^write: start_len
+        loop read in start_len..<closes.len() {
+            if closes[read].close_end >= 0 {
+                if write != read { closes[write] = closes[read] }
+                write += 1
+            }
+        }
+        loop closes.len() > write { ^_: closes.pop() }
     }
 }
 
@@ -1909,6 +2030,7 @@ reserve_nodes: fn(tables: ^foundation.ASTTables, tokens: Int) {
     if tokens < 64 { return }
     expressions: tokens /% 3
     statements: tokens /% 12
+    patterns: tokens /% 48
     tables.expr_tag.try_reserve(expressions) !! ()
     tables.expr_span_start.try_reserve(expressions) !! ()
     tables.expr_span_end.try_reserve(expressions) !! ()
@@ -1918,7 +2040,19 @@ reserve_nodes: fn(tables: ^foundation.ASTTables, tokens: Int) {
     tables.stmt_tag.try_reserve(statements) !! ()
     tables.stmt_a.try_reserve(statements) !! ()
     tables.stmt_b.try_reserve(statements) !! ()
+    tables.pattern_tag.try_reserve(patterns) !! ()
+    tables.pattern_a.try_reserve(patterns) !! ()
+    tables.pattern_b.try_reserve(patterns) !! ()
     tables.extra.try_reserve(tokens /% 2) !! ()
+    tables.ints.try_reserve(tokens /% 24) !! ()
+    tables.list_expr.try_reserve(tokens /% 16) !! ()
+    tables.list_stmt.try_reserve(statements) !! ()
+    tables.list_call_arg.try_reserve(statements) !! ()
+    tables.list_type.try_reserve(tokens /% 24) !! ()
+    tables.list_expr_field.try_reserve(tokens /% 32) !! ()
+    tables.list_switch_arm.try_reserve(patterns) !! ()
+    tables.calls.try_reserve(tokens /% 16) !! ()
+    tables.bindings.try_reserve(tokens /% 24) !! ()
 }
 
 parse_program: fn(state: ^shared.State) -> foundation.Program {

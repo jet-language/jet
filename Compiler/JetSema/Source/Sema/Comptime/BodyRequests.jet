@@ -531,6 +531,8 @@ priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.Rule
     if cache.type_info_cache[0].sources.len() != graph.modules.len() {
         cache.type_info_cache[0].sources = [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
         sources_built = [loop _ in 0..<graph.modules.len() { false }]
+    } else if sources_built.len() != graph.modules.len() {
+        sources_built = [loop i in 0..<graph.modules.len() { cache.type_info_cache[0].sources[i].file != "" }]
     }
     ^reg_modules: [Int]{}
     ^reg_weights: [Int]{}
@@ -810,11 +812,8 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             }
         }
     }
-    // The texts serve one flush: keeping their tokens would hold most of the
-    // program's twice.
-    if cache.type_info_cache.len() > 0 {
-        cache.type_info_cache[0].sources = [shared3.ComptimeReflectionSource]{}
-    }
+    // Retain parsed reflection doc-comment sources across flushes within this
+    // compile so repeated rule waves do not re-parse the same source texts.
     loop ordered.len() > 0 {
         ^keys: aliases.pop() ?? break
         packed: ordered.pop() ?? break
@@ -1303,6 +1302,7 @@ comptime_carried_prefix_matches: fn(
     values: [ComptimeItemValue],
     symbols: types_mod.SymbolTable,
     threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()},
+    verify: Bool{true},
 ) -> Bool {
     if !values_carried || publication.dsl_only { return false }
     carried_len: publication.item_frontier
@@ -1314,6 +1314,21 @@ comptime_carried_prefix_matches: fn(
             if guard.value.len() > 0 && guard.value[0].values.len() != 0 { return false }
         }
         return true
+    }
+    if !verify {
+        if publication.length == 0 {
+            if publication.facts == .Val(shared) {
+                guard: shared.guard_read()
+                if guard.value.len() > 0 && guard.value[0].values.len() != 0 { return false }
+            }
+            return true
+        }
+        if publication.facts == .Val(shared) {
+            guard: shared.guard_read()
+            if guard.value.len() == 0 { return false }
+            return guard.value[0].values.len() == publication.length
+        }
+        return false
     }
     ^seen_const: [U32:Bool]{}
     if publication.length == 0 {

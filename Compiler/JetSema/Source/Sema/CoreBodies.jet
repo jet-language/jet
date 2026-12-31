@@ -308,34 +308,37 @@ keys2: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> [String] {
 // found: the halving then starts from steps that double away from it, so a
 // lookup near the last costs a few comparisons, not one per halving of the
 // whole file.
-position2: fn(bodies: shared3.CoreBodies?, key: String, from: Int{0}) -> Int? {
-    if bodies == .Val(file) {
-        wanted: key.bytes()
-        ^low: from
-        ^high: file.head.count
-        ^step: if from > 0 { 1 } else { high }
-        loop step < high - low {
-            probe: low + step - 1
-            order: shared3.sema_core_key_order(file.bytes, shared3.key_at(file.bytes, file.head, probe), file.bytes.len(), wanted) ?? return None
-            if order == 0 { return Val(probe) }
-            if order > 0 {
-                high = probe
-                break
-            }
-            low = probe + 1
-            step *= 2
+position_in: fn(file: shared3.CoreBodies, key: String, from: Int{0}) -> Int? {
+    wanted: key.bytes()
+    ^low: from
+    ^high: file.head.count
+    ^step: if from > 0 { 1 } else { high }
+    loop step < high - low {
+        probe: low + step - 1
+        order: shared3.sema_core_key_order(file.bytes, shared3.key_at(file.bytes, file.head, probe), file.bytes.len(), wanted) ?? return None
+        if order == 0 { return Val(probe) }
+        if order > 0 {
+            high = probe
+            break
         }
-        loop low < high {
-            middle: low + (high - low) /% 2
-            order: shared3.sema_core_key_order(file.bytes, shared3.key_at(file.bytes, file.head, middle), file.bytes.len(), wanted) ?? return None
-            if order == 0 { return Val(middle) }
-            if order < 0 {
-                low = middle + 1
-                skip
-            }
-            high = middle
-        }
+        low = probe + 1
+        step *= 2
     }
+    loop low < high {
+        middle: low + (high - low) /% 2
+        order: shared3.sema_core_key_order(file.bytes, shared3.key_at(file.bytes, file.head, middle), file.bytes.len(), wanted) ?? return None
+        if order == 0 { return Val(middle) }
+        if order < 0 {
+            low = middle + 1
+            skip
+        }
+        high = middle
+    }
+    None
+}
+
+position2: fn(bodies: shared3.CoreBodies?, key: String, from: Int{0}) -> Int? {
+    if bodies == .Val(file) { return position_in(file, key, from) }
     None
 }
 
@@ -741,7 +744,7 @@ ahead_find: fn(hooks: shared3.RegistrationHostHooks, graph: shared3.Registration
                 skip
             }
             owner: types.symbol_find(graph.symbols, key) ?? skip
-            position: position2(hooks.core_bodies, key, from) ?? skip
+            position: position_in(file, key, from) ?? skip
             from = position + 1
             at: offset2(file.bytes, file.head, position)
             end: if position + 1 < file.head.count { offset2(file.bytes, file.head, position + 1) } else { file.bytes.len() }

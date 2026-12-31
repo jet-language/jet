@@ -160,6 +160,44 @@ priv marker_module_declaration_at: fn(item: foundation.Item, path: [Int], positi
     None
 }
 
+priv marker_module_items_listed: fn(ast_names: names.NameTable, items: [foundation.Item], indexes: [Int], qualifiers: [String], position: Int, leaf: names.Name, exported: Bool, rows: ^MarkerModuleMatches) {
+    loop index in indexes {
+        marker_module_item(ast_names, items[index], index, qualifiers, position, leaf, exported, ^rows)
+        if rows.ambiguous { return }
+    }
+}
+
+// Same as `marker_module_resolve_in`, borrowing `listed` directly without an
+// `Option` wrapper copy.
+priv marker_module_resolve_listed: fn(ast_names: names.NameTable, items: [foundation.Item], listed: [Int], target: shared3.MarkerModuleTarget) -> shared3.MarkerModuleResolution {
+    unknown: shared3.MarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
+    if target.status != "found" {
+        return shared3.MarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity, declaration: None}
+    }
+    if listed.len() == 0 { return unknown }
+    ^qualifiers: [String]{}
+    ^leaf: names.name_empty()
+    if target.name.contains(".") {
+        qualifiers = target.name.split(".").to_list()
+        last: qualifiers.pop() ?? return unknown
+        leaf = names.name_find(ast_names, last) ?? return unknown
+    } else {
+        leaf = names.name_find(ast_names, target.name) ?? return unknown
+    }
+    ^rows: MarkerModuleMatches{path: [Int]{}, exported: false, ambiguous: false}
+    marker_module_items_listed(ast_names, items, listed, qualifiers, 0, leaf, true, ^rows)
+    if rows.ambiguous {
+        return shared3.MarkerModuleResolution{status: "ambiguous", declaring_module_identity: target.module_identity, declaration: None}
+    }
+    if rows.path.len() == 0 { return unknown }
+    if target.require_export && !rows.exported {
+        return shared3.MarkerModuleResolution{status: "private", declaring_module_identity: target.module_identity, declaration: None}
+    }
+    root: rows.path.len() - 1
+    declaration: marker_module_declaration_at(items[rows.path[root]], rows.path, root)
+    shared3.MarkerModuleResolution{status: "found", declaring_module_identity: target.module_identity, declaration: declaration, exported: rows.exported}
+}
+
 // sema_marker_module_resolve_items over the program's lookup rows
 // (sema_marker_module_rows) when `listed` has them, else over every item.
 marker_module_resolve_in: fn(ast_names: names.NameTable, items: [foundation.Item], listed: [Int]?, target: shared3.MarkerModuleTarget) -> shared3.MarkerModuleResolution {
@@ -222,6 +260,13 @@ marker_module_scope: fn(ast_names: names.NameTable, items: [foundation.Item], sp
         if marker_module_item_scope(ast_names, item, span, prefix) == .Val(scope) { return scope }
     }
     prefix.copy()
+}
+
+priv marker_module_scope_listed: fn(ast_names: names.NameTable, items: [foundation.Item], indexes: [Int], span: foundation.Span) -> String {
+    loop index in indexes {
+        if marker_module_item_scope(ast_names, items[index], span, "") == .Val(scope) { return scope }
+    }
+    ""
 }
 
 // sema_marker_module_scope at the top of a program, over its lookup rows
@@ -627,6 +672,98 @@ priv marker_module_trusted: fn(graph: shared3.RegistrationGraph, index: Int) -> 
     !graph.core_seal && (names.module_is_core(graph.modules[index].module_identity) || graph.modules[index].package_identity == "jet:canonical-prelude" || graph.modules[index].package_identity == shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY)
 }
 
+priv marker_items_have_any: fn(items: [foundation.Item]) -> Bool {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                if function.markers.len() > 0 { return true }
+            }
+            .Struct(definition) -> {
+                if definition.type_markers.len() > 0 { return true }
+                loop field in definition.fields {
+                    if field.serde_markers.len() > 0 { return true }
+                }
+                loop method in definition.methods {
+                    if method.markers.len() > 0 { return true }
+                }
+                loop block in definition.trait_impls {
+                    if block.markers.len() > 0 { return true }
+                    loop method in block.methods {
+                        if method.markers.len() > 0 { return true }
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                if definition.type_markers.len() > 0 { return true }
+                loop field in definition.fields {
+                    if field.serde_markers.len() > 0 { return true }
+                }
+                loop variant in definition.variants {
+                    if variant.serde_markers.len() > 0 { return true }
+                }
+                loop method in definition.methods {
+                    if method.markers.len() > 0 { return true }
+                }
+                loop block in definition.trait_impls {
+                    if block.markers.len() > 0 { return true }
+                    loop method in block.methods {
+                        if method.markers.len() > 0 { return true }
+                    }
+                }
+            }
+            .Distinct(definition) -> {
+                if definition.type_markers.len() > 0 { return true }
+            }
+            .TypeAlias(definition) -> {
+                if definition.markers.len() > 0 { return true }
+            }
+            .UnitFamily(definition) -> {
+                if definition.markers.len() > 0 { return true }
+            }
+            .Const(definition) -> {
+                if definition.markers.len() > 0 { return true }
+            }
+            .Test(definition) -> {
+                if definition.markers.len() > 0 { return true }
+            }
+            .Impl(implementation) -> {
+                if implementation.markers.len() > 0 { return true }
+                loop method in implementation.methods {
+                    if method.markers.len() > 0 { return true }
+                }
+            }
+            .Trait(definition) -> {
+                if definition.markers.len() > 0 { return true }
+                loop method in definition.methods {
+                    if method.markers.len() > 0 { return true }
+                }
+            }
+            .Module(code_module) -> {
+                if items_mod.ast_module_is_code(code_module) {
+                    if code_module.markers.len() > 0 { return true }
+                    if code_module.body == .Val(body) && marker_items_have_any(body) { return true }
+                } else if code_module.config != None && code_module.markers.len() > 0 {
+                    return true
+                }
+            }
+            .Comptime(_) -> {}
+        }
+    }
+    false
+}
+
+priv marker_program_has_any: fn(program: foundation.Program) -> Bool {
+    if program.rule_facts.len() > 0 || program.applied_rules.len() > 0 { return true }
+    marker_items_have_any(program.items)
+}
+
+priv marker_items_have_trait: fn(items: [foundation.Item]) -> Bool {
+    loop item in items {
+        if item == .Trait(_) { return true }
+    }
+    false
+}
+
 priv marker_module_target_in_scope_indexed: fn(ast_names: names.NameTable, edges: [shared3.RegistrationImportEdge], edge_indices: [Int], module_identity: names.ModuleID, name: String, scope: String) -> shared3.MarkerModuleTarget {
     if !name.contains(".") {
         return shared3.MarkerModuleTarget{status: "found", module_identity: module_identity, name: name.copy(), require_export: false}
@@ -636,12 +773,11 @@ priv marker_module_target_in_scope_indexed: fn(ast_names: names.NameTable, edges
     ^private: false
     ^length: 0
     loop edge_index in edge_indices {
-        edge: edges[edge_index]
-        alias_name: if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) { module_alias } else { edge.declaration.alias }
-        alias: if edge.source_scope == "" {
+        alias_name: if edges[edge_index].declaration.kind == .Unqualified(module_alias, _, _, _, _) { module_alias } else { edges[edge_index].declaration.alias }
+        alias: if edges[edge_index].source_scope == "" {
             casing.sema_casing_marker_qualifier(ast_names.texts[Int{alias_name.id}])
         } else {
-            casing.sema_casing_marker_qualifier("{edge.source_scope}.{ast_names.texts[Int{alias_name.id}]}")
+            casing.sema_casing_marker_qualifier("{edges[edge_index].source_scope}.{ast_names.texts[Int{alias_name.id}]}")
         }
         prefix: "{alias}."
         if !name.starts_with(prefix) { skip }
@@ -652,11 +788,11 @@ priv marker_module_target_in_scope_indexed: fn(ast_names: names.NameTable, edges
             length = alias.len()
         }
         if alias.len() == length {
-            if target == .Val(identity) && identity != edge.target_module_identity {
+            if target == .Val(identity) && identity != edges[edge_index].target_module_identity {
                 ambiguous = true
-            } else if target == None { target = Val(edge.target_module_identity) }
-            lexical: edge.source_scope == "" || scope == edge.source_scope || scope.starts_with("{edge.source_scope}.")
-            if !lexical && !edge.source_scope_exported { private = true }
+            } else if target == None { target = Val(edges[edge_index].target_module_identity) }
+            lexical: edges[edge_index].source_scope == "" || scope == edges[edge_index].source_scope || scope.starts_with("{edges[edge_index].source_scope}.")
+            if !lexical && !edges[edge_index].source_scope_exported { private = true }
         }
     }
     tail: if length > 0 { name.slice(length + 1, name.len()) } else { name.copy() }
@@ -672,7 +808,7 @@ priv marker_module_target_in_scope_indexed: fn(ast_names: names.NameTable, edges
     shared3.MarkerModuleTarget{status: "found", module_identity: module_identity, name: tail, require_export: false}
 }
 
-priv marker_module_resolve_scoped_indexed: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, own: [Int]?, edge_indices: [Int], name: String, scope: String) -> shared3.MarkerModuleResolution {
+priv marker_module_resolve_scoped_indexed: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, edge_indices: [Int], name: String, scope: String) -> shared3.MarkerModuleResolution {
     ^prefix: scope
     loop {
         candidate: marker_module_scoped_name(prefix, name)
@@ -681,8 +817,7 @@ priv marker_module_resolve_scoped_indexed: fn(graph: shared3.RegistrationGraph, 
             return shared3.MarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity.copy(), declaration: None}
         }
         index: shared3.registration_module_index2(graph, target.module_identity) ?? return shared3.MarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity.copy(), declaration: None}
-        listed: if target.module_identity == module_identity { Val(own.copy() ?? graph.modules[index].marker_rows.copy()) } else { Val(graph.modules[index].marker_rows.copy()) }
-        resolved: marker_module_resolve_in(graph.interner.names, graph.modules[index].program.items, listed, target)
+        resolved: marker_module_resolve_listed(graph.interner.names, graph.modules[index].program.items, graph.modules[index].marker_rows, target)
         if resolved.status != "unknown" || target.require_export || prefix == "" {
             if resolved.status == "unknown" && shared3.marker_module_core_bare(graph, name) == .Val(core_resolved) {
                 return core_resolved
@@ -694,7 +829,7 @@ priv marker_module_resolve_scoped_indexed: fn(graph: shared3.RegistrationGraph, 
     }
 }
 
-priv marker_module_resolve_application_indexed: fn(graph: shared3.RegistrationGraph, module_row_index: Int, own: [Int]?, edge_indices: [Int], marker: foundation.Marker) -> shared3.MarkerModuleResolution {
+priv marker_module_resolve_application_indexed: fn(graph: shared3.RegistrationGraph, module_row_index: Int, edge_indices: [Int], marker: foundation.Marker) -> shared3.MarkerModuleResolution {
     if marker.declaration_module == .Val(identity) && marker.declaration_span == .Val(span) {
         if shared3.registration_module_index2(graph, identity) == .Val(index) {
             if marker_module_candidate_by_span(graph.modules[index].program.items, span, true) == .Val(row) {
@@ -707,9 +842,9 @@ priv marker_module_resolve_application_indexed: fn(graph: shared3.RegistrationGr
     scope: if graph.modules[module_row_index].marker_rows.len() == 0 {
         ""
     } else {
-        marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
+        marker_module_scope_listed(graph.interner.names, graph.modules[module_row_index].program.items, graph.modules[module_row_index].marker_rows, marker.name_span)
     }
-    marker_module_resolve_scoped_indexed(graph, module_identity, own, edge_indices, shared3.graph_name_text(graph, marker.name), scope)
+    marker_module_resolve_scoped_indexed(graph, module_identity, edge_indices, shared3.graph_name_text(graph, marker.name), scope)
 }
 
 priv MarkerCheckShared: struct {
@@ -741,6 +876,7 @@ priv marker_module_build_edge_index: fn(graph: shared3.RegistrationGraph) -> {al
 }
 
 priv marker_module_check_builtin_sites_apps: fn(ast_names: names.NameTable, catalog: shared3.MarkerRegistry, applications: [foundation.AppliedRuleApplication], diagnostics: ^[foundation.Diagnostic]) {
+    if applications.len() == 0 { return }
     ^reported: key_rows.KeyRows{}
     loop application in applications {
         site: application.site ?? skip
@@ -800,30 +936,45 @@ priv marker_module_check_range_indexed: fn(graph: shared3.RegistrationGraph, app
             skip
         }
         has_marker_rows: graph.modules[module_row_index].marker_rows.len() > 0
+        if !marker_program_has_any(graph.modules[module_row_index].program) {
+            if has_marker_rows {
+                marker_module_check_groups(graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, "", true, catalog, ^diagnostics)
+                marker_module_check_trait_collisions(graph.interner.names, graph.modules[module_row_index].program.tables, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
+                shared3.check_markers(graph.interner.names, catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
+                shared3.attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_row_index].source_segments)
+            } else if marker_items_have_trait(graph.modules[module_row_index].program.items) {
+                marker_module_check_trait_collisions(graph.interner.names, graph.modules[module_row_index].program.tables, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
+                shared3.attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_row_index].source_segments)
+            }
+            unknown_rules.push(unknown)
+            skip
+        }
         // Single AST walk per module: compute applications once and reuse
         // across marker collection, builtin-site checks, and repeatability pre-check.
         applications: shared3.applications2(graph.interner.names, graph.modules[module_row_index].program)
-        ^markers: [foundation.Marker]{}
+        ^raw_markers: [foundation.Marker]{}
         ^has_trait: false
         loop item in graph.modules[module_row_index].program.items {
             if item == .Trait(_) { has_trait = true }
-            marker_rules.collect_item(item, ^markers)
+            marker_rules.collect_item(item, ^raw_markers)
         }
-        ^collect_keys: key_rows.KeyRows{}
-        loop existing in markers { ^_: shared3.first_occurrence(graph.interner.names, ^collect_keys, existing) }
+        ^markers: [foundation.Marker]{}
+        ^seen: key_rows.KeyRows{}
+        raw_markers.reverse()
+        loop raw_markers.len() > 0 {
+            existing: raw_markers.pop() ?? break
+            if shared3.first_occurrence(graph.interner.names, ^seen, existing) {
+                markers.push(^^existing)
+            }
+        }
         loop application in applications {
-            if shared3.first_occurrence(graph.interner.names, ^collect_keys, application.marker) {
+            if shared3.first_occurrence(graph.interner.names, ^seen, application.marker) {
                 markers.push(application.marker.copy())
             }
         }
-        own: if has_marker_rows { Val(graph.modules[module_row_index].marker_rows.copy()) } else { Val([Int]{}) }
-        mod_edges: edges_by_module[module_row_index]
-        mod_marker_edges: marker_edges_by_module[module_row_index]
-        ^seen: key_rows.KeyRows{}
         ^unresolved: [foundation.Marker]{}
         ^source_declared: false
         loop marker in markers {
-            if !shared3.first_occurrence(graph.interner.names, ^seen, marker) { skip }
             if marker.declaration_module != None { source_declared = true }
             marker_text: shared3.graph_name_text(graph, marker.name)
             if marker.declaration_module == None && shared3.catalog_rule_index(catalog.applied_rules, marker_text) != None {
@@ -833,7 +984,7 @@ priv marker_module_check_range_indexed: fn(graph: shared3.RegistrationGraph, app
                 diagnostics.push(error)
                 skip
             }
-            resolved: marker_module_resolve_application_indexed(graph, module_row_index, own, mod_edges, marker)
+            resolved: marker_module_resolve_application_indexed(graph, module_row_index, edges_by_module[module_row_index], marker)
             if resolved.status == "found" {
                 shared3.charge_note(graph, graph.modules[module_row_index].module_identity, marker, ^diagnostics, 0)
             }
@@ -846,16 +997,16 @@ priv marker_module_check_range_indexed: fn(graph: shared3.RegistrationGraph, app
                 }
             } else if resolved.status == "unknown" {
                 ^qualified_elsewhere: false
-                if mod_marker_edges.len() > 0 {
+                if marker_edges_by_module[module_row_index].len() > 0 {
                     scope: if has_marker_rows {
-                        marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
+                        marker_module_scope_listed(graph.interner.names, graph.modules[module_row_index].program.items, graph.modules[module_row_index].marker_rows, marker.name_span)
                     } else { "" }
-                    loop edge_index in mod_marker_edges {
+                    loop edge_index in marker_edges_by_module[module_row_index] {
                         if graph.edges[edge_index].source_scope != "" && scope != graph.edges[edge_index].source_scope && !scope.starts_with("{graph.edges[edge_index].source_scope}.") {
                             skip
                         }
                         target: shared3.registration_module_index2(graph, graph.edges[edge_index].target_module_identity) ?? skip
-                        imported: marker_module_resolve_in(graph.interner.names, graph.modules[target].program.items, Val(graph.modules[target].marker_rows.copy()), shared3.MarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: marker_text.copy(), require_export: false})
+                        imported: marker_module_resolve_listed(graph.interner.names, graph.modules[target].program.items, graph.modules[target].marker_rows, shared3.MarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: marker_text.copy(), require_export: false})
                         if imported.status == "found" {
                             diagnostics.push(shared3.error2("E0085", marker.name_span, "library marker `#{marker_text}` must be qualified", "markers from another module must name their import; a module's own markers may stay bare", "write `#{casing.sema_casing_marker_qualifier(shared3.graph_name_text(graph, graph.edges[edge_index].declaration.alias))}.{marker_text}` through its import's local name"))
                             qualified_elsewhere = true
@@ -1245,10 +1396,22 @@ priv(package) sema_marker_add_provider: fn(bare: ^[U32:[Int]], name: names.Name,
 }
 
 priv(package) sema_marker_bindings_from_providers: fn(ast_names: names.NameTable, inputs: [RegistrationModuleInput], input_by_id: [U32:Int], edges: [RegistrationImportEdge], input: RegistrationModuleInput, bare: [U32:[Int]], image_rows: [U32:[Int]]) -> [MarkerModuleBinding] {
+    ^mod_edges: [Int]{}
+    if marker_program_has_any(input.program) {
+        loop edge_index in 0..<edges.len() {
+            if edges[edge_index].source_module_identity == input.module_identity { mod_edges.push(edge_index) }
+        }
+    }
+    sema_marker_bindings_from_providers_indexed(ast_names, inputs, input_by_id, edges, mod_edges, input, bare, image_rows)
+}
+
+priv(package) sema_marker_bindings_from_providers_indexed: fn(ast_names: names.NameTable, inputs: [RegistrationModuleInput], input_by_id: [U32:Int], edges: [RegistrationImportEdge], mod_edges: [Int], input: RegistrationModuleInput, bare: [U32:[Int]], image_rows: [U32:[Int]]) -> [MarkerModuleBinding] {
     ^bindings: [MarkerModuleBinding]{}
+    if !marker_program_has_any(input.program) { return ^^bindings }
     applications: applications2(ast_names, input.program)
     if applications.len() == 0 { return ^^bindings }
-    own: Val(marker_module_rows(input.program.items))
+    own_rows: marker_module_rows(input.program.items)
+    has_own: own_rows.len() > 0
     loop application in applications {
         marker: application.marker
         if marker.declaration_module == .Val(identity) && marker.declaration_span == .Val(span) {
@@ -1257,31 +1420,33 @@ priv(package) sema_marker_bindings_from_providers: fn(ast_names: names.NameTable
             bindings.push(marker_module_application_binding(ast_names, inputs[source_idx], declaration, application))
             skip
         }
-        ^scope: marker_module_scope_in(ast_names, input.program.items, own, marker.name_span)
-        lexical_scope: scope.copy()
+        marker_text: names.ast_name_text(ast_names, marker.name)
         ^resolved: MarkerModuleResolution{status: "unknown", declaring_module_identity: input.module_identity, declaration: None}
-        loop {
-            name: marker_module_scoped_name(scope, names.ast_name_text(ast_names, marker.name))
-            target: marker_module_target_in_scope(ast_names, edges, input.module_identity, name, lexical_scope)
-            if target.status != "found" { break }
-            if input_by_id.get(target.module_identity.id) == .Val(source_idx) {
-                if inputs[source_idx].module_identity == input.module_identity {
-                    resolved = marker_module_resolve_in(ast_names, inputs[source_idx].program.items, own, target)
-                } else {
-                    resolved = marker_module_resolve_in(ast_names, inputs[source_idx].program.items, image_rows.get(U32{source_idx}), target)
+        if has_own || marker_text.contains(".") {
+            ^scope: if has_own { marker_module_scope_listed(ast_names, input.program.items, own_rows, marker.name_span) } else { "" }
+            lexical_scope: scope.copy()
+            loop {
+                name: marker_module_scoped_name(scope, marker_text)
+                target: marker_module_target_in_scope_indexed(ast_names, edges, mod_edges, input.module_identity, name, lexical_scope)
+                if target.status != "found" { break }
+                if input_by_id.get(target.module_identity.id) == .Val(source_idx) {
+                    if inputs[source_idx].module_identity == input.module_identity {
+                        resolved = marker_module_resolve_listed(ast_names, inputs[source_idx].program.items, own_rows, target)
+                    } else {
+                        resolved = marker_module_resolve_in(ast_names, inputs[source_idx].program.items, image_rows.get(U32{source_idx}), target)
+                    }
                 }
+                if resolved.status != "unknown" || target.require_export || scope == "" { break }
+                parts: scope.split(".").to_list()
+                scope = parts.slice(0, parts.len() - 1).join(".")
             }
-            if resolved.status != "unknown" || target.require_export || scope == "" { break }
-            parts: scope.split(".").to_list()
-            scope = parts.slice(0, parts.len() - 1).join(".")
         }
-        if resolved.status == "unknown" && !names.ast_name_text(ast_names, marker.name).contains(".") && bare.get(marker.name.id) == .Val(candidates) {
-            leaf: names.ast_name_text(ast_names, marker.name)
-            if resolved.status == "unknown" && foundation.core_bare_marker_module(leaf) == .Val(core_mod) {
+        if resolved.status == "unknown" && !marker_text.contains(".") && bare.get(marker.name.id) == .Val(candidates) {
+            if foundation.core_bare_marker_module(marker_text) == .Val(core_mod) {
                 loop index in candidates {
                     identity: inputs[index].module_identity
                     if !names.module_is_core(identity) || inputs[index].module_name != core_mod { skip }
-                    resolved = marker_module_resolve_in(ast_names, inputs[index].program.items, image_rows.get(U32{index}), MarkerModuleTarget{status: "found", module_identity: identity, name: leaf.copy(), require_export: true})
+                    resolved = marker_module_resolve_in(ast_names, inputs[index].program.items, image_rows.get(U32{index}), MarkerModuleTarget{status: "found", module_identity: identity, name: marker_text.copy(), require_export: true})
                     if resolved.status != "unknown" { break }
                 }
             }
@@ -1339,7 +1504,11 @@ marker_module_check_threads: fn(type_delta: ^[foundation.InternerDelta], graph: 
     ^work: 0
     ^live: [Int]{}
     loop module_row_index in 0..<graph.modules.len() {
-        if marker_module_trusted(graph, module_row_index) && !(graph.core_marker_laws && names.module_is_core(graph.modules[module_row_index].module_identity)) { skip }
+        if marker_module_trusted(graph, module_row_index) {
+            if !(graph.core_marker_laws && names.module_is_core(graph.modules[module_row_index].module_identity)) { skip }
+        } else if graph.modules[module_row_index].marker_rows.len() == 0 && !marker_program_has_any(graph.modules[module_row_index].program) && !marker_items_have_trait(graph.modules[module_row_index].program.items) {
+            skip
+        }
         live.push(module_row_index)
         bytes: graph.modules[module_row_index].source.count_bytes()
         weights.push(bytes)

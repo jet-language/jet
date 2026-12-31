@@ -203,7 +203,7 @@ parse_body_block: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
 parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlock {
     open_index: state.position
     open: shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` to begin the block")
-    ^statements: [foundation.StmtNode]{}
+    stmt_mark: state.scratch_stmts.len()
     shared.skip_semicolons(^state)
     // I47: a block never closed before the end of the file ends at the next
     // top-level declaration, so that declaration and its own errors still
@@ -217,7 +217,8 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
         // An abort still pending here was raised by an enclosing construct;
         // its recovery rescans from the error, so reading on is wasted work.
         if shared.aborting(^state) {
-            return shared.ParsedBlock{span: shared.cover(open.span, shared.current2(^state).span), statements: statements, tail: None}
+            statements: shared.drain_scratch_stmts(^state, stmt_mark)
+            return shared.ParsedBlock{span: shared.cover(open.span, shared.current2(^state).span), statements: ^^statements, tail: None}
         }
         // A `#X: value` line directly in a function's body is one of the
         // function's markers, not a statement.
@@ -234,7 +235,7 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
             value_tail && kind == lexer.TOKEN_HASH -> parse_tail_marker(^state)
             else -> shared.parse_statement(^state)
         }
-        statements.push(statement)
+        state.scratch_stmts.push(statement)
         shared.recover_aborted_statement(^state, before)
         shared.skip_semicolons(^state)
         if state.position == before {
@@ -254,12 +255,14 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
         state.position = resume
         end: shared.current2(^state).span.start
         state.block_spans.push(foundation.Span{start: open.span.end, end: end})
-        return shared.ParsedBlock{span: foundation.Span{start: open.span.start, end: end}, statements: statements, tail: None}
+        statements: shared.drain_scratch_stmts(^state, stmt_mark)
+        return shared.ParsedBlock{span: foundation.Span{start: open.span.start, end: end}, statements: ^^statements, tail: None}
     }
     close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the block")
     inner: foundation.Span{start: open.span.end, end: close.span.start}
     state.block_spans.push(inner)
-    shared.ParsedBlock{span: shared.cover(open.span, close.span), statements: statements, tail: None}
+    statements: shared.drain_scratch_stmts(^state, stmt_mark)
+    shared.ParsedBlock{span: shared.cover(open.span, close.span), statements: ^^statements, tail: None}
 }
 
 // A file-scope declaration head the colon pre-pass rotated at this line
@@ -625,9 +628,7 @@ parse_scope_member: fn(state: ^shared.State) -> foundation.StmtNode {
     }
     body: shared.parse_block(^state)
     state.has_scope_member = true
-    scope_member_name: shared.value2(state, name)
-    interned_name_1024_0: shared.intern(^state, scope_member_name)
-    views.ast_add_stmt_scope_member(^state.ast[0], interned_name_1024_0, name.span, args, args_span, ^^body.statements, false, dot.span, shared.cover(dot.span, body.span))
+    views.ast_add_stmt_scope_member(^state.ast[0], name.decoded, name.span, args, args_span, ^^body.statements, false, dot.span, shared.cover(dot.span, body.span))
 }
 
 // `skip` is the loop-control word only before a line end, `}`, the `,` that
@@ -652,12 +653,98 @@ parse_skip_statement: fn(state: ^shared.State) -> foundation.StmtNode {
         name: shared.expect_name(^state, "as the loop name in `skip(name)`")
         shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after the named skip target")
         shared.finish_statement(^state)
-        continue_label_name: shared.value2(state, name)
-        interned_name_1050_0: shared.intern(^state, continue_label_name)
-        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Continue, Val(foundation.NamedSpan{name: interned_name_1050_0, span: name.span}), None, start.span)
+        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Continue, Val(foundation.NamedSpan{name: name.decoded, span: name.span}), None, start.span)
     }
     shared.finish_statement(^state)
     views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Continue, None, None, start.span)
+}
+
+// Fast conservative lookahead for `if subject OP {` dispatch-table syntax so
+// ordinary `if cond { … }` statements skip the speculative subject parse.
+// Returns `false` only when `parse_expression_no_struct_lit_no_cmp` is
+// guaranteed not to stop at a dispatch `OP` followed by `{`.
+priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
+    shared.skip_trivia(^state)
+    len: state.tokens.len()
+    ^index: state.position
+    ^depth: 0
+    ^prev_kind: -1
+    ^prev_upper: false
+    ^allow_col_head: true
+    ^saw_col_head: false
+    ^saw_lt: false
+    loop index < len {
+        kind: state.tokens[index].kind
+        if shared.is_trivia(kind) {
+            index += 1
+            skip
+        }
+        if depth == 0 {
+            if kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_LE || kind == lexer.TOKEN_GE {
+                ^next: index + 1
+                loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
+                return next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE
+            }
+            if kind == lexer.TOKEN_LT || kind == lexer.TOKEN_GT {
+                ^next: index + 1
+                loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
+                if next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE { return true }
+                if kind == lexer.TOKEN_LT { saw_lt = true }
+                prev_kind = kind
+                prev_upper = false
+                allow_col_head = false
+                index += 1
+                skip
+            }
+            if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET {
+                if kind == lexer.TOKEN_LBRACKET && allow_col_head { saw_col_head = true }
+                depth += 1
+                prev_kind = kind
+                prev_upper = false
+                allow_col_head = false
+                index += 1
+                skip
+            }
+            if kind == lexer.TOKEN_LBRACE {
+                if prev_upper || prev_kind == lexer.TOKEN_GT || prev_kind == lexer.TOKEN_SHR || prev_kind == lexer.TOKEN_QUESTION || (prev_kind == lexer.TOKEN_RBRACKET && saw_col_head) {
+                    return true
+                }
+                return false
+            }
+            if kind == lexer.TOKEN_KW_IF || kind == lexer.TOKEN_KW_LOOP || kind == lexer.TOKEN_KW_FN {
+                return true
+            }
+            if kind == lexer.TOKEN_AND_AND || kind == lexer.TOKEN_OR_OR || kind == lexer.TOKEN_QUESTION_QUESTION || kind == lexer.TOKEN_COMPARE || kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_EOF {
+                return false
+            }
+            if !saw_lt && (kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT) {
+                return false
+            }
+            prev_upper = if kind == lexer.TOKEN_IDENT {
+                fb: shared.decoded_first_byte(state, state.tokens[index])
+                fb >= 65 && fb <= 90
+            } else {
+                false
+            }
+            prev_kind = kind
+            allow_col_head = kind == lexer.TOKEN_BANG
+        } else {
+            if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE {
+                depth += 1
+            } else if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
+                depth -= 1
+                if depth == 0 {
+                    prev_kind = kind
+                    prev_upper = false
+                    allow_col_head = false
+                }
+            } else if kind == lexer.TOKEN_EOF {
+                return false
+            }
+        }
+        index += 1
+    }
+    false
 }
 
 // The statement `if`.
@@ -673,21 +760,24 @@ parse_if_statement: fn(state: ^shared.State) -> foundation.StmtNode {
         shared.bump(^state)
         return parse_if_guard_arms(^state, start.span)
     }
-    // Parse the subject below comparison precedence so a trailing `OP {`
-    // dispatch marker stays in the token stream.
-    saved_position: state.position
+    // Parse the subject below comparison precedence only when a dispatch
+    // `OP {` marker is plausible at depth 0, skipping double-parsing on
+    // ordinary `if cond { … }` statements.
     saved_diagnostics: state.diagnostics.len()
-    saved_blocks: state.block_spans.len()
-    saved_else_arms: state.else_arms.len()
-    subject_expr: shared.parse_expression_no_struct_lit_no_cmp(^state, 1)
-    subject: shared.in_place_window(^state.ast[0], subject_expr)
-    dispatch: shared.expression_form_dispatch_op(shared.current_kind(^state))
-    if dispatch == .Val(op) && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE && !shared.expression_form_record_test_ahead(^state) {
-        shared.bump(^state)
-        shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `if` dispatch body")
-        return parse_if_arms(^state, subject.expr, start.span, op)
+    if if_dispatch_table_ahead(^state) {
+        saved_position: state.position
+        saved_blocks: state.block_spans.len()
+        saved_else_arms: state.else_arms.len()
+        subject_expr: shared.parse_expression_no_struct_lit_no_cmp(^state, 1)
+        subject: shared.in_place_window(^state.ast[0], subject_expr)
+        dispatch: shared.expression_form_dispatch_op(shared.current_kind(^state))
+        if dispatch == .Val(op) && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE && !shared.expression_form_record_test_ahead(^state) {
+            shared.bump(^state)
+            shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `if` dispatch body")
+            return parse_if_arms(^state, subject.expr, start.span, op)
+        }
+        shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     }
-    shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     cond_start: shared.current2(^state).span.start
     reads_before: shared.pipe_step_read_count(state)
     condition: shared.parse_expression_no_struct_lit(^state, 1)
@@ -1457,15 +1547,11 @@ parse_break_statement: fn(state: ^shared.State) -> foundation.StmtNode {
             value: shared.parse_expression(^state, 1, 0)
             close: shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after labeled break")
             shared.finish_statement(^state)
-            break_label_value_name: shared.value2(state, name)
-            interned_name_2112_0: shared.intern(^state, break_label_value_name)
-            return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: interned_name_2112_0, span: name.span}), Val(^^value.expr), shared.cover(start.span, close.span))
+            return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: name.decoded, span: name.span}), Val(^^value.expr), shared.cover(start.span, close.span))
         }
         shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after loop label")
         shared.finish_statement(^state)
-        break_label_name: shared.value2(state, name)
-        interned_name_2117_0: shared.intern(^state, break_label_name)
-        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: interned_name_2117_0, span: name.span}), None, start.span)
+        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: name.decoded, span: name.span}), None, start.span)
     }
     if !at_statement_end(^state) {
         value: shared.parse_expression(^state, 1, 0)
@@ -1491,28 +1577,30 @@ parse_prep_block: fn(state: ^shared.State) -> foundation.StmtNode {
 parse_prep_if: fn(state: ^shared.State) -> foundation.StmtNode {
     start: shared.bump(^state)
     shared.expect(^state, lexer.TOKEN_KW_IF, "`if` after `#`")
-    saved_position: state.position
-    saved_diagnostics: state.diagnostics.len()
-    saved_blocks: state.block_spans.len()
-    saved_else_arms: state.else_arms.len()
-    subject: shared.parse_expression_no_struct_lit_no_cmp(^state, 1)
-    if shared.current_kind(^state) == lexer.TOKEN_EQ_EQ && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE {
-        shared.bump(^state)
-        shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `#if` dispatch body")
-        dispatch: parse_if_arms(^state, subject.expr, start.span, foundation.BinOp.Eq)
-        span: foundation.Span{start: start.span.start, end: shared.previous_end2(state)}
-        if foundation.ast_stmt_kind(state.ast[0], dispatch) == .Switch {
-            switch_view: foundation.ast_stmt_switch(state.ast[0], dispatch)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            dispatch_subject: switch_view.subject
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            arms: foundation.ast_view_owned(switch_view.arms)
-            else_body: views.ast_list_owned(switch_view.else_body)
-            return views.ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, else_body, span)
+    if if_dispatch_table_ahead(^state) {
+        saved_position: state.position
+        saved_diagnostics: state.diagnostics.len()
+        saved_blocks: state.block_spans.len()
+        saved_else_arms: state.else_arms.len()
+        subject: shared.parse_expression_no_struct_lit_no_cmp(^state, 1)
+        if shared.current_kind(^state) == lexer.TOKEN_EQ_EQ && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE {
+            shared.bump(^state)
+            shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` to open the `#if` dispatch body")
+            dispatch: parse_if_arms(^state, subject.expr, start.span, foundation.BinOp.Eq)
+            span: foundation.Span{start: start.span.start, end: shared.previous_end2(state)}
+            if foundation.ast_stmt_kind(state.ast[0], dispatch) == .Switch {
+                switch_view: foundation.ast_stmt_switch(state.ast[0], dispatch)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                dispatch_subject: switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: foundation.ast_view_owned(switch_view.arms)
+                else_body: views.ast_list_owned(switch_view.else_body)
+                return views.ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, else_body, span)
+            }
+            return dispatch
         }
-        return dispatch
+        shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     }
-    shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     condition: shared.parse_expression_no_struct_lit(^state, 1)
     then_block: shared.parse_block(^state)
     ^else_body: [foundation.StmtNode]?{None}
@@ -3271,7 +3359,7 @@ parse_bind_pattern: fn(state: ^State) -> foundation.BindPattern {
             }
             close: expect(^state, lexer.TOKEN_RBRACE, "`}}` to close the struct pattern")
             span: cover(type_name.span, close.span)
-            foundation.BindPattern.Struct{type_name: intern(^state, value2(state, type_name)), type_span: type_name.span.copy(), fields: fields, rest: rest, span: span}
+            foundation.BindPattern.Struct{type_name: type_name.decoded, type_span: type_name.span.copy(), fields: fields, rest: rest, span: span}
         }
     }
 }
@@ -3307,11 +3395,9 @@ parse_binding_statement: fn(state: ^State) -> foundation.StmtNode {
         }
         add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a value, which this compiler does not support yet", "Jet makes the block's final expression its value; only a block holding a single final expression is folded today", "write `name: #run value` with one final expression, or a `#run {{ … }}` statement")
         finish_statement(^state)
-        run_binding_name: value2(state, name)
         run_unit_id: node_id(^state)
         run_unit: views.ast_add_expr_unit(^state.ast[0], span, run_unit_id)
-        interned_name_2453_0: intern(^state, run_binding_name)
-        return views.ast_add_stmt_val(^state.ast[0], statements_mod.ast_binding(interned_name_2453_0, name.span, false, run_unit, Val(sigil.span)))
+        return views.ast_add_stmt_val(^state.ast[0], statements_mod.ast_binding(name.decoded, name.span, false, run_unit, Val(sigil.span)))
     }
     if !mutable && prep_operand_ahead(^state, 0) {
         operand: parse_prep_operand(^state)

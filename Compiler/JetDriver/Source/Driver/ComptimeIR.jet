@@ -238,7 +238,7 @@ comptime_rule_argument: fn(source: shared3.ComptimeItemSource) -> Int {
 // functions come from, found in `snapshot`, and builds on up to `threads`
 // compiler threads, over the run's `interner`, moved in
 // (jet_eval_ir_interner_back takes it back).
-build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.ComptimeItemValue], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, table: names.ModuleTable, snapshot: AuthorizedSourceSnapshot, threads: threads_mod.CompilerThreads, core: shared3_mod.CoreImage?{None}) -> eval.IRComptime Err! {
+build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.ComptimeItemValue], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, table: names.ModuleTable, snapshot: AuthorizedSourceSnapshot, threads: threads_mod.CompilerThreads, core: shared3_mod.CoreImage?{None}, held_symbols: [String]{[String]{}}) -> eval.IRComptime Err! {
     // Move the closure once. ir_program_bind preserves row order but
     // resolves method owners, so retain the original kinds for retries.
     helpers: batch.functions.len()
@@ -271,7 +271,8 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
     // hands it back to `staging` (jet_driver_comptime_flush).
     sources: comptime_sources(staging.program, functions, snapshot, ^staging.files)
     declared: staging.program.pop() ?? panic("a staged comptime batch found no declared program to build over")
-    ^built: values_mod.ir_comptime_build_over(declared, functions, decls, symbols, interner, keys, landed, batch.foreign.copy(), sources, ^staging.taken_keys, ^staging.taken, threads, core: core)
+    effective_held: if held_symbols.len() > 0 { held_symbols.copy() } else { staging.resident_held_rows.copy() }
+    ^built: values_mod.ir_comptime_build_over(declared, functions, decls, symbols, interner, keys, landed, batch.foreign.copy(), sources, ^staging.taken_keys, ^staging.taken, threads, core: core, held_symbols: effective_held)
     if built.build_failures.len() > 0 && batch.entries.len() > 1 && helpers > 0 {
         batch.functions = replace(^built.layouts.functions, [foundation.FnBody]{})
         loop batch.functions.len() > helpers { ^_: batch.functions.pop() }

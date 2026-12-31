@@ -687,26 +687,61 @@ priv comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, slot:
     false
 }
 
+priv comptime_base_needs_refresh: fn(base: ComptimeBase, graph: shared3.RegistrationGraph, row: Int, version: Int) -> Bool {
+    template: base.light.guard_read()
+    comptime_base_changed(graph, row, template.value, version)
+}
+
+priv comptime_base_refresh_in_place: fn(base: ComptimeBase, graph: shared3.RegistrationGraph, row: Int, version: Int) -> Bool {
+    ^light_guard: base.light.guard_edit()
+    if !comptime_base_changed(graph, row, light_guard.value, version) {
+        return false
+    }
+    ^table_guard: base.table.guard_edit()
+    ^waiting: [shared3.ComptimeWaitingConstant]{}
+    loop index in 0..<light_guard.value.constants.len() {
+        w: light_guard.value.constants[index].copy()
+        sym: if w.source == {
+            .Symbol(position) -> graph.modules[row].symbols[position].copy()
+            .Import(import_index, binding) -> graph.modules[row].imports[import_index].bindings[binding].symbol.copy()
+            .Extension(owner, position) -> graph.modules[owner].symbols[position].copy()
+        }
+        if shared3.comptime_symbol_waits(sym) {
+            waiting.push(^^w)
+        } else {
+            b_idx: w.binding
+            sym_ty: sym.ty
+            table_guard.value.bindings[b_idx].symbol = sym.copy()
+            light_guard.value.table.bindings[b_idx].symbol = ^^sym
+            if b_idx < light_guard.value.table.light_types.len() {
+                light_guard.value.table.light_types[b_idx] = !foundation.type_is_none(sym_ty) && foundation.types_kind(graph.interner, [foundation.InternerDelta]{}, sym_ty) == foundation.TypeKind.Fn
+            }
+        }
+    }
+    light_guard.value.constants = ^^waiting
+    light_guard.value.version = version
+    true
+}
+
 priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, bases: Shared<ComptimeBases>) -> ComptimeBase? {
     graph: program.registration_graph
     if graph.mode == .Snapshot { return None }
     row: shared3.registration_module_index2(graph, module_identity) ?? return None
-    ^slot: comptime_scope_unapplied(module_identity)
     if comptime_base_find(bases, row) == .Val(base) {
-        template: base.light.guard_read()
-        if !comptime_base_changed(graph, row, template.value, version) {
+        if !comptime_base_needs_refresh(base, graph, row, version) {
             return Val(base.copy())
         }
-        // Only a waiting symbol becoming typed invalidates the snapshot.
-        // Publish a replacement, never edit a table held by another reader.
-        full: base.table.guard_read()
-        slot = template.value.copy()
-        slot.table = full.value.copy()
-        comptime_scope_refresh(^slot, graph, row)
-    } else {
-        slot.applied = shared3.registration_apply_graph_module_rows(graph, module_identity, ^slot.table, ^slot.diagnostics, ^slot.constants)
-        if !slot.applied { return None }
+        // Only waiting constants that became typed change; update the cached
+        // table and light snapshot in place instead of cloning the ScopeTable.
+        if comptime_base_refresh_in_place(base, graph, row, version) {
+            ^dir_guard: bases.guard_edit()
+            dir_guard.value.refreshed += 1
+        }
+        return Val(base.copy())
     }
+    ^slot: comptime_scope_unapplied(module_identity)
+    slot.applied = shared3.registration_apply_graph_module_rows(graph, module_identity, ^slot.table, ^slot.diagnostics, ^slot.constants)
+    if !slot.applied { return None }
     slot.version = version
     ^td: [foundation.InternerDelta]{}
     light: shared3.scope_light_copy(graph.interner, ^td, slot.table)

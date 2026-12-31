@@ -129,13 +129,19 @@ x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}
         x64_comptime_close(^child)
         return child
     }
+    x64_comptime_finish_hello(^child, hello, stdout, tracer)
+    child
+}
+
+// Finishes a newly forked child's startup handshake (entries + seccomp filter).
+priv x64_comptime_finish_hello: fn(child: ^X64ComptimeChild, hello: [U8], stdout: Bool, tracer: Int) {
     child.shm_ready = child.shm != 0 && comptime_wire.x64_comptime_word(hello, 16) != 0
     child.shm_texts = child.shm_ready && comptime_wire.x64_comptime_word(hello, 24) == comptime_wire.X64_COMPTIME_SHM_TEXTS
     count: comptime_wire.x64_comptime_word(hello, 8)
     table: x64_comptime_receive_bytes(^child, 8 * count) ?? {
         child.failure = x64_comptime_end_text(child, "before it started")
         x64_comptime_close(^child)
-        return child
+        return
     }
     loop index in 0..<count { child.entries.push(comptime_wire.x64_comptime_word(table, 8 * index)) }
     if child.entries.len() == 0 || !x64_comptime_filter_child(^child, stdout, tracer) {
@@ -144,7 +150,102 @@ x64_comptime_spawn: fn(image: common.X64Executable, stdout: Bool, tracer: Int{0}
         }
         x64_comptime_close(^child)
     }
-    child
+}
+
+// Spawns `count` bare comptime children from `image`, mapping `image` once
+// before forking all `count` children so they boot concurrently in the kernel
+// before their HELLO and seccomp-filter handshakes complete.
+x64_comptime_spawn_many: fn(image: common.X64Executable, count: Int, stdout: Bool, tracer: Int{0}) -> [X64ComptimeChild] {
+    ^children: [X64ComptimeChild]{}
+    if count <= 0 { return children }
+    if count == 1 {
+        children.push(x64_comptime_spawn(image, stdout, tracer))
+        return children
+    }
+    children.try_reserve(count) !! ()
+    launch: loader.X64Launch{argv: [String]{"jet-comptime"}, env: Val([String]{}), executable: "", name: "jet-comptime", relaunch: [String]{}, parent_death: false, scope: effect_scope.Paths{}}
+    loaded: loader.x64_executable_load(image)
+    use_loaded: loaded.failure == ""
+    loop _ in 0..<count {
+        ^child: X64ComptimeChild{}
+        scratch: linux.os_map(4096 + X64_COMPTIME_BUFFER, linux.OS_PROT_READ + linux.OS_PROT_WRITE)
+        if linux.os_failed(scratch) {
+            child.failure = "can't map the comptime child's buffers ({-scratch})"
+            children.push(^^child)
+            break
+        }
+        child.scratch = scratch
+        ^pipes: [Int]{}
+        ^pipe_ok: true
+        loop _ in 0..<5 {
+            ^ends: [Int]{}
+            #Raw("the scratch mapping is the child's own, made above") {
+                ends = x64_comptime_pipe(scratch)
+            }
+            if ends.len() != 2 {
+                loop fd in pipes { x64_comptime_close_fd(fd) }
+                x64_comptime_close(^child)
+                child.failure = "can't create the comptime child's pipes"
+                pipe_ok = false
+                break
+            }
+            pipes.push(ends[0])
+            pipes.push(ends[1])
+        }
+        if !pipe_ok {
+            children.push(^^child)
+            break
+        }
+        shm_fd: x64_comptime_shm_open(^child)
+        fds: x64_comptime_spawn_fds(pipes, shm_fd)
+        spawned: if use_loaded {
+            loader.x64_image_spawn(loaded, launch, fds)
+        } else {
+            ^file_spawned: loader.x64_executable_spawn_file(image, launch, fds)
+            if file_spawned.failure != "" {
+                file_spawned.failure = "{loaded.failure}; from a file: {file_spawned.failure}"
+            }
+            file_spawned
+        }
+        x64_comptime_close_fd(pipes[0])
+        x64_comptime_close_fd(pipes[3])
+        x64_comptime_close_fd(pipes[5])
+        x64_comptime_close_fd(pipes[7])
+        x64_comptime_close_fd(shm_fd)
+        child.command = pipes[1]
+        child.reply = pipes[2]
+        child.output = pipes[4]
+        child.errors = pipes[6]
+        child.lifeline = pipes[9]
+        if spawned.failure != "" {
+            x64_comptime_close_fd(pipes[8])
+            child.failure = "can't start the comptime child: {spawned.failure}"
+            x64_comptime_close(^child)
+            children.push(^^child)
+            break
+        }
+        child.pid = spawned.pid
+        tied: x64_comptime_tie(pipes[8], child.pid)
+        x64_comptime_close_fd(pipes[8])
+        if tied != 0 {
+            child.failure = "can't tie the comptime child to this process ({-tied})"
+            x64_comptime_close(^child)
+            children.push(^^child)
+            break
+        }
+        children.push(^^child)
+    }
+    if use_loaded { loader.x64_image_unload(loaded) }
+    loop idx in 0..<children.len() {
+        if children[idx].failure != "" || children[idx].pid <= 0 { skip }
+        hello: x64_comptime_receive(^children[idx]) ?? {
+            children[idx].failure = x64_comptime_end_text(children[idx], "before it started")
+            x64_comptime_close(^children[idx])
+            skip
+        }
+        x64_comptime_finish_hello(^children[idx], hello, stdout, tracer)
+    }
+    children
 }
 
 // Installs the child's seccomp filter and refusal handler (`stdout` admits

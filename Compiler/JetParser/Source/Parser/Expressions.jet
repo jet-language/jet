@@ -91,11 +91,28 @@ report_chained_comparison: fn(state: ^shared.State) {
     shared.add_error(^state, span, "comparisons can't be chained", "`a < b < c` doesn't compare all three; check each pair and join with `&&`", "write `a < b && b < c`")
 }
 
+// Whether the current token stream contains any `|>` pipe token; scanned
+// lazily once so pipe-free files skip allocating `state.token_depths`.
+has_pipe_tokens: fn(state: ^shared.State) -> Bool {
+    if state.has_pipe < 0 {
+        ^found: 0
+        loop cursor in 0..<state.tokens.len() {
+            if state.tokens[cursor].kind == lexer.TOKEN_PIPE_GT {
+                found = 1
+                break
+            }
+        }
+        state.has_pipe = found
+    }
+    state.has_pipe != 0
+}
+
 // The bracket depth of token `index`; an opener and its closer sit at the
 // depth outside them.
 token_depth: fn(state: ^shared.State, index: Int) -> Int {
     if state.token_depths.len() != state.tokens.len() {
         state.token_depths = [Int]{}
+        state.token_depths.try_reserve(state.tokens.len()) !! ()
         ^level: 0
         loop cursor in 0..<state.tokens.len() {
             kind: state.tokens[cursor].kind
@@ -1576,12 +1593,14 @@ parse_collection: fn(state: ^shared.State, depth: Int) -> shared.ParsedExpr {
         map_lit_id_2: shared.node_id(^state)
         return shared.ParsedExpr{expr: views.ast_add_expr_map_lit(^state.ast[0], entries, span, map_lit_id_2), span: span}
     }
-    ^values: [foundation.ExprNode]{first.expr.copy()}
+    expr_mark: state.scratch_exprs.len()
+    state.scratch_exprs.push(first.expr.copy())
     loop shared.current_kind(^state) == lexer.TOKEN_COMMA {
         shared.bump(^state)
         if shared.current_kind(^state) == lexer.TOKEN_RBRACKET { break }
-        values.push(shared.parse_expression(^state, 1, depth + 1).expr)
+        state.scratch_exprs.push(shared.parse_expression(^state, 1, depth + 1).expr)
     }
+    values: shared.drain_scratch_exprs(^state, expr_mark)
     if shared.current_kind(^state) != lexer.TOKEN_RBRACKET && shared.unclosed_delimiter(^state, "list") {
         cut_span: shared.cover(open.span, shared.lookahead(^state, -1).span)
         list_lit_id_2: shared.node_id(^state)
@@ -1846,7 +1865,7 @@ parse_marked_argument: fn(state: ^shared.State, depth: Int, argument_span: found
 
 parse_expression_fields: fn(state: ^shared.State, depth: Int) -> ParsedExprFields {
     open: shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before record fields")
-    ^fields: [foundation.ExprField]{}
+    field_mark: state.scratch_fields.len()
     ^line_break_commas: [Int]{}
     if shared.current_kind(^state) != lexer.TOKEN_RBRACE {
         loop {
@@ -1864,7 +1883,7 @@ parse_expression_fields: fn(state: ^shared.State, depth: Int) -> ParsedExprField
             if shared.current_kind(^state) == lexer.TOKEN_DOT_DOT_DOT {
                 dots: shared.bump(^state)
                 parsed_base: shared.parse_expression(^state, 1, depth + 1)
-                fields.push(foundation.ExprField{name: shared.intern(^state, "..."), name_span: dots.span.copy(), value: parsed_base.expr.copy()})
+                state.scratch_fields.push(foundation.ExprField{name: shared.intern(^state, "..."), name_span: dots.span.copy(), value: parsed_base.expr.copy()})
                 finish_record_entry(^state, ^line_break_commas)
                 if shared.current_kind(^state) == lexer.TOKEN_RBRACE || shared.current_kind(^state) == lexer.TOKEN_EOF || shared.aborting(^state) || state.position == entry_start {
                     break
@@ -1872,16 +1891,14 @@ parse_expression_fields: fn(state: ^shared.State, depth: Int) -> ParsedExprField
                 skip
             }
             name_token: shared.field_name2(^state, "for a record field")
-            ident_name: shared.value2(state, name_token)
             ident_id: shared.node_id(^state)
-            interned_name_3243_0: shared.intern(^state, ident_name)
-            ^value: foundation.ast_add_expr_ident(^state.ast[0], interned_name_3243_0, name_token.span, ident_id)
+            ^value: foundation.ast_add_expr_ident(^state.ast[0], name_token.decoded, name_token.span, ident_id)
             if shared.current_kind(^state) == lexer.TOKEN_COLON {
                 shared.bump(^state)
                 parsed_value: shared.parse_expression(^state, 1, depth + 1)
                 value = parsed_value.expr.copy()
             }
-            fields.push(foundation.ExprField{name: name_token.decoded.copy(), name_span: name_token.span.copy(), value: ^^value})
+            state.scratch_fields.push(foundation.ExprField{name: name_token.decoded.copy(), name_span: name_token.span.copy(), value: ^^value})
             finish_record_entry(^state, ^line_break_commas)
             if shared.current_kind(^state) == lexer.TOKEN_RBRACE || shared.current_kind(^state) == lexer.TOKEN_EOF || shared.aborting(^state) || state.position == entry_start {
                 break
@@ -1889,6 +1906,7 @@ parse_expression_fields: fn(state: ^shared.State, depth: Int) -> ParsedExprField
         }
     }
     close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after record fields")
+    fields: shared.drain_scratch_fields(^state, field_mark)
     ParsedExprFields{fields: ^^fields, span: shared.cover(open.span, close.span), line_break_commas: ^^line_break_commas}
 }
 
@@ -2065,7 +2083,7 @@ parse_expression_dispatch_atom: fn(state: ^State, depth: Int) -> ParsedExpr {
 // (a `?? return fallback`, an `if` arm) stop at the next `|>`. Brackets,
 // blocks and string holes start a depth of their own.
 parse_expression_restricted: fn(state: ^State, minimum: Int, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> ParsedExpr {
-    if minimum > 1 || stop_before_comparison {
+    if minimum > 1 || stop_before_comparison || !has_pipe_tokens(^state) {
         return parse_operators(^state, minimum, allow_struct_lit, stop_before_comparison)
     }
     level: token_depth(^state, state.position)
@@ -2604,10 +2622,8 @@ parse_prefix: fn(state: ^State, depth: Int, allow_struct_lit: Bool, stop_before_
     }
     if kind == lexer.TOKEN_IDENT || kind == lexer.TOKEN_SELF {
         bump(^state)
-        ident_name_2: value2(state, token)
         ident_id_5: node_id(^state)
-        interned_name_1413_0: intern(^state, ident_name_2)
-        return ParsedExpr{expr: foundation.ast_add_expr_ident(^state.ast[0], interned_name_1413_0, token.span, ident_id_5), span: token.span.copy()}
+        return ParsedExpr{expr: foundation.ast_add_expr_ident(^state.ast[0], token.decoded, token.span, ident_id_5), span: token.span.copy()}
     }
     if kind == lexer.TOKEN_TRUE || kind == lexer.TOKEN_FALSE {
         bump(^state)
@@ -2647,10 +2663,8 @@ parse_prefix: fn(state: ^State, depth: Int, allow_struct_lit: Bool, stop_before_
     }
     if kind == lexer.TOKEN_CHAR {
         bump(^state)
-        char_value: value2(state, token)
         char_id: node_id(^state)
-        interned_name_1458_0: intern(^state, char_value)
-        return ParsedExpr{expr: views.ast_add_expr_char(^state.ast[0], interned_name_1458_0, token.span, char_id), span: token.span.copy()}
+        return ParsedExpr{expr: views.ast_add_expr_char(^state.ast[0], token.decoded, token.span, char_id), span: token.span.copy()}
     }
     if kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING {
         return parse_string(^state, depth + 1)
@@ -2887,7 +2901,7 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                     field_span: field_view.span
                     // A method call is spanned at its method name, the
                     // field path's trailing bytes; `span` covers the call.
-                    method_span: foundation.Span{start: field_span.end - name_text2(state, method).count_bytes(), end: field_span.end}
+                    method_span: foundation.Span{start: field_span.end - name_byte_len(state, method), end: field_span.end}
                     method_call_id: node_id(^state)
                     expression = ParsedExpr{
                         expr: foundation.ast_add_expr_method_call(^state.ast[0], receiver, method, method_span, owner_type_args, call_type_args, args, method_call_id),
@@ -2917,8 +2931,8 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
         // A bare `{ }` after a field chain is a struct literal only on an
         // `alias.Type` head; after any other field or an index it is E0335.
         if kind == lexer.TOKEN_LBRACE && allow_struct_lit {
-            ^alias: ""
-            ^type_name: ""
+            ^alias_sym: names.name_empty()
+            ^type_sym: names.name_empty()
             ^bad_block: false
             if foundation.ast_expr_kind(state.ast[0], expression.expr) == {
                 .Field -> {
@@ -2928,9 +2942,8 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                     if foundation.ast_expr_kind(state.ast[0], base) == {
                         .Ident -> {
                             ident_view_2: foundation.ast_expr_ident(state.ast[0], base)
-                            name: ident_view_2.name.copy()
-                            alias = name_text2(state, name)
-                            type_name = name_text2(state, member)
+                            alias_sym = ident_view_2.name
+                            type_sym = member
                         }
                         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                             bad_block = true
@@ -2945,16 +2958,18 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                 add_fatal_code(^state, "E0335", bad_span, "trailing blocks are only valid on direct calls", "a bare `{{ }}` here is not a call argument; code arguments use `fn() {{ … }}` inside a call's parentheses", "write `callee(fn() {{ … }})` on a call")
                 break
             }
-            if alias.len() == 0 { break }
+            if alias_sym == names.name_empty() { break }
             parsed: parse_expression_fields(^state, depth + 1)
             span: cover(expression.span, parsed.span)
-            first_byte: Int{alias.bytes()[0]}
+            first_byte: name_first_byte(state, alias_sym)
             upper: first_byte >= 65 && first_byte <= 90
             literal_id: node_id(^state)
-            interned_name_2681_0: intern(^state, "{alias}.{type_name}")
-            interned_type_name: intern(^state, type_name)
-            interned_alias: intern(^state, alias)
-            literal: if upper { views.ast_add_expr_struct_lit(^state.ast[0], interned_name_2681_0, owner_type_args, names.name_empty(), names.name_empty(), ^^parsed.fields, false, span, literal_id) } else { views.ast_add_expr_struct_lit(^state.ast[0], interned_type_name, owner_type_args, interned_alias, names.name_empty(), ^^parsed.fields, false, span, literal_id) }
+            literal: if upper {
+                interned_name_2681_0: intern(^state, "{name_text2(state, alias_sym)}.{name_text2(state, type_sym)}")
+                views.ast_add_expr_struct_lit(^state.ast[0], interned_name_2681_0, owner_type_args, names.name_empty(), names.name_empty(), ^^parsed.fields, false, span, literal_id)
+            } else {
+                views.ast_add_expr_struct_lit(^state.ast[0], type_sym, owner_type_args, alias_sym, names.name_empty(), ^^parsed.fields, false, span, literal_id)
+            }
             expression = ParsedExpr{expr: literal, span: span}
             owner_type_args = [foundation.Type]{}
             skip
@@ -3028,8 +3043,10 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
         if kind == lexer.TOKEN_DOT || kind == lexer.TOKEN_QUESTION_DOT {
             operator: bump(^state)
             // A capitalized name's `<…>` belongs only to the member it names.
-            owner_head: literal_head_path(state, state.ast[0], expression.expr)
-            if owner_head == "" || owner_head.contains(".") { owner_type_args = [foundation.Type]{} }
+            if owner_type_args.len() > 0 {
+                owner_head: literal_head_path(state, state.ast[0], expression.expr)
+                if owner_head == "" || owner_head.contains(".") { owner_type_args = [foundation.Type]{} }
+            }
             // Postfix `p.*` dereferences a raw pointer (`p.*.field`
             // composes); sema gates it to the `Raw` duty.
             if operator.kind == lexer.TOKEN_DOT && current_kind(^state) == lexer.TOKEN_STAR {
@@ -3050,21 +3067,25 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
             next_token: current2(^state)
             keyword_member: is_keyword_token(state, next_token)
             member: if keyword_member { bump(^state) } else { expect_name(^state, "after the field-access operator") }
-            member_name: if keyword_member { text2(state, member) } else { value2(state, member) }
+            member_sym: if keyword_member { member.text } else { member.decoded }
             // A program reads a compiler fact through `x.reflect().fact`, and a
             // template pastes a member name as `x.#{name}`.
-            if member_name.starts_with("$") {
+            if !keyword_member && name_first_byte(state, member_sym) == 36 {
+                member_name: name_text2(state, member_sym)
                 add_error_code(^state, "E0003", member.span, "`{member_name}` is not a member name", "a member after `.` is a plain name", "write the member's name")
             }
             span: cover(expression.span, member.span)
             // `x.reflect().fact` reads the compiler fact `fact` of `x`; the
             // tree keeps it as the `$fact` member of `x`.
-            if operator.kind == lexer.TOKEN_DOT && current_kind(^state) != lexer.TOKEN_LPAREN && fact_reads.fact_read_kind("${member_name}") != None {
+            if operator.kind == lexer.TOKEN_DOT && current_kind(^state) != lexer.TOKEN_LPAREN {
                 if reflect_subject(state.ast[0], expression.expr) == .Val(subject) {
-                    field_id: node_id(^state)
-                    interned_name_2791_0: intern(^state, "${member_name}")
-                    expression = ParsedExpr{expr: views.ast_add_expr_field(^state.ast[0], subject, interned_name_2791_0, member.span, field_id), span: span}
-                    skip
+                    fact_member: "${name_text2(state, member_sym)}"
+                    if fact_reads.fact_read_kind(fact_member) != None {
+                        field_id: node_id(^state)
+                        interned_name_2791_0: intern(^state, fact_member)
+                        expression = ParsedExpr{expr: views.ast_add_expr_field(^state.ast[0], subject, interned_name_2791_0, member.span, field_id), span: span}
+                        skip
+                    }
                 }
             }
             // `Phantom<Space>.Marker` keeps the owner's `<…>` on the type it
@@ -3086,8 +3107,7 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
             // A field access is spanned at its member name, as in the
             // reference; `span` covers the base too.
             member_id: node_id(^state)
-            interned_name_2814_0: intern(^state, member_name)
-            expression = if operator.kind == lexer.TOKEN_QUESTION_DOT { ParsedExpr{expr: views.ast_add_expr_opt_field(^state.ast[0], ^^expression.expr, interned_name_2814_0, member.span, false, span, member_id), span: span} } else { ParsedExpr{expr: views.ast_add_expr_field(^state.ast[0], ^^expression.expr, interned_name_2814_0, member.span, member_id), span: span} }
+            expression = if operator.kind == lexer.TOKEN_QUESTION_DOT { ParsedExpr{expr: views.ast_add_expr_opt_field(^state.ast[0], ^^expression.expr, member_sym, member.span, false, span, member_id), span: span} } else { ParsedExpr{expr: views.ast_add_expr_field(^state.ast[0], ^^expression.expr, member_sym, member.span, member_id), span: span} }
             skip
         }
         if kind == lexer.TOKEN_QUESTION {
@@ -3248,12 +3268,12 @@ receiver_mark: fn(state: ^State, expr: foundation.ExprNode, access: foundation.P
 
 parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [foundation.CallArg] {
     expect(^state, lexer.TOKEN_LPAREN, "`(` before call arguments")
-    ^args: [foundation.CallArg]{}
+    arg_mark: state.scratch_call_args.len()
     if current_kind(^state) != lexer.TOKEN_RPAREN {
         loop {
             // A call cut off before its next argument reports its opener, not
             // a missing value at the cutoff.
-            if unclosed_delimiter(^state, "call") { return args }
+            if unclosed_delimiter(^state, "call") { return drain_scratch_call_args(^state, arg_mark) }
             argument_span: current2(^state).span
             spread: current_kind(^state) == lexer.TOKEN_DOT_DOT_DOT
             if spread { bump(^state) }
@@ -3263,25 +3283,24 @@ parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [fo
             if has_label && kind_at(^state, 1) == lexer.TOKEN_COLON {
                 label_token: bump(^state)
                 bump(^state)
-                ^label_name: value2(state, label_token)
-                if label_token.kind == lexer.TOKEN_KW_USE { label_name = "use" }
-                label = Val(foundation.CallLabel{name: intern(^state, label_name), span: label_token.span.copy()})
+                label_sym: if label_token.kind == lexer.TOKEN_KW_USE { intern(^state, "use") } else { label_token.decoded }
+                label = Val(foundation.CallLabel{name: label_sym, span: label_token.span.copy()})
             } else if allow_marker_labels && label_kind == lexer.TOKEN_IDENT && (kind_at(^state, 1) == lexer.TOKEN_DOT || kind_at(^state, 1) == lexer.TOKEN_LT) {
                 label = try_parse_marker_path_label(^state)
             }
             mark_kind: current_kind(^state)
             if {
                 write_mark(mark_kind) || take_mark(mark_kind) -> {
-                    args.push(parse_marked_argument(^state, depth, argument_span, label, spread))
+                    state.scratch_call_args.push(parse_marked_argument(^state, depth, argument_span, label, spread))
                 }
                 else -> {
                     argument: parse_expression(^state, 1, depth + 1)
-                    args.push(foundation.CallArg{convention: foundation.AccessConvention.Read, expr: argument.expr.copy(), span: argument_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: ^^label, spread: spread})
+                    state.scratch_call_args.push(foundation.CallArg{convention: foundation.AccessConvention.Read, expr: argument.expr.copy(), span: argument_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: ^^label, spread: spread})
                 }
             }
             if current_kind(^state) == lexer.TOKEN_RPAREN { break }
             if current_kind(^state) != lexer.TOKEN_COMMA && !semicolon_as_comma(^state) {
-                if unclosed_delimiter(^state, "call") { return args }
+                if unclosed_delimiter(^state, "call") { return drain_scratch_call_args(^state, arg_mark) }
                 token: current2(^state)
                 add_error(^state, token.span, "expected `,` between call arguments", "call arguments are comma-separated", "add a comma or close the call")
                 break
@@ -3291,7 +3310,7 @@ parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [fo
         }
     }
     expect(^state, lexer.TOKEN_RPAREN, "`)` after call arguments")
-    args
+    drain_scratch_call_args(^state, arg_mark)
 }
 
 // A record payload `.Case{…}` is read only where a struct literal may stand:
