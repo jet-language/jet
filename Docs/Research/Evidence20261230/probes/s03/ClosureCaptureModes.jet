@@ -1,0 +1,77 @@
+// How a lambda holds each capture. A lambda that changes an outer name lists
+// it first, `fn(^name)`, and borrows it: its writes land on the owner, and it
+// runs only while the owner is live, so it is never stored or returned. A
+// stored lambda (kept in a list, returned, passed on) owns what it reads: a
+// Copy value is copied when the lambda is made, a clonable value is cloned,
+// and anything else moves in. A later change to a name never reaches a
+// stored lambda that copied it, so the lambda is made from a helper that
+// gets the value; state a stored lambda changes lives in a `Shared` cell,
+// which every holder sees.
+Ticket: struct {
+    id: Int,
+    on_use: fn(Int) -> Int,
+}
+
+run: fn() {
+    ^count: 0
+    bump: fn(^count, n: Int) {
+        count += n
+    }
+    bump(2)
+    bump(3)
+    print("borrowed write lands on the owner: {count}")
+
+    ^base: 10
+    kept: [read_of(base)]
+    base = 20
+    print("stored copy taken when made: {kept[0]()}, owner now {base}")
+
+    ^words: ["a", "b"]
+    word_count: fn() -> Int { words.len() }
+    stored: [word_count]
+    words.push("c")
+    print("stored clone of a list: {stored[0]()}, owner now {words.len()}")
+
+    ticket: Ticket{id: 7, on_use: fn(n: Int) { n * 10 }}
+    redeem: fn() -> Int { ticket.on_use(ticket.id) }
+    later: [redeem]
+    print("non-clonable ticket moved in: {later[0]()}")
+
+    tick: counter()
+    tick()
+    tick()
+    print("stored lambda counts in a shared cell: {tick()}")
+
+    ^values: [1, 2, 3]
+    fill(^values)
+    print("write parameter written inside the call: {values.len()}")
+    sized: count_of(values)
+    values.push(9)
+    print("read parameter cloned into a returned lambda: {sized()}, owner now {values.len()}")
+}
+
+Counter: struct {
+    hits: Int,
+}
+
+// The lambda outlives this call, so the count it changes lives in a `Shared`
+// cell the lambda holds; each call changes that cell.
+counter: fn() -> fn() -> Int {
+    tally: Shared{Counter{hits: 0}}
+    fn() {
+        tally.hits += 1
+        tally.hits
+    }
+}
+
+// A lambda that runs inside the call may write a write parameter.
+fill: fn(values: ^[Int]) {
+    add: fn(^values, n: Int) { values.push(n) }
+    add(4)
+}
+
+// A returned lambda copies the Copy value it captures when it is made.
+read_of: fn(value: Int) -> fn() -> Int { fn() { value } }
+
+// A returned lambda clones the read parameter it captures.
+count_of: fn(values: [Int]) -> fn() -> Int { fn() { values.len() } }

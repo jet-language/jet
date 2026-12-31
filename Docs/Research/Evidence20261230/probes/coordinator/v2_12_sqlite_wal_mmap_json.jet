@@ -1,0 +1,17 @@
+package: {
+    name: "dbprobe"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+use db: core.db
+run: fn() {
+    conn: db.open_memory()
+    policy: db.policy("t", "true") !! panic("policy")
+    scoped: conn.with_policy(policy, "owner")
+    _m: db.migrate(scoped, "v1", [SQL{CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)}]) !! panic("mig")
+    _i: scoped.execute(SQL{INSERT INTO t (body) VALUES ('hello')}) !! panic("ins")
+    wal: scoped.execute(SQL{PRAGMA journal_mode=WAL})
+    mmap: scoped.execute(SQL{PRAGMA mmap_size=67108864})
+    jrow: scoped.query_one(SQL{SELECT json_object('id', id, 'body', body) AS j FROM t})
+    print("wal_ok={wal == .Ok(_)} mmap_ok={mmap == .Ok(_)} json_res={jrow}")
+    _c: scoped.close()
+}

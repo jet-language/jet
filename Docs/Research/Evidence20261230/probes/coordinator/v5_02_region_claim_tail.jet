@@ -1,0 +1,19 @@
+use core.mem
+run: fn() {
+    ^region: mem.Region.reserve(4096) !! panic("reserve")
+    b1: region.claim(4088, 8) ?? panic("b1")
+    // remaining = 8 bytes, next is 8-byte aligned (base+4088); claim(1, 16)? Wait: base+4080 is 16-byte aligned.
+    // Let's test exact Astra counterexample: size=9, cursor=8, claim(1, 8) on an 8-byte-aligned base!
+    #Raw("consume b1") { consume(b1) }
+    close(region)
+
+    buf: [U64#2]{0, 0}
+    #Raw("buf holds 16 aligned bytes, adopt 9 bytes") {
+        ^r2: mem.Region.adopt(mem.address_of(buf[0]), 9)
+        first: r2.claim(8, 8) ?? panic("first 8 failed")
+        second: r2.claim(1, 8)
+        print("addr_mod8={mem.address_of(buf[0]) % 8} remaining_before_second={r2.remaining()} second_is_val={second != None}")
+        consume(first)
+        if second == .Val(s) { consume(s) }
+    }
+}
