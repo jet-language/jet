@@ -1,0 +1,62 @@
+use {
+    json_mod: jet_foundation.json
+    types
+}
+
+sort_members: fn(members: ^[types.SemMember]) {
+    members.sort_by(fn(left: types.SemMember, right: types.SemMember) { (left.owner <=> right.owner).then(left.kind <=> right.kind).then(left.name <=> right.name).then(left.origin <=> right.origin).then(left.origin_trait <=> right.origin_trait).then(left.module_path <=> right.module_path).then(left.span.start <=> right.span.start) })
+}
+
+member_json: fn(member: types.SemMember) -> String {
+    extra: if member.origin == "trait_impl" || member.origin == "trait_requirement" { ",\"trait\":{json_mod.quote2(member.origin_trait)}" } else { "" }
+    "{{\"owner\":{json_mod.quote2(member.owner)},\"name\":{json_mod.quote2(member.name)},\"identity\":{json_mod.quote2(member.identity)},\"kind\":{json_mod.quote2(member.kind)},\"origin\":{{\"kind\":{json_mod.quote2(member.origin)}{extra}}},\"signature\":{json_mod.quote2(member.signature)},\"module\":{json_mod.quote2(member.module_path)},\"span\":{{\"start\":{member.span.start},\"end\":{member.span.end}}}}}"
+}
+
+SemDossier: struct {
+    status: String,
+    subject: String,
+    identity: String,
+    members: [types.SemMember],
+
+    to_json: fn(self) -> String {
+        rows: [loop member in self.members { member_json(member) }]
+        "{{\"status\":{json_mod.quote2(self.status)},\"subject\":{json_mod.quote2(self.subject)},\"identity\":{json_mod.quote2(self.identity)},\"members\":[{rows.join(",")}]}}"
+    }
+
+    render_text: fn(self) -> String {
+        ^text: "{self.status}: {self.subject} {self.identity}\n"
+        loop member in self.members {
+            text += "  {member.kind} {member.name}: {member.signature} ({member.origin} {member.origin_trait})\n"
+        }
+        text
+    }
+}
+
+dossier: fn(index: types.SemIndex, subject: String) -> SemDossier {
+    ^answer: SemDossier{status: "not_found", subject: subject.copy(), identity: "", members: [types.SemMember]{}}
+    ^selected: Int?{None}
+    loop (at, definition) in index.definitions {
+        row: definition.def
+        if row.name != subject && row.identity != subject && types.identity_path(row.identity) != subject { skip }
+        if row.kind == {
+            .Struct(_, _) | .Enum(_, _) | .Trait | .Type(_) -> {}
+            .Module | .Function(_) | .Tag | .Const | .EnumVariant(_) | .Field(_, _) | .Local(_, _) | .Param(_) -> skip
+        }
+        if selected != None {
+            answer.status = "ambiguous"
+            return answer
+        }
+        selected = Val(at)
+    }
+    position: selected ?? return answer
+    owner: index.definitions[position].def
+    answer.status = "found"
+    answer.identity = owner.identity.copy()
+    loop member in index.members {
+        if member.owner == owner.name && (member.module_path == owner.module_path || types.identity_path(member.identity) == "{types.identity_path(owner.identity)}.{member.name}") {
+            answer.members.push(member.copy())
+        }
+    }
+    sort_members(^answer.members)
+    answer
+}

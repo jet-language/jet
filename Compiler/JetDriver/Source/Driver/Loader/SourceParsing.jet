@@ -98,28 +98,33 @@ parse_one: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThread
 // optionally runs a read-only `name_table_resolve` against the frozen
 // compilation `NameTable`.
 lex_unit: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool{true}) -> LexedUnit Err! {
+    catalog: shared4.build_core_demand_catalog()
+    lex_unit_catalog(^^job_input, threads, compilation_names, catalog, do_resolve: do_resolve)!
+}
+
+lex_unit_catalog: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: shared4.CoreDemandCatalog, do_resolve: Bool{true}) -> LexedUnit Err! {
     job: ^^job_input
     if job.kind == {
-        .Source -> lex_user_unit_bytes(job.text, ^^job.source_bytes, job.has_package_word, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+        .Source -> lex_user_unit_bytes_catalog(job.text, ^^job.source_bytes, job.has_package_word, threads, compilation_names, catalog, retain_demand: true, do_resolve: do_resolve)!
         .RuntimeEntry -> {
-            ^lexed: lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            ^lexed: lex_core_source_catalog(job.text, "", [String]{}, None, threads, compilation_names, catalog, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
             lexed.text = ^^job.text
             lexed
         }
         .Prelude -> {
-            ^lexed: lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: true)!
+            ^lexed: lex_core_source_catalog(job.text, "", [String]{}, None, threads, compilation_names, catalog, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: true)!
             lexed.text = ^^job.text
             lexed
         }
         .Core -> {
-            ^lexed: lex_core_source(job.text, job.module_name, job.owned_members, None, threads, compilation_names, runtime: job.runtime, entry: job.tested, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            ^lexed: lex_core_source_catalog(job.text, job.module_name, job.owned_members, None, threads, compilation_names, catalog, runtime: job.runtime, entry: job.tested, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
             lexed.text = ^^job.text
             lexed.module_name = ^^job.module_name
             lexed.owned_members = ^^job.owned_members
             lexed
         }
         .CoreInterfaced -> {
-            ^lexed: lex_core_source(job.text, job.module_name, job.owned_members, shared4.block_unit(job.interface, job.module_name, job.fragments_at), threads, compilation_names, runtime: job.runtime, entry: false, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
+            ^lexed: lex_core_source_catalog(job.text, job.module_name, job.owned_members, shared4.block_unit(job.interface, job.module_name, job.fragments_at), threads, compilation_names, catalog, runtime: job.runtime, entry: false, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
             lexed.text = ^^job.text
             lexed.module_name = ^^job.module_name
             lexed.owned_members = ^^job.owned_members
@@ -131,16 +136,81 @@ lex_unit: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads
 
 // Step 1 for a user source unit.
 lex_user_unit: fn(text: String, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
-    lex_user_unit_bytes(text, [U8]{}, true, threads, compilation_names, retain_demand: retain_demand, do_resolve: do_resolve)!
+    catalog: shared4.build_core_demand_catalog()
+    lex_user_unit_bytes_catalog(text, [U8]{}, true, threads, compilation_names, catalog, retain_demand: retain_demand, do_resolve: do_resolve)!
+}
+
+lex_user_unit_catalog: fn(text: String, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: shared4.CoreDemandCatalog, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
+    lex_user_unit_bytes_catalog(text, [U8]{}, true, threads, compilation_names, catalog, retain_demand: retain_demand, do_resolve: do_resolve)!
+}
+
+// Fast SWAR check for whether `source` can possibly contain an inline
+// `package: { ... }` declaration (whole-word `package` followed by whitespace,
+// `:`, `/`, non-ASCII, or EOF). Rejects `priv(package)`, `package.jet`,
+// `package_identity`, etc. in parallel on worker threads without lexing or
+// copying `String` text.
+priv bytes_may_declare_package: fn(source: [U8]) -> Bool {
+    n: source.len()
+    if n < 7 { return false }
+    lo: U64{0x0101010101010101}
+    hi: U64{0x8080808080808080}
+    p_splat: U64{0x7070707070707070}
+    limit: n - 6
+    ^i: 0
+    #Raw("0 <= i <= limit == n - 6, so i + 0..7 in SWAR loop and i + 0..6 on match lie in bounds") {
+        #Unchecked(bounds) {
+            loop i < limit {
+                if i + 8 <= n {
+                    w: U64{source[i]} | (U64{source[i + 1]} << U64{8}) | (U64{source[i + 2]} << U64{16}) | (U64{source[i + 3]} << U64{24}) | (U64{source[i + 4]} << U64{32}) | (U64{source[i + 5]} << U64{40}) | (U64{source[i + 6]} << U64{48}) | (U64{source[i + 7]} << U64{56})
+                    v: w ~ p_splat
+                    hit: wrapping(v - lo) & (~v) & hi
+                    if hit == (U64{0}) {
+                        i += 8
+                        skip
+                    }
+                    i += hit.trailing_zeros() >> 3
+                    if i >= limit { break }
+                } else {
+                    if source[i] != (U8{112}) {
+                        i += 1
+                        skip
+                    }
+                }
+                if source[i + 1] == (U8{97}) && source[i + 2] == (U8{99}) && source[i + 3] == (U8{107}) && source[i + 4] == (U8{97}) && source[i + 5] == (U8{103}) && source[i + 6] == (U8{101}) {
+                    ^prev_ok: true
+                    if i > 0 {
+                        pb: source[i - 1]
+                        if (pb >= (U8{97}) && pb <= (U8{122})) || (pb >= (U8{65}) && pb <= (U8{90})) || (pb >= (U8{48}) && pb <= (U8{57})) || pb == (U8{95}) {
+                            prev_ok = false
+                        }
+                    }
+                    if prev_ok {
+                        if i + 7 >= n { return true }
+                        nb: source[i + 7]
+                        if nb == (U8{32}) || nb == (U8{9}) || nb == (U8{10}) || nb == (U8{12}) || nb == (U8{13}) || nb == (U8{58}) || nb == (U8{47}) || nb >= (U8{128}) {
+                            return true
+                        }
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    false
 }
 
 lex_user_unit_bytes: fn(text: String, source_in: ^^[U8], has_package_word: Bool, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
+    catalog: shared4.build_core_demand_catalog()
+    lex_user_unit_bytes_catalog(text, ^^source_in, has_package_word, threads, compilation_names, catalog, retain_demand: retain_demand, do_resolve: do_resolve)!
+}
+
+lex_user_unit_bytes_catalog: fn(text: String, source_in: ^^[U8], has_package_word: Bool, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: shared4.CoreDemandCatalog, retain_demand: Bool{true}, do_resolve: Bool{true}) -> LexedUnit Err! {
     // The one copy of the file's bytes: when the job already moved raw bytes
-    // in (`source_in`) without an inline package carrier, reuse it directly
-    // without copying `text.bytes()`.
+    // in (`source_in`), reuse it directly without copying `text.bytes()`.
     ^source: if source_in.len() > 0 || text.count_bytes() == 0 { ^^source_in } else { text.bytes() }
-    if has_package_word && source.len() > 0 {
-        carrier: shared4.inline_package_threads(text, source, threads)!
+    if has_package_word && source.len() > 0 && bytes_may_declare_package(source) {
+        carrier_text: if text != "" { text.copy() } else { "package" }
+        carrier: shared4.inline_package_threads(carrier_text, source, threads)!
         if carrier.error == .Val(diagnostic) {
             return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{diagnostic}}, demand: shared4.empty_core_identifier_demand()})}
         }
@@ -154,7 +224,7 @@ lex_user_unit_bytes: fn(text: String, source_in: ^^[U8], has_package_word: Bool,
         return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.lexed.diagnostics.copy()}, demand: shared4.empty_core_identifier_demand(), lines: lines, tokens: tokens, line_starts: ^^lexed.line_starts})}
     }
     words: shared4.unit_rest_words(source, lexed.lexed.tokens, lexed.lexed.tables)
-    scanned: shared4.collect_core_identifier_demand_threads(^^lexed.lexed, lexed.runs, retain_demand, true, threads)!
+    scanned: shared4.collect_core_identifier_demand_threads_catalog(^^lexed.lexed, lexed.runs, retain_demand, true, threads, catalog)!
     ^resolve: [names_mod.NameResolve]{}
     if do_resolve {
         resolve.push(names_mod.name_table_resolve(compilation_names, scanned.lexed.tables.names))
@@ -173,18 +243,175 @@ lex_user_unit_bytes: fn(text: String, source_in: ^^[U8], has_package_word: Bool,
     }
 }
 
+priv DirectChunkAnalysis: struct {
+    demand: shared4.CoreIdentifierDemand,
+    words: shared4.UnitWords,
+}
+
+priv analyze_direct_chunk_one: fn(
+    source: [U8],
+    chunk: chunks.LexedChunk,
+    catalog: shared4.CoreDemandCatalog,
+    duration_override: Bool,
+    native_iter_override: Bool,
+) -> DirectChunkAnalysis {
+    ^demand: shared4.empty_core_identifier_demand()
+    shared4.collect_core_identifier_demand_with_catalog(chunk.tokens, chunk.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
+    words: shared4.unit_rest_words(source, chunk.tokens, chunk.tables)
+    DirectChunkAnalysis{demand: ^^demand, words: ^^words}
+}
+
+priv analyze_direct_chunk_at: fn(
+    source: [U8],
+    lexed_chunks: [chunks.LexedChunk],
+    index: Int,
+    catalog: shared4.CoreDemandCatalog,
+    duration_override: Bool,
+    native_iter_override: Bool,
+) -> DirectChunkAnalysis {
+    analyze_direct_chunk_one(source, lexed_chunks[index], catalog, duration_override, native_iter_override)
+}
+
+priv DirectPreparedAndAnalyzed: struct {
+    prepared: entry_mod.ChunkPrepared,
+    analysis: DirectChunkAnalysis,
+}
+
+priv prepare_and_analyze_direct_one: fn(
+    source: [U8],
+    slot: entry_mod.ChunkSlot,
+    input: ^^entry_mod.ChunkPrepared,
+    catalog: shared4.CoreDemandCatalog,
+    duration_override: Bool,
+    native_iter_override: Bool,
+) -> DirectPreparedAndAnalyzed {
+    ^demand: shared4.empty_core_identifier_demand()
+    shared4.collect_core_identifier_demand_with_catalog(input.tokens, input.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
+    words: shared4.unit_rest_words(source, input.tokens, input.tables)
+    prepared: entry_mod.prepare_direct_slot(source, slot, ^^input)
+    DirectPreparedAndAnalyzed{prepared: ^^prepared, analysis: DirectChunkAnalysis{demand: ^^demand, words: ^^words}}
+}
+
+priv prepare_and_analyze_direct_slots: fn(
+    source: [U8],
+    slots: [entry_mod.ChunkSlot],
+    from: Int,
+    inputs: ^[entry_mod.ChunkPrepared],
+    catalog: shared4.CoreDemandCatalog,
+    duration_override: Bool,
+    native_iter_override: Bool,
+    ready: ^[entry_mod.ChunkPrepared],
+    analyzed: ^[DirectChunkAnalysis],
+) Err! {
+    input: inputs.pop() ?? return
+    if inputs.len() == 0 {
+        done: prepare_and_analyze_direct_one(source, slots[from], ^^input, catalog, duration_override, native_iter_override)
+        ready.push(^^done.prepared)
+        analyzed.push(^^done.analysis)
+        return
+    }
+    direct_prep_analyze_group: #Task(.Group) {
+        head: #Task prepare_and_analyze_direct_one(source, slots[from], ^^input, catalog, duration_override, native_iter_override)
+        prepare_and_analyze_direct_slots(source, slots, from + 1, ^inputs, catalog, duration_override, native_iter_override, ^ready, ^analyzed)!
+        done: threads_mod.compiler_threads_joined(head)
+        ready.push(^^done.prepared)
+        analyzed.push(^^done.analysis)
+    }
+}
+
+priv merge_direct_analysis: fn(analyzed_in: ^^[DirectChunkAnalysis]) -> DirectChunkAnalysis {
+    ^analyzed: ^^analyzed_in
+    analyzed.reverse()
+    ^demands: [shared4.CoreIdentifierDemand]{}
+    ^word_parts: [shared4.UnitWords]{}
+    demands.try_reserve(analyzed.len()) !! ()
+    word_parts.try_reserve(analyzed.len()) !! ()
+    loop item in ^^analyzed {
+        demands.push(^^item.demand)
+        word_parts.push(^^item.words)
+    }
+    demand: shared4.merge_core_identifier_demands(^^demands)
+    words: merge_unit_rest_words(^^word_parts)
+    DirectChunkAnalysis{demand: ^^demand, words: ^^words}
+}
+
+priv analyze_direct_chunks: fn(
+    source: [U8],
+    lexed_chunks: [chunks.LexedChunk],
+    catalog: shared4.CoreDemandCatalog,
+    duration_override: Bool,
+    native_iter_override: Bool,
+    from: Int,
+    outputs: ^[DirectChunkAnalysis],
+) Err! {
+    if from >= lexed_chunks.len() - 1 {
+        outputs.push(analyze_direct_chunk_one(source, lexed_chunks[from], catalog, duration_override, native_iter_override))
+        return
+    }
+    direct_analyze_group: #Task(.Group) {
+        head: #Task analyze_direct_chunk_at(source, lexed_chunks, from, catalog, duration_override, native_iter_override)
+        analyze_direct_chunks(source, lexed_chunks, catalog, duration_override, native_iter_override, from + 1, ^outputs)!
+        outputs.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv merge_unit_rest_words: fn(parts: ^^[shared4.UnitWords]) -> shared4.UnitWords {
+    ^merged_table: names_mod.name_table_sized(256)
+    ^seen_keys: [Bool]{}
+    ^merged_spells: [Int]{}
+    loop part in ^^parts {
+        w_count: part.words.len()
+        ^local_map: [Int]{}
+        local_map.try_reserve(w_count) !! ()
+        loop i in 0..<w_count {
+            if i == 0 || part.words[i].is_empty() {
+                local_map.push(0)
+            } else {
+                local_map.push(names_mod.name_index(names_mod.name_intern(^merged_table, part.words[i])))
+            }
+        }
+        if part.spells.len() > 0 {
+            loop spell in part.spells[0] {
+                local_id: spell >> 2
+                if local_id < 0 || local_id >= w_count { skip }
+                gid: local_map[local_id]
+                key: (gid << 2) | (spell & 3)
+                loop seen_keys.len() <= key { seen_keys.push(false) }
+                if !seen_keys[key] {
+                    seen_keys[key] = true
+                    merged_spells.push(key)
+                }
+            }
+        }
+    }
+    ^out: shared4.unit_no_words()
+    out.words = replace(^merged_table.texts, [String]{})
+    out.spells.push(^^merged_spells)
+    out
+}
+
 // Step 1 for an embedded Core or Prelude source unit.
 lex_core_source: fn(text: String, module_name: String, owned_members: [String], interface: ^^shared4.Unit2?, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, runtime: Bool{false}, entry: Bool{false}, do_resolve: Bool{true}, keep_dropped: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
+    catalog: shared4.build_core_demand_catalog()
+    lex_core_source_catalog(text, module_name, owned_members, ^^interface, threads, compilation_names, catalog, runtime: runtime, entry: entry, do_resolve: do_resolve, keep_dropped: keep_dropped, is_prelude: is_prelude)!
+}
+
+lex_core_source_catalog: fn(text: String, module_name: String, owned_members: [String], interface: ^^shared4.Unit2?, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: shared4.CoreDemandCatalog, runtime: Bool{false}, entry: Bool{false}, do_resolve: Bool{true}, keep_dropped: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
     source: text.bytes()
     rows: ^^interface ?? shared4.none2()
     lazy: !entry && shared4.matches2(rows, module_name, source)
     if lazy && rows.heads.len() > 0 {
         return LexedUnit{kind: LEXED_CORE_HEADS, source: ^^source, rows: Val(^^rows), runtime: runtime, entry: entry, lazy: true, keep_dropped: keep_dropped}
     }
-    lex_core_text(text, ^^source, module_name, owned_members, ^^rows, threads, compilation_names, do_resolve: do_resolve, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped, no_hold: false, is_prelude: is_prelude)!
+    lex_core_text_catalog(text, ^^source, module_name, owned_members, ^^rows, threads, compilation_names, catalog, do_resolve: do_resolve, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped, no_hold: false, is_prelude: is_prelude)!
 }
 
 lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows_in: ^^shared4.Unit2, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool{true}, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
+    catalog: shared4.build_core_demand_catalog()
+    lex_core_text_catalog(text, ^^text_bytes, module_name, owned_members, ^^rows_in, threads, compilation_names, catalog, do_resolve: do_resolve, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped, no_hold: no_hold, is_prelude: is_prelude)!
+}
+
+lex_core_text_catalog: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows_in: ^^shared4.Unit2, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: shared4.CoreDemandCatalog, do_resolve: Bool{true}, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
     ^rows: ^^rows_in
     ^source: ^^text_bytes
     carrier: shared4.inline_package_threads(text, source, threads)!
@@ -199,7 +426,7 @@ lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_m
     if !lazy {
         spellings = shared4.unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
     }
-    ^scanned: shared4.collect_core_identifier_demand_threads(^^lexed.lexed, lexed.runs, !lazy, entry, threads)!
+    ^scanned: shared4.collect_core_identifier_demand_threads_catalog(^^lexed.lexed, lexed.runs, !lazy, entry, threads, catalog)!
     ^demand: ^^scanned.demand
     if lazy {
         demand = ^^rows.demand
@@ -515,13 +742,14 @@ parse_user_unit: fn(text: String, retain_demand: Bool, core_source: Bool{false})
     }
     ^source: text.bytes()
     if carrier.found { blank_bytes(^source, carrier.start, carrier.end) }
-    lexed: if core_source { terminators.lex_generated(source) } else { terminators.lex(source) }
+    lexed_out: terminators.lex_with_terminators_and_lines(source, false, core_source)
+    lexed: ^^lexed_out.lexed
+    line_starts: ^^lexed_out.line_starts
     ^demand: empty_core_identifier_demand()
     if retain_demand {
         collect_core_identifier_demand(lexed.tokens, lexed.tables, ^demand, true)
     }
     tokens: lexed.tokens.len()
-    line_starts: parser.line_starts2(source)
     lines: line_starts.len() - 1
     // A lexer error ends the frontend before the parse, so a broken token never
     // cascades into parse errors.
@@ -543,6 +771,9 @@ ParseJob: struct {
     kind: ParseJobKind,
     text: String{""},
     source_bytes: [U8]{[U8]{}},
+    root_index: Int{-1},
+    file_index: Int{-1},
+    byte_len: Int{0},
     has_package_word: Bool{true},
     module_name: String{""},
     owned_members: [String]{[String]{}},
@@ -585,12 +816,11 @@ source_unit_text: fn(request: CompileRequest, unit: SourceUnit) -> String? {
     if unit.root_index < 0 || unit.root_index >= request.authorized_sources.roots.len() {
         return None
     }
-    files: request.authorized_sources.roots[unit.root_index].files
-    if unit.file_index < 0 || unit.file_index >= files.len() { return None }
-    if file_has_replaced(request, files[unit.file_index].path) {
-        return Val(replaced_file(request, files[unit.file_index].path, files[unit.file_index].source).text)
+    if unit.file_index < 0 || unit.file_index >= request.authorized_sources.roots[unit.root_index].files.len() { return None }
+    if file_has_replaced(request, request.authorized_sources.roots[unit.root_index].files[unit.file_index].path) {
+        return Val(replaced_file(request, request.authorized_sources.roots[unit.root_index].files[unit.file_index].path, request.authorized_sources.roots[unit.root_index].files[unit.file_index].source).text)
     }
-    Val(files[unit.file_index].source.copy())
+    Val(request.authorized_sources.roots[unit.root_index].files[unit.file_index].source.copy())
 }
 
 // Whether a `meta.rewrite_body` module replaces a function of the
@@ -668,17 +898,17 @@ is_build_manifest: fn(relative_path: String, source: String) -> Bool {
 
 // `interface` is what the load has read of the host's Core interface: an
 // embedded library unit of a load that reads it takes its block along.
-parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^Index2, captured: ^^String?, want_bytes_only: Bool{false}) -> ParseJob {
+parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, prelude_entry: Bool, interface: ^Index2, captured: ^^String?, want_bytes_only: Bool{false}, borrow_snapshot: Bool{false}) -> ParseJob {
     if !unit.embedded {
-        if !prelude_entry && !runtime_entry && want_bytes_only && unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < request.authorized_sources.roots.len() {
-            files: request.authorized_sources.roots[unit.root_index].files
-            if unit.file_index >= 0 && unit.file_index < files.len() {
-                file_entry: files[unit.file_index]
-                if !file_has_replaced(request, file_entry.path) && unit.relative_path != "package.jet" {
-                    if !file_entry.source.contains("package") {
-                        return ParseJob{kind: ParseJobKind.Source, source_bytes: file_entry.source.bytes(), has_package_word: false}
+        if !prelude_entry && !runtime_entry && unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < request.authorized_sources.roots.len() {
+            if unit.file_index >= 0 && unit.file_index < request.authorized_sources.roots[unit.root_index].files.len() {
+                if !file_has_replaced(request, request.authorized_sources.roots[unit.root_index].files[unit.file_index].path) && unit.relative_path != "package.jet" {
+                    if borrow_snapshot {
+                        return ParseJob{kind: ParseJobKind.Source, root_index: unit.root_index, file_index: unit.file_index, byte_len: request.authorized_sources.roots[unit.root_index].files[unit.file_index].source.count_bytes(), has_package_word: true}
                     }
-                    return ParseJob{kind: ParseJobKind.Source, text: file_entry.source.copy(), has_package_word: true}
+                    if want_bytes_only {
+                        return ParseJob{kind: ParseJobKind.Source, source_bytes: request.authorized_sources.roots[unit.root_index].files[unit.file_index].source.bytes(), has_package_word: true}
+                    }
                 }
             }
         }
@@ -711,6 +941,7 @@ parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, pr
 
 parse_job_bytes: fn(job: ParseJob) -> Int {
     if job.kind == .Missing { return 0 }
+    if job.byte_len > 0 { return job.byte_len }
     if job.source_bytes.len() > 0 { job.source_bytes.len() } else { job.text.count_bytes() }
 }
 
@@ -750,39 +981,233 @@ merge_lexed: fn(compilation_names: ^names_mod.NameTable, unit: ^LexedUnit, store
 // the lookup key so the wave persists the clean parsed unit after late name merge.
 // When `incremental_dir` is empty, delegates directly with zero I/O.
 lex_unit_inc: fn(job_input: ^^ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool, incremental_dir: String, compiler_identity: String) -> LexedUnit Err! {
+    catalog: build_core_demand_catalog()
+    lex_unit_inc_catalog(^^job_input, threads, compilation_names, catalog, do_resolve, incremental_dir, compiler_identity)!
+}
+
+lex_unit_inc_catalog: fn(job_input: ^^ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, catalog: CoreDemandCatalog, do_resolve: Bool, incremental_dir: String, compiler_identity: String) -> LexedUnit Err! {
     job: ^^job_input
     if incremental_dir != "" && compiler_identity != "" && job.kind == .Source {
         key: jet_inc_parse_key(compiler_identity, job.text)
         if jet_inc_parse_try_load(incremental_dir, compiler_identity, key) == .Val(cached) {
             LexedUnit{kind: LEXED_CACHED_USER, cached_parse: Val(cached), text: ^^job.text}
         } else {
-            ^lexed: lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+            ^lexed: lex_user_unit_catalog(job.text, threads, compilation_names, catalog, retain_demand: true, do_resolve: do_resolve)!
             if job.text != "" { lexed.inc_parse_key = ^^key }
             ^^lexed
         }
     } else {
-        lex_unit(^^job, threads, compilation_names, do_resolve: do_resolve)!
+        lex_unit_catalog(^^job, threads, compilation_names, catalog, do_resolve: do_resolve)!
     }
 }
 
-// No compilation ids cross into a file worker. Ordinary files parse the
-// unswept lexer table directly. Core filtering and cached programs need
-// their own resolved table, including any parser-created names.
-parse_local: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> ParsedUnit Err! {
+// Direct multi-chunk lex + parallel core-demand/words scan + direct chunk parse
+// for large user source files: eliminates the redundant Chunks flatten/remap
+// pass and Entry.jet re-slice pass, and parallelizes `unit_rest_words` across
+// chunks. Falls back cleanly to `lex_user_unit_bytes_catalog` on fences,
+// `reactive_render`, or whole-file parser fallback.
+parse_user_direct_chunks: fn(
+    source_in: ^^[U8],
+    has_package_word: Bool,
+    threads: threads_mod.CompilerThreads,
+    seed_names: names_mod.NameTable,
+    catalog: CoreDemandCatalog,
+) -> ParseLocalResult Err! {
+    ^source: ^^source_in
+    if has_package_word && source.len() > 0 && bytes_may_declare_package(source) {
+        carrier: inline_package_threads("package", source, threads)!
+        if carrier.error == .Val(diagnostic) {
+            unit: ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{diagnostic}}, demand: empty_core_identifier_demand()}
+            return ParseLocalResult{unit: ^^unit, late_hashes: [Int]{}, nested_imports: [ScopedImport]{}, has_code_module: false}
+        }
+        if carrier.found { blank_bytes(^source, carrier.start, carrier.end) }
+    }
+    ^lexed_chunks: chunks.lex_chunks_threads(source, false, false, threads)!
+    chunk_count: lexed_chunks.chunks.len()
+    if chunk_count == 0 {
+        lexed: lex_user_unit_bytes_catalog("", ^^source, false, threads, seed_names, catalog, retain_demand: true, do_resolve: false)!
+        return parse_local_with_meta(^^lexed, threads)!
+    }
+    if chunk_count == 1 && lexed_chunks.chunks.pop() == .Val(popped) {
+        ^only: popped
+        ^diagnostics: ^^only.diagnostics
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
+        tok_count: only.tokens.len()
+        line_count: only.line_starts.len() - 1
+        if has_errors2(diagnostics) {
+            unit: ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: ^^diagnostics}, demand: empty_core_identifier_demand(), lines: line_count, tokens: tok_count, line_starts: ^^only.line_starts}
+            return ParseLocalResult{unit: ^^unit, late_hashes: [Int]{}, nested_imports: [ScopedImport]{}, has_code_module: false}
+        }
+        words: unit_rest_words(source, only.tokens, only.tables)
+        ^demand: empty_core_identifier_demand()
+        collect_core_identifier_demand_with_catalog(only.tokens, only.tables, catalog, ^demand, true)
+        ^parsed: entry_mod.parse_unit_threads(lexer.Lexed{tokens: ^^only.tokens, tables: ^^only.tables, diagnostics: ^^diagnostics}, ^source, ^only.line_starts, [Int]{0, tok_count}, threads_mod.compiler_threads_single())!
+        ext: extract_nested_scoped_imports(parsed.names, parsed.program.items)
+        late_hashes: entry_mod.defer_local_names_hashed(^parsed)
+        unit: ParsedUnit{parsed: ^^parsed, demand: ^^demand, lines: line_count, tokens: tok_count, line_starts: ^^only.line_starts, words: Val(^^words)}
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+    }
+    ^any_error: false
+    ^any_render: false
+    ^any_duration: false
+    ^any_native_iter: false
+    ^total_tokens: 0
+    ^total_lines: 0
+    loop c in lexed_chunks.chunks {
+        total_tokens += c.tokens.len()
+        total_lines += c.line_starts.len()
+        if !any_error && (has_errors2(c.diagnostics) || has_errors2(c.bidi_diagnostics) || has_errors2(c.terminator_diagnostics)) {
+            any_error = true
+        }
+        if !any_render && chunk_has_render(c.tables, catalog) { any_render = true }
+        if !any_duration && chunk_has_duration_spelling(c.tables, catalog) { any_duration = true }
+        if !any_native_iter && chunk_has_native_iter(c.tokens, c.tables, catalog) { any_native_iter = true }
+    }
+    if any_error {
+        ^lexer_diags: [foundation.Diagnostic]{}
+        ^bidi_diags: [foundation.Diagnostic]{}
+        ^term_diags: [foundation.Diagnostic]{}
+        ^all_lines: [Int]{}
+        all_lines.try_reserve(total_lines) !! ()
+        loop raw_chunk in ^^lexed_chunks.chunks {
+            ^chunk: ^^raw_chunk
+            foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diags, ^chunk.diagnostics)
+            foundation.compiler_transfer_rows<foundation.Diagnostic>(^bidi_diags, ^chunk.bidi_diagnostics)
+            foundation.compiler_transfer_rows<foundation.Diagnostic>(^term_diags, ^chunk.terminator_diagnostics)
+            foundation.compiler_transfer_rows<Int>(^all_lines, ^chunk.line_starts)
+        }
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diags, ^bidi_diags)
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diags, ^term_diags)
+        line_count: if all_lines.len() > 0 { all_lines.len() - 1 } else { 0 }
+        unit: ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: ^^lexer_diags}, demand: empty_core_identifier_demand(), lines: line_count, tokens: total_tokens, line_starts: ^^all_lines}
+        return ParseLocalResult{unit: ^^unit, late_hashes: [Int]{}, nested_imports: [ScopedImport]{}, has_code_module: false}
+    }
+    if lexed_chunks.has_fences || any_render {
+        lexed: lex_user_unit_bytes_catalog("", ^^source, false, threads, seed_names, catalog, retain_demand: true, do_resolve: false)!
+        return parse_local_with_meta(^^lexed, threads)!
+    }
+    // Fuse per-chunk demand + `unit_rest_words` analysis with `prepare_direct_slot`
+    // in one parallel wave, then overlap merging demands/words concurrently with
+    // `finish_prepared_slots` (zero flattening, zero serial analysis tail).
+    last_tok_len: lexed_chunks.chunks[chunk_count - 1].tokens.len()
+    source_end: if last_tok_len > 0 { lexed_chunks.chunks[chunk_count - 1].tokens[last_tok_len - 1].span.start } else { source.len() }
+    ^lexer_diagnostics: [foundation.Diagnostic]{}
+    ^bidi_diagnostics: [foundation.Diagnostic]{}
+    ^terminator_diagnostics: [foundation.Diagnostic]{}
+    ^all_line_starts: [Int]{}
+    all_line_starts.try_reserve(total_lines) !! ()
+    ^slots: [entry_mod.ChunkSlot]{}
+    slots.try_reserve(chunk_count) !! ()
+    ^inputs: [entry_mod.ChunkPrepared]{}
+    inputs.try_reserve(chunk_count) !! ()
+    ^line_base: 0
+    ^index: 0
+    loop raw_chunk in ^^lexed_chunks.chunks {
+        ^chunk: ^^raw_chunk
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diagnostics, ^chunk.diagnostics)
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^bidi_diagnostics, ^chunk.bidi_diagnostics)
+        foundation.compiler_transfer_rows<foundation.Diagnostic>(^terminator_diagnostics, ^chunk.terminator_diagnostics)
+        chunk_line_count: chunk.line_starts.len()
+        loop ls in chunk.line_starts { all_line_starts.push(ls) }
+        empty_colon: parser.ColonLocal{candidates: [parser.ColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
+        inputs.push(entry_mod.ChunkPrepared{tokens: ^^chunk.tokens, tables: ^^chunk.tables, source: [U8]{}, source_offset: chunk.start, line_starts: ^^chunk.line_starts, line_base: line_base, colon: empty_colon, marker_scopes: [parser.MarkerScope2]{}, whole: false, fences: false})
+        slots.push(entry_mod.ChunkSlot{index: index, is_last: index + 1 == chunk_count, tok_start: 0, tok_end: 0, byte_start: chunk.start, byte_end: chunk.end, line_idx_start: line_base, line_idx_end: line_base + chunk_line_count, needs_colon: true})
+        line_base += chunk_line_count
+        index += 1
+    }
+    foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diagnostics, ^bidi_diagnostics)
+    foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diagnostics, ^terminator_diagnostics)
+    inputs.reverse()
+    ^ready: [entry_mod.ChunkPrepared]{}
+    ready.try_reserve(chunk_count) !! ()
+    ^analyzed: [DirectChunkAnalysis]{}
+    analyzed.try_reserve(chunk_count) !! ()
+    prepare_and_analyze_direct_slots(source, slots, 0, ^inputs, catalog, any_duration, any_native_iter, ^ready, ^analyzed)!
+    ^merged_opt: DirectChunkAnalysis?{None}
+    ^outcome_opt: entry_mod.ChunksOutcome?{None}
+    direct_finish_group: #Task(.Group) {
+        merge_task: #Task merge_direct_analysis(^^analyzed)
+        ^no_base: lexer.token_tables()
+        outcome_opt = Val(entry_mod.finish_prepared_slots(^^ready, ^no_base, false, source, source_end, false, lexer_diagnostics, [foundation.FencedStatement]{}, true)!)
+        merged_opt = Val(threads_mod.compiler_threads_joined(merge_task))
+    }
+    outcome: threads_mod.compiler_threads_slot_taken(^^outcome_opt)
+    merged: threads_mod.compiler_threads_slot_taken(^^merged_opt)
+    if outcome.ok {
+        ^parsed: ^^outcome.result
+        ext: extract_nested_scoped_imports(parsed.names, parsed.program.items)
+        late_hashes: entry_mod.defer_local_names_hashed(^parsed)
+        line_count: if all_line_starts.len() > 0 { all_line_starts.len() - 1 } else { 0 }
+        unit: ParsedUnit{parsed: ^^parsed, demand: ^^merged.demand, lines: line_count, tokens: total_tokens, line_starts: ^^all_line_starts, words: Val(^^merged.words)}
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+    }
+    // Fallback on whole-file directives, fences, or chunk parse errors.
+    lexed: lex_user_unit_bytes_catalog("", ^^source, false, threads_mod.compiler_threads_single(), seed_names, catalog, retain_demand: true, do_resolve: false)!
+    parse_local_with_meta(^^lexed, threads_mod.compiler_threads_single())!
+}
+
+// Result of a parallel worker parse: carries precomputed `NameTable.hashes`
+// for late names (avoiding re-hashing) and pre-extracted nested code-module
+// imports and module-item flags so the coordinator never walks `program.items` serially.
+ParseLocalResult: struct {
+    unit: ParsedUnit,
+    late_hashes: [Int],
+    nested_imports: [ScopedImport],
+    has_code_module: Bool,
+    has_inline_module: Bool{false},
+    has_bodyless_module: Bool{false},
+}
+
+extract_nested_scoped_imports: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> {nested: [ScopedImport], has_code_module: Bool, has_inline_module: Bool, has_bodyless_module: Bool} {
+    ^nested: [ScopedImport]{}
+    ^has_cm: false
+    ^has_inline: false
+    ^has_bodyless: false
+    loop item in items {
+        if item == .Module(definition) {
+            if items_mod.ast_module_is_instance(definition) {
+                has_inline = true
+            } else if items_mod.ast_module_is_code(definition) {
+                if definition.body == .Val(body) {
+                    has_cm = true
+                    has_inline = true
+                    mod_name: names_mod.ast_name_text(ast_names, definition.name)
+                    scoped_imports2(ast_names, definition.imports, body, mod_name, definition.is_pub, ^nested)
+                } else {
+                    has_bodyless = true
+                }
+            }
+        }
+    }
+    {nested: ^^nested, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless}
+}
+
+parse_local_with_meta: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> ParseLocalResult Err! {
     ^lexed: ^^input
     if lexed.kind == LEXED_USER || lexed.kind == LEXED_READY {
         ^unit: finish_lexed(^^lexed, threads)!
-        entry_mod.defer_local_names(^unit.parsed)
-        return ^^unit
+        ext: extract_nested_scoped_imports(unit.parsed.names, unit.parsed.program.items)
+        late_hashes: entry_mod.defer_local_names_hashed(^unit.parsed)
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
     }
     ^names: names_mod.name_table_compilation()
     resolve_seeded_lex(^lexed)
     merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: finish_lexed_with_names(^^lexed, threads, names, true)!
     done.parsed = remap_mod.ast_merge_late_names_with_items(^names, ^^done.parsed, ^done.dropped)
+    ext: extract_nested_scoped_imports(names, done.parsed.program.items)
     done.parsed.names = ^^names
-    entry_mod.defer_local_names(^done.parsed)
-    ^^done
+    late_hashes: entry_mod.defer_local_names_hashed(^done.parsed)
+    ParseLocalResult{unit: ^^done, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+}
+
+// No compilation ids cross into a file worker. Ordinary files parse the
+// unswept lexer table directly. Core filtering and cached programs need
+// their own resolved table, including any parser-created names.
+parse_local: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> ParsedUnit Err! {
+    res: parse_local_with_meta(^^input, threads)!
+    ^^res.unit
 }
 
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through

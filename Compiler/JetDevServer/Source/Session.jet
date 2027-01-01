@@ -695,16 +695,28 @@ ResidentDevSession: struct {
         self.push_devtools_event(^^event)!
     }
 
-    ingest_devtools_envelope: fn(^self, decoded: JetDevtoolsDecodedEnvelope) -> Int Err! {
-        decoded.validate()!
+    // Check both on admission and when draining the inbox: publication can
+    // change the build between those two points.
+    check_devtools_identity: fn(self, decoded: JetDevtoolsDecodedEnvelope) Err! {
         if decoded.session_id() != self.session_id {
             return Err("jet.devtools.v1 envelope session identity mismatch")
         }
+        if decoded == .Events(events) {
+            if events.source_identity == .Val(sent) {
+                current: self.devtools.source_identity ?? return Err("no published source identity")
+                if sent.source_id != current.source_id || sent.build_id != current.build_id || sent.revision != current.revision || sent.world_id != current.world_id {
+                    return Err("jet.devtools.v1 envelope source identity mismatch")
+                }
+            }
+        }
+        Ok()
+    }
+
+    ingest_devtools_envelope: fn(^self, decoded: JetDevtoolsDecodedEnvelope) -> Int Err! {
+        decoded.validate()!
+        self.check_devtools_identity(decoded)!
         if decoded == {
             .Events(envelope) -> {
-                if envelope.source_identity == .Val(identity) {
-                    self.set_devtools_source_identity(identity.source_id, identity.build_id, identity.revision, identity.world_id)!
-                }
                 events: envelope.events()
                 ^count: 0
                 loop event in ^^events {
@@ -712,11 +724,8 @@ ResidentDevSession: struct {
                     count += 1
                 }
                 self.devtools.set_selection(envelope.selection())
-                self.devtools.set_cursor(envelope.cursor())
-                self.devtools.set_lifecycle(envelope.lifecycle)
-                self.devtools.set_freshness(envelope.freshness)
-                self.devtools.privacy.loopback_only = envelope.privacy.loopback_only
-                self.devtools.privacy.payload_free_by_default = envelope.privacy.payload_free_by_default
+                // Only the host moves the resident cursor, marks a build
+                // ready or grants access. A page publishes panel facts.
                 self.devtools.privacy.published_payloads = self.devtools.privacy.published_payloads || envelope.privacy.published_payloads
                 self.devtools.reset = self.devtools.reset || envelope.reset
                 self.devtools.truncated = self.devtools.truncated || envelope.truncated

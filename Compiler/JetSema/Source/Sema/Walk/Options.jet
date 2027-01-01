@@ -11,21 +11,47 @@ option_val: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     ^value: expr(^body, ^program, file, names, tables, value_node, inner)
     if value < 0 { return -1 }
     if given { value = given_over(^body, value, 114, false) }
-    if inner != TYPE_NONE && !fits(program, ^body, tables, value, inner) { return refuse(^body, 113) }
+    if inner != TYPE_NONE && !fits(program, ^body, tables, value, inner) {
+        if !safe_widen(body.node_type[value], inner) && !number_local_fits(body, tables, value, inner) { return refuse(^body, 113) }
+        value = number_widen(^body, value, inner, body.node_expr[value])
+    }
     takes(^body, value, 114)
     ty: type_option(^program, body.node_type[value])
     if ty == TYPE_NONE { return refuse(^body, 113) }
     node_add(^body, NODE_VALUE, ty, U32{value}, U32{1}, node)
 }
 
-// Row `value` where type `into` is asked for: itself, or `Val` around it when
-// an option is and the value fits inside. -1 for anything else.
+// Match lossless expr_numeric_widening_to. Int holds every fixed width,
+// including U64. Float represents all integers of up to 32 bits exactly.
+safe_widen: fn(from: U32, into: U32) -> Bool {
+    if from == into || !type_number(from) { return false }
+    if into == TYPE_FLOAT { return type_sized(from) && from < TYPE_SIZED + U32{6} }
+    if !type_number(into) { return false }
+    if into == TYPE_INT { return true }
+    if from == TYPE_INT { return into == TYPE_SIZED + U32{7} }
+    number_join(from, into) == into
+}
+
+// Row `value` where type `into` is asked for: itself, safe numeric widening,
+// or `Val` around it when an option is and the value fits (or widens) inside.
+// -1 for anything else.
 lifted: fn(body: ^Body, program: Program, tables: foundation.ASTTables, value: Int, into: U32) -> Int {
     if fits(program, ^body, tables, value, into) { return value }
-    if program.type_kind[Int{into}] != KIND_OPTION || !fits(program, ^body, tables, value, program.type_row[Int{into}]) { return -1 }
+    from: body.node_type[value]
+    if safe_widen(from, into) || number_local_fits(body, tables, value, into) { return number_widen(^body, value, into, body.node_expr[value]) }
+    if program.type_kind[Int{into}] != KIND_OPTION { return -1 }
+    inner: program.type_row[Int{into}]
+    ^picked: value
+    if !fits(program, ^body, tables, picked, inner) {
+        if safe_widen(from, inner) || number_local_fits(body, tables, value, inner) {
+            picked = number_widen(^body, picked, inner, body.node_expr[picked])
+        } else {
+            return -1
+        }
+    }
     // Unlike a written `Val`, it copies nothing the caller still has (E0120).
-    takes(^body, value, 118)
-    node_add(^body, NODE_VALUE, into, U32{value}, U32{1}, body.node_expr[value])
+    takes(^body, picked, 118)
+    node_add(^body, NODE_VALUE, into, U32{picked}, U32{1}, body.node_expr[picked])
 }
 
 // `value ?? other` for what may be absent and `call() !! other` for a call that
@@ -45,8 +71,14 @@ option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     if value < 0 { return -1 }
     ty: Int{body.node_type[value]}
     // `name ?? other` leaves a name of this body's own as it is, and the value
-    // gets a copy.
-    if tables.extra[base + 2] != U32{0} && tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(_) && body.node_kind[value] == NODE_LOCAL && !type_plain(U32{ty}) && body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED == U8{0} {
+    // gets a copy (skipped when the option payload itself is a plain value).
+    plain_payload: program.type_kind[ty] == KIND_OPTION && plain_value(body, program.type_row[ty])
+    has_value_fb: if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
+        .Value(_) -> true
+        .Block(_, fb_val, _) -> fb_val != None
+        .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
+    }
+    if tables.extra[base + 2] != U32{0} && has_value_fb && body.node_kind[value] == NODE_LOCAL && !type_plain(U32{ty}) && !plain_payload && body.local_flags[Int{body.node_a[value]}] & LOCAL_BORROWED == U8{0} {
         takes(^body, value, 113)
         value = node_add(^body, NODE_MOVE, U32{ty}, U32{value}, U32{0}, node)
     }
@@ -136,18 +168,23 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     }
     if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
         .Value(fallback) -> {
+            // The fallback expression itself can move a place, including in
+            // a nested argument. Record the fork before checking those rows.
+            sometimes(^body, outer)
+            ways_enter(^body)
             // `()` is a value only here, beside a call that gives nothing.
             body.val_expr = bare(tables, fallback.id)
             other = 1 + if inner == TYPE_UNIT && tables.expr_tag[Int{fallback.id - tables.expr_base}] == .Unit { node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, fallback.id) } else { expr(^body, ^program, file, names, tables, fallback.id, inner) }
             if other == 0 { return -1 }
-            if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
-            if body.node_kind[other - 1] == NODE_LOCAL || body.node_kind[other - 1] == NODE_FIELD {
-                sometimes(^body, outer)
-                ways_enter(^body)
-                other = 1 + given_over(^body, other - 1, 145, whole)
-                ways_exit(^body)
-                ways_join(^body, false)
+            if !fits(program, ^body, tables, other - 1, inner) {
+                if !safe_widen(body.node_type[other - 1], inner) && !number_local_fits(body, tables, other - 1, inner) { return refuse(^body, 146) }
+                other = 1 + number_widen(^body, other - 1, inner, body.node_expr[other - 1])
             }
+            if body.node_kind[other - 1] == NODE_LOCAL || body.node_kind[other - 1] == NODE_FIELD {
+                other = 1 + given_over(^body, other - 1, 145, whole)
+            }
+            ways_exit(^body)
+            ways_join(^body, false)
         }
         .Block(statements, last, _) -> {
             sometimes(^body, outer)
@@ -181,7 +218,24 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             stmt_add(^body, STMT_JUMP, 0, 0)
         }
         .Panic(_, args) -> { if args.len() != 1 || !argument_plain(args[0]) || call_panic(^body, ^program, file, names, tables, args[0].expr.id, node) < 0 { return refuse(^body, 158) } }
-        .BreakLabel(_, _) | .ContinueLabel(_, _) -> { return refuse(^body, 157) }
+        .BreakLabel(label, _) -> {
+            if body.loop_depth == 0 || body.found_depth != 0 || body.built_loop != U32{0} { return refuse(^body, 157) }
+            top: body.loop_labels.len()
+            ^at: top - 1
+            loop at >= body.loop_base && body.loop_labels[at] != label.id { at -= 1 }
+            if at < body.loop_base { return refuse(^body, 157) }
+            drops(^body, Int{body.loop_marks[at]})
+            stmt_jump(^body, 0, Int{body.loop_heads[at]} + 1, top - 1 - at)
+        }
+        .ContinueLabel(label, _) -> {
+            if body.loop_depth == 0 || body.found_depth != 0 || body.built_loop != U32{0} { return refuse(^body, 157) }
+            top: body.loop_labels.len()
+            ^at: top - 1
+            loop at >= body.loop_base && body.loop_labels[at] != label.id { at -= 1 }
+            if at < body.loop_base { return refuse(^body, 157) }
+            drops(^body, Int{body.loop_marks[at]})
+            stmt_jump(^body, 1, Int{body.loop_heads[at]} + 1, top - 1 - at)
+        }
     }
     body.block = outer
     node_add(^body, NODE_FALLBACK, inner, U32{value}, U32{other}, node)
@@ -189,15 +243,192 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
 
 // `option == None` and the like, which also says what the option is afterwards.
 option_compare: fn(body: ^Body, program: Program, node: U32, op: Int, left: Int, right: Int, absent_right: Bool) -> Int {
-    // Comparing with absence needs no equality operation on the payload.
-    if !absent_right {
-        ^remaining: 128
+    // fits may already have contextualized None in a comparison chain.
+    // Its tag alone decides equality even for a non-equatable payload.
+    left_none: body.node_kind[left] == NODE_VALUE && body.node_b[left] == U32{0} && program.type_kind[Int{body.node_type[left]}] == KIND_OPTION
+    right_none: body.node_kind[right] == NODE_VALUE && body.node_b[right] == U32{0} && program.type_kind[Int{body.node_type[right]}] == KIND_OPTION
+    if !absent_right && !left_none && !right_none {
+        ^remaining: 4096
         if !has_equality(program, body.node_type[left], ^remaining) { return refuse(^body, 211) }
         body.extended_comparison = true
     }
     node_add(^body, NODE_BINARY + U8{op}, TYPE_BOOL, U32{left}, U32{right}, node)
 }
 
-// `a?.b` and `a?.f(…)`.
-option_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int { refuse(^body, 298) }
+// `a?.b` and `a?.f(…)`: desugars non-flattened optional access into
+// `Option.map(fn(x) { ... })` (`NODE_METHOD(map_row)` + synthetic `NODE_FN`).
+// Flattened cases (where the field/method already returns `KIND_OPTION`) remain
+// refused with 298 until `FromCalls.jet` MKIND_OPTION_MAP supports flat_map.
+option_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    tag: tables.expr_tag[row]
+    base: Int{tables.expr_a[row]}
+    is_field: tag == .OptField
+    if !is_field && tag != .OptMethodCall { return refuse(^body, 298) }
+    recv_id: tables.extra[base + 0]
+    member_id: tables.extra[base + 1]
+    if !is_field {
+        if tables.extra[base + 3] != U32{0} || program.root_names.get(member_id) != None { return refuse(^body, 298) }
+    }
+    recv: expr(^body, ^program, file, names, tables, recv_id, TYPE_NONE)
+    if recv < 0 { return -1 }
+    recv_ty: body.node_type[recv]
+    if program.type_kind[Int{recv_ty}] != KIND_OPTION { return refuse(^body, 298) }
+    inner: program.type_row[Int{recv_ty}]
+    if inner == TYPE_NONE || inner == TYPE_UNIT || inner == TYPE_ABSENT || inner == TYPE_NEVER { return refuse(^body, 298) }
+    // Synthesize `STMT_FN` with an unnamed borrowed parameter local of type `inner`.
+    ops: body.own_op.len()
+    step: body.first_node
+    first: body.node_kind.len()
+    stmt_start: body.stmt_kind.len()
+    mark: body.local_name.len()
+    saved_returns: body.returns
+    saved_fails: body.fails
+    saved_fn_mark: body.fn_mark
+    saved_loop_depth: body.loop_depth
+    saved_loop_mark: body.loop_mark
+    saved_loop_base: body.loop_base
+    saved_found_depth: body.found_depth
+    saved_built_loop: body.built_loop
+    saved_whole: body.whole_expr
+    saved_parent: body.current_stmt
+    saved_table_expr: body.table_expr
+    saved_table_row: body.table_row
+    body.returns = TYPE_NONE
+    body.fails = TYPE_NONE
+    body.fn_mark = mark
+    body.loop_depth = 0
+    body.loop_base = body.loop_labels.len()
+    body.found_depth = 0
+    body.built_loop = U32{0}
+    body.whole_expr = U32{0}
+    body.local_name.push(U32{0})
+    body.local_type.push(inner)
+    body.local_flags.push(LOCAL_READ | LOCAL_BORROWED)
+    body.local_at.push(AT_UNKNOWN)
+    body.local_block.push(body.block)
+    own_add(^body, OWN_LOCAL, 0, U32{mark}, U32{0}, U32{1})
+    stmt_add(^body, STMT_FN, first, mark)
+    ways_part(^body, FRAME_LOOP, mark)
+    step_end(^body)
+    outer: apart(^body)
+    refined: body.refined.len()
+    body.depth += 1
+    ways_enter(^body)
+    param_node: node_add(^body, NODE_LOCAL, inner, U32{mark}, U32{0}, node)
+    ^val: -1
+    if is_field {
+        if inner == TYPE_ERR {
+            part: names_mod.name_text(names, names_mod.Name{id: member_id})
+            if part == "message" {
+                val = node_add(^body, NODE_FIELD, TYPE_STRING, U32{param_node}, ERR_MESSAGE, node)
+            } else {
+                ^_: refuse(^body, 298)
+            }
+        } else {
+            field: field_row(program, inner, member_id)
+            if field >= 0 {
+                if program.late_field[field] { body.extended_literal = true }
+                val = node_add(^body, NODE_FIELD, program.field_type[field], U32{param_node}, U32{field}, node)
+            } else if program.core_home.get(inner) == .Val(home) {
+                if names_mod.name_find(names, "={names_mod.name_text(names, names_mod.Name{id: member_id})}") == .Val(said) {
+                    at: method_row(program.methods, OWNER_NAMED + home, said.id, 0)
+                    if at >= 0 && program.methods.row_judge[at] == U8{0} && program.methods.row_result[at] == TYPE_STRING {
+                        cstart: reserve_children(^body, 1)
+                        body.list[cstart] = U32{param_node}
+                        method_facts(^body, program.methods, at, node)
+                        val = node_add(^body, NODE_METHOD, TYPE_STRING, U32{at}, U32{cstart}, node)
+                    }
+                }
+                if val < 0 { ^_: refuse(^body, 298) }
+            } else {
+                ^_: refuse(^body, 298)
+            }
+        }
+        if val >= 0 {
+            fty: body.node_type[val]
+            fkind: program.type_kind[Int{fty}]
+            if fty == TYPE_NONE || fty == TYPE_UNIT || fty == TYPE_ABSENT || fty == TYPE_NEVER || fkind == KIND_RESULT || fkind == KIND_FN || view_inside(program, fty, 8) {
+                val = refuse(^body, 298)
+            } else if body.node_kind[val] == NODE_FIELD && !plain_value(body, fty) {
+                ^seen: [U32:Bool]{}
+                if !copy_shape(program, fty, ^seen, 128) {
+                    val = refuse(^body, 298)
+                } else {
+                    copy_fact(^body, program, fty, node)
+                    val = node_add(^body, NODE_COPY, fty, U32{val}, U32{4}, node)
+                }
+            }
+        }
+    } else {
+        args_first: Int{tables.extra[base + 4]}
+        args_count: Int{tables.extra[base + 5]}
+        if type_method_row(program, file, inner, member_id) == .Val(function) {
+            if function == METHOD_OTHER {
+                val = refuse(^body, 298)
+            } else {
+                access: program.param_type[Int{program.func_start[Int{function}]}]
+                if access & (PARAM_WRITE | PARAM_TAKE) != U32{0} {
+                    val = refuse(^body, 298)
+                } else {
+                    val = expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, args_first, args_count, node, [U32:U32]{}, param_node, param_node)
+                }
+            }
+        } else {
+            val = method_call(^body, ^program, file, names, tables, node, param_node, member_id, args_first, args_count)
+        }
+        if val >= 0 {
+            vty: body.node_type[val]
+            vkind: program.type_kind[Int{vty}]
+            if vty == TYPE_NONE || vty == TYPE_UNIT || vty == TYPE_ABSENT || vty == TYPE_NEVER || vkind == KIND_RESULT || vkind == KIND_FN || view_inside(program, vty, 8) {
+                val = refuse(^body, 298)
+            }
+        }
+    }
+    ^gave: val >= 0
+    if gave {
+        loop op in ops..<body.own_op.len() {
+            local: fn_changes(body, op)
+            if local < mark && local != -2 {
+                ^_: refuse(^body, 298)
+                gave = false
+                break
+            }
+        }
+    }
+    if gave && !fn_leaves(^body, val) { gave = false }
+    ways_exit(^body)
+    body.depth -= 1
+    refine_back(^body, refined)
+    body.block = outer
+    locals_end(^body, mark)
+    ways_join(^body, false)
+    stmt_add(^body, STMT_END, 0, 0)
+    body.returns = saved_returns
+    body.fails = saved_fails
+    body.fn_mark = saved_fn_mark
+    body.loop_depth = saved_loop_depth
+    body.loop_mark = saved_loop_mark
+    body.loop_base = saved_loop_base
+    body.found_depth = saved_found_depth
+    body.built_loop = saved_built_loop
+    body.whole_expr = saved_whole
+    body.current_stmt = saved_parent
+    body.table_expr = saved_table_expr
+    body.table_row = saved_table_row
+    body.first_node = step
+    if !gave { return -1 }
+    out_el: body.node_type[val]
+    result: if program.type_kind[Int{out_el}] == KIND_OPTION { out_el } else { type_option(^program, out_el) }
+    if result == TYPE_NONE { return refuse(^body, 298) }
+    taken: [U32]{inner}
+    fn_ty: fn_made(^program, "{taken}{out_el}", taken, out_el)
+    fact(^body, FACT_OPEN, U32{0}, node)
+    fn_node: node_add(^body, NODE_FN, fn_ty, U32{first}, U32{stmt_start}, node)
+    start: reserve_children(^body, 2)
+    body.list[start] = U32{recv}
+    body.list[start + 1] = U32{fn_node}
+    method_facts(^body, program.methods, program.methods.map_row, node)
+    node_add(^body, NODE_METHOD, result, U32{program.methods.map_row}, U32{start}, node)
+}
 }

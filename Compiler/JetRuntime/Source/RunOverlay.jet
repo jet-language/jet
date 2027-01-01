@@ -1,0 +1,87 @@
+// An append-only recording in the launcher-owned arena. Records use relative
+// offsets, so the parent can consume the committed prefix after a crash. A
+// record holds previous offset, turn, row, operation, target length, payload
+// length, frame count, reserved, 32 return addresses, target then bytes.
+// Targets are canonical names from the held no-follow walk, not argv text.
+RUN_REPLACE: I64{1}
+RUN_DELETE: I64{2}
+RUN_STOP: I64{3}
+RUN_LIMIT: I64{4}
+RUN_HEADER: I64{320}
+
+// A caller must not retry an intercepted operation on the host. A true
+// result means the complete postimage is now visible to subsequent reads.
+run_overlay_write: fn(row: I64, operation: I64, target: I64, length: I64, bytes: I64, size: I64) -> Bool {
+    root: door_world
+    if (root == I64{0}) { return false }
+    door_world_lock(root)
+    if (sync_load(wrapping(root + I64{32})) != I64{0} || sync_load(wrapping(root + I64{64})) != I64{0}) {
+        door_world_unlock(root)
+        return false
+    }
+    cursor: sync_load(wrapping(root + I64{16}))
+    left: wrapping(sync_load(wrapping(root + I64{8})) - cursor - RUN_HEADER)
+    ^op: operation
+    ^name: length
+    ^count: size
+    if (door_world_class(row) != DOOR_OVERLAY || (op != RUN_REPLACE && op != RUN_DELETE)) { op = RUN_STOP }
+    if (target == I64{0} || name <= I64{0} || name > left) {
+        name = I64{0}
+        op = RUN_LIMIT
+    }
+    if (count < I64{0} || (count > I64{0} && bytes == I64{0})) { op = RUN_STOP }
+    if (op == RUN_DELETE || op == RUN_STOP || op == RUN_LIMIT) { count = I64{0} }
+    // Keep room for the first stop even when the ordinary log is full.
+    if (count > wrapping(left - name - RUN_HEADER - I64{7}) && op != RUN_STOP) {
+        op = RUN_LIMIT
+        count = I64{0}
+    }
+    record: wrapping(root + cursor)
+    turn: sync_add(sync_load(wrapping(root + I64{56})), I64{1})
+    sync_store(record, sync_load(wrapping(root + I64{24})))
+    sync_store(wrapping(record + I64{8}), turn)
+    sync_store(wrapping(record + I64{16}), row)
+    sync_store(wrapping(record + I64{24}), op)
+    sync_store(wrapping(record + I64{32}), name)
+    sync_store(wrapping(record + I64{40}), count)
+    frames: trace_capture_addresses(wrapping(record + I64{64}), I64{32})
+    sync_store(wrapping(record + I64{48}), frames)
+    data: wrapping(record + RUN_HEADER)
+    if (name > I64{0}) { rt_text_bytes_copy(data, target, name) }
+    if (count > I64{0}) { rt_text_bytes_copy(wrapping(data + name), bytes, count) }
+    stopped: op == RUN_STOP || op == RUN_LIMIT
+    ^next: wrapping(cursor + RUN_HEADER + name + count)
+    if (stopped) {
+        sync_store(wrapping(root + I64{32}), I64{1})
+    } else {
+        next = wrapping(next + I64{7}) & I64{-8}
+    }
+    sync_store(wrapping(root + I64{24}), cursor)
+    sync_store(wrapping(root + I64{16}), next)
+    door_world_unlock(root)
+    !stopped
+}
+
+// A positive result points at an immutable record until the arena is
+// released. Zero means consult the read-only host; -1 means absent, never
+// fall through to an older host file after an overlay delete.
+run_overlay_lookup: fn(target: I64, length: I64) -> I64 {
+    root: door_world
+    if (root == I64{0}) { return I64{0} }
+    if (target == I64{0} || length <= I64{0}) { return I64{-1} }
+    door_world_lock(root)
+    ^cursor: sync_load(wrapping(root + I64{24}))
+    door_world_unlock(root)
+    loop cursor != I64{0} {
+        record: wrapping(root + cursor)
+        op: sync_load(wrapping(record + I64{24}))
+        if ((op == RUN_REPLACE || op == RUN_DELETE) && sync_load(wrapping(record + I64{32})) == length) {
+            if rt_text_equal_bytes(wrapping(record + RUN_HEADER), target, length) {
+                if (op == RUN_DELETE) { return I64{-1} }
+                return record
+            }
+        }
+        cursor = sync_load(record)
+    }
+    I64{0}
+}

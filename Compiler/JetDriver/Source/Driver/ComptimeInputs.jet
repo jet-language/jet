@@ -37,6 +37,7 @@ use {
     native: jet_eval.native
     native_providers: jet_foundation.native_providers
     shared3_mod: jet_sema.shared3
+    threads_mod: jet_foundation.threads
 }
 
 ComptimeInputs: struct {
@@ -57,6 +58,12 @@ ComptimeInputs: struct {
     // Each package root a `#Dir` file may be under, by the name its files
     // ship under (asset_root_name).
     asset_roots: [shared4.AssetRoot]{[shared4.AssetRoot]{}},
+    threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()},
+    // Cached result of `toolchain_admits(toolchain, file)` so repeated
+    // `embed_file("toolchain:...")` calls from the same item skip filesystem
+    // package walks after the first check.
+    admitted_toolchain_checked: Bool{false},
+    admitted_toolchain_root: String?{None},
 
     impl eval.ComptimeInputAdapter {
         comptime_input: fn(^self, builtin: String, path: String, span: foundation.Span) -[FS.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
@@ -74,7 +81,7 @@ ComptimeInputs: struct {
                 return comptime_find(self, self.base_dir, named, "", span)!
             }
             bytes: comptime_read(self, self.base_dir, "", named, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
-            comptime_input_value(builtin, named, bytes, span)!
+            comptime_input_value(builtin, named, ^^bytes, span)!
         }
 
         comptime_fetch: fn(self, url: String, sha256: String, span: foundation.Span) -[FS.Read, Net, Time, Rand, Env.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
@@ -110,7 +117,7 @@ CoreComptimeInputs: struct {
                 return Err(comptime_input_fail("`find` can't walk `{named}` in Core", "a Core file embeds each of its assets by name", "name each asset with `embed_bytes(\"path\")`", span))
             }
             bytes: self.reader.read_bytes("{self.base_dir}/{named}") !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
-            comptime_input_value(builtin, named, bytes, span)!
+            comptime_input_value(builtin, named, ^^bytes, span)!
         }
 
         comptime_fetch: fn(self, url: String, _sha256: String, span: foundation.Span) -[FS.Read, Net, Time, Rand, Env.Read]> foundation.TComptimeValue eval.ComptimeInputError! {
@@ -142,7 +149,7 @@ comptime_asset_input: fn(adapter: ComptimeInputs, builtin: String, shipped: Stri
     root: adapter.asset_roots[at]
     relative: shipped.removeprefix(root.name)
     bytes: comptime_read(adapter, root.path, "{body.JET_COMPTIME_DIR_PREFIX}{root.name}", relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{relative}`", err.message, "check that the file is still in its `#Dir` folder", span))
-    comptime_input_value(builtin, relative, bytes, span)!
+    comptime_input_value(builtin, relative, ^^bytes, span)!
 }
 
 comptime_input_fail: fn(what: String, why: String, fix: String, span: foundation.Span) -> eval.ComptimeInputError {
@@ -187,15 +194,30 @@ priv comptime_read: fn(adapter: ComptimeInputs, root: String, prefix: String, pa
     ^digest: ""
     ^bytes: [U8]{}
     ^hit: false
+    ^need_digest_fill: false
     if adapter.snapshot == .Val(snapshot) {
-        ^held: snapshot.guard_edit()
-        if held.value.rows.get(key) == .Val(row) {
-            hit = true
-            if recording && held.value.digests[row] == "" {
-                held.value.digests[row] = comptime_inputs_crypto.sha256(held.value.bytes[row]).hex()
+        if true {
+            held: snapshot.guard_edit()
+            if held.value.rows.get(key) == .Val(row) {
+                if !recording || held.value.digests[row] != "" {
+                    hit = true
+                    if recording { digest = held.value.digests[row].copy() }
+                    if embed { bytes = held.value.bytes[row].copy() }
+                } else {
+                    need_digest_fill = true
+                }
             }
-            digest = held.value.digests[row].copy()
-            if embed { bytes = held.value.bytes[row].copy() }
+        }
+        if need_digest_fill {
+            ^held: snapshot.guard_edit()
+            if held.value.rows.get(key) == .Val(row) {
+                hit = true
+                if recording && held.value.digests[row] == "" {
+                    held.value.digests[row] = comptime_inputs_crypto.sha256(held.value.bytes[row]).hex()
+                }
+                digest = held.value.digests[row].copy()
+                if embed { bytes = held.value.bytes[row].copy() }
+            }
         }
     }
     if !hit {
@@ -254,15 +276,32 @@ comptime_toolchain_fail: fn(what: String, why: String, fix: String, span: founda
 // file outside the toolchain's own packages, refuse with E0945.
 comptime_toolchain_input: fn(adapter: ^ComptimeInputs, builtin: String, relative: String, span: foundation.Span) -[FS.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
     named: "{body.JET_COMPTIME_TOOLCHAIN_PREFIX}{relative}"
-    root: if adapter.toolchain.in_place() == {
-        .Val(tree) -> toolchain_admits(^tree, adapter.file) ?? return Err(comptime_toolchain_fail("`{builtin}` reads `{named}` outside the toolchain's packages", "this file is in no package of the toolchain tree; only the compiler workspace's members and the packages they depend on inside that tree read it", "name the file beside this one, `{builtin}(\"{relative}\")`, and keep it in this package", span))
-        None -> return Err(comptime_toolchain_fail("`{builtin}` can't read `{named}`: this compile has no toolchain tree", "jet compiles against its built-in Core here, and a `toolchain:` input reads only the tree Core comes from; there is no built-in copy of it", "set `JET_TOOLCHAIN_ROOT` to the Jet toolchain source tree, the directory that holds `Core/`", span))
+    root: if adapter.admitted_toolchain_checked {
+        adapter.admitted_toolchain_root.copy() ?? {
+            if adapter.toolchain == None {
+                return Err(comptime_toolchain_fail("`{builtin}` can't read `{named}`: this compile has no toolchain tree", "jet compiles against its built-in Core here, and a `toolchain:` input reads only the tree Core comes from; there is no built-in copy of it", "set `JET_TOOLCHAIN_ROOT` to the Jet toolchain source tree, the directory that holds `Core/`", span))
+            }
+            return Err(comptime_toolchain_fail("`{builtin}` reads `{named}` outside the toolchain's packages", "this file is in no package of the toolchain tree; only the compiler workspace's members and the packages they depend on inside that tree read it", "name the file beside this one, `{builtin}(\"{relative}\")`, and keep it in this package", span))
+        }
+    } else {
+        resolved: if adapter.toolchain.in_place() == {
+            .Val(tree) -> toolchain_admits(^tree, adapter.file)
+            None -> None
+        }
+        adapter.admitted_toolchain_checked = true
+        adapter.admitted_toolchain_root = resolved.copy()
+        resolved ?? {
+            if adapter.toolchain == None {
+                return Err(comptime_toolchain_fail("`{builtin}` can't read `{named}`: this compile has no toolchain tree", "jet compiles against its built-in Core here, and a `toolchain:` input reads only the tree Core comes from; there is no built-in copy of it", "set `JET_TOOLCHAIN_ROOT` to the Jet toolchain source tree, the directory that holds `Core/`", span))
+            }
+            return Err(comptime_toolchain_fail("`{builtin}` reads `{named}` outside the toolchain's packages", "this file is in no package of the toolchain tree; only the compiler workspace's members and the packages they depend on inside that tree read it", "name the file beside this one, `{builtin}(\"{relative}\")`, and keep it in this package", span))
+        }
     }
     if builtin == "find" {
         return comptime_find(adapter, root, relative, body.JET_COMPTIME_TOOLCHAIN_PREFIX, span)!
     }
     bytes: comptime_read(adapter, root, body.JET_COMPTIME_TOOLCHAIN_PREFIX, relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked in the toolchain tree `{root}`)", "check the path — it is relative to the toolchain tree", span))
-    comptime_input_value(builtin, named, bytes, span)!
+    comptime_input_value(builtin, named, ^^bytes, span)!
 }
 
 // The root of the tree `file` (a physical path) reads, when the file is in
@@ -290,9 +329,10 @@ toolchain_admits: fn(tree: ^shared4.ToolchainTree, file: String) -[FS.Read]> Str
 
 // The value `builtin` makes of an input's bytes: the bytes for `embed_bytes`,
 // their UTF-8 text for `embed_file`.
-comptime_input_value: fn(builtin: String, path: String, bytes: [U8], span: foundation.Span) -> foundation.TComptimeValue eval.ComptimeInputError! {
-    if builtin == "embed_bytes" { return Ok(foundation.TComptimeValue.Bytes{value: bytes.copy()}) }
-    text: String.from_bytes(bytes) !! return Err(comptime_input_fail("`{builtin}` can't read `{path}` as text", "the file isn't valid UTF-8; `{builtin}` returns a String", "embed it with `embed_bytes(\"path\")` instead — it returns raw `[U8]`", span))
+comptime_input_value: fn(builtin: String, path: String, bytes: ^^[U8], span: foundation.Span) -> foundation.TComptimeValue eval.ComptimeInputError! {
+    owned: ^^bytes
+    if builtin == "embed_bytes" { return Ok(foundation.TComptimeValue.Bytes{value: ^^owned}) }
+    text: String.from_bytes(owned) !! return Err(comptime_input_fail("`{builtin}` can't read `{path}` as text", "the file isn't valid UTF-8; `{builtin}` returns a String", "embed it with `embed_bytes(\"path\")` instead — it returns raw `[U8]`", span))
     Ok(foundation.TComptimeValue.String{value: text})
 }
 
@@ -302,6 +342,7 @@ comptime_find_members: fn(reply: shared3.BuildSessionReply) -> [String]? {
     if reply.kind == {
         .Value -> {
             if reply.value.kind == .List {
+                found.try_reserve(reply.value.values.len()) !! ()
                 loop item in reply.value.values {
                     if item.kind == .Text { found.push(item.text.copy()) }
                 }
@@ -310,6 +351,54 @@ comptime_find_members: fn(reply: shared3.BuildSessionReply) -> [String]? {
         .Failure | .HostRequest -> return None
     }
     Val(found)
+}
+
+priv FindReadItem: struct {
+    index: Int,
+    bytes: [U8],
+    digest: String,
+    err_msg: String?,
+}
+
+priv comptime_find_read_chunk: fn(inputs: shared4.SharedBuildInputs, base_dir: String, found: [String], misses: [Int], start: Int, end: Int) -[FS.Read]> [FindReadItem] {
+    ^out: [FindReadItem]{}
+    out.try_reserve(end - start) !! ()
+    loop mi in start..<end {
+        idx: misses[mi]
+        bytes: inputs.read_rooted(base_dir, found[idx], shared4.BUILD_MAX_FILE_BYTES) !! {
+            out.push(FindReadItem{index: idx, bytes: [U8]{}, digest: "", err_msg: Val(err.message.copy())})
+            skip
+        }
+        out.push(FindReadItem{index: idx, bytes: ^^bytes, digest: "", err_msg: None})
+    }
+    out
+}
+
+priv comptime_find_hash_chunk: fn(chunk: ^^[FindReadItem]) -> [FindReadItem] {
+    ^items: ^^chunk
+    loop i in 0..<items.len() {
+        if items[i].err_msg == None {
+            items[i].digest = comptime_inputs_crypto.sha256(items[i].bytes).hex()
+        }
+    }
+    items
+}
+
+// The host transport holds a trait value and must stay on the caller.
+// Hash each owned chunk while reading the next. The index on each result
+// preserves glob order for errors, snapshot publication and input logs.
+priv comptime_find_read_parts: fn(inputs: shared4.SharedBuildInputs, base_dir: String, found: [String], misses: [Int], start: Int, ways: Int, out: ^[FindReadItem]) -[FS.Read]> () {
+    end: start + (misses.len() - start + ways - 1) /% ways
+    chunk: comptime_find_read_chunk(inputs, base_dir, found, misses, start, end)
+    if end >= misses.len() {
+        out.extend(comptime_find_hash_chunk(^^chunk))
+        return
+    }
+    find_hash_group: #Task(.Group) {
+        head: #Task comptime_find_hash_chunk(^^chunk)
+        comptime_find_read_parts(inputs, base_dir, found, misses, end, ways - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(^^head))
+    }
 }
 
 // `eval_locked_find`: the sorted files beneath `base_dir` the glob matches,
@@ -327,8 +416,90 @@ comptime_find: fn(adapter: ComptimeInputs, base_dir: String, glob: String, prefi
         .HostRequest -> return Err(comptime_input_fail("`find` can't walk `{prefix}{glob}`", "the comptime input host is unavailable", "build the program with `jet build` or `jet run`", span))
         .Value -> {}
     }
-    found: comptime_find_members(reply) ?? [String]{}
-    digest: if adapter.log != None || adapter.inc_log != None { shared4.comptime_members_digest(found) } else { "" }
+    ^found: comptime_find_members(reply) ?? [String]{}
+    recording: adapter.log != None || adapter.inc_log != None
+    digest: if recording { shared4.comptime_members_digest(found) } else { "" }
+    tlim_f: adapter.threads.cap ?? adapter.threads.cores
+    max_wf: found.len() /% 8
+    ways: if found.len() >= 16 && tlim_f > 1 && max_wf > 1 { if max_wf < tlim_f { max_wf } else { tlim_f } } else { 1 }
+    if ways > 1 {
+        key_prefix: "{base_dir.len()}:{base_dir}{prefix.len()}:{prefix}"
+        ^hit_digests: [loop _ in 0..<found.len() { "" }]
+        ^is_hit: [loop _ in 0..<found.len() { false }]
+        ^misses: [Int]{}
+        if adapter.snapshot == .Val(snapshot) {
+            held: snapshot.guard_edit()
+            loop i in 0..<found.len() {
+                key: "{key_prefix}{found[i]}"
+                if held.value.rows.get(key) == .Val(row) && (!recording || held.value.digests[row] != "") {
+                    is_hit[i] = true
+                    if recording { hit_digests[i] = held.value.digests[row].copy() }
+                } else {
+                    misses.push(i)
+                }
+            }
+        } else {
+            loop i in 0..<found.len() { misses.push(i) }
+        }
+        ^miss_pos: [loop _ in 0..<found.len() { -1 }]
+        ^read_items: [FindReadItem]{}
+        if misses.len() > 0 {
+            inputs: adapter.inputs.clone()
+            if recording {
+                max_hashers: misses.len() /% 4
+                hash_ways: if misses.len() < 16 { 1 } else if max_hashers < tlim_f { max_hashers } else { tlim_f }
+                read_items.try_reserve(misses.len()) !! ()
+                comptime_find_read_parts(inputs, base_dir, found, misses, 0, hash_ways, ^read_items)
+            } else {
+                read_items = comptime_find_read_chunk(inputs, base_dir, found, misses, 0, misses.len())
+            }
+            loop (pos, item) in read_items { miss_pos[item.index] = pos }
+        }
+        // Check errors in exact deterministic `found` order before publishing
+        // records or snapshot rows for later entries.
+        ^first_err: -1
+        loop i in 0..<found.len() {
+            mp: miss_pos[i]
+            if mp >= 0 && read_items[mp].err_msg != None {
+                first_err = i
+                break
+            }
+        }
+        limit: if first_err >= 0 { first_err } else { found.len() }
+        if adapter.snapshot == .Val(snapshot) && limit > 0 {
+            ^held: snapshot.guard_edit()
+            loop i in 0..<limit {
+                mp: miss_pos[i]
+                if mp < 0 { skip }
+                key: "{key_prefix}{found[i]}"
+                if held.value.rows.get(key) == .Val(row) {
+                    if recording && held.value.digests[row] == "" {
+                        held.value.digests[row] = read_items[mp].digest.copy()
+                    }
+                } else if held.value.bytes.len() < 8192 && held.value.held + read_items[mp].bytes.len() <= 64 * 1024 * 1024 {
+                    held.value.rows[key] = held.value.bytes.len()
+                    held.value.held += read_items[mp].bytes.len()
+                    held.value.bytes.push(replace(^read_items[mp].bytes, [U8]{}))
+                    held.value.digests.push(read_items[mp].digest.copy())
+                }
+            }
+        }
+        ^strings: [foundation.TComptimeValue]{}
+        strings.try_reserve(limit) !! ()
+        loop i in 0..<limit {
+            if recording {
+                d: if is_hit[i] { replace(^hit_digests[i], "") } else { replace(^read_items[miss_pos[i]].digest, "") }
+                comptime_input_record_both(adapter.log, adapter.inc_log, base_dir, prefix, found[i], ^^d)
+            }
+            strings.push(foundation.TComptimeValue.String{value: replace(^found[i], "")})
+        }
+        if first_err >= 0 {
+            msg: read_items[miss_pos[first_err]].err_msg.copy() ?? "unreadable file"
+            return Err(comptime_input_fail("`find` can't open `{prefix}{found[first_err]}`", "{msg} (matched while expanding `{prefix}{glob}`)", "check the glob — it is relative to the directory it walks", span))
+        }
+        comptime_glob_record_both(adapter.log, adapter.inc_log, base_dir, prefix, glob, digest)
+        return Ok(foundation.TComptimeValue.List{values: ^^strings})
+    }
     ^strings: [foundation.TComptimeValue]{}
     loop relative in ^^found {
         _: comptime_read(adapter, base_dir, prefix, relative, false) !! return Err(comptime_input_fail("`find` can't open `{prefix}{relative}`", "{err.message} (matched while expanding `{prefix}{glob}`)", "check the glob — it is relative to the directory it walks", span))
@@ -524,7 +695,7 @@ for_inc: fn(request: CompileRequest, source_file: String, inc_log: Sender<Compti
     inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? return None
     physical: comptime_physical_file(request, source_file)
     snapshot: if request.eval_config.native == .Val(session) { Val(session.inputs.copy()) } else { None }
-    Val(ComptimeInputs{inputs: inputs, snapshot: snapshot, http_inputs: shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: parent_path(physical), log: request.comptime_input_log.copy(), inc_log: inc_log.copy(), inc_fetched: inc_fetched.copy(), file: physical, toolchain: toolchain_tree_opt_clone(request.toolchain_tree), asset_roots: asset_roots(request.authorized_sources)})
+    Val(ComptimeInputs{inputs: inputs, snapshot: snapshot, http_inputs: shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: parent_path(physical), log: request.comptime_input_log.copy(), inc_log: inc_log.copy(), inc_fetched: inc_fetched.copy(), file: physical, toolchain: toolchain_tree_opt_clone(request.toolchain_tree), asset_roots: asset_roots(request.authorized_sources), threads: request.compiler_threads.copy()})
 }
 
 // The physical path of the program file `source_file` (its display path):
@@ -570,5 +741,100 @@ comptime_read_input: fn(request: CompileRequest, source_file: String, input: Com
 comptime_read_input_inc: fn(request: CompileRequest, source_file: String, input: ComptimeLiteralInput, inc_log: Sender<ComptimeInputRecord>?, inc_fetched: Sender<Bool>?) -[FS.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
     ^adapter: for_inc(request, source_file, inc_log, inc_fetched) ?? return Err(eval.ComptimeInputError{diagnostic: diagnostics.diagnostic_from_registry("E0956", Val(input.span), "`{input.builtin}` can't read files here", "this compile has no comptime input host, so it can't read `{input.path}`", "build the program with `jet build` or `jet run`, which read comptime inputs")})
     adapter.comptime_input(input.builtin, input.path, input.span)!
+}
+
+// Prefolds unconditional prefix `embed_file(...)` arguments on a root call
+// expression (such as `DIAGNOSTIC_ROWS`, `CORE_DECLARATIONS`,
+// `TABLE_CELL_KIND_COUNT`) into `.CtLit` strings before native batching,
+// eliminating synchronous `HOST_INPUT` RPC round-trips so replica OS children
+// execute pure CPU parsing concurrently in parallel `comptime.wave` flights.
+// Leaves any failing read or non-literal expression untouched so native eval
+// preserves exact canonical diagnostics and evaluation order.
+comptime_prefold_root_embed_file_args: fn(
+    request: CompileRequest,
+    program: shared3_mod.ProgramTables,
+    source_file: String,
+    expression: ^body.Expr,
+    values: [shared3_mod.ComptimeItemValue],
+    rows: ^fold.ComptimeFoldRows,
+) -[FS.Read, State.Replace]> Bool {
+    ^edits_idx: [Int]{}
+    ^edits_val: [foundation.TComptimeValue]{}
+    if true {
+        ^cur: expression.root
+        loop _ in 0..<4 {
+            cur_idx: body.node_index(expression.tree, cur)
+            if cur_idx < 0 || cur_idx >= expression.tree.nodes.len() { return false }
+            kind: body.kind_at(expression.tree, cur_idx)
+            if kind == .InlineBlock(stmts) {
+                if stmts.len() != 1 { return false }
+                sidx: stmts[0] - expression.tree.stmt_base
+                if sidx < 0 || sidx >= expression.tree.stmts.len() { return false }
+                if expression.tree.stmts[sidx] == .ExprStmt(tail, _) {
+                    cur = tail
+                } else if expression.tree.stmts[sidx] == .BreakValue(label, tail, _) && label == None {
+                    cur = tail
+                } else {
+                    return false
+                }
+            } else if kind == .Try(inner, _, _) || kind == .TryWithContext(inner, _, _, _, _, _) {
+                cur = inner
+            } else {
+                break
+            }
+        }
+        call_idx: body.node_index(expression.tree, cur)
+        if call_idx < 0 || call_idx >= expression.tree.nodes.len() { return false }
+        if body.kind_at(expression.tree, call_idx) == .Call(_, _, args) {
+            loop arg in args {
+                arg_idx: body.node_index(expression.tree, arg.value)
+                if arg_idx < 0 || arg_idx >= expression.tree.nodes.len() { break }
+                akind: body.kind_at(expression.tree, arg_idx)
+                if akind == .HostCall(call) {
+                    if call == .ComptimeInput(builtin, path_node, None) && builtin == "embed_file" {
+                        ^lit: comptime_input_literal_path(expression.tree, arg_idx, builtin, path_node)
+                        if lit == None {
+                            if fold.comptime_fold_landed_in(^rows, program, expression.tree, path_node, values) == .Val(folded_path) && folded_path == .String(text) {
+                                lit = Val(ComptimeLiteralInput{builtin: "embed_file", path: text.copy(), span: expression.tree.nodes[arg_idx].span.copy()})
+                            }
+                        }
+                        input: lit ?? break
+                        ^ok_read: true
+                        val: comptime_read_input(request, source_file, input) !! {
+                            ok_read = false
+                            foundation.TComptimeValue.Unit
+                        }
+                        if ok_read && val == .String(_) {
+                            edits_idx.push(arg_idx)
+                            edits_val.push(^^val)
+                            skip
+                        }
+                        break
+                    }
+                    break
+                } else if akind == .StrLit(lit_parts) {
+                    only_lit: loop part in lit_parts {
+                        if part == .Literal(_) { skip } else { break false }
+                    } ?? true
+                    if !only_lit { break }
+                } else if akind == .ListLit(items) {
+                    if items.len() != 0 { break }
+                } else if akind == .IntLit(_, _) || akind == .FloatLit(_) || akind == .BoolLit(_) || akind == .CharLit(_) || akind == .CtLit(_) || akind == .ConstRef(_) || akind == .Unit || akind == .Absent {
+                    skip
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    if edits_idx.len() == 0 { return false }
+    edits_idx.reverse()
+    edits_val.reverse()
+    loop edits_idx.len() > 0 {
+        idx: edits_idx.pop() ?? break
+        val: edits_val.pop() ?? break
+        body.set_kind(^expression.tree, idx, foundation.NodeKind.CtLit{value: ^^val})
+    }
+    true
 }
 }

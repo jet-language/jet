@@ -22,6 +22,7 @@ use {
     browser_trace
     foundation: jet_foundation.common
     json_mod: jet_foundation.json
+    terminal: jetpack_foundation.terminal
 }
 
 // `jet dev` scans these application ports when none is given.
@@ -66,6 +67,7 @@ Facts: struct {
     candidate: Int?,
     version: Int,
     published: Bool,
+    reload: Int,
     clients: Int,
     reconnecting: Bool,
 
@@ -86,9 +88,10 @@ Facts: struct {
         self.candidate = Val(self.next_candidate())
     }
 
-    // A good build; a rebuild publishes the next version.
-    ready: fn(^self, build_ms: Int, rebuild: Bool) {
-        if rebuild { self.version += 1 }
+    // A retry of a failed build publishes that same candidate, not a
+    // revision inferred from how many times the builder ran.
+    ready: fn(^self, build_ms: Int) {
+        self.version = self.candidate ?? self.next_candidate()
         self.published = true
         self.state = "ready"
         self.code = ""
@@ -117,7 +120,7 @@ Facts: struct {
         words: self.words()
         message: "{words.word} · {words.rest}"
         accepted: int_json(self.accepted())
-        "{{\"version\":{self.version},\"state\":{json_mod.quote2(words.word)},\"message\":{json_mod.quote2(message)},\"file\":{json_mod.quote2(self.file)},\"code\":{json_mod.quote2(self.code)},\"diagnostic\":{json_mod.quote2(self.diagnostic)},\"clients\":{self.clients},\"last_build_ms\":{self.last_build_ms},\"candidate\":{int_json(self.candidate)},\"diagnostic_revision\":{int_json(self.diagnostic_revision())},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
+        "{{\"version\":{self.version},\"reload\":{self.reload},\"state\":{json_mod.quote2(words.word)},\"message\":{json_mod.quote2(message)},\"file\":{json_mod.quote2(self.file)},\"code\":{json_mod.quote2(self.code)},\"diagnostic\":{json_mod.quote2(self.diagnostic)},\"clients\":{self.clients},\"last_build_ms\":{self.last_build_ms},\"candidate\":{int_json(self.candidate)},\"diagnostic_revision\":{int_json(self.diagnostic_revision())},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
     }
 }
 
@@ -126,13 +129,14 @@ host_facts: fn(file: String, port: Int) -> Facts {
     Facts{
         file: "{file}",
         port: port,
-        state: "ready",
+        state: "building",
         code: "",
         diagnostic: "",
         last_build_ms: 0,
-        candidate: None,
+        candidate: Val(1),
         version: 1,
         published: false,
+        reload: 0,
         clients: 0,
         reconnecting: false,
     }
@@ -176,6 +180,41 @@ development_policy: fn() -> release_devtools.JetReleaseDevtoolsPolicy {
     }
 }
 
+Terminal: struct {
+    tty: Bool,
+    json: Bool,
+    app_tui: Bool,
+    color: Bool,
+    dashboard: Bool,
+    alternate: Bool,
+
+    new: fn(tty: Bool, json: Bool, app_tui: Bool, color: Bool) -> Terminal {
+        Terminal{tty: tty, json: json, app_tui: app_tui, color: color && tty && !json && !app_tui, dashboard: false, alternate: false}
+    }
+
+    interactive: fn(self) -> Bool { self.tty && !self.json && !self.app_tui }
+
+    handle_key: fn(^self, key: U8) -> Bool {
+        if !self.interactive() { return false }
+        if key == U8{29} && !self.dashboard {
+            self.dashboard = true
+            return true
+        }
+        if key == U8{27} && self.dashboard {
+            self.dashboard = false
+            return true
+        }
+        false
+    }
+
+    transition: fn(^self) -> String {
+        if self.alternate == self.dashboard { return "" }
+        self.alternate = self.dashboard
+        esc: terminal.esc2()
+        if self.alternate { "{esc}[?1049h{esc}[H" } else { "{esc}[?1049l" }
+    }
+}
+
 // One host: the status facts, the resident session the tick owns, the
 // handlers' inbox and the frames the tick prepared for them.
 HostState: struct {
@@ -185,9 +224,7 @@ HostState: struct {
     root: String,
     secret: String,
     policy: release_devtools.JetReleaseDevtoolsPolicy,
-    color: Bool,
-    // stderr is a terminal and the status block redraws in place.
-    pinned: Bool,
+    terminal: Terminal,
     verbose: Bool,
     trace_enabled: Bool,
     // The browser-trace relay of the current build, at most one.
@@ -215,7 +252,6 @@ HostState: struct {
     // Finished terminal lines the next tick writes.
     log: [String],
     dirty: Bool,
-    block_lines: Int,
     stopped: String?,
 
     is_release: fn(self) -> Bool { self.policy.inspect != None }

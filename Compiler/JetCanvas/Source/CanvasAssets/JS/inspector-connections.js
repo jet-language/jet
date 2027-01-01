@@ -2160,7 +2160,7 @@
           showToast("Conversion function must be a Jet name", { isError: true });
           return true;
         }
-        postTransaction({ schema_version: 1, op: "edit_inline_expr", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id, new_expr: callee + "(" + replacement + ")" });
+        postTransaction({ schema_version: 1, op: "insert_visible_conversion", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id, callee, operand: replacement });
       } else {
         showToast(plan.label + ": no safe source anchor");
       }

@@ -25,24 +25,204 @@ bare: fn(tables: foundation.ASTTables, node: U32) -> U32 {
 
 // The syntax row of the pattern test an arm's head opens with, or -1.
 leading_test: fn(tables: foundation.ASTTables, node: U32) -> Int {
-    ^row: Int{node - tables.expr_base}
-    loop tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND { row = Int{tables.extra[Int{tables.expr_a[row]} + 1] - tables.expr_base} }
+    ^row: Int{bare(tables, node) - tables.expr_base}
+    loop tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND {
+        row = Int{bare(tables, tables.extra[Int{tables.expr_a[row]} + 1]) - tables.expr_base}
+    }
     if tables.expr_tag[row] == .PatternTest { row } else { -1 }
 }
 
-// Whether test `row` heads a table: after `if subject ==` stands `{`.
-table_opens: fn(file: File, tables: foundation.ASTTables, row: Int) -> Bool {
-    subject: Int{tables.expr_a[row] - tables.expr_base}
+// Whether two expression nodes represent the same dispatch table subject
+// (identical node ID, or identical source span after AST copying or inline-module rewriting).
+same_table_subject_node: fn(tables: foundation.ASTTables, a: U32, b: U32) -> Bool {
+    if a == b { return true }
+    if a < tables.expr_base || b < tables.expr_base { return false }
+    ar: Int{a - tables.expr_base}
+    br: Int{b - tables.expr_base}
+    tables.expr_span_start[ar] == tables.expr_span_start[br] && tables.expr_span_end[ar] == tables.expr_span_end[br]
+}
+
+// Whether test `row` heads a table at `.If` row `if_row`: after `if subject ==` stands `{`,
+// or the `.If` chain structurally shares the same table subject / ends in `.NoElse`.
+table_opens: fn(file: File, tables: foundation.ASTTables, row: Int, if_row: Int) -> Bool {
+    subject_node: tables.expr_a[row]
+    subject: Int{subject_node - tables.expr_base}
     // The parser groups a table's subject itself unless it is a name.
     if tables.expr_tag[subject] == .Paren && tables.expr_fact_id[subject] == foundation.AST_NODE_GENERATED { return true }
+    base: Int{tables.expr_a[if_row]}
+    next: Int{tables.extra[base + 6] - tables.expr_base}
+    if tables.extra[base + 5] == U32{0} {
+        if tables.expr_tag[next] == .NoElse { return true }
+        if tables.expr_tag[next] == .If {
+            next_lead: leading_test(tables, tables.extra[Int{tables.expr_a[next]}])
+            same_chain: tables.expr_span_start[next] == tables.expr_span_start[if_row] && tables.expr_span_end[next] == tables.expr_span_end[if_row]
+            if next_lead >= 0 && (tables.expr_a[next_lead] == subject_node || (same_chain && same_table_subject_node(tables, tables.expr_a[next_lead], subject_node))) { return true }
+        }
+    }
     ^at: Int{tables.expr_span_end[subject]}
     loop at < file.source.len() {
         byte: Int{file.source[at]}
+        if byte == 47 && at + 1 < file.source.len() && Int{file.source[at + 1]} == 47 {
+            at += 2
+            loop at < file.source.len() && Int{file.source[at]} != 10 { at += 1 }
+            skip
+        }
         // Blanks, a closing parenthesis and `=`.
-        if byte != 32 && byte != 9 && byte != 10 && byte != 13 && byte != 41 && byte != 61 { return byte == 123 || byte == 47 }
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 && byte != 41 && byte != 61 { return byte == 123 }
         at += 1
     }
+    false
+}
+
+// Advances `at` past blanks, `;`, `,`, and `//` line comments in `source`.
+skip_arm_gap: fn(source: [U8], start: Int) -> Int {
+    ^at: start
+    loop at < source.len() {
+        b: Int{source[at]}
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 59 || b == 44 {
+            at += 1
+            skip
+        }
+        if b == 47 && at + 1 < source.len() && Int{source[at + 1]} == 47 {
+            at += 2
+            loop at < source.len() && Int{source[at]} != 10 { at += 1 }
+            skip
+        }
+        break
+    }
+    at
+}
+
+is_word_byte: fn(b: Int) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+// Whether `#CatchAll` stands immediately before `else` after offset `from`
+// (an intentional catch-all on a closed-set table; without it, E0641 fires).
+has_catch_all: fn(file: File, from: Int, allow_close: Bool) -> Bool {
+    if from < 0 || from >= file.source.len() { return false }
+    ^at: skip_arm_gap(file.source, from)
+    loop allow_close && at < file.source.len() && (Int{file.source[at]} == 125 || Int{file.source[at]} == 41 || Int{file.source[at]} == 93) {
+        at = skip_arm_gap(file.source, at + 1)
+    }
+    // `#CatchAll` (9 bytes)
+    if at + 9 > file.source.len() { return false }
+    if Int{file.source[at]} != 35 || Int{file.source[at + 1]} != 67 || Int{file.source[at + 2]} != 97 || Int{file.source[at + 3]} != 116 || Int{file.source[at + 4]} != 99 || Int{file.source[at + 5]} != 104 || Int{file.source[at + 6]} != 65 || Int{file.source[at + 7]} != 108 || Int{file.source[at + 8]} != 108 { return false }
+    if at + 9 < file.source.len() && is_word_byte(Int{file.source[at + 9]}) { return false }
+    at = skip_arm_gap(file.source, at + 9)
+    // `else` (4 bytes)
+    if at + 4 > file.source.len() { return false }
+    if Int{file.source[at]} != 101 || Int{file.source[at + 1]} != 108 || Int{file.source[at + 2]} != 115 || Int{file.source[at + 3]} != 101 { return false }
+    if at + 4 < file.source.len() && is_word_byte(Int{file.source[at + 4]}) { return false }
     true
+}
+
+// Walks backwards past whitespace and `//` line comments (and optional `{`).
+skip_back_gap: fn(source: [U8], start: Int, allow_open: Bool) -> Int {
+    ^at: start
+    loop at > 0 {
+        b: Int{source[at - 1]}
+        if b == 32 || b == 9 || b == 13 || (allow_open && (b == 123 || b == 94 || b == 40)) {
+            at -= 1
+            skip
+        }
+        if b == 10 {
+            at -= 1
+            // If this line ends with a `//` comment, skip back to its `//`.
+            ^line_start: at
+            loop line_start > 0 && Int{source[line_start - 1]} != 10 { line_start -= 1 }
+            ^scan: line_start
+            ^in_str: false
+            ^comment_at: -1
+            loop scan < at {
+                c: Int{source[scan]}
+                if c == 34 && (scan == line_start || Int{source[scan - 1]} != 92) {
+                    in_str = !in_str
+                } else if !in_str && c == 47 && scan + 1 < at && Int{source[scan + 1]} == 47 {
+                    comment_at = scan
+                    break
+                }
+                scan += 1
+            }
+            if comment_at >= 0 { at = comment_at }
+            skip
+        }
+        break
+    }
+    at
+}
+
+// Walks backwards from the start of an `else` body/value to check `#CatchAll else ->`.
+has_catch_all_before: fn(file: File, before: Int) -> Bool {
+    if before <= 0 || before > file.source.len() { return false }
+    ^at: skip_back_gap(file.source, before, true)
+    // `->`
+    if at < 2 || Int{file.source[at - 2]} != 45 || Int{file.source[at - 1]} != 62 { return false }
+    at = skip_back_gap(file.source, at - 2, false)
+    // `else`
+    if at < 4 || Int{file.source[at - 4]} != 101 || Int{file.source[at - 3]} != 108 || Int{file.source[at - 2]} != 115 || Int{file.source[at - 1]} != 101 { return false }
+    at -= 4
+    if at > 0 && is_word_byte(Int{file.source[at - 1]}) { return false }
+    at = skip_back_gap(file.source, at, false)
+    // `#CatchAll`
+    if at < 9 { return false }
+    at -= 9
+    Int{file.source[at]} == 35 && Int{file.source[at + 1]} == 67 && Int{file.source[at + 2]} == 97 && Int{file.source[at + 3]} == 116 && Int{file.source[at + 4]} == 99 && Int{file.source[at + 5]} == 104 && Int{file.source[at + 6]} == 65 && Int{file.source[at + 7]} == 108 && Int{file.source[at + 8]} == 108
+}
+
+// Start byte of a statement for finding `#CatchAll else ->` before a block/diverging `else`.
+arm_stmt_start: fn(tables: foundation.ASTTables, node: U32) -> Int {
+    if node < tables.stmt_base { return -1 }
+    srow: Int{node - tables.stmt_base}
+    tag: tables.stmt_tag[srow]
+    if tag == .Expr { return Int{tables.expr_span_start[Int{tables.stmt_a[srow] - tables.expr_base}]} }
+    if tag == .Return { return Int{tables.extra[Int{tables.stmt_a[srow]} + 1]} }
+    if tag == .Jump { return Int{tables.extra[Int{tables.stmt_a[srow]} + 3]} }
+    if tag == .Assign { return Int{tables.expr_span_start[Int{tables.extra[Int{tables.stmt_a[srow]}] - tables.expr_base}]} }
+    if tag == .Switch { return Int{tables.extra[Int{tables.stmt_a[srow]} + 5]} }
+    if tag == .Loop { return Int{tables.extra[Int{tables.stmt_a[srow]} + 3]} }
+    if tag == .Marked { return Int{tables.extra[Int{tables.stmt_a[srow]} + 4]} }
+    if tag == .AuthorityScope { return Int{tables.extra[Int{tables.stmt_a[srow]} + 7]} }
+    if tag == .TaskGroup { return Int{tables.extra[Int{tables.stmt_a[srow]} + 6]} }
+    if tag == .Emit { return Int{tables.extra[Int{tables.stmt_a[srow]} + 1]} }
+    if tag == .Val { return tables.bindings[Int{tables.stmt_a[srow]}].name_span.start }
+    -1
+}
+
+// End byte of a statement for finding `#CatchAll else ->` after a block/diverging arm.
+arm_stmt_end: fn(tables: foundation.ASTTables, node: U32) -> Int {
+    if node < tables.stmt_base { return -1 }
+    srow: Int{node - tables.stmt_base}
+    tag: tables.stmt_tag[srow]
+    if tag == .Expr { return Int{tables.expr_span_end[Int{tables.stmt_a[srow] - tables.expr_base}]} }
+    if tag == .Return { return Int{tables.extra[Int{tables.stmt_a[srow]} + 2]} }
+    if tag == .Jump { return Int{tables.extra[Int{tables.stmt_a[srow]} + 4]} }
+    if tag == .Assign { return Int{tables.expr_span_end[Int{tables.extra[Int{tables.stmt_a[srow]} + 4] - tables.expr_base}]} }
+    if tag == .Switch { return Int{tables.extra[Int{tables.stmt_a[srow]} + 6]} }
+    if tag == .Loop { return Int{tables.extra[Int{tables.stmt_a[srow]} + 4]} }
+    if tag == .Marked { return Int{tables.extra[Int{tables.stmt_a[srow]} + 5]} }
+    if tag == .AuthorityScope { return Int{tables.extra[Int{tables.stmt_a[srow]} + 8]} }
+    if tag == .TaskGroup { return Int{tables.extra[Int{tables.stmt_a[srow]} + 7]} }
+    if tag == .Emit { return Int{tables.extra[Int{tables.stmt_a[srow]} + 2]} }
+    if tag == .Val { return Int{tables.expr_span_end[Int{tables.bindings[Int{tables.stmt_a[srow]}].init.id - tables.expr_base}]} }
+    -1
+}
+
+// Checks `#CatchAll else ->` on a value-dispatch table arm (handles expression, block, and diverging arms).
+has_catch_all_arm: fn(file: File, tables: foundation.ASTTables, base: Int) -> Bool {
+    then_val_row: Int{tables.extra[base + 3] - tables.expr_base}
+    if tables.expr_tag[then_val_row] != .NoElse && has_catch_all(file, Int{tables.expr_span_end[then_val_row]}, true) { return true }
+    next: Int{tables.extra[base + 6] - tables.expr_base}
+    if tables.extra[base + 5] == U32{0} && tables.expr_tag[next] != .NoElse && has_catch_all_before(file, Int{tables.expr_span_start[next]}) { return true }
+    if tables.extra[base + 5] > U32{0} {
+        else_start: arm_stmt_start(tables, tables.list_stmt[Int{tables.extra[base + 4]}].id)
+        if else_start >= 0 && has_catch_all_before(file, else_start) { return true }
+    }
+    if tables.extra[base + 2] > U32{0} {
+        last_end: arm_stmt_end(tables, tables.list_stmt[Int{tables.extra[base + 1] + tables.extra[base + 2]} - 1].id)
+        if last_end >= 0 && has_catch_all(file, last_end, true) { return true }
+    }
+    false
 }
 
 // The local a condition compares with written literals alone, as `name == 1 ||
@@ -243,29 +423,30 @@ condition_part: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
 }
 
 condition_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
-    row: Int{node - tables.expr_base}
-    if tables.expr_tag[row] == .PatternTest { return pattern_value(^body, ^program, file, names, tables, node) }
+    inner: bare(tables, node)
+    row: Int{inner - tables.expr_base}
+    if tables.expr_tag[row] == .PatternTest {
+        value: pattern_value(^body, ^program, file, names, tables, inner)
+        if value >= 0 { body.node_expr[value] = node }
+        return value
+    }
+    orig_row: Int{node - tables.expr_base}
     value: expr(^body, ^program, file, names, tables, node, TYPE_BOOL)
     if value < 0 { return -1 }
-    if body.node_type[value] != TYPE_BOOL || tables.expr_tag[row] == .Bool { return refuse(^body, 151) }
+    if body.node_type[value] != TYPE_BOOL || tables.expr_tag[orig_row] == .Bool { return refuse(^body, 151) }
     value
 }
 
 // One arm's head in a table of patterns: `.Case(x)`, or `.Case(x) && test`,
 // which covers no case. The subject is row `subject`; 0 or -1.
 arm_head: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, subject: Int, seen: ^Seen) -> Int {
-    row: Int{node - tables.expr_base}
-    named: seen.rows.len()
-    parts: seen.part_row.len()
+    row: Int{bare(tables, node) - tables.expr_base}
+    wholes: seen.whole_owner.len()
+    parts: seen.part_owner.len()
     if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND {
         base: Int{tables.expr_a[row]}
         if arm_head(^body, ^program, file, names, tables, tables.extra[base + 1], subject, ^seen) < 0 { return -1 }
-        loop seen.rows.len() > named { ^_: seen.rows.pop() }
-        loop seen.part_row.len() > parts {
-            ^_: seen.part_row.pop()
-            ^_: seen.part_type.pop()
-            ^_: seen.part_case.pop()
-        }
+        seen_rollback(^seen, wholes, parts)
         outer: apart(^body)
         test: condition_part(^body, ^program, file, names, tables, tables.extra[base + 2], true)
         body.block = outer
@@ -276,10 +457,6 @@ arm_head: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
     if tables.expr_tag[row] != .PatternTest { return refuse(^body, 176) }
     stmt_add(^body, STMT_ARM, Int{tables.expr_b[row]}, body.local_name.len())
     if pattern(^body, ^program, file, names, tables, tables.expr_b[row], body.node_type[subject], U32{subject + 1}, ^seen) < 0 { return -1 }
-    // A case named twice owes a message.
-    loop index in named..<seen.rows.len() {
-        loop other in 0..<index { if seen.rows[other] == seen.rows[index] { return refuse(^body, 177) } }
-    }
     0
 }
 
@@ -287,10 +464,176 @@ arm_head: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
 table_open: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     subject: subject_open(^body, ^program, file, names, tables, node)
     if subject < 0 { return -1 }
-    kind: program.type_kind[Int{body.node_type[subject]}]
-    if kind == KIND_RESULT { if !can_fail(^body, program, subject) { return -1 } } else if kind != KIND_ENUM && kind != KIND_OPTION && body.node_type[subject] != TYPE_DYN { return refuse(^body, 174) }
+    sub_ty: body.node_type[subject]
+    kind: program.type_kind[Int{sub_ty}]
+    io_err: kind == KIND_CORE && program.core_head[Int{program.type_row[Int{sub_ty}]}] == program.heads.io_error
+    is_ord: kind == KIND_CORE && program.core_head[Int{program.type_row[Int{sub_ty}]}] == program.heads.ordering
+    is_scalar_rng: sub_ty == TYPE_INT || type_sized(sub_ty) || sub_ty == TYPE_CHAR
+    if kind == KIND_RESULT { if !can_fail(^body, program, subject) { return -1 } } else if kind != KIND_ENUM && kind != KIND_OPTION && sub_ty != TYPE_DYN && !io_err && !is_ord && !is_scalar_rng { return refuse(^body, 174) }
     stmt_add(^body, STMT_MATCH, subject, 0)
     subject
+}
+
+// Whether expression `lhs` refers to the same table subject as `subject_node`
+// (either the exact node id or the parser's internal table subject placeholder).
+same_table_subject: fn(tables: foundation.ASTTables, lhs: U32, subject_node: U32) -> Bool {
+    if same_table_subject_node(tables, lhs, subject_node) { return true }
+    lrow: Int{bare(tables, lhs) - tables.expr_base}
+    if tables.expr_tag[lrow] == .Ident && tables.expr_a[lrow] == names_mod.NAME_INTERNAL_TABLE_SUBJECT.id { return true }
+    srow: Int{bare(tables, subject_node) - tables.expr_base}
+    if tables.expr_span_start[lrow] == tables.expr_span_start[srow] && tables.expr_span_end[lrow] == tables.expr_span_end[srow] { return true }
+    tables.expr_tag[lrow] == .Ident && tables.expr_tag[srow] == .Ident && tables.expr_a[lrow] == tables.expr_a[srow]
+}
+
+// Whether `cond_node` is an unguarded `subject == None` / `None == subject` comparison arm.
+is_bare_none_arm: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, cond_node: U32, subject_node: U32) -> Bool {
+    row: Int{bare(tables, cond_node) - tables.expr_base}
+    if tables.expr_tag[row] != .Binary { return false }
+    base: Int{tables.expr_a[row]}
+    if tables.extra[base] != OP_EQ { return false }
+    lhs: tables.extra[base + 1]
+    rhs: tables.extra[base + 2]
+    (same_table_subject(tables, lhs, subject_node) && none_written(program, body, file, names, tables, rhs)) || (same_table_subject(tables, rhs, subject_node) && none_written(program, body, file, names, tables, lhs))
+}
+
+// Records closed-set case IDs matched by an unguarded comparison/pattern arm `cond_node`
+// against `subject_ty` (`Bool`, `Option`, or `KIND_ENUM`) into `hits`. Returns false if
+// any branch cannot be verified as a pure closed-set case test on `subject_node`.
+collect_closed_cmp: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, cond_node: U32, subject_node: U32, subject_ty: U32, hits: ^[U32:Bool], depth: Int) -> Bool {
+    if depth <= 0 { return false }
+    row: Int{bare(tables, cond_node) - tables.expr_base}
+    tag: tables.expr_tag[row]
+    if tag == .Binary {
+        base: Int{tables.expr_a[row]}
+        op: tables.extra[base]
+        if op == OP_OR {
+            return collect_closed_cmp(body, program, file, names, tables, tables.extra[base + 1], subject_node, subject_ty, ^hits, depth - 1) && collect_closed_cmp(body, program, file, names, tables, tables.extra[base + 2], subject_node, subject_ty, ^hits, depth - 1)
+        }
+        if op == OP_AND {
+            // A guarded arm tests the subject without guaranteeing coverage.
+            return true
+        }
+        if op != OP_EQ { return false }
+        lhs: tables.extra[base + 1]
+        rhs: tables.extra[base + 2]
+        cand: if same_table_subject(tables, lhs, subject_node) { rhs } else if same_table_subject(tables, rhs, subject_node) { lhs } else { return false }
+        crow: Int{bare(tables, cand) - tables.expr_base}
+        ctag: tables.expr_tag[crow]
+        if subject_ty == TYPE_BOOL {
+            if ctag != .Bool { return false }
+            hits[if tables.expr_a[crow] != U32{0} { U32{1} } else { U32{0} }] = true
+            return true
+        }
+        if program.type_kind[Int{subject_ty}] == KIND_OPTION {
+            if none_written(program, body, file, names, tables, cand) {
+                hits[U32{0}] = true
+                return true
+            }
+            return false
+        }
+        if program.type_kind[Int{subject_ty}] == KIND_ENUM {
+            if ctag == .Field {
+                vrow: variant_row(program, subject_ty, tables.expr_b[crow])
+                if vrow < 0 || vrow + 1 >= program.payload_start.len() || program.payload_start[vrow] != program.payload_start[vrow + 1] { return false }
+                hits[U32{vrow}] = true
+                return true
+            }
+            if ctag == .EnumLit {
+                ebase: Int{tables.expr_a[crow]}
+                if tables.extra[ebase + 5] != U32{0} { return false }
+                vrow: variant_row(program, subject_ty, tables.extra[ebase + 1])
+                if vrow < 0 || vrow + 1 >= program.payload_start.len() || program.payload_start[vrow] != program.payload_start[vrow + 1] { return false }
+                hits[U32{vrow}] = true
+                return true
+            }
+            return false
+        }
+        return false
+    }
+    if tag == .PatternTest {
+        if !same_table_subject(tables, tables.expr_a[row], subject_node) { return false }
+        return collect_closed_pat(program, names, tables, tables.expr_b[row], subject_ty, ^hits, depth - 1)
+    }
+    false
+}
+
+collect_closed_pat: fn(program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, pat_node: U32, subject_ty: U32, hits: ^[U32:Bool], depth: Int) -> Bool {
+    if depth <= 0 || pat_node < tables.pattern_base { return false }
+    prow: Int{pat_node - tables.pattern_base}
+    ptag: tables.pattern_tag[prow]
+    if ptag == .Or {
+        base: Int{tables.pattern_a[prow]}
+        first: Int{tables.extra[base]}
+        count: Int{tables.extra[base + 1]}
+        if first + count > tables.list_pattern.len() { return false }
+        loop idx in first..<(first + count) {
+            if !collect_closed_pat(program, names, tables, tables.list_pattern[idx].id, subject_ty, ^hits, depth - 1) { return false }
+        }
+        return true
+    }
+    if program.type_kind[Int{subject_ty}] == KIND_OPTION {
+        if ptag == .Absent {
+            hits[U32{0}] = true
+            return true
+        }
+        if ptag == .Present {
+            base: Int{tables.pattern_a[prow]}
+            if tables.extra[base + 3] == U32{0} { hits[U32{1}] = true }
+            return true
+        }
+        if ptag == .Variant {
+            base: Int{tables.pattern_a[prow]}
+            text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+            if text == "None" && tables.extra[base + 2] == U32{0} {
+                hits[U32{0}] = true
+                return true
+            }
+            if text == "Val" && tables.extra[base + 2] == U32{1} {
+                slot_idx: Int{tables.extra[base + 1]}
+                if slot_idx < tables.list_pat_slot.len() {
+                    if tables.list_pat_slot[slot_idx] == .Wildcard || tables.list_pat_slot[slot_idx] == .Bind(_, _) { hits[U32{1}] = true }
+                }
+                return true
+            }
+        }
+        return false
+    }
+    if program.type_kind[Int{subject_ty}] == KIND_ENUM && ptag == .Variant {
+        base: Int{tables.pattern_a[prow]}
+        ^vrow: variant_row(program, subject_ty, tables.extra[base])
+        if vrow < 0 {
+            vtext: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+            if vtext.cut_last(".") == .Val(cut) {
+                if names_mod.name_find(names, cut.after) == .Val(short) { vrow = variant_row(program, subject_ty, short.id) }
+            }
+        }
+        if vrow < 0 || vrow + 1 >= program.payload_start.len() { return false }
+        pcount: Int{program.payload_start[vrow + 1]} - Int{program.payload_start[vrow]}
+        if Int{tables.extra[base + 2]} != pcount { return false }
+        sfirst: Int{tables.extra[base + 1]}
+        if sfirst + pcount > tables.list_pat_slot.len() { return false }
+        ^whole: true
+        loop idx in 0..<pcount {
+            if !(tables.list_pat_slot[sfirst + idx] == .Wildcard || tables.list_pat_slot[sfirst + idx] == .Bind(_, _)) { whole = false }
+        }
+        if whole { hits[U32{vrow}] = true }
+        return true
+    }
+    false
+}
+
+// Whether an else-less non-pattern statement table exhaustively covers a closed
+// `Bool`, `Option`, or `Enum` subject (e.g. `.Val(x)` + `None`, `Type.A` + `Type.B`, `true` + `false`).
+closed_comparisons_covered: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, subject_node: U32, subject_ty: U32, first: Int, arms: Int) -> Bool {
+    need: match_cases(program, subject_ty)
+    if need <= 0 { return false }
+    if subject_ty != TYPE_BOOL && program.type_kind[Int{subject_ty}] != KIND_OPTION && program.type_kind[Int{subject_ty}] != KIND_ENUM { return false }
+    if first + arms > tables.list_switch_arm.len() { return false }
+    ^hits: [U32:Bool]{}
+    loop nth in first..<(first + arms) {
+        if !collect_closed_cmp(body, program, file, names, tables, tables.list_switch_arm[nth].cond.id, subject_node, subject_ty, ^hits, 16) { return false }
+    }
+    hits.len() == need
 }
 
 // `if` in its three forms: conditions, a list of conditions, and arms of one subject.
@@ -301,11 +644,21 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     arms: Int{tables.extra[base + 2]}
     other: tables.extra[base + 3] != foundation.AST_NO_RANGE
     // A plain `if` carries a hidden `true`; a written subject is a match.
-    plain: tables.expr_tag[subject_row] == .Bool && tables.expr_a[subject_row] != U32{0} && (tables.expr_span_end[subject_row] - tables.expr_span_start[subject_row] == U32{2} || tables.expr_span_start[subject_row] == body.built_at)
+    subj_len: tables.expr_span_end[subject_row] - tables.expr_span_start[subject_row]
+    plain: tables.expr_tag[subject_row] == .Bool && tables.expr_a[subject_row] != U32{0} && (subj_len == U32{2} || tables.expr_span_start[subject_row] == body.built_at || (body.found_depth > 0 && subj_len == U32{4}))
     if arms == 0 { return refuse(^body, 176) }
-    patterns: !plain && leading_test(tables, tables.list_switch_arm[first].cond.id) >= 0
+    ^patterns: !plain
+    if patterns {
+        loop nth in first..<first + arms {
+            if leading_test(tables, tables.list_switch_arm[nth].cond.id) < 0 {
+                patterns = false
+                break
+            }
+        }
+    }
     ^subject: -1
     ^seen: body_seen(false)
+    ^closed_cmp: false
     kept_expr: body.table_expr
     kept_row: body.table_row
     category: if plain { category_name(tables, tables.list_switch_arm[first].cond.id) } else { U32{0} }
@@ -315,8 +668,11 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     } else if !plain {
         subject = expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
         if subject < 0 { return -1 }
-        // Comparisons never prove that one arm matches (E0003).
-        if !other { return refuse(^body, 178) }
+        // Comparisons prove coverage only when every case of a closed Bool/Option/Enum is named.
+        if !other {
+            closed_cmp = closed_comparisons_covered(body, program, file, names, tables, tables.extra[base], body.node_type[subject], first, arms)
+            if !closed_cmp { return refuse(^body, 1781) }
+        }
         body.table_expr = tables.extra[base]
         body.table_row = U32{subject}
     }
@@ -328,6 +684,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     refined: body.refined.len()
     // The name the one condition compared with None alone, plus one.
     ^absent: 0
+    ^else_absents: [Int]{}
     ^all_left: false
     ways_part(^body, FRAME_FORK, body.local_name.len())
     loop nth in first..<first + arms {
@@ -340,6 +697,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             stmt_add(^body, STMT_IF, Int{tables.list_switch_arm[nth].cond.id}, body.node_kind.len())
             outer: body.block
             if nth > first { ^_: apart(^body) }
+            body.none_name = 0
             held: condition(^body, ^program, file, names, tables, tables.list_switch_arm[nth].cond.id)
             body.block = outer
             if held < 0 { return -1 }
@@ -354,38 +712,46 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         if left == 0 { all_leave = false }
         all_left = all_leave
         if arms > 1 {
-            // How a list of conditions narrows the names of those above isn't
-            // proven, so the arms below can't read them.
-            ^at: body.refined.len()
-            loop at > narrowed {
-                hidden: Int{body.refined[at - 2]} + 1
-                at -= 2
-                if absent == 0 { absent = hidden }
-            }
+            // Subsequent `else if` arms keep the original `T?`; `else` narrows
+            // every unique stable Optional tested by `x == None` across arms
+            // (`Statements/Switches.jet`, `stmt_else_presence_names`).
             refine_back(^body, narrowed)
-            hide(^body, absent)
+            if absent != 0 && !else_absents.contains(absent) { else_absents.push(absent) }
         } else {
             refine_back(^body, narrowed)
-            // Behind a branch that leaves, `else` reads the option as one
-            // place and as its payload another.
-            if other { if left > 0 { hide(^body, absent) } else { refine(^body, program, absent) } }
+            // Behind a branch that leaves, `else` keeps the option as `T?`.
+            if other && left == 0 { refine(^body, program, absent) }
         }
     }
     if patterns {
         // An option or an enum is a closed set: its table names every case
-        // (E0307), or an `else` stands for the remaining ones (E0641 if already covered).
-        covered: cases_named(program, body.node_type[subject], seen)
-        if other == covered { return refuse(^body, 178) }
+        // (E0307), or `#CatchAll else ->` stands for the remaining ones (E0641 otherwise).
+        // Open scalar range tables (`Int`, sized ints, `Char`) require a plain `else ->`.
+        open_set: match_cases(program, body.node_type[subject]) < 0
+        covered: !open_set && cases_named(program, body.node_type[subject], seen)
+        if !other {
+            if !covered { return refuse(^body, 1782) }
+        } else if !open_set && body.node_type[subject] != TYPE_BOOL {
+            last_arm: tables.list_switch_arm[first + arms - 1]
+            last_body_catch: last_arm.body.len() > 0 && has_catch_all(file, arm_stmt_end(tables, last_arm.body[last_arm.body.len() - 1].id), true)
+            catch_ok: has_catch_all(file, last_arm.span.end, true) || last_body_catch || (tables.extra[base + 4] > U32{0} && has_catch_all_before(file, arm_stmt_start(tables, tables.list_stmt[Int{tables.extra[base + 3]}].id)))
+            if covered || !catch_ok { return refuse(^body, 1783) }
+        }
     }
     if other {
+        if arms > 1 {
+            loop loc in else_absents {
+                if program.type_kind[Int{body.local_type[loc - 1]}] == KIND_OPTION { refine(^body, program, loc) }
+            }
+        }
         stmt_add(^body, STMT_ELSE, 0, 0)
         left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 3]}, Int{tables.extra[base + 4]}, tail, body.local_name.len())
         if left < 0 { return -1 }
         if left == 0 { all_leave = false }
-    } else if plain {
+    } else if !patterns && !closed_cmp {
         all_leave = false
     }
-    ways_join(^body, other || patterns)
+    ways_join(^body, other || patterns || closed_cmp)
     body.table_expr = kept_expr
     body.table_row = kept_row
     refine_back(^body, refined)
@@ -532,36 +898,71 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
     last: tables.expr_tag[Int{tables.extra[base + 6] - tables.expr_base}] == .NoElse
     lead: leading_test(tables, tables.extra[base])
     ^value: -1
-    if lead >= 0 && table_opens(file, tables, lead) {
+    if lead >= 0 && table_opens(file, tables, lead, row) {
         ^seen: body_seen(false)
         subject: table_open(^body, ^program, file, names, tables, tables.expr_a[lead])
         if subject < 0 { return -1 }
         ways_part(^body, FRAME_FORK, body.local_name.len())
         value = table_arm(^body, ^program, file, names, tables, row, tables.expr_a[lead], subject, want, tail, whole, ^seen)
     } else {
-        if tables.extra[base + 5] == U32{0} && last { return refuse(^body, 178) }
-        category: category_name(tables, tables.extra[base])
-        if category != U32{0} && lists_conditions(file, tables.expr_span_start[row]) {
-            view: foundation.ast_expr_if(tables, foundation.ExprNode{id: node})
-            expr_lint_same_subject_table(tables, view.cond, foundation.ast_view_owned(view.then_body), foundation.ast_view_owned(view.else_body), view.else_value, view.span, file.source, foundation.ASTTables{}, names, ^body.reports)
+        // Handle value table `if opt == { None -> a; .Val(x) -> b }` where bare `None`
+        // precedes `.Val(x)` with no `else`: match `.Val(x)` and run `None` as `STMT_ELSE`.
+        next_row: Int{tables.extra[base + 6] - tables.expr_base}
+        ^none_first_done: false
+        if lead < 0 && tables.extra[base + 5] == U32{0} && tables.expr_tag[next_row] == .If {
+            next_base: Int{tables.expr_a[next_row]}
+            next_lead: leading_test(tables, tables.extra[next_base])
+            next_last: tables.extra[next_base + 5] == U32{0} && tables.expr_tag[Int{tables.extra[next_base + 6] - tables.expr_base}] == .NoElse
+            if next_lead >= 0 && next_last && is_bare_none_arm(body, program, file, names, tables, tables.extra[base], tables.expr_a[next_lead]) {
+                ^seen: body_seen(false)
+                subject: table_open(^body, ^program, file, names, tables, tables.expr_a[next_lead])
+                if subject < 0 { return -1 }
+                if program.type_kind[Int{body.node_type[subject]}] != KIND_OPTION { return refuse(^body, 1784) }
+                ways_part(^body, FRAME_FORK, body.local_name.len())
+                val_mark: body.local_name.len()
+                if arm_head(^body, ^program, file, names, tables, tables.extra[next_base], subject, ^seen) < 0 { return -1 }
+                if !seen_has_whole(seen, 0, U32{1}) || seen_has_any(seen, 0, U32{0}) { return refuse(^body, 1784) }
+                first_v: arm_value(^body, ^program, file, names, tables, next_base + 1, val_mark, want, tail, whole)
+                if first_v < 0 { return -1 }
+                stmt_add(^body, STMT_ELSE, 0, 0)
+                hint_v: if tail { want } else { arm_hint(body, program, first_v, want) }
+                other_v: arm_value(^body, ^program, file, names, tables, base + 1, body.local_name.len(), hint_v, tail, whole)
+                if other_v < 0 { return -1 }
+                stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
+                value = if tail { 1 } else { arms_join(^body, program, tables, first_v, other_v, want, node) }
+                none_first_done = true
+            }
         }
-        stmt_add(^body, STMT_IF, Int{tables.extra[base]}, body.node_kind.len())
-        refined: body.refined.len()
-        ways_part(^body, FRAME_FORK, body.local_name.len())
-        if condition(^body, ^program, file, names, tables, tables.extra[base]) < 0 { return -1 }
-        absent: body.none_name
-        first: arm_value(^body, ^program, file, names, tables, base + 1, mark, want, tail, whole)
-        if first < 0 { return -1 }
-        refine_back(^body, refined)
-        // Two branches of statements, the first of which leaves: see statement_if.
-        if last && tables.expr_tag[Int{tables.extra[base + 3] - tables.expr_base}] == .NoElse { hide(^body, absent) } else { refine(^body, program, absent) }
-        stmt_add(^body, STMT_ELSE, 0, 0)
-        hint: if tail { want } else { arm_hint(body, program, first, want) }
-        other: arm_value(^body, ^program, file, names, tables, base + 4, body.local_name.len(), hint, tail, whole)
-        if other < 0 { return -1 }
-        refine_back(^body, refined)
-        stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
-        value = if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
+        if !none_first_done {
+            if tables.extra[base + 5] == U32{0} && last { return refuse(^body, 1784) }
+            category: category_name(tables, tables.extra[base])
+            if category != U32{0} && lists_conditions(file, tables.expr_span_start[row]) {
+                view: foundation.ast_expr_if(tables, foundation.ExprNode{id: node})
+                expr_lint_same_subject_table(tables, view.cond, foundation.ast_view_owned(view.then_body), foundation.ast_view_owned(view.else_body), view.else_value, view.span, file.source, foundation.ASTTables{}, names, ^body.reports)
+            }
+            guard_start: body.node_kind.len()
+            stmt_add(^body, STMT_IF, Int{tables.extra[base]}, guard_start)
+            refined: body.refined.len()
+            ways_part(^body, FRAME_FORK, body.local_name.len())
+            if condition(^body, ^program, file, names, tables, tables.extra[base]) < 0 { return -1 }
+            absent: body.none_name
+            // A Bool guard has finished before either arm executes. Pattern
+            // bindings and refinements can still borrow their subject.
+            guard_end: if body.local_name.len() == mark && body.refined.len() == refined { body.node_kind.len() } else { guard_start }
+            first: arm_value(^body, ^program, file, names, tables, base + 1, mark, want, tail, whole, guard_start, guard_end)
+            if first < 0 { return -1 }
+            refine_back(^body, refined)
+            // Two branches of statements, the first of which leaves: keep `T?`
+            // in `else` (no narrowing) instead of hiding the local.
+            if !(last && tables.expr_tag[Int{tables.extra[base + 3] - tables.expr_base}] == .NoElse) { refine(^body, program, absent) }
+            stmt_add(^body, STMT_ELSE, 0, 0)
+            hint: if tail { want } else { arm_hint(body, program, first, want, tables.expr_tag[next_row] == .If) }
+            other: arm_value(^body, ^program, file, names, tables, base + 4, body.local_name.len(), hint, tail, whole, guard_start, guard_end)
+            if other < 0 { return -1 }
+            refine_back(^body, refined)
+            stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
+            value = if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
+        }
     }
     ways_join(^body, true)
     body.arm_from = kept_from
@@ -575,7 +976,12 @@ lists_conditions: fn(file: File, start: U32) -> Bool {
     ^at: Int{start} + 2
     loop at < file.source.len() {
         byte: Int{file.source[at]}
-        if byte != 32 && byte != 9 && byte != 10 && byte != 13 { return byte == 123 || byte == 47 }
+        if byte == 47 && at + 1 < file.source.len() && Int{file.source[at + 1]} == 47 {
+            at += 2
+            loop at < file.source.len() && Int{file.source[at]} != 10 { at += 1 }
+            skip
+        }
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 { return byte == 123 }
         at += 1
     }
     false
@@ -591,19 +997,36 @@ table_arm: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     node: U32{row} + tables.expr_base
     next: Int{tables.extra[base + 6] - tables.expr_base}
     if tables.extra[base + 5] == U32{0} && tables.expr_tag[next] == .If {
-        lead: leading_test(tables, tables.extra[Int{tables.expr_a[next]}])
-        if lead >= 0 && tables.expr_a[lead] == subject_node {
-            hint: if tail { want } else { arm_hint(body, program, first, want) }
+        next_base: Int{tables.expr_a[next]}
+        lead: leading_test(tables, tables.extra[next_base])
+        same_chain: tables.expr_span_start[next] == tables.expr_span_start[row] && tables.expr_span_end[next] == tables.expr_span_end[row]
+        if lead >= 0 && (tables.expr_a[lead] == subject_node || (same_chain && same_table_subject_node(tables, tables.expr_a[lead], subject_node))) {
+            hint: if tail { want } else { arm_hint(body, program, first, want, true) }
             other: table_arm(^body, ^program, file, names, tables, next, subject_node, subject, hint, tail, whole, ^seen)
             if other < 0 { return -1 }
             return if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
         }
+        // Final bare `None -> ...` arm after `.Val(x) -> ...` on an Option value table.
+        if lead < 0 && program.type_kind[Int{body.node_type[subject]}] == KIND_OPTION && !seen_has_any(seen, 0, U32{0}) && seen_has_whole(seen, 0, U32{1}) && tables.extra[next_base + 5] == U32{0} && tables.expr_tag[Int{tables.extra[next_base + 6] - tables.expr_base}] == .NoElse && is_bare_none_arm(body, program, file, names, tables, tables.extra[next_base], subject_node) {
+            stmt_add(^body, STMT_ELSE, 0, 0)
+            hint: if tail { want } else { arm_hint(body, program, first, want) }
+            other: arm_value(^body, ^program, file, names, tables, next_base + 1, body.local_name.len(), hint, tail, whole)
+            if other < 0 { return -1 }
+            stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
+            return if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
+        }
     }
     // The last arm. An option or an enum is a closed set: its table names
-    // every case (E0307), or an `else` stands for the remaining ones (E0641 if already covered).
+    // every case (E0307), or `#CatchAll else ->` stands for the remaining ones (E0641 otherwise).
+    // Open scalar range tables (`Int`, sized ints, `Char`) and `Bool` require/allow a plain `else ->`.
     has_else: tables.extra[base + 5] != U32{0} || tables.expr_tag[next] != .NoElse
-    covered: cases_named(program, body.node_type[subject], seen)
-    if has_else == covered { return refuse(^body, 178) }
+    open_set: match_cases(program, body.node_type[subject]) < 0
+    covered: !open_set && cases_named(program, body.node_type[subject], seen)
+    if !has_else {
+        if !covered { return refuse(^body, 1785) }
+    } else if !open_set && body.node_type[subject] != TYPE_BOOL {
+        if covered || !has_catch_all_arm(file, tables, base) { return refuse(^body, 1786) }
+    }
     if has_else {
         stmt_add(^body, STMT_ELSE, 0, 0)
         hint: if tail { want } else { arm_hint(body, program, first, want) }
@@ -617,16 +1040,16 @@ table_arm: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
 }
 
 // One arm: its statements, then its value, at `at` in `extra`.
-arm_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
+arm_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, mark: Int, want: U32, tail: Bool, whole: Bool, guard_start: Int{0}, guard_end: Int{0}) -> Int {
     last: tables.extra[at + 2]
     node: if tables.expr_tag[Int{last - tables.expr_base}] == .NoElse { U32{0} } else { last }
-    branch(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[at]}, Int{tables.extra[at + 1]}, node, mark, want, tail, whole)
+    branch(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[at]}, Int{tables.extra[at + 1]}, node, mark, want, tail, whole, guard_start, guard_end)
 }
 
 // `count` statements of `list` from `first`, then the value at `node`, 0 when
 // there is none: a branch that then leaves gives a row of type TYPE_NEVER. The
 // names from `mark` on are its own.
-branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
+branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32, mark: Int, want: U32, tail: Bool, whole: Bool, guard_start: Int{0}, guard_end: Int{0}) -> Int {
     first_node: body.first_node
     step: body.own_op.len()
     start: body.node_kind.len()
@@ -655,7 +1078,17 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
             if whole { body.whole_expr = node }
             body.val_expr = bare(tables, node)
             value = expr(^body, ^program, file, names, tables, node, want)
+            // Context applies to each literal before the arms join. Once a
+            // choice is built, number_fits can no longer see its literals.
+            if value >= 0 && type_sized(want) && body.node_kind[value] == NODE_LITERAL {
+                ^_: number_fits(^body, tables, value, want)
+            }
             if value >= 0 { value = given_over(^body, value, 108, whole) }
+            // An optional context applies to the leaf before its branch closes.
+            // Keep the ownership event and the wrapped producer in this arm.
+            if value >= 0 && program.type_kind[Int{want}] == KIND_OPTION && body.node_type[value] == program.type_row[Int{want}] {
+                value = lifted(^body, program, tables, value, want)
+            }
             if value >= 0 { stmt_add(^body, STMT_VALUE, value, 0) }
             if value >= 0 && whole { step_end(^body) }
         }
@@ -664,7 +1097,7 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     if !whole {
         // What stands before the branch in its step was read already: a branch
         // that comes back may not change it or give it away.
-        if count > 0 && value >= 0 && body.node_type[value] != TYPE_NEVER && disturbs(body, step, mark, Int{first_node}, start) { return refuse(^body, 42) }
+        if count > 0 && value >= 0 && body.node_type[value] != TYPE_NEVER && disturbs(body, step, mark, Int{first_node}, start, guard_start, guard_end) { return refuse(^body, 42) }
         body.first_node = first_node
     }
     body.depth -= 1
@@ -678,37 +1111,90 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
 
 // Whether anything since entry `step` of the tape changes or takes a name from
 // before local `mark` that rows `first..<start` read, or may read by another name.
-disturbs: fn(body: Body, step: Int, mark: Int, first: Int, start: Int) -> Bool {
+disturbs: fn(body: Body, step: Int, mark: Int, first: Int, start: Int, guard_start: Int, guard_end: Int) -> Bool {
     ^lent: false
-    loop node in first..<start { if !type_plain(body.node_type[node]) && body.node_kind[node] != NODE_VALUE { lent = true } }
+    loop node in first..<start {
+        if node >= guard_start && node < guard_end { skip }
+        kind: body.node_kind[node]
+        if kind == NODE_CONST { skip }
+        // Text and deep copies own their results. Their operands still
+        // participate in both checks through their own rows.
+        if kind == NODE_TEXT || kind == NODE_COPY { skip }
+        // Plain nominal values copy just like scalars. A later write to
+        // their own root is still caught by the place check below.
+        // The branch's ENTER is at step. Include it when looking back
+        // for mutually exclusive siblings.
+        if !lent && !plain_value(body, body.node_type[node]) && kind != NODE_VALUE && !builder_other_arm(body, step + 1, node) { lent = true }
+    }
     loop at in step..<body.own_op.len() {
         op: body.own_op[at] & U32{255}
         if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH && op != OWN_TAKE && op != OWN_BIND { skip }
         node: Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }}
         kind: body.node_kind[node]
-        if (op == OWN_TAKE || op == OWN_BIND) && ((kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX) || type_plain(body.node_type[node])) { skip }
+        if op == OWN_TAKE || op == OWN_BIND {
+            if kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX { skip }
+            // Binding a projection borrows or copies it. Only binding a
+            // whole name can transfer its ownership (Own.jet, OWN_BIND).
+            if op == OWN_BIND && kind != NODE_LOCAL { skip }
+            // A plain record copies like a scalar. An explicit take still
+            // ends the source name (own_pass argument encoding).
+            explicit: op == OWN_TAKE && (if body.own_op[at] >> 8 == U32{136} { body.own_c[at] & U32{1} != U32{0} } else { body.own_c[at] == U32{1} })
+            if !explicit && plain_value(body, body.node_type[node]) { skip }
+        }
         local: place_local(body, node)
         if local >= mark { skip }
         if lent { return true }
-        loop before in first..<start { if place_local(body, before) == local { return true } }
+        loop before in first..<start {
+            if before >= guard_start && before < guard_end { skip }
+            if place_local(body, before) == local && !builder_other_arm(body, step + 1, before) { return true }
+        }
     }
     false
 }
 
 // What the arms after `first` are asked for.
-arm_hint: fn(body: Body, program: Program, first: Int, want: U32) -> U32 {
+arm_hint: fn(body: Body, program: Program, first: Int, want: U32, continuation: Bool{false}) -> U32 {
     ty: body.node_type[first]
     if ty == TYPE_ABSENT || ty == TYPE_NEVER { return want }
     // An untyped collection arm does not inherit a list or map
     // element type from its sibling (JetSema Control.jet).
     shape: program.type_kind[Int{ty}]
+    // Only a continuation inherits an optional sibling. A bare absence
+    // is resolved by fits at the join, without lifting a plain sibling.
+    if shape == KIND_OPTION && want == TYPE_NONE && continuation { return ty }
     if shape == KIND_CORE || shape == KIND_LIST || shape == KIND_ENUM || shape == KIND_OPTION { want } else { ty }
+}
+
+// The choice and its STMT_VALUE must name the same producer. Widen at
+// the leaf so the conversion runs only on the path that produced it.
+arm_widen: fn(body: ^Body, value: Int, into: U32) -> Int {
+    if body.node_type[value] == TYPE_NEVER || body.node_type[value] == into { return value }
+    // A nested choice with its own STMT_VALUE can be converted as a
+    // whole. A continuation shares its parent's arms and has no producer
+    // statement to replace, so it still needs the full checker.
+    ^at: body.stmt_kind.len()
+    loop at > 0 {
+        at -= 1
+        if body.stmt_kind[at] != STMT_VALUE || body.stmt_value[at] != U32{value} { skip }
+        widened: number_widen(^body, value, into, body.node_expr[value])
+        body.stmt_value[at] = U32{widened}
+        return widened
+    }
+    refuse(^body, if body.node_kind[value] == NODE_CHOICE { 10901 } else { 10902 })
 }
 
 // The one value two arms give, `first` or `other`.
 arms_join: fn(body: ^Body, program: Program, tables: foundation.ASTTables, first: Int, other: Int, want: U32, node: U32) -> Int {
     one: body.node_type[first]
     two: body.node_type[other]
+    if (type_number(one) || one == TYPE_FLOAT) && (type_number(two) || two == TYPE_FLOAT) && one != two && !number_fits(^body, tables, other, one) {
+        into_num: if one == TYPE_INT && type_sized(two) { one } else if safe_widen(one, two) { two } else if safe_widen(two, one) { one } else { return refuse(^body, 10903) }
+        left: arm_widen(^body, first, into_num)
+        if left < 0 { return -1 }
+        right: arm_widen(^body, other, into_num)
+        if right < 0 { return -1 }
+        return node_add(^body, NODE_CHOICE, into_num, U32{left}, U32{right}, node)
+    }
     ^into: if one == TYPE_ABSENT { want } else { one }
     // An arm that leaves asks nothing of the other.
     if one == TYPE_NEVER { into = if two == TYPE_ABSENT { want } else { two } }
@@ -716,7 +1202,7 @@ arms_join: fn(body: ^Body, program: Program, tables: foundation.ASTTables, first
         into = two
         body.extended_comparison = true
     }
-    if into == TYPE_NONE || (two != TYPE_NEVER && !fits(program, ^body, tables, other, into)) || (one != TYPE_NEVER && !fits(program, ^body, tables, first, into)) { return refuse(^body, 109) }
+    if into == TYPE_NONE || (two != TYPE_NEVER && !fits(program, ^body, tables, other, into)) || (one != TYPE_NEVER && !fits(program, ^body, tables, first, into)) { return refuse(^body, 10904) }
     node_add(^body, NODE_CHOICE, into, U32{first}, U32{other}, node)
 }
 }

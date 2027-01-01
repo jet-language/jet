@@ -796,21 +796,36 @@ ComptimeLocalValuesAhead: struct {
 
 comptime_local_values_ahead: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.ComptimeItemValue], pending: [shared3.ComptimeBodySource], rules_only: Bool{false}) -> ComptimeLocalValuesAhead {
     ^ahead: ComptimeLocalValuesAhead{values: [shared3.ComptimeItemValue]{}, covered: [Bool]{}}
+    ^has_candidate: false
+    if !rules_only {
+        loop source in pending {
+            if source.local_value && !source.local_binding && source.rule == None && !source.impure && source.eval_module == None {
+                has_candidate = true
+                break
+            }
+        }
+    }
+    if !has_candidate {
+        ahead.covered = [loop _ in pending { false }]
+        return ahead
+    }
     // The ahead key includes the module, function and both spans. Preserve
     // first publication when a carried closure also visits the same site.
     ^keys: names_mod.name_column_table()
     ^computed: names_mod.name_column()
     ^covered: shared3.ComptimeKeySet{}
-    if !rules_only {
-        loop (index, value) in values {
-            if value.kind == shared3.ComptimeItemKind.BodyExpression && value.destination_key.contains(COMPTIME_LOCAL_VALUE_AHEAD) {
-                names_mod.name_column_set_first(^keys, ^computed, value.key, index)
-            }
+    loop (index, value) in values {
+        if value.kind == shared3.ComptimeItemKind.BodyExpression && value.destination_key.contains(COMPTIME_LOCAL_VALUE_AHEAD) {
+            names_mod.name_column_set_first(^keys, ^computed, value.key, index)
         }
+    }
+    if computed.len() == 1 {
+        ahead.covered = [loop _ in pending { false }]
+        return ahead
     }
     loop source in pending {
         ahead.covered.push(false)
-        if computed.len() == 1 || !source.local_value || source.local_binding || source.rule != None || source.impure || source.eval_module != None { skip }
+        if !source.local_value || source.local_binding || source.rule != None || source.impure || source.eval_module != None { skip }
         key: comptime_local_value_ahead_key(source.module_identity, source.function_key, source.span, source.site_span)
         row: names_mod.name_column_get(keys, computed, key) ?? skip
         if values[row].module_identity != source.module_identity { skip }

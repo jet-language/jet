@@ -389,12 +389,17 @@ budget_quantity: fn(value: budget_specs.BudgetQuantity) -> budget_mod.PerfRation
 // where the fact is known stays another machine's.
 BUDGET_UNKNOWN: "unknown"
 
-// The host identity a measurement is taken under, with its fingerprint over
-// every other field; history is comparable only under the same identity.
-// `host` is the root the machine files are read under: "" outside tests.
-budget_provider: fn(provider: String, host: String) -> canonical_json.CanonicalJSON shared5.Failure! {
-    kind: budget_specs.budget_provider_kind(provider)
-    protocol: shared5.budget_provider_version(kind)
+priv BudgetHostFacts: struct {
+    cpu_arch: String,
+    cpu_model: String,
+    memory: canonical_json.CanonicalJSON,
+    kernel: String,
+    power_governor: String,
+    logical_cpus: String,
+    os: String,
+}
+
+priv budget_host_facts: fn(host: String) -> BudgetHostFacts shared5.Failure! {
     cpu_arch: shared5.host_triple(cli_sys.arch(), cli_sys.name()).before("-")
     if cpu_arch == "" { return Err(shared5.failure2("host triple has no architecture")) }
     cpuinfo: cli_files.read("{host}/proc/cpuinfo") !! ""
@@ -402,25 +407,47 @@ budget_provider: fn(provider: String, host: String) -> canonical_json.CanonicalJ
     memory: budget_memory_total(cli_files.read("{host}/proc/meminfo") !! "")
     kernel: budget_host_text("{host}/proc/sys/kernel/osrelease")
     power_governor: budget_host_text("{host}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    Ok(BudgetHostFacts{
+        cpu_arch: cpu_arch,
+        cpu_model: cpu_model,
+        memory: memory,
+        kernel: kernel,
+        power_governor: power_governor,
+        logical_cpus: "{cli_sys.cpu_count()}",
+        os: cli_sys.name(),
+    })
+}
+
+priv budget_provider_with_host: fn(provider: String, host: BudgetHostFacts) -> canonical_json.CanonicalJSON {
+    kind: budget_specs.budget_provider_kind(provider)
+    protocol: shared5.budget_provider_version(kind)
     body: budget_report_mod.perf_report_object_new(
         [canonical_json.JSONField]{
-            canonical_json.JSONField{key: "cpu_arch", value: canonical_json.CanonicalJSON.String(cpu_arch)},
-            canonical_json.JSONField{key: "cpu_model", value: canonical_json.CanonicalJSON.String(cpu_model)},
+            canonical_json.JSONField{key: "cpu_arch", value: canonical_json.CanonicalJSON.String(host.cpu_arch.copy())},
+            canonical_json.JSONField{key: "cpu_model", value: canonical_json.CanonicalJSON.String(host.cpu_model.copy())},
             canonical_json.JSONField{key: "identity", value: canonical_json.CanonicalJSON.String(budget_specs.budget_provider_identity(provider) ?? "")},
             canonical_json.JSONField{key: "isolation", value: canonical_json.CanonicalJSON.String(protocol.isolation.copy())},
-            canonical_json.JSONField{key: "kernel", value: canonical_json.CanonicalJSON.String(kernel)},
+            canonical_json.JSONField{key: "kernel", value: canonical_json.CanonicalJSON.String(host.kernel.copy())},
             canonical_json.JSONField{key: "kind", value: canonical_json.CanonicalJSON.String(kind)},
-            canonical_json.JSONField{key: "logical_cpus", value: canonical_json.CanonicalJSON.Integer("{cli_sys.cpu_count()}")},
-            canonical_json.JSONField{key: "memory_bytes", value: memory},
-            canonical_json.JSONField{key: "os", value: canonical_json.CanonicalJSON.String(cli_sys.name())},
-            canonical_json.JSONField{key: "power_governor", value: canonical_json.CanonicalJSON.String(power_governor)},
+            canonical_json.JSONField{key: "logical_cpus", value: canonical_json.CanonicalJSON.Integer(host.logical_cpus.copy())},
+            canonical_json.JSONField{key: "memory_bytes", value: host.memory.copy()},
+            canonical_json.JSONField{key: "os", value: canonical_json.CanonicalJSON.String(host.os.copy())},
+            canonical_json.JSONField{key: "power_governor", value: canonical_json.CanonicalJSON.String(host.power_governor.copy())},
             canonical_json.JSONField{key: "version", value: canonical_json.CanonicalJSON.String(protocol.version.copy())},
         },
     )
     fingerprint: budget_report_mod.perf_stable_id(body)
     ^fields: shared5.budget_fields(body)
     fields.push(canonical_json.JSONField{key: "hardware_fingerprint", value: canonical_json.CanonicalJSON.String(fingerprint)})
-    Ok(budget_report_mod.perf_report_object_new(fields))
+    budget_report_mod.perf_report_object_new(fields)
+}
+
+// The host identity a measurement is taken under, with its fingerprint over
+// every other field; history is comparable only under the same identity.
+// `host` is the root the machine files are read under: "" outside tests.
+budget_provider: fn(provider: String, host: String) -> canonical_json.CanonicalJSON shared5.Failure! {
+    facts: budget_host_facts(host)!
+    Ok(budget_provider_with_host(provider, facts))
 }
 
 // The trimmed value of the first `key: value` line of a `/proc` file.
@@ -651,13 +678,28 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
     package: budget_package(root)
     prefix: join(root, "")
     ^measured: [BudgetMeasured]{}
+    measured.try_reserve(ordered.len()) !! ()
     ^note: ""
-    loop row in ^^ordered {
-        provider: budget_provider(row.spec.provider, "")!
-        note = budget_unknown_note(provider)  // every budget runs on this one machine.
-        ^base: budget_base(^^row, ^^provider, package, prefix, profile)!
-        base.samples = budget_samples(base.located.spec, facts, artifact, services, benches)!
-        measured.push(base)
+    if ordered.len() > 0 {
+        host_facts: budget_host_facts("")!
+        ^provider_cache: [String:canonical_json.CanonicalJSON]{}
+        ^note_set: false
+        loop row in ^^ordered {
+            provider: if provider_cache.get(row.spec.provider) == .Val(cached) {
+                cached.copy()
+            } else {
+                built_provider: budget_provider_with_host(row.spec.provider, host_facts)
+                provider_cache[row.spec.provider.copy()] = built_provider.copy()
+                ^^built_provider
+            }
+            if !note_set {
+                note = budget_unknown_note(provider)  // every budget runs on this one machine.
+                note_set = true
+            }
+            ^base: budget_base(^^row, ^^provider, package, prefix, profile)!
+            base.samples = budget_samples(base.located.spec, facts, artifact, services, benches)!
+            measured.push(base)
+        }
     }
     at: rfc3339(cli_time.unix_ns())
     subject: subject2(root, sources, measured_start, at, profile, budget_artifact_json(artifact))

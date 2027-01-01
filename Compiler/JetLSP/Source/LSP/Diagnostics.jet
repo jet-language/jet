@@ -24,7 +24,13 @@ strip_dot_slash: fn(path: String) -> String {
 // The dirty documents, sorted, then each open document whose last check read
 // one of them. Draining clears the dirty set.
 dirty_documents: fn(state: ^shared.DiagnosticState) -> [String] {
+    if state.dirty.len() == 0 { return [String]{} }
     ^dirty: state.dirty.keys().to_list()
+    if state.checked_modules.len() == 0 {
+        state.dirty = [String:Bool]{}
+        dirty.sort()
+        return dirty
+    }
     ^dirty_set: [String:Bool]{}
     ^changed: [String]{}
     loop uri in dirty {
@@ -71,6 +77,7 @@ diagnostic_groups: fn(state: shared.DiagnosticState, uri: String, checked: check
     }
     loop (target, _) in groups { targets[target] = true }
     if state.diagnostic_targets.get(uri) == .Val(previous) {
+        if previous.len() == 1 && previous.has_key(uri) { return groups }
         read: shared.checked_module_paths(checked)
         loop (target, _) in previous {
             if groups.has_key(target) { skip }
@@ -361,29 +368,35 @@ publish_document_diagnostics: fn(server: ^Server, uri: String, stdout: ^lsp_diag
     overlays: server.overlays()
     checked: server.check_diagnostics_with_overlays(doc, overlays)
     ^targets: [String:Bool]{}
-    groups: diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
-    // Publish the opened/checked document first so its diagnostics reach the
-    // editor immediately, followed by any sibling targets in sorted order.
-    ^ordered: [String]{}
-    if groups.has_key(uri) { ordered.push(uri.copy()) }
-    ^others: [String]{}
-    loop (target, _) in groups {
-        if target != uri { others.push(target) }
-    }
-    others.sort()
-    loop target in others { ordered.push(target) }
-    // A client that pulls diagnostics asks for them; the publication is
-    // still recorded, as the dirty documents and the clears read it.
-    if !server.pull_diagnostics {
-        loop target in ordered {
-            write_message(^stdout, document_group_json(server.diagnostic_state, target, checked, groups[target])) !! return Err(err)
+    // A first, empty publication needs neither grouping nor a scan for
+    // clears. Subsequent checks must still clear previous sibling targets.
+    if checked.diagnostics.is_empty() && !server.diagnostic_state.diagnostic_targets.has_key(uri) {
+        targets[uri] = true
+        if !server.pull_diagnostics {
+            write_message(^stdout, publish_diagnostics(uri, Val(doc.version), "[]")) !! return Err(err)
+        }
+    } else {
+        groups: diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
+        if !server.pull_diagnostics {
+            // The root is always present. Flush it before sorting siblings.
+            write_message(^stdout, document_group_json(server.diagnostic_state, uri, checked, groups[uri])) !! return Err(err)
+            if groups.len() > 1 {
+                ^others: [String]{}
+                loop (target, _) in groups {
+                    if target != uri { others.push(target) }
+                }
+                others.sort()
+                loop target in others {
+                    write_message(^stdout, document_group_json(server.diagnostic_state, target, checked, groups[target])) !! return Err(err)
+                }
+            }
         }
     }
     server.diagnostic_state.diagnostic_targets[uri] = targets
     server.diagnostic_state.checked_modules[uri] = checked_module_paths(checked)
     if {
         checked_is_clean(checked) -> {
-            server.clean_published_meta[uri] = CleanMeta{version: doc.version, text: doc.text.copy(), doc: Val(doc.copy()), overlays: overlays}
+            server.clean_published_meta[uri] = CleanMeta{doc: doc.copy(), overlays: overlays}
             ^_: server.clean_snapshots.remove(uri)
             ^_: server.clean_local_obligations.remove(uri)
             ^_: server.clean_callable_summaries.remove(uri)
@@ -392,10 +405,10 @@ publish_document_diagnostics: fn(server: ^Server, uri: String, stdout: ^lsp_diag
             if server.clean_published_meta.remove(uri) == .Val(meta) {
                 if server.published.remove(uri) == .Val(prev) {
                     server.clean_snapshots[uri] = CleanSnapshot{
-                        version: meta.version,
-                        source_sha256: sha256.hex2(meta.text),
+                        version: meta.doc.version,
+                        source_sha256: sha256.hex2(meta.doc.text),
                         checked: prev,
-                        doc: meta.doc.copy(),
+                        doc: Val(meta.doc.copy()),
                         overlays: meta.overlays.copy(),
                     }
                 }

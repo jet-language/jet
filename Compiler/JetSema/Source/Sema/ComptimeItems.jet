@@ -457,32 +457,36 @@ comptime_bound_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
     ^found: [{module_identity: names_mod.ModuleID, key: String}]{}
     ^owners: [U32:Bool]{}
     ^slots: false
+    // Borrow wide nodes and statements directly in place without cloning
+    // compact or wide payloads (like `CtLit` tables or `StructLit`s).
     loop node_row in 0..<tree.nodes.len() {
-        node: body_mod.node_at(tree, node_row)
-        if node.kind == .Call(callee, type_args, _) { comptime_bound_args_add(^type_delta, graph, graph.decls.rows[callee.row].symbol, type_args, module_identity, ^found) }
-        if node.kind == .StaticCall(_, owner_type, method, type_args, _) {
-            comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
-            comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found)
+        if tree.nodes[node_row].kind == .Wide(slot) {
+            if tree.wide_nodes[slot] == .Call(callee, type_args, _) {
+                comptime_bound_args_add(^type_delta, graph, graph.decls.rows[callee.row].symbol, type_args, module_identity, ^found)
+            } else if tree.wide_nodes[slot] == .StaticCall(_, owner_type, method, type_args, _) {
+                comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
+                comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found)
+            } else if tree.wide_nodes[slot] == .MethodCall(receiver, method, type_args, _) {
+                comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
+                if foundation.expr_type_id(tree.expr_types, receiver) == .Val(owner_type) { comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found) }
+            } else if tree.wide_nodes[slot] == .PoolSlot(_, _, _, _, _, _) && !slots {
+                slots = true
+                comptime_slots_probe_add(graph, ^found)
+            } else if tree.wide_nodes[slot] == .HostCall(call) && call == .EffectCall(_, _, _, provider, method, _, _) {
+                comptime_effect_provider_add(graph, provider, method, ^found)
+            }
         }
-        if node.kind == .MethodCall(receiver, method, type_args, _) {
-            comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
-            if foundation.expr_type_id(tree.expr_types, receiver) == .Val(owner_type) { comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found) }
-        }
-        if node.kind == .PoolSlot(_, _, _, _, _, _) && !slots {
-            slots = true
-            comptime_slots_probe_add(graph, ^found)
-        }
-        if node.kind == .HostCall(call) && call == .EffectCall(_, _, _, provider, method, _, _) { comptime_effect_provider_add(graph, provider, method, ^found) }
     }
     loop stmt_row in 0..<tree.stmts.len() {
-        statement: body_mod.stmt_at(tree, stmt_row)
-        if statement == .ContextBlock(guards, _, _) {
-            loop guard in guards {
-                if guard.effect_trait == "" { skip }
-                if !foundation.type_is_none(guard.concrete_type) {
-                    concrete: guard.concrete_type
-                    bound_head: guard.field.split("<").to_list()[0].copy()
-                    comptime_trait_methods_add(^type_delta, graph, concrete, bound_head, module_identity, ^found)
+        if tree.stmts[stmt_row] == .Wide(slot) {
+            if tree.wide_stmts[slot] == .ContextBlock(guards, _, _) {
+                loop guard in guards {
+                    if guard.effect_trait == "" { skip }
+                    if !foundation.type_is_none(guard.concrete_type) {
+                        concrete: guard.concrete_type
+                        bound_head: if guard.field.split_once("<") == .Val(parts) { parts.before.copy() } else { guard.field.copy() }
+                        comptime_trait_methods_add(^type_delta, graph, concrete, bound_head, module_identity, ^found)
+                    }
                 }
             }
         }
@@ -699,6 +703,24 @@ comptime_cell_access_api: fn(api: String) -> Bool {
 
 // Whether `callee` is a trait's method declaration rather than a body.
 comptime_trait_method_callee: fn(graph: shared3.RegistrationGraph, callee: foundation.SymbolID) -> Bool {
+    // O(1) indexed fast path via the trait leaf name in the symbol key
+    // (`kind:module.TraitName.method`), falling back to a linear scan only on miss.
+    key: types.symbol_table_key(graph.symbols, callee)
+    body_key: if key.split_once(":") == .Val(parts) { parts.after } else { key.copy() }
+    if body_key.cut_last(".") == .Val(owner_split) {
+        trait_name: if owner_split.before.cut_last(".") == .Val(leaf_split) { leaf_split.after.copy() } else { owner_split.before.copy() }
+        if trait_name != "" {
+            loop reference in shared3.registration_nominal_rows_named(graph, trait_name) {
+                nominal: graph.modules[reference.module_index].nominals[reference.row]
+                if nominal.kind != .Trait { skip }
+                loop method_index in 0..<nominal.trait_methods.len() {
+                    if nominal.trait_methods[method_index].symbol.id == callee {
+                        return true
+                    }
+                }
+            }
+        }
+    }
     loop module_index_value in 0..<graph.modules.len() {
         loop nominal_index in 0..<graph.modules[module_index_value].nominals.len() {
             if graph.modules[module_index_value].nominals[nominal_index].kind != .Trait { skip }
@@ -850,7 +872,7 @@ comptime_local_runtime_read: fn(tree: foundation.Tree) -> String? {
 // Whether effect row entry `name` names no outside-world effect: an
 // exclusion (`!X`), `Panic`, `Raw`, or a `Mem` right.
 comptime_effect_pure: fn(name: String) -> Bool {
-    if name.starts_with("!") { return true }
+    if name == "Panic" || name == "Mem" || name == foundation.RAW_ROOT || name.starts_with("!") { return true }
     root: comptime_effect_root(name)
     root == "Panic" || root == "Mem" || root == foundation.RAW_ROOT
 }
@@ -858,10 +880,10 @@ comptime_effect_pure: fn(name: String) -> Bool {
 // The root of effect `name`: `Context` for `Context.Read`, `FS` for
 // `FS.Read("data/")`.
 comptime_effect_root: fn(name: String) -> String {
-    dotted: name.split(".").to_list()
-    head: if dotted.len() > 0 { dotted[0].copy() } else { name.copy() }
-    parts: head.split("(").to_list()
-    if parts.len() > 0 { parts[0].trim() } else { head }
+    if !name.contains(".") && !name.contains("(") { return name.trim() }
+    head: if name.split_once(".") == .Val(parts) { parts.before } else { name.copy() }
+    if head.split_once("(") == .Val(parts) { return parts.before.trim() }
+    head.trim().copy()
 }
 
 comptime_dsl_source: fn(evaluation: shared3.DSLEvaluation) -> shared3.ComptimeItemSource {
@@ -1290,7 +1312,49 @@ priv test_name_constant_stmt: fn(tables: foundation.ASTTables, stmt: foundation.
     }
 }
 
+// Per-module O(1) lookup tables for `comptime_collect_module_sources`,
+// eliminating O(N^2) nominal/field/variant/impl scans on large modules.
+ComptimeModuleIndex: struct {
+    nominal_pos: [String:Int],
+    impls_with_sources: [U32:[Int]],
+    has_impl_sources: Bool,
+}
+
+comptime_module_index_build: fn(source_module: shared3.RegistrationModule) -> ComptimeModuleIndex {
+    ^nominal_pos: [String:Int]{}
+    if source_module.nominals.len() > 0 {
+        loop (pos, nominal) in source_module.nominals {
+            if !nominal_pos.has_key(nominal.symbol.name) {
+                nominal_pos[nominal.symbol.name.copy()] = pos
+            }
+        }
+    }
+    ^impls_with_sources: [U32:[Int]]{}
+    if source_module.impls.len() > 0 {
+        loop (impl_idx, implementation) in source_module.impls {
+            ^any_method_sources: false
+            loop method in implementation.methods {
+                if comptime_function_has_sources(method.declaration) {
+                    any_method_sources = true
+                    break
+                }
+            }
+            if !any_method_sources { skip }
+            key: implementation.declaration.type_name.id
+            if !impls_with_sources.has_key(key) { impls_with_sources[key] = [Int]{} }
+            impls_with_sources[key].push(impl_idx)
+        }
+    }
+    has_impl: impls_with_sources.len() > 0
+    ComptimeModuleIndex{nominal_pos: ^^nominal_pos, impls_with_sources: ^^impls_with_sources, has_impl_sources: has_impl}
+}
+
 comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], sources: ^ComptimeSourceList, graph: shared3.RegistrationGraph, source_module: shared3.RegistrationModule, item: foundation.Item, item_index: Int) {
+    index: comptime_module_index_build(source_module)
+    comptime_add_module_item_sources_indexed(^type_delta, ^sources, graph, source_module, index, item, item_index)
+}
+
+comptime_add_module_item_sources_indexed: fn(type_delta: ^[foundation.InternerDelta], sources: ^ComptimeSourceList, graph: shared3.RegistrationGraph, source_module: shared3.RegistrationModule, index: ComptimeModuleIndex, item: foundation.Item, item_index: Int) {
     if item == {
         .Func(function) -> {
             if !comptime_function_has_sources(function) {
@@ -1300,7 +1364,8 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
             comptime_add_function_sources(^sources, graph, source_module, function, owner_key)
         }
         .Struct(definition) -> {
-            position: comptime_nominal_position(source_module, shared3.graph_name_text(graph, definition.name)) ?? return
+            struct_name: shared3.graph_name_text(graph, definition.name)
+            position: index.nominal_pos.get(struct_name) ?? return
             nominal: source_module.nominals[position]
             nominal_key: types.symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
@@ -1309,36 +1374,44 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
             loop marker in definition.type_markers {
                 comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, nominal_key, marker, foundation.type_none())
             }
+            baked: comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
+            want_defaults: baked || graph.retain_programs
+            ^field_map_built: false
+            ^field_symbols: [String:foundation.SymbolID]{}
             loop field in definition.fields {
-                ^field_symbol: types.Symbol?{None}
-                loop registered in nominal.fields {
-                    if registered.symbol.name == shared3.graph_name_text(graph, field.name) { field_symbol = Val(registered.symbol.copy()) }
-                }
-                if field_symbol != None {
-                    symbol: field_symbol ?? return
-                    // A baked default (`#Codable`, `#Codable(only: .Decode)`, `#CLI`) must
-                    // evaluate (E2414). Non-baked defaults lower at construction
-                    // and are only read by Doc/Inspect (`graph.retain_programs`).
-                    // A marker parameter's `{none}` default marks the parameter
-                    // optional and holds no value (sema_user_rule_default_is_none).
-                    marker_absent: definition.marker != None && shared3.user_rule_default_is_none(graph.interner.names, source_module.program.tables, field.default)
-                    if field.default_ct == None && field.default == .Val(expression) && !marker_absent {
-                        baked: comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
-                        if baked || graph.retain_programs {
-                            destination_key: types.symbol_table_key(graph.symbols, symbol.id)
-                            key: "{destination_key}.default"
-                            added: sources.items.len()
-                            ty_id: if Val(field.ty) == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
-                            comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{shared3.graph_name_text(graph, definition.name)}.{shared3.graph_name_text(graph, field.name)}", shared3.ComptimeItemKind.FieldDefault, expression, ty_id)
-                            if sources.items.len() > added {
-                                sources.items[added].baked_default = baked
-                            }
-                        }
+                has_default_candidate: want_defaults && field.default_ct == None && field.default != None
+                has_serde_markers: field.serde_markers.len() > 0
+                if !has_default_candidate && !has_serde_markers { skip }
+                if !field_map_built {
+                    loop registered in nominal.fields {
+                        field_symbols[registered.symbol.name.copy()] = registered.symbol.id
                     }
-                    // A field marker's argument has its rule's own parameter
-                    // type, never the field's.
+                    field_map_built = true
+                }
+                field_name: shared3.graph_name_text(graph, field.name)
+                symbol_id: field_symbols.get(field_name) ?? skip
+                // A baked default (`#Codable`, `#Codable(only: .Decode)`, `#CLI`) must
+                // evaluate (E2414). Non-baked defaults lower at construction
+                // and are only read by Doc/Inspect (`graph.retain_programs`).
+                // A marker parameter's `{none}` default marks the parameter
+                // optional and holds no value (sema_user_rule_default_is_none).
+                marker_absent: definition.marker != None && shared3.user_rule_default_is_none(graph.interner.names, source_module.program.tables, field.default)
+                if has_default_candidate && field.default == .Val(expression) && !marker_absent {
+                    destination_key: types.symbol_table_key(graph.symbols, symbol_id)
+                    key: "{destination_key}.default"
+                    added: sources.items.len()
+                    ty_id: if Val(field.ty) == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                    comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{struct_name}.{field_name}", shared3.ComptimeItemKind.FieldDefault, expression, ty_id)
+                    if sources.items.len() > added {
+                        sources.items[added].baked_default = baked
+                    }
+                }
+                // A field marker's argument has its rule's own parameter
+                // type, never the field's.
+                if has_serde_markers {
+                    field_key: types.symbol_table_key(graph.symbols, symbol_id)
                     loop marker in field.serde_markers {
-                        comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, types.symbol_table_key(graph.symbols, symbol.id), marker, foundation.type_none())
+                        comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, field_key, marker, foundation.type_none())
                     }
                 }
             }
@@ -1356,7 +1429,8 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
             }
         }
         .Enum(definition) -> {
-            position: comptime_nominal_position(source_module, shared3.graph_name_text(graph, definition.name)) ?? return
+            enum_name: shared3.graph_name_text(graph, definition.name)
+            position: index.nominal_pos.get(enum_name) ?? return
             nominal: source_module.nominals[position]
             nominal_key: types.symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
@@ -1371,19 +1445,21 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
                     comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, "{nominal_key}.{shared3.graph_name_text(graph, field.name)}", marker, foundation.type_none())
                 }
             }
+            ^variant_map_built: false
+            ^variant_symbols: [String:foundation.SymbolID]{}
             loop variant in definition.variants {
                 if variant.discriminant == None && variant.discriminant_expr == .Val(expression) {
-                    ^registered_symbol: types.Symbol?{None}
-                    loop registered in nominal.variants {
-                        if registered.symbol.name == shared3.graph_name_text(graph, variant.name) {
-                            registered_symbol = Val(registered.symbol.copy())
+                    if !variant_map_built {
+                        loop registered in nominal.variants {
+                            variant_symbols[registered.symbol.name.copy()] = registered.symbol.id
                         }
+                        variant_map_built = true
                     }
-                    if registered_symbol != None {
-                        symbol: registered_symbol ?? return
-                        destination_key: types.symbol_table_key(graph.symbols, symbol.id)
+                    variant_name: shared3.graph_name_text(graph, variant.name)
+                    if variant_symbols.get(variant_name) == .Val(symbol_id) {
+                        destination_key: types.symbol_table_key(graph.symbols, symbol_id)
                         key: "{destination_key}.discriminant"
-                        comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{shared3.graph_name_text(graph, definition.name)}.{shared3.graph_name_text(graph, variant.name)}", shared3.ComptimeItemKind.TypeLevel, expression, foundation.TYPE_ID_INT)
+                        comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{enum_name}.{variant_name}", shared3.ComptimeItemKind.TypeLevel, expression, foundation.TYPE_ID_INT)
                     }
                 }
                 loop marker in variant.serde_markers {
@@ -1404,18 +1480,23 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
             }
         }
         .Impl(definition) -> {
-            loop implementation in source_module.impls {
-                if implementation.declaration.type_name != definition.type_name { skip }
-                loop method in implementation.methods {
-                    comptime_add_function_sources(^sources, graph, source_module, method.declaration, types.symbol_table_key(graph.symbols, method.symbol.id))
+            if !index.has_impl_sources { return }
+            matched: index.impls_with_sources.get(definition.type_name.id) ?? return
+            loop impl_idx in matched {
+                loop method in source_module.impls[impl_idx].methods {
+                    if comptime_function_has_sources(method.declaration) {
+                        comptime_add_function_sources(^sources, graph, source_module, method.declaration, types.symbol_table_key(graph.symbols, method.symbol.id))
+                    }
                 }
             }
         }
         .Const(definition) -> {
+            if definition.meta == None { return }
             owner_key: types.symbol_key_text(types.SymbolKind.Constant, names_mod.module_text(graph.module_table, source_module.module_identity), "", shared3.graph_name_text(graph, definition.name))
             comptime_add_meta_sources(^sources, graph, source_module.module_identity, owner_key, definition.meta)
         }
         .Distinct(definition) -> {
+            if definition.type_markers.len() == 0 { return }
             owner_key: types.symbol_key_text(types.SymbolKind.Type, names_mod.module_text(graph.module_table, source_module.module_identity), "", shared3.graph_name_text(graph, definition.name))
             loop marker in definition.type_markers {
                 comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, owner_key, marker, foundation.type_none())
@@ -1475,17 +1556,19 @@ comptime_collect_module_sources_range: fn(program: shared3.ProgramTables, from: 
     ComptimeSourcesPart{sources: ^^out, delta: delta_out}
 }
 
-comptime_collect_module_sources_parts: fn(program: shared3.ProgramTables, module_count: Int, from: Int, workers: Int) -> [ComptimeSourcesPart] Err! {
+comptime_collect_module_sources_bounds: fn(program: shared3.ProgramTables, bounds: [Int], at: Int) -> [ComptimeSourcesPart] Err! {
     ^done: [ComptimeSourcesPart]{}
-    lo: from * module_count /% workers
-    hi: (from + 1) * module_count /% workers
-    if from + 1 >= workers {
+    last: bounds.len() - 2
+    if at > last { return done }
+    lo: bounds[at]
+    hi: bounds[at + 1]
+    if at == last {
         done.push(comptime_collect_module_sources_range(program, lo, hi))
         return done
     }
     sema_comptime_sources_group: #Task(.Group) {
         head: #Task comptime_collect_module_sources_range(program, lo, hi)
-        rest: comptime_collect_module_sources_parts(program, module_count, from + 1, workers)!
+        rest: comptime_collect_module_sources_bounds(program, bounds, at + 1)!
         done.push(threads_mod.compiler_threads_joined(head))
         loop part in ^^rest { done.push(part) }
     }
@@ -1493,13 +1576,20 @@ comptime_collect_module_sources_parts: fn(program: shared3.ProgramTables, module
 }
 
 comptime_collect_all_module_sources: fn(program: ^shared3.ProgramTables, module_count: Int, threads: threads_mod.CompilerThreads) -> [shared3.ComptimeItemSource] Err! {
-    ^workers: threads_mod.compiler_threads_limit(threads)
-    cap: module_count /% 32
-    if workers > cap { workers = cap }
+    ^weights: [Int]{}
+    weights.try_reserve(module_count) !! ()
+    ^total_work: 0
+    loop m in 0..<module_count {
+        w: 1 + program.registration_graph.modules[m].constants.len() * 4 + program.registration_graph.modules[m].program.items.len() * 2 + program.registration_graph.modules[m].impls.len() * 2
+        weights.push(w)
+        total_work += w
+    }
+    workers: threads_mod.compiler_threads_admit(threads, module_count, total_work, 128, 0, 0)
     ^parts: if workers <= 1 {
         [ComptimeSourcesPart]{comptime_collect_module_sources_range(program, 0, module_count)}
     } else {
-        comptime_collect_module_sources_parts(program, module_count, 0, workers)!
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        comptime_collect_module_sources_bounds(program, bounds, 0)!
     }
     parts.reverse()
     ^out: [shared3.ComptimeItemSource]{}
@@ -1523,44 +1613,165 @@ comptime_collect_all_module_sources: fn(program: ^shared3.ProgramTables, module_
     out
 }
 
+priv DeclarationAndSourcesCheck: struct {
+    check: shared3.DeclarationCheck,
+    sources: [shared3.ComptimeItemSource],
+    source_delta: foundation.InternerDelta?{None},
+}
+
+priv check_declaration_and_sources_module: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_index_value: Int, empty_values: [shared3.ComptimeItemValue]) -> DeclarationAndSourcesCheck {
+    decl_check: shared3.check_declaration_module(environment, program, module_index_value, module_index_value, empty_values, true)
+    ^src_delta: [foundation.InternerDelta]{}
+    mod_sources: shared3.comptime_module_sources(^src_delta, program, module_index_value)
+    ^delta_out: foundation.InternerDelta?{None}
+    if src_delta.len() > 0 {
+        if src_delta.pop() == .Val(d) {
+            if type_id_ops.delta_has_rows(d) { delta_out = Val(d) }
+        }
+    }
+    DeclarationAndSourcesCheck{check: ^^decl_check, sources: ^^mod_sources, source_delta: ^^delta_out}
+}
+
+priv check_declaration_and_sources_claimed: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, plan: DeclarationPlan) -> [DeclarationAndSourcesCheck] {
+    ^claimed: [DeclarationAndSourcesCheck]{}
+    empty_values: [shared3.ComptimeItemValue]{}
+    loop {
+        position: check_declaration_claim(plan)
+        if position < 0 { break }
+        claimed.push(check_declaration_and_sources_module(environment, program, position, empty_values))
+    }
+    claimed
+}
+
+priv check_declaration_and_sources_claimers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, plan: DeclarationPlan, from: Int, workers: Int, placed: ^[DeclarationAndSourcesCheck?]) Err! {
+    if from >= workers { return }
+    if from == workers - 1 {
+        ^own: check_declaration_and_sources_claimed(environment, program, plan)
+        loop own.len() > 0 {
+            item: own.pop() ?? break
+            position: item.check.position
+            placed[position] = Val(^^item)
+        }
+        return
+    }
+    sema_declaration_threads: #Task(.Group) {
+        head: #Task check_declaration_and_sources_claimed(environment, program, plan)
+        check_declaration_and_sources_claimers(environment, program, plan, from + 1, workers, ^placed)!
+        ^claimed: threads_mod.compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            item: claimed.pop() ?? break
+            position: item.check.position
+            placed[position] = Val(^^item)
+        }
+    }
+}
+
+priv check_declaration_and_sources_all: fn(environment: shared3.ScopeEnvironment, program: ^shared3.ProgramTables, module_count: Int, threads: threads_mod.CompilerThreads) -> [DeclarationAndSourcesCheck?] Err! {
+    every_module: [loop mod_idx in 0..<module_count { mod_idx }]
+    ^weights: [Int]{}
+    ^scope_rows: 0
+    work: shared3.check_declaration_weights(program, every_module, ^weights, ^scope_rows)
+    workers: threads_mod.compiler_threads_admit(threads, module_count, work, shared3.DECLARATION_MIN_BYTES_PER_THREAD, scope_rows * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
+    ^placed: [DeclarationAndSourcesCheck?]{}
+    placed.try_reserve(module_count) !! ()
+    if workers <= 1 {
+        empty_values: [shared3.ComptimeItemValue]{}
+        loop position in 0..<module_count {
+            placed.push(Val(check_declaration_and_sources_module(environment, program, position, empty_values)))
+        }
+        return placed
+    }
+    counting: shared3.graph_counting(program)
+    program.registration_graph.counting = false
+    plan: DeclarationPlan{order: threads_mod.compiler_threads_heaviest_first(weights), next: 0, foreign: true}
+    loop _ in 0..<module_count { placed.push(None) }
+    check_declaration_and_sources_claimers(environment, program, plan, 0, workers, ^placed)!
+    program.registration_graph.counting = counting
+    placed
+}
+
+priv DeclarationSources: struct {
+    sources: [shared3.ComptimeItemSource],
+    delta: foundation.InternerDelta?,
+}
+
 // The declaration pass makes no body check of its own (the sources'
 // constant dependencies come from the run's item checks), so it takes no
 // host callbacks. `graph` moves into the pass's program tables, which no
 // check changes, and leaves unchanged with the stage as the comptime run's
-// graph: the pass never copies it. The modules' declaration checks and the
-// name facts run on up to `threads` compiler threads.
+// graph: the pass never copies it. The modules' declaration checks, comptime
+// source collection, and name facts run on up to `threads` compiler threads.
 collect_comptime_declarations: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, package_policies: [shared3.RegistrationPackagePolicy], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> shared3.ComptimeDeclarationStage Err! {
     ^diagnostics: [foundation.Diagnostic]{}
     loop diagnostic in graph.diagnostics { diagnostics.push(diagnostic) }
     ^complete: graph.complete
     module_count: graph.modules.len()
     ^modules: [shared3.GraphModuleResult]{}
+    modules.try_reserve(module_count) !! ()
     body_values: shared3.comptime_body_values_freeze([shared3.ComptimeBodyValue]{}, shared3.comptime_body_work_new(trace_sink), false)
     ^facts: shared3.pass_facts_new()
     owned: shared3.pass_facts(^type_delta, graph, threads, shared3.PASS_FACT_TABLES, ^facts)
     ^initial_program: shared3.program_tables_with(owned, [foundation.TTypeDef]{}, ^^facts.boxed_edges, ^^facts.copy_facts)
     pass_environment: shared3.check_pass_environment(^initial_program, ^^facts.fixed_length_write_params, body_values)
-    every_module: [loop mod_idx in 0..<module_count { mod_idx }]
-    ^checks: shared3.check_declaration_modules(^type_delta, pass_environment, ^initial_program, every_module, [shared3.ComptimeItemValue]{}, true, threads)!
+    if trace_sink == .Val(sink) { sink.begin("sema.check.declarations", "", -1, -1) }
+    fused: check_declaration_and_sources_all(pass_environment, ^initial_program, module_count, threads)!
+    if trace_sink == .Val(sink) { sink.end("sema.check.declarations", module_count) }
     ^pass_program: ^^initial_program
-    loop module_index_value in 0..<checks.len() {
-        items_scanned: checks[module_index_value].items_scanned
-        checked: replace(^checks[module_index_value].module_result, shared3.graph_module_result_empty())
+    trace_modules: if trace_sink == .Val(sink) { sink.functions() } else { false }
+    ^total_items_scanned: 0
+    ^total_sources: 0
+    // Consume the placement slots directly. Only source packets survive
+    // the declaration merge, which must assign type IDs first.
+    ^packets: [DeclarationSources]{}
+    ^module_index_value: 0
+    loop slot in ^^fused {
+        item: threads_mod.compiler_threads_slot_taken(^^slot)
+        items_scanned: item.check.items_scanned
+        checked: ^^item.check.module_result
+        total_sources += item.sources.len()
+        if item.sources.len() > 0 || item.source_delta != None {
+            packets.push(DeclarationSources{sources: ^^item.sources, delta: ^^item.source_delta})
+        }
         if trace_sink == .Val(sink) {
-            comptime_trace_module_begin(sink, pass_program, module_index_value, module_count)
-            sink.progress("counters.sema.check.items_scanned", items_scanned, -1)
-            sink.progress("counters.sema.check.functions_checked", 0, -1)
-            sink.progress("counters.sema.check.method_jobs", 0, -1)
-            sink.progress("counters.sema.check.impl_rows_scanned", 0, -1)
-            sink.end("sema.module", checked.declarations.type_defs.len() + checked.declarations.traits.len() + checked.declarations.impls.len() + checked.declarations.constants.len())
+            if trace_modules {
+                comptime_trace_module_begin(sink, pass_program, module_index_value, module_count)
+                sink.progress("counters.sema.check.items_scanned", items_scanned, -1)
+                sink.progress("counters.sema.check.functions_checked", 0, -1)
+                sink.progress("counters.sema.check.method_jobs", 0, -1)
+                sink.progress("counters.sema.check.impl_rows_scanned", 0, -1)
+                sink.end("sema.module", checked.declarations.type_defs.len() + checked.declarations.traits.len() + checked.declarations.impls.len() + checked.declarations.constants.len())
+            } else {
+                total_items_scanned += items_scanned
+            }
         }
         loop diagnostic in checked.diagnostics { diagnostics.push(diagnostic) }
         if !checked.complete { complete = false }
         modules.push(^^checked)
+        module_index_value += 1
     }
-    checks.clear()
+    if trace_sink == .Val(sink) && !trace_modules && total_items_scanned > 0 {
+        sink.progress("counters.sema.check.items_scanned", total_items_scanned, -1)
+    }
     shared3.merge_module_type_deltas(^pass_program.registration_graph, ^modules, threads, trace_sink: trace_sink)
-    ^sources: comptime_collect_all_module_sources(^pass_program, module_count, threads)!
+    ^sources: [shared3.ComptimeItemSource]{}
+    sources.try_reserve(total_sources) !! ()
+    loop packet in ^^packets {
+        ^rows: ^^packet.sources
+        if ^^packet.delta == .Val(d) {
+            ^mut_d: ^^d
+            remap: foundation.interner_merge_delta(^pass_program.registration_graph.interner, ^mut_d)
+            if !type_id_ops.interner_remap_types_is_identity(remap) || !type_id_ops.interner_remap_names_is_identity(remap) {
+                loop si in 0..<rows.len() {
+                    rows[si].expected_type = foundation.type_id_remap(rows[si].expected_type, remap)
+                    if rows[si].dsl.len() > 0 {
+                        rows[si].dsl[0].ty = foundation.type_id_remap(rows[si].dsl[0].ty, remap)
+                        foundation.tree_remap_types(^rows[si].dsl[0].expression.tree, remap)
+                    }
+                }
+            }
+        }
+        sources.extend(^^rows)
+    }
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     ^has_dsl: false
     loop checked_module_index in 0..<modules.len() {
@@ -1668,6 +1879,7 @@ priv check_declaration_batch: fn(type_delta: ^[foundation.InternerDelta], enviro
     work: shared3.check_declaration_weights(program, modules, ^weights, ^scope_rows)
     workers: threads_mod.compiler_threads_admit(threads, modules.len(), work, shared3.DECLARATION_MIN_BYTES_PER_THREAD, scope_rows * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
     ^checks: [shared3.DeclarationCheck]{}
+    checks.try_reserve(modules.len()) !! ()
     if workers <= 1 {
         loop position in 0..<modules.len() {
             checks.push(shared3.check_declaration_module(environment, program, modules[position], position, values, foreign))
@@ -1678,6 +1890,7 @@ priv check_declaration_batch: fn(type_delta: ^[foundation.InternerDelta], enviro
     program.registration_graph.counting = false
     plan: DeclarationPlan{order: threads_mod.compiler_threads_heaviest_first(weights), next: 0, foreign: foreign}
     ^placed: [shared3.DeclarationCheck?]{}
+    placed.try_reserve(modules.len()) !! ()
     loop _ in 0..<modules.len() { placed.push(None) }
     check_declaration_claimers(environment, program, modules, values, plan, 0, workers, ^placed)!
     program.registration_graph.counting = counting
@@ -1705,6 +1918,15 @@ DeclarationPlan: struct {
 // before the group joins.
 check_declaration_claimers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, modules: [Int], values: [shared3.ComptimeItemValue], plan: DeclarationPlan, from: Int, workers: Int, placed: ^[shared3.DeclarationCheck?]) Err! {
     if from >= workers {
+        return
+    }
+    if from == workers - 1 {
+        ^own: check_declaration_claimed(environment, program, modules, values, plan)
+        loop own.len() > 0 {
+            check: own.pop() ?? break
+            position: check.position
+            placed[position] = Val(^^check)
+        }
         return
     }
     sema_declaration_threads: #Task(.Group) {
@@ -1968,6 +2190,8 @@ check_comptime_item_with_tables: fn(active_tables: foundation.ASTTables, environ
     published.tree.templates = replace(^check.context.arena.tree.templates, [foundation.TemplateSpan]{})
     ^reachable: shared3.comptime_reachable_function_keys(program.registration_graph, check.context.call_facts)
     shared3.comptime_drop_close_keys(program.registration_graph, ^type_delta, published.tree, source.module_identity, ^reachable)
+    effect_call: shared3.effect_comptime_call_name(check.context.call_facts, program, check.context)
+    complete: !shared3.check_function_failed(diagnostics, 0, true)
     request: shared3.ComptimeItemRequest{
         module_identity: source.module_identity,
         key: "{source.key}",
@@ -1978,13 +2202,13 @@ check_comptime_item_with_tables: fn(active_tables: foundation.ASTTables, environ
         expected_type: checked_expected,
         span: source.span,
         dependencies: dependencies.copy(),
-        calls: check.context.comptime_requests.copy(),
+        calls: replace(^check.context.comptime_requests, [shared3.ComptimeRequest]{}),
         reachable_function_keys: reachable,
-        call_facts: if source.module_value || source.local_value || source.runtime_check || source.kind == shared3.ComptimeItemKind.FieldDefault { check.context.call_facts.copy() } else { [shared3.CallSiteFact]{} },
-        effect_call: shared3.effect_comptime_call_name(check.context.call_facts, program, check.context),
+        call_facts: if source.module_value || source.local_value || source.runtime_check || source.kind == shared3.ComptimeItemKind.FieldDefault { replace(^check.context.call_facts, [shared3.CallSiteFact]{}) } else { [shared3.CallSiteFact]{} },
+        effect_call: ^^effect_call,
         module_state_read: comptime_module_state_touch(check.context.module_state),
     }
-    shared3.ComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: diagnostics.copy(), complete: !shared3.check_function_failed(diagnostics, 0, true), type_delta: ^^type_delta}
+    shared3.ComptimeItemCheck{request: Val(request), dependencies: dependencies, waiting_dependencies: waiting, diagnostics: ^^diagnostics, complete: complete, type_delta: ^^type_delta}
 }
 
 // An enum case number (`First = expr`) is part of the type layout, so a
@@ -2131,13 +2355,15 @@ comptime_dependencies_from_references: fn(graph: RegistrationGraph, references: 
     // The modules the references name constants of: a staged value of any
     // other module is never looked up, so the scan skips it unhashed.
     ^wanted_modules: [U32:Bool]{}
-    loop reference in references {
-        if reference.symbol.kind == types.SymbolKind.Constant && !types.symbol_is_local(reference.symbol.id) {
-            wanted[reference.symbol.id.id] = true
-            wanted_modules[reference.symbol.module_identity.id] = true
+    if values.len() > 0 {
+        loop reference in references {
+            if reference.symbol.kind == types.SymbolKind.Constant && !types.symbol_is_local(reference.symbol.id) {
+                wanted[reference.symbol.id.id] = true
+                wanted_modules[reference.symbol.module_identity.id] = true
+            }
         }
+        if wanted.len() == 0 { return dependencies }
     }
-    if wanted.len() == 0 { return dependencies }
     // Every staged constant value a reference can name, by its module id
     // above its symbol id's 32 bits.
     ^staged: [Int:Bool]{}
@@ -2152,13 +2378,13 @@ comptime_dependencies_from_references: fn(graph: RegistrationGraph, references: 
     loop reference in references {
         if reference.symbol.kind != types.SymbolKind.Constant || types.symbol_is_local(reference.symbol.id) { skip }
         if seen.get(reference.symbol.id.id) != None { skip }
-        if staged.get((Int{reference.symbol.module_identity.id} << 32) | Int{reference.symbol.id.id}) != None {
-            skip
-        }
-        if comptime_constant_has_ast_value(graph, reference.symbol.module_identity, reference.symbol.id) {
+        if staged.len() > 0 && staged.get((Int{reference.symbol.module_identity.id} << 32) | Int{reference.symbol.id.id}) != None {
             skip
         }
         seen[reference.symbol.id.id] = true
+        if comptime_constant_has_ast_value(graph, reference.symbol.module_identity, reference.symbol.id) {
+            skip
+        }
         dependencies.push(types.symbol_table_key(graph.symbols, reference.symbol.id))
     }
     dependencies
@@ -2223,13 +2449,17 @@ comptime_reachable_function_keys: fn(graph: RegistrationGraph, call_facts: [Call
 comptime_drop_close_keys: fn(graph: RegistrationGraph, type_delta: ^[foundation.InternerDelta], tree: foundation.Tree, module_identity: names_mod.ModuleID, keys: ^[String]) {
     ^dropped: [Int]{}
     loop node_row in 0..<tree.nodes.len() {
-        node: body_mod.node_at(tree, node_row)
-        made: node.kind == .Call(_, _, _) || node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _) || node.kind == .StaticCall(_, _, _, _, _) || node.kind == .StructLit(_) || node.kind == .EnumCtor(_, _, _)
-        if made { dropped.push(node.id) }
+        made: if tree.nodes[node_row].kind == .Wide(slot) {
+            tree.wide_nodes[slot] == .Call(_, _, _) || tree.wide_nodes[slot] == .IndirectCall(_, _, _, _) || tree.wide_nodes[slot] == .MethodCall(_, _, _, _) || tree.wide_nodes[slot] == .StaticCall(_, _, _, _, _) || tree.wide_nodes[slot] == .EnumCtor(_, _, _)
+        } else {
+            tree.nodes[node_row].kind == .StructLit(_)
+        }
+        if made { dropped.push(tree.nodes[node_row].id) }
     }
     loop stmt_row in 0..<tree.stmts.len() {
-        statement: body_mod.stmt_at(tree, stmt_row)
-        if statement == .Assign(_, _, value, _, _) { dropped.push(value) }
+        if tree.stmts[stmt_row] == .Wide(slot) {
+            if tree.wide_stmts[slot] == .Assign(_, _, value, _, _) { dropped.push(value) }
+        }
     }
     // A type's walk is the same at each of its drops, and one walk adds
     // every key it can, so each of the tree's TypeIDs is walked once.
@@ -2243,80 +2473,100 @@ comptime_drop_close_keys: fn(graph: RegistrationGraph, type_delta: ^[foundation.
     }
 }
 
+comptime_call_fact_label: fn(graph: RegistrationGraph, fact: CallSiteFact, detail: CallSiteDetail) -> String {
+    if fact.callee == .Val(callee) && !types.symbol_is_local(callee) {
+        "`{effect_comptime_callee_name(types.symbol_table_key(graph.symbols, callee))}`"
+    } else if detail.intrinsic_api == .Val(api) {
+        "`{api}`"
+    } else {
+        "a function value"
+    }
+}
+
 comptime_call_facts_impurity_from: fn(graph: RegistrationGraph, call_facts: [CallSiteFact], start: Int, runtime_runs: Bool) -> String? {
+    // Cache declaration-level purity verification per callee SymbolID:
+    // 1 = passed declaration checks, 2 = also passed body-presence/foreign checks.
+    ^callee_state: [U32:Int]{}
     loop fact_index in start..<call_facts.len() {
         fact: call_facts[fact_index]
         detail: call_site_detail(fact)
-        name: if fact.callee == .Val(callee) && !types.symbol_is_local(callee) { "`{effect_comptime_callee_name(types.symbol_table_key(graph.symbols, callee))}`" } else if detail.intrinsic_api == .Val(api) { "`{api}`" } else { "a function value" }
-        if detail.foreign_effect_root != None { return Val("it calls foreign code ({name})") }
+        if detail.foreign_effect_root != None {
+            return Val("it calls foreign code ({comptime_call_fact_label(graph, fact, detail)})")
+        }
         if detail.runtime_export == .Val(symbol) {
             if runtime_only_reads.runtime_only_read(symbol) == .Val(reads) {
-                return Val("it calls {name}, which reads {reads}; only the running program has that")
+                return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which reads {reads}; only the running program has that")
             }
             if runtime_runs {
-                return Val("it calls {name}, which the runtime answers from the running program")
+                return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which the runtime answers from the running program")
             }
         }
         if runtime_runs && detail.intrinsic_api == .Val(api) && api == CALL_REFLECT_OF_API {
-            return Val("it calls {name}, whose `Value` the running program makes")
+            return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, whose `Value` the running program makes")
         }
         if fact.callee == .Val(callee) {
-            if registration_callable_row_of(graph, callee) == .Val(row) {
-                if row == {
-                    .Foreign(_, _) -> {
-                        if runtime_runs { return Val("it calls foreign code ({name})") }
+            if (callee_state.get(callee.id) ?? 0) == 0 {
+                if registration_callable_row_of(graph, callee) == .Val(row) {
+                    if row == {
+                        .Foreign(_, _) -> {
+                            if runtime_runs { return Val("it calls foreign code ({comptime_call_fact_label(graph, fact, detail)})") }
+                        }
+                        .Function(declaring, index) -> {
+                            if runtime_only_read2(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
+                                return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which reads {reads}; only the running program has that")
+                            }
+                            if runtime_runs && runtime_binding2(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
+                                return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which the runtime answers from the running program")
+                            }
+                            if runtime_runs && function_is_guest_import(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) {
+                                return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which the build that runs it answers")
+                            }
+                        }
+                        .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> {}
                     }
-                    .Function(declaring, index) -> {
-                        if runtime_only_read2(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
-                            return Val("it calls {name}, which reads {reads}; only the running program has that")
-                        }
-                        if runtime_runs && runtime_binding2(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
-                            return Val("it calls {name}, which the runtime answers from the running program")
-                        }
-                        if runtime_runs && function_is_guest_import(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) {
-                            return Val("it calls {name}, which the build that runs it answers")
-                        }
+                    if runtime_runs && comptime_callable_memoized(graph, row) {
+                        return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, a `#Memo` function whose result store the running program keeps")
                     }
-                    .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> {}
+                    if callable_runtime_only(graph, row) {
+                        return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which `#Runtime(.Only)` keeps to the running program")
+                    }
+                    if comptime_callable_lower_marker(graph, row) == .Val(marker) {
+                        return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which marker `#{marker}` lowers only outside compile-time evaluation")
+                    }
                 }
-                if runtime_runs && comptime_callable_memoized(graph, row) {
-                    return Val("it calls {name}, a `#Memo` function whose result store the running program keeps")
-                }
-                if callable_runtime_only(graph, row) {
-                    return Val("it calls {name}, which `#Runtime(.Only)` keeps to the running program")
-                }
-                if comptime_callable_lower_marker(graph, row) == .Val(marker) {
-                    return Val("it calls {name}, which marker `#{marker}` lowers only outside compile-time evaluation")
-                }
+                callee_state[callee.id] = 1
             }
         }
         if fact.facts.effect_bound == .Val(row) {
             // A call with no named callee (a built-in such as `print`, or a
             // function value) is reported as the evaluation's own effect.
-            reaches: if fact.callee == None { "it" } else { name.copy() }
             loop entry in row {
                 if comptime_effect_pure(entry.name) { skip }
                 // A task-context read answers with the running task's
                 // context, which the build never has.
                 if comptime_effect_root(entry.name) == "Context" {
                     if fact.callee == None { return Val("it reads `context`, the task context of the code that runs it") }
-                    return Val("it calls {name}, which reads `context`, the task context of the code that runs it")
+                    return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which reads `context`, the task context of the code that runs it")
                 }
                 // A `Shared` cell, a module holder's included, exists only
                 // in the running program: the build has no cell to lock.
                 if fact.callee == None && detail.intrinsic_api == .Val(api) && comptime_cell_access_api(api) {
                     return Val("it reads a `Shared` cell, which exists only in the running program")
                 }
+                reaches: if fact.callee == None { "it" } else { comptime_call_fact_label(graph, fact, detail) }
                 return Val("{reaches} reaches the outside world ({entry.name})")
             }
             skip
         }
         callee: fact.callee ?? return Val("it calls a function value, which doesn't run while building")
+        if (callee_state.get(callee.id) ?? 0) >= 2 { skip }
         if registration_callable_row_of(graph, callee) == None && comptime_trait_method_callee(graph, callee) {
+            callee_state[callee.id] = 2
             skip
         }
-        callable: registration_callable_row_of(graph, callee) ?? return Val("it calls {name}, which has no body here")
-        if callable == .Foreign(_, _) { return Val("it calls foreign code ({name})") }
+        callable: registration_callable_row_of(graph, callee) ?? return Val("it calls {comptime_call_fact_label(graph, fact, detail)}, which has no body here")
+        if callable == .Foreign(_, _) { return Val("it calls foreign code ({comptime_call_fact_label(graph, fact, detail)})") }
+        callee_state[callee.id] = 2
     }
     None
 }
@@ -2470,8 +2720,9 @@ comptime_collect_module_sources: fn(type_delta: ^[foundation.InternerDelta], gra
             }
         }
     }
+    module_index: comptime_module_index_build(source_module)
     loop (item_index, item) in source_module.program.items {
-        comptime_add_module_item_sources(^type_delta, ^sources, graph, source_module, item, item_index)
+        comptime_add_module_item_sources_indexed(^type_delta, ^sources, graph, source_module, module_index, item, item_index)
     }
     items: ^^sources.items
     sources.items = [ComptimeItemSource]{}
@@ -2535,6 +2786,7 @@ check_declaration_modules: fn(type_delta: ^[foundation.InternerDelta], environme
 // module scope (sema_check_module_scope_rows) into `scope_rows`; the total.
 check_declaration_weights: fn(program: ProgramTables, modules: [Int], weights: ^[Int], scope_rows: ^Int) -> Int {
     graph: program.registration_graph
+    weights.try_reserve(modules.len()) !! ()
     ^work: 0
     loop module_index_value in modules {
         ^weight: 0

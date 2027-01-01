@@ -69,24 +69,81 @@ rows_new: fn() -> shared3.Rows2 {
     shared3.Rows2{keys: names_mod.name_table_sized(256), modules: [Int]{-1}, checked: [Bool]{false}}
 }
 
+priv IDIndexHit: struct {
+    row: Int,
+    sym: U32,
+    drow: Int,
+}
+
+priv ensure_id_index_range: fn(keys: names_mod.NameTable, decls: types.DeclTable, symbols: types.SymbolTable, start: Int, end: Int) -> [IDIndexHit] {
+    ^hits: [IDIndexHit]{}
+    hits.try_reserve(end - start) !! ()
+    loop row in start..<end {
+        if types.symbol_find(symbols, keys.texts[row]) == .Val(sid) {
+            sym: if types.symbol_is_local(sid) { U32{0} } else { sid.id }
+            drow: if types.decl_table_find_symbol(decls, sid) == .Val(did) { types.decl_id_index(did) } else { -1 }
+            if sym != U32{0} || drow >= 0 {
+                hits.push(IDIndexHit{row: row, sym: sym, drow: drow})
+            }
+        }
+    }
+    hits
+}
+
+priv ensure_id_index_parts: fn(keys: names_mod.NameTable, decls: types.DeclTable, symbols: types.SymbolTable, start: Int, count: Int, workers: Int, at: Int) -> [[IDIndexHit]] {
+    lo: start + (at * count) /% workers
+    hi: start + ((at + 1) * count) /% workers
+    if at + 1 >= workers { return [[IDIndexHit]]{ensure_id_index_range(keys, decls, symbols, lo, hi)} }
+    ^out: [[IDIndexHit]]{}
+    sema_core_demand_id_index: #Task(.Group) {
+        head: #Task ensure_id_index_range(keys, decls, symbols, lo, hi)
+        ^rest: ensure_id_index_parts(keys, decls, symbols, start, count, workers, at + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        foundation.compiler_transfer_rows<[IDIndexHit]>(^out, ^rest)
+    }
+    out
+}
+
 // Populates `rows.deferred_symbols` and `rows.deferred_decls` for any deferred
 // Core body rows added since the last build.
-ensure_id_index: fn(rows: ^shared3.Rows2, decls: types.DeclTable, symbols: types.SymbolTable) {
+ensure_id_index: fn(rows: ^shared3.Rows2, decls: types.DeclTable, symbols: types.SymbolTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     total: rows.modules.len()
     if total <= 1 || rows.indexed_count >= total { return }
     start: if rows.indexed_count < 1 { 1 } else { rows.indexed_count }
-    loop row in start..<total {
-        key: rows.keys.texts[row]
-        if types.symbol_find(symbols, key) == .Val(sid) && !types.symbol_is_local(sid) {
-            rows.sites[row].symbol = sid.id
-            if rows.deferred_symbols.get(sid.id) == None {
-                rows.deferred_symbols[sid.id] = row
+    span: total - start
+    workers: threads_mod.compiler_threads_admit(threads, span, span, 256, 0, 0)
+    if workers <= 1 {
+        loop row in start..<total {
+            if types.symbol_find(symbols, rows.keys.texts[row]) == .Val(sid) {
+                if !types.symbol_is_local(sid) {
+                    rows.sites[row].symbol = sid.id
+                    if rows.deferred_symbols.get(sid.id) == None {
+                        rows.deferred_symbols[sid.id] = row
+                    }
+                }
+                if types.decl_table_find_symbol(decls, sid) == .Val(did) {
+                    drow: types.decl_id_index(did)
+                    if rows.deferred_decls.get(drow) == None {
+                        rows.deferred_decls[drow] = row
+                    }
+                }
             }
         }
-        if types.decl_table_find(decls, symbols, key) == .Val(did) {
-            drow: types.decl_id_index(did)
-            if rows.deferred_decls.get(drow) == None {
-                rows.deferred_decls[drow] = row
+    } else {
+        chunks: ensure_id_index_parts(rows.keys, decls, symbols, start, span, workers, 0)
+        loop chunk in chunks {
+            loop hit in chunk {
+                if hit.sym != U32{0} {
+                    rows.sites[hit.row].symbol = hit.sym
+                    if rows.deferred_symbols.get(hit.sym) == None {
+                        rows.deferred_symbols[hit.sym] = hit.row
+                    }
+                }
+                if hit.drow >= 0 {
+                    if rows.deferred_decls.get(hit.drow) == None {
+                        rows.deferred_decls[hit.drow] = hit.row
+                    }
+                }
             }
         }
     }
@@ -197,9 +254,8 @@ nested_trait_spans: fn(nominal: shared3.RegistrationNominal) -> [Int:Bool] {
 // Whether top-level item `item_index` of module `module_index` is a body the
 // current demand wave checks (graph.core_wave_rows).
 check_registered_item_in_core_wave: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_index: Int, item_index: Int) -> Bool {
-    graph: program.registration_graph
-    if graph.modules[module_index].program.items[item_index] == .Func(func) {
-        return names_mod.name_find(graph.core_wave_rows, types.symbol_key_text(types.SymbolKind.Function, names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity), "", shared3.program_name_text(program, func.name))) != None
+    if program.registration_graph.modules[module_index].program.items[item_index] == .Func(func) {
+        return names_mod.name_find(program.registration_graph.core_wave_rows, types.symbol_key_text(types.SymbolKind.Function, names_mod.module_text(program.registration_graph.module_table, program.registration_graph.modules[module_index].module_identity), "", shared3.program_name_text(program, func.name))) != None
     }
     false
 }
@@ -277,15 +333,15 @@ core_text_count: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphMod
         ^root: 0
         ^demand: 0
         ^upfront: 0
-        loop checked in modules {
-            in_prelude: shared3.core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
-            if !in_prelude && !names_mod.module_is_core(checked.module_identity) { skip }
+        loop mi in 0..<modules.len() {
+            in_prelude: shared3.core_prelude_module(modules[mi].package_identity, modules[mi].module_identity, modules[mi].module_name)
+            if !in_prelude && !names_mod.module_is_core(modules[mi].module_identity) { skip }
             // Each timed body's CPU time, by its position in `functions`.
             ^took: [Int:Int]{}
             if timed {
-                loop (at, row) in checked.core_check_rows { took[row] = checked.core_check_ns[at] }
+                loop (at, row) in modules[mi].core_check_rows { took[row] = modules[mi].core_check_ns[at] }
             }
-            loop (index, function) in checked.functions {
+            loop (index, function) in modules[mi].functions {
                 if function.stand_in { skip }
                 spent: if timed { took.get(index) } else { Int?{None} }
                 if loaded_count > 0 && names_mod.name_find(loaded_keys, function.key) != None {
@@ -339,12 +395,8 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
     ^size: shared3.core_wave_size(graph.core_wave_rows)
     ^pass: shared3.pass_open(^type_delta, graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
     ^affected: ^^first_affected
-    ensure_id_index(^pass.program.registration_graph.core_demand, pass.program.registration_graph.decls, pass.program.registration_graph.symbols)
+    ensure_id_index(^pass.program.registration_graph.core_demand, pass.program.registration_graph.decls, pass.program.registration_graph.symbols, threads)
     pass.program.registration_graph.core_demand.active = [loop _ in pass.program.registration_graph.modules { shared3.Batch{} }]
-    // Core waves append to results but never publish a replacement caller
-    // index. Invalidate their union once without enumerating (and copying)
-    // the untouched modules' nested caller tables.
-    ^changed: [loop _ in modules { false }]
     loop size > 0 {
         tally.waves += 1
         if trace_sink == .Val(sink) { sink.begin("sema.core_demand", "", -1, -1) }
@@ -352,13 +404,19 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         // (sema_core_bound_charge), so it reads none ahead.
         ^timed: false
         if trace_sink == .Val(sink) { timed = sink.functions() }
+        ^packets: [[shared3.CoreBodyDecoded]]{}
         if !timed && !pass.program.registration_graph.core_stand_in_wave {
-            core_demand_ahead(^type_delta, ^pass.program.registration_graph, ^tally.names, ^affected, host_hooks, ^core_cache, threads)!
+            if trace_sink == .Val(sink) { sink.begin("sema.core_demand.ahead", "", -1, -1) }
+            core_demand_ahead(^type_delta, ^pass.program.registration_graph, ^tally.names, ^affected, host_hooks, ^core_cache, threads, ^packets)!
+            if trace_sink == .Val(sink) { sink.end("sema.core_demand.ahead", shared3.core_wave_size(pass.program.registration_graph.core_wave_rows)) }
         }
         affected.sort()
-        loop index in affected { changed[index] = true }
+        loop index in affected { shared3.invalidate_body_calls(^pass.wave_state.body_calls, index) }
+        selected_fn_starts: [loop m in affected { modules[m].functions.len() }]
         tally.checked += shared3.core_wave_size(pass.program.registration_graph.core_wave_rows)
-        checked_functions: core_demand_dispatch(^type_delta, ^pass, affected, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules)
+        if trace_sink == .Val(sink) { sink.begin("sema.core_demand.dispatch", "", -1, -1) }
+        checked_functions: core_demand_dispatch(^type_delta, ^pass, affected, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules, ^packets)
+        if trace_sink == .Val(sink) { sink.end("sema.core_demand.dispatch", checked_functions) }
         shared3.ahead_drop(^core_cache)
         if trace_sink == .Val(sink) { sink.end("sema.core_demand", checked_functions) }
         // The next wave, named on the pass's own graph.
@@ -366,7 +424,7 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         published: ^^affected
         affected = [Int]{}
         ^pass_graph: ^^pass.program.registration_graph
-        shared3.merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink)
+        shared3.merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink, selected: published, selected_fn_starts: selected_fn_starts, skip_declarations: true)
         if type_delta.len() > 0 { ^_: type_delta.pop() }
         pass_graph.core_stand_in_wave = false
         named2(^type_delta, ^pass_graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads, published)
@@ -375,11 +433,6 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         pass.program.registration_graph = ^^pass_graph
     }
     pass.program.registration_graph.core_demand.active = [shared3.Batch]{}
-    if pass.wave_state.body_calls.len() > 0 {
-        loop row in 0..<changed.len() {
-            if changed[row] { ^_: pass.wave_state.body_calls.remove(row) }
-        }
-    }
     shared3.pass_close(pass, "sema.core_demand", trace_sink, ^carried)
 }
 
@@ -387,7 +440,7 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
 // sema_check_drain_body will publish. Follow these edges before opening a
 // module pass, decoding only the newly appended suffix each time. Leave
 // body/type-dependent edges and misses to the ordinary publication read.
-priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads) Err! {
+priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, packets: ^[[shared3.CoreBodyDecoded]]) Err! {
     if graph.core_seal || !graph.core_bodies_held || threads_mod.compiler_threads_limit(threads) < 2 { return }
     ^slots: [loop _ in graph.core_demand.sites { -1 }]
     ^first: 1
@@ -439,14 +492,26 @@ priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shar
                 }
             }
         }
-        shared3.store_decoded(^core_cache, ^decoded)
+        // Keep decoded packets grouped by destination. Build the symbol map
+        // once, on its consuming worker. Misses still use the lead reader.
+        if packets.len() == 0 { packets = [loop _ in graph.modules { [shared3.CoreBodyDecoded]{} }] }
+        ^other: [shared3.CoreBodyDecoded]{}
+        loop entry in ^^decoded {
+            if entry.packet == None { skip }
+            if entry.record.module_index < 0 && graph.core_demand.deferred_symbols.get(entry.record.owner.id) == .Val(row) {
+                packets[graph.core_demand.modules[row]].push(^^entry)
+            } else {
+                other.push(^^entry)
+            }
+        }
+        shared3.store_decoded(^core_cache, ^other)
         if names.keys.len() == 0 { return }
         first = end
         ^wave: replace(^graph.core_wave_rows, names_mod.name_table_sized(2))
         loop names.keys.len() > 0 {
             core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
         }
-        graph.core_wave_rows = wave
+        graph.core_wave_rows = ^^wave
     }
 }
 
@@ -492,50 +557,78 @@ Work: struct {
     module_index: Int,
     result: shared3.GraphModuleResult,
     cache: shared3.CoreBodiesCache,
+    packets: [shared3.CoreBodyDecoded],
+    records: [Int]{[Int]{}},
     checked: Int{0},
     summary: Int{0},
+    fn_workers: Int{1},
     demand: shared3.DemandCapture{shared3.DemandCapture{codecs: [shared3.CodecWant]{}, derived: [String]{}}},
 }
 
-priv core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batch: ^^[Work]) -> [Work] {
+priv core_demand_worker_queue: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, queue: Shared<[Work]>) -> [Work] {
     ^done: [Work]{}
     hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
     // Summary scope creation re-enters each module, as in the serial pass.
     ^entered: environment.copy()
-    done.try_reserve(batch.len()) !! ()
-    loop job in ^^batch {
+    loop {
+        ^next_job: Work?{None}
+        if true {
+            ^guard: queue.guard_edit()
+            next_job = guard.value.pop()
+        }
+        job: ^^next_job ?? break
         ^work: ^^job
         index: work.module_index
+        if work.packets.len() > 0 {
+            // A worker census is dense even for widely spaced file records.
+            work.records.try_reserve(work.packets.len()) !! ()
+            loop slot in 0..<work.packets.len() {
+                work.records.push(work.packets[slot].record.position)
+                work.packets[slot].record.position = slot
+            }
+            shared3.store_decoded(^work.cache, ^work.packets)
+        }
         ^scratch: [foundation.InternerDelta]{}
         #Context(thread_demand: Val(shared3.thread_demand_new())) {
-            scopes: shared3.check_module_summary_scopes(^scratch, ^entered, program, services, memory_plan, index, None, "", None, ^work.summary)
-            work.checked = shared3.check_demand_module_lent(^scratch, program.registration_graph.modules[entered.module_row].program.tables, ^entered, program, hooks, ^work.cache, memory_plan, index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), true, None, ^work.result)
+            ^scopes: shared3.check_module_summary_scopes(^scratch, ^entered, program, services, memory_plan, index, None, "", None, ^work.summary)
+            prepared: if work.fn_workers > 1 {
+                shared3.prepare_active_module_bodies(scratch, entered, program, memory_plan, services, ^scopes, index, work.fn_workers)
+            } else {
+                shared3.check_prepared_none()
+            }
+            work.checked = shared3.check_demand_module_lent(^scratch, program.registration_graph.modules[entered.module_row].program.tables, ^entered, program, hooks, ^work.cache, memory_plan, index, shared3.WaveKind.Core, ^^scopes, ^^prepared, true, None, ^work.result)
             work.demand = shared3.demand_drain(program.registration_graph)
         }
+        // Only the read census crosses the join. Drop unclaimed decoded
+        // packets and the lookup table on the worker that used them.
+        shared3.ahead_drop(^work.cache)
         done.push(^^work)
     }
-    done
+    ^^done
 }
 
-priv core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batches: ^[[Work]], placed: ^[Work?]) {
-    batch: batches.pop() ?? return
+priv core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, queue: Shared<[Work]>, workers: Int, placed: ^[Work]) {
+    if workers <= 0 { return }
     ^done: [Work]{}
-    if batches.len() == 0 {
-        done = core_demand_worker(environment, program, memory_plan, services, ^^batch)
+    if workers == 1 {
+        done = core_demand_worker_queue(environment, program, memory_plan, services, queue)
     } else {
         sema_core_demand_module_threads: #Task(.Group) {
-            head: #Task core_demand_worker(environment, program, memory_plan, services, ^^batch)
-            core_demand_workers(environment, program, memory_plan, services, ^batches, ^placed)
+            head: #Task core_demand_worker_queue(environment, program, memory_plan, services, queue)
+            core_demand_workers(environment, program, memory_plan, services, queue, workers - 1, ^placed)
             done = threads_mod.compiler_threads_joined(head)
         }
     }
-    loop work in ^^done {
-        slot: work.slot
-        placed[slot] = Val(^^work)
+    loop done.len() > 0 {
+        last: done.len() - 1
+        slot: done[last].slot
+        swap(^placed[slot], ^done[last])
+        ^_: done.pop()
     }
 }
 
-priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
+priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult], packets: ^[[shared3.CoreBodyDecoded]]) -> Int {
+    if trace_sink == .Val(sink) { sink.begin("sema.core_demand.plan", "", -1, -1) }
     core_demand_plan(^pass.program.registration_graph, affected)
     stand_ins: pass.program.registration_graph.core_stand_in_wave
     // Without a bodies file every body is checked from its text, which needs
@@ -566,46 +659,87 @@ priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^sh
             count += rows.len()
         }
     }
-    workers: threads_mod.compiler_threads_admit(threads, eligible.len(), count, 8, 0, 0)
-    ^placed: [loop _ in affected { Work?{None} }]
-    if workers > 1 {
-        ^batches: [loop _ in 0..<workers { [Work]{} }]
-        ^loads: [loop _ in 0..<workers { 0 }]
-        loop position in threads_mod.compiler_threads_heaviest_first(weights) {
+    // Text checks can split a module into independent function jobs. Loaded
+    // packets and stand-ins still publish once per module, in source order.
+    split_text: from_text && !stand_ins && !pass.program.registration_graph.keep_going
+    // A single loaded packet still incurs module entry, summary and
+    // publication. Only cheap stand-ins need two rows to admit a lane.
+    width: threads_mod.compiler_threads_admit(threads, if split_text { count } else { eligible.len() }, count, if stand_ins { 2 } else { 1 }, 0, 0)
+    ^workers: if width < eligible.len() { width } else { eligible.len() }
+    ^widths: [Int]{}
+    if split_text && width > 1 {
+        // Constrain packet/capture work before distributing extra lanes.
+        // Discarding its width after planning strands those lanes for the
+        // whole wave, even if other modules still have runnable functions.
+        counts: [loop slot in eligible {
+            index: affected[slot]
+            if shared3.core_body_capturing(pass.program, index) || shared3.inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[index]) {
+                1
+            } else {
+                active: pass.program.registration_graph.core_demand.active[index]
+                active.tops.len() + active.methods.len()
+            }
+        }]
+        plan: shared3.body_lane_plan(weights, counts, width, workers, reserve: width <= workers)
+        workers = plan.workers
+        widths = ^^plan.widths
+    }
+    if trace_sink == .Val(sink) {
+        sink.end("sema.core_demand.plan", affected.len())
+        sink.progress("counters.sema.core_demand.workers", workers, -1)
+        sink.progress("counters.sema.core_demand.serial_modules", if width > 1 { affected.len() - eligible.len() } else { affected.len() }, -1)
+    }
+    ^placed: [loop _ in affected { Work{slot: -1, module_index: -1, result: shared3.graph_module_result_empty(), cache: shared3.CoreBodiesCache{}, packets: [shared3.CoreBodyDecoded]{}} }]
+    if width > 1 {
+        if trace_sink == .Val(sink) { sink.begin("sema.core_demand.transfer", "", -1, -1) }
+        // Push lightest-first so `.pop()` dynamically claims heaviest modules first.
+        ^order: threads_mod.compiler_threads_heaviest_first(weights)
+        order.reverse()
+        ^work_stack: [Work]{}
+        work_stack.try_reserve(order.len()) !! ()
+        loop position in order {
             slot: eligible[position]
             index: affected[slot]
-            ^lane: 0
-            loop i in 1..<workers { if loads[i] < loads[lane] { lane = i } }
-            loads[lane] += weights[position]
-            packets: if stand_ins || from_text { shared3.CoreBodiesCache{} } else { shared3.core_body_transfer(pass.program.registration_graph.core_demand, index, ^cache) }
-            prior: replace(^modules[index], shared3.graph_module_result_empty())
-            batches[lane].push(Work{slot: slot, module_index: index, result: ^^prior, cache: ^^packets})
+            // Swap directly into the reserved queue slot. No intermediate
+            // result, option payload or conditional packet-array value.
+            at: work_stack.len()
+            work_stack.push(Work{slot: slot, module_index: index, result: shared3.graph_module_result_empty(), cache: shared3.CoreBodiesCache{}, packets: [shared3.CoreBodyDecoded]{}})
+            swap(^work_stack[at].result, ^modules[index])
+            if packets.len() > 0 { swap(^work_stack[at].packets, ^packets[index]) }
+            if widths.len() > 0 && widths[position] > 1 {
+                work_stack[at].fn_workers = widths[position]
+            }
         }
-        core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), ^batches, ^placed)
+        queue: Shared{^^work_stack}
+        if trace_sink == .Val(sink) { sink.end("sema.core_demand.transfer", count) }
+        if trace_sink == .Val(sink) { sink.begin("sema.core_demand.workers", "", -1, -1) }
+        core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), queue, workers, ^placed)
+        if trace_sink == .Val(sink) { sink.end("sema.core_demand.workers", count) }
     }
+    if trace_sink == .Val(sink) { sink.begin("sema.core_demand.publish", "", -1, -1) }
+    ^summary_total: 0
     ^checked: 0
     loop (slot, index) in affected {
-        // `work` is a variable, not a matched payload, so its result moves
-        // into `modules`: a field moved out of a payload is copied whole.
-        work: replace(^placed[slot], None) ?? {
+        if placed[slot].slot < 0 {
+            if packets.len() > 0 { shared3.store_decoded(^cache, ^packets[index]) }
             checked += shared3.check_demand_module_in_pass(^type_delta, ^pass, hooks, ^cache, index, shared3.WaveKind.Core, true, "sema.core_demand", trace_sink, ^modules[index])
             skip
         }
-        shared3.demand_capture_replay(pass.program.registration_graph, work.demand.codecs, work.demand.derived)
-        checked += work.checked
-        cache.read += work.cache.read
-        loop (at, loaded) in work.cache.loaded {
+        shared3.demand_capture_replay(pass.program.registration_graph, placed[slot].demand.codecs, placed[slot].demand.derived)
+        checked += placed[slot].checked
+        cache.read += placed[slot].cache.read
+        loop (at, loaded) in placed[slot].cache.loaded {
             if loaded {
-                row: pass.program.registration_graph.core_demand.active[index].rows[at]
-                record: pass.program.registration_graph.core_demand.sites[row].record
-                shared3.core_body_mark_loaded(^cache.loaded, record)
+                shared3.core_body_mark_loaded(^cache.loaded, placed[slot].records[at])
             }
         }
-        if trace_sink == .Val(sink) { sink.progress("counters.sema.core_demand.summary_functions_checked", work.summary, -1) }
-        modules[index] = ^^work.result
+        summary_total += placed[slot].summary
+        swap(^modules[index], ^placed[slot].result)
     }
     if trace_sink == .Val(sink) {
-        sink.progress("counters.sema.core_demand.parallel_rows", if workers > 1 { count } else { 0 }, -1)
+        sink.end("sema.core_demand.publish", checked)
+        if width > 1 { sink.progress("counters.sema.core_demand.summary_functions_checked", summary_total, -1) }
+        sink.progress("counters.sema.core_demand.parallel_rows", if width > 1 { count } else { 0 }, -1)
     }
     checked
 }
@@ -852,8 +986,7 @@ core_bound_values: fn(function: foundation.FnBody, graph: shared3.RegistrationGr
 // Locates module `module_index`'s diagnostics from `start` in its source
 // (sema_attach_diagnostic_source_locations).
 check_registered_locate_diagnostics: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_index: Int, start: Int, diagnostics: ^[foundation.Diagnostic]) {
-    graph: program.registration_graph
-    shared3.attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_index].source_segments)
+    shared3.attach_diagnostic_source_locations(^diagnostics, start, program.registration_graph.modules[module_index].source_segments)
 }
 
 // The deferred bodies `names` holds and then those the functions and
@@ -868,34 +1001,41 @@ check_registered_locate_diagnostics: fn(environment: shared3.ScopeEnvironment, p
 named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, published: [Int]{[Int]{}}) {
     loop read_functions.len() < modules.len() { read_functions.push(0) }
     loop read_facts.len() < modules.len() { read_facts.push(0) }
+    ensure_id_index(^graph.core_demand, graph.decls, graph.symbols, threads)
     // Only the initial seed can have contributions from arbitrary modules.
     // A pass publishes in sorted module order. Resolving names may enqueue
     // callees, but cannot append more bodies or facts until the next pass.
     ^rows: [Int]{}
     if published.len() == 0 {
+        rows.try_reserve(modules.len()) !! ()
         loop index in 0..<modules.len() { rows.push(index) }
     } else {
+        rows.try_reserve(published.len()) !! ()
         loop index in published {
             if rows.len() == 0 || rows[rows.len() - 1] != index { rows.push(index) }
         }
     }
+    ^affected_seen: [loop _ in 0..<graph.modules.len() { false }]
+    loop m in affected {
+        if m >= 0 && m < affected_seen.len() { affected_seen[m] = true }
+    }
     loop {
         if names.keys.len() > 0 || names.values.len() > 0 || names.full.len() > 0 {
-            core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
+            core_demand_expand_seen(^type_delta, ^graph, ^names, ^wave, ^affected, ^affected_seen, host_hooks, threads)
         }
-        ^parts: read4(graph, modules, read_functions, read_facts, rows, threads)
-        loop part_index in 0..<parts.len() {
-            first: parts[part_index].first
-            loop at in 0..<parts[part_index].function_ends.len() {
-                module_index: rows[first + at]
-                read_functions[module_index] = parts[part_index].function_ends[at]
-                read_facts[module_index] = parts[part_index].fact_ends[at]
+        if rows.len() > 0 {
+            ^parts: read4(graph, modules, read_functions, read_facts, rows, threads)
+            loop module_index in rows {
+                read_functions[module_index] = modules[module_index].functions.len()
+                read_facts[module_index] = modules[module_index].call_facts.len()
             }
-            foundation.compiler_transfer_rows<String>(^names.values, ^parts[part_index].values)
-            foundation.compiler_transfer_rows<String>(^names.full, ^parts[part_index].full)
-            foundation.compiler_transfer_rows<String>(^names.keys, ^parts[part_index].keys)
+            loop part_index in 0..<parts.len() {
+                foundation.compiler_transfer_rows<String>(^names.values, ^parts[part_index].values)
+                foundation.compiler_transfer_rows<String>(^names.full, ^parts[part_index].full)
+                foundation.compiler_transfer_rows<String>(^names.keys, ^parts[part_index].keys)
+            }
+            rows.clear()
         }
-        rows.clear()
         if names.keys.len() == 0 && names.values.len() == 0 && names.full.len() == 0 {
             return
         }
@@ -903,7 +1043,15 @@ named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Registration
 }
 
 priv core_demand_expand: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads) {
-    ensure_id_index(^graph.core_demand, graph.decls, graph.symbols)
+    ^affected_seen: [loop _ in 0..<graph.modules.len() { false }]
+    loop m in affected {
+        if m >= 0 && m < affected_seen.len() { affected_seen[m] = true }
+    }
+    core_demand_expand_seen(^type_delta, ^graph, ^names, ^wave, ^affected, ^affected_seen, host_hooks, threads)
+}
+
+priv core_demand_expand_seen: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads) {
+    ensure_id_index(^graph.core_demand, graph.decls, graph.symbols, threads)
     // A key named where a stand-in will not do is marked before any
     // key is demanded, so none of them waits as a stand-in.
     valued: take2(^names.values)
@@ -913,9 +1061,10 @@ priv core_demand_expand: fn(type_delta: ^[foundation.InternerDelta], graph: ^sha
     loop key in valued { core_stand_in_full(graph, key, true, ^names) }
     loop key in full { core_stand_in_full(graph, key, false, ^names) }
     ^joined: [Join]{}
-    loop key in valued { key2(^graph, key, ^names, ^wave, ^affected, ^joined) }
-    loop key in full { key2(^graph, key, ^names, ^wave, ^affected, ^joined) }
-    loop key in keys { key2(^graph, key, ^names, ^wave, ^affected, ^joined) }
+    loop key in valued { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+    loop key in full { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+    loop key in keys { key2_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+    if joined.len() == 0 { return }
     ^callees: callees2(^type_delta, graph, joined, threads)
     loop part_index in 0..<callees.len() {
         foundation.compiler_transfer_rows<String>(^names.keys, ^callees[part_index])
@@ -923,7 +1072,7 @@ priv core_demand_expand: fn(type_delta: ^[foundation.InternerDelta], graph: ^sha
 }
 
 // The fewest body nodes + call facts a demand read gives a thread.
-READ_NODES_PER_THREAD: 16384
+READ_NODES_PER_THREAD: 4096
 
 // One thread's resolved demand read: the modules `first..<last`, each module's
 // new read cursors (`function_ends`, `fact_ends`), and the already-filtered
@@ -1026,45 +1175,177 @@ priv core_demand_seeds: fn(functions: [shared3.ComptimeFunctionResult], round: I
     core_seed_parts(functions, round, graph, bounds, bounds.len() - 1, ^names)
 }
 
+priv CoreReadQueue: struct {
+    next: Atomic<Int>,
+    order: [Int],
+}
+
+priv core_read_part_order: fn(weights: [Int], bounds: [Int]) -> [Int] {
+    ^totals: [Int]{}
+    totals.try_reserve(bounds.len() - 1) !! ()
+    loop part in 0..<(bounds.len() - 1) {
+        ^total: 0
+        loop index in bounds[part]..<bounds[part + 1] { total += weights[index] }
+        totals.push(total)
+    }
+    threads_mod.compiler_threads_heaviest_first(totals)
+}
+
+priv CoreReadSlice: struct {
+    module_index: Int,
+    fn_from: Int,
+    fn_to: Int,
+    fact_from: Int,
+    fact_to: Int,
+    weight: Int,
+}
+
+priv CoreReadChunk: struct {
+    part: Int,
+    data: Part,
+}
+
+priv read_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], slices: [CoreReadSlice], bounds: [Int], queue: CoreReadQueue) -> [CoreReadChunk] {
+    ^done: [CoreReadChunk]{}
+    // Reuse per-worker dedup maps and range cursor across all claimed chunks
+    // instead of reallocating per chunk and duplicating common Core keys.
+    ^seen_decls: [Int:Bool]{}
+    ^seen_symbols: [U32:Bool]{}
+    ^cached_range: 0
+    has_deferred: graph.core_demand.modules.len() > 1
+    stand_ins_possible: graph.core_seal_pending || graph.core_stand_ins != None
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        data: read_slice_range(graph, modules, slices, bounds[part], bounds[part + 1], has_deferred, stand_ins_possible, ^seen_decls, ^seen_symbols, ^cached_range)
+        done.push(CoreReadChunk{part: part, data: ^^data})
+    }
+    done
+}
+
+priv read_workers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], slices: [CoreReadSlice], bounds: [Int], queue: CoreReadQueue, workers: Int, slots: ^[Part?]) {
+    if workers <= 1 {
+        ^local: read_claimed(graph, modules, slices, bounds, queue)
+        loop local.len() > 0 {
+            chunk: local.pop() ?? break
+            part_idx: chunk.part
+            slots[part_idx] = Val(^^chunk.data)
+        }
+        return
+    }
+    sema_core_demand_read_threads: #Task(.Group) {
+        head: #Task read_claimed(graph, modules, slices, bounds, queue)
+        read_workers(graph, modules, slices, bounds, queue, workers - 1, ^slots)
+        ^got: threads_mod.compiler_threads_joined(head)
+        loop got.len() > 0 {
+            chunk: got.pop() ?? break
+            part_idx: chunk.part
+            slots[part_idx] = Val(^^chunk.data)
+        }
+    }
+}
+
 // Reads and resolves unread functions and call-site facts of `modules` in
-// consecutive module parts, one per admitted thread, weighed by unread body
-// nodes and call facts. Every thread reads `graph` and `modules` in place.
-// Returns the parts in module order.
+// oversubscribed slices (splitting giant modules across functions/facts)
+// claimed heaviest-first across `threads`, weighed by unread body nodes and
+// call facts. Every thread reads `graph` and `modules` in place. Returns the
+// parts in exact ascending slice order.
 read4: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: [Int], read_facts: [Int], rows: [Int], threads: threads_mod.CompilerThreads) -> [Part] {
-    ^weights: [Int]{}
+    ^slice_items: 0
+    ^mod_weights: [Int]{}
+    mod_weights.try_reserve(rows.len()) !! ()
     ^work: 0
     loop module_index in rows {
         ^weight: 0
-        loop position in read_functions[module_index]..<modules[module_index].functions.len() {
+        fn_from: read_functions[module_index]
+        fn_len: modules[module_index].functions.len()
+        loop position in fn_from..<fn_len {
             weight += modules[module_index].functions[position].tree.nodes.len()
         }
         unread_facts: modules[module_index].call_facts.len() - read_facts[module_index]
         if unread_facts > 0 { weight += unread_facts }
-        weights.push(weight)
+        if fn_len > fn_from { slice_items += fn_len - fn_from }
+        if unread_facts > 0 { slice_items += (unread_facts + 2047) /% 2048 }
+        mod_weights.push(weight)
         work += weight
     }
     if work == 0 { return [Part]{} }
-    workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, READ_NODES_PER_THREAD, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, slice_items, work, READ_NODES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        return [Part]{read_part(graph, modules, read_functions, read_facts, rows, 0, rows.len())}
+        ^seen_decls: [Int:Bool]{}
+        ^seen_symbols: [U32:Bool]{}
+        ^cached_range: 0
+        has_deferred: graph.core_demand.modules.len() > 1
+        stand_ins_possible: graph.core_seal_pending || graph.core_stand_ins != None
+        ^slices: [CoreReadSlice]{}
+        slices.try_reserve(rows.len()) !! ()
+        loop (ri, module_index) in rows {
+            if mod_weights[ri] == 0 { skip }
+            slices.push(CoreReadSlice{module_index: module_index, fn_from: read_functions[module_index], fn_to: modules[module_index].functions.len(), fact_from: read_facts[module_index], fact_to: modules[module_index].call_facts.len(), weight: mod_weights[ri]})
+        }
+        return [Part]{read_slice_range(graph, modules, slices, 0, slices.len(), has_deferred, stand_ins_possible, ^seen_decls, ^seen_symbols, ^cached_range)}
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^target_slice: work /% (workers * 8)
+    if target_slice < 2048 { target_slice = 2048 }
+    ^slices: [CoreReadSlice]{}
+    ^slice_weights: [Int]{}
+    slices.try_reserve(rows.len() + workers * 4) !! ()
+    slice_weights.try_reserve(rows.len() + workers * 4) !! ()
+    loop (ri, module_index) in rows {
+        mw: mod_weights[ri]
+        if mw == 0 { skip }
+        fn_from: read_functions[module_index]
+        fn_len: modules[module_index].functions.len()
+        fact_from: read_facts[module_index]
+        fact_len: modules[module_index].call_facts.len()
+        if mw <= target_slice * 2 {
+            slices.push(CoreReadSlice{module_index: module_index, fn_from: fn_from, fn_to: fn_len, fact_from: fact_from, fact_to: fact_len, weight: mw})
+            slice_weights.push(mw)
+            skip
+        }
+        // Split giant modules across function spans so no single module stalls workers.
+        ^cur_from: fn_from
+        ^cur_w: 0
+        loop pos in fn_from..<fn_len {
+            cur_w += modules[module_index].functions[pos].tree.nodes.len()
+            if cur_w >= target_slice && pos + 1 < fn_len {
+                slices.push(CoreReadSlice{module_index: module_index, fn_from: cur_from, fn_to: pos + 1, fact_from: fact_from, fact_to: fact_from, weight: cur_w})
+                slice_weights.push(cur_w)
+                cur_from = pos + 1
+                cur_w = 0
+            }
+        }
+        // Keep the module's facts after all its bodies. A long fact suffix
+        // otherwise pins a whole queue tail to the last function's reader.
+        if cur_from < fn_len {
+            slices.push(CoreReadSlice{module_index: module_index, fn_from: cur_from, fn_to: fn_len, fact_from: fact_from, fact_to: fact_from, weight: if cur_w > 0 { cur_w } else { 1 }})
+            slice_weights.push(if cur_w > 0 { cur_w } else { 1 })
+        }
+        ^start: fact_from
+        loop start < fact_len {
+            end: if start + target_slice < fact_len { start + target_slice } else { fact_len }
+            slices.push(CoreReadSlice{module_index: module_index, fn_from: fn_len, fn_to: fn_len, fact_from: start, fact_to: end, weight: end - start})
+            slice_weights.push(end - start)
+            start = end
+        }
+    }
+    if slices.len() == 0 { return [Part]{} }
+    ^chunk_count: workers * 8
+    if chunk_count > slices.len() { chunk_count = slices.len() }
+    bounds: threads_mod.compiler_threads_partition(slice_weights, chunk_count)
+    queue: CoreReadQueue{next: 0, order: core_read_part_order(slice_weights, bounds)}
+    ^slots: [Part?]{}
+    slots.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { slots.push(None) }
+    readers: if slots.len() < workers { slots.len() } else { workers }
+    read_workers(graph, modules, slices, bounds, queue, readers, ^slots)
     ^done: [Part]{}
-    read_parts(graph, modules, read_functions, read_facts, rows, bounds, bounds.len() - 2, ^done)
+    done.try_reserve(slots.len()) !! ()
+    loop p in 0..<slots.len() {
+        done.push(threads_mod.compiler_threads_slot_taken(replace(^slots[p], Part?{None})))
+    }
     done
-}
-
-// Launch from the end so each join appends once in part order.
-read_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: [Int], read_facts: [Int], rows: [Int], bounds: [Int], at: Int, done: ^[Part]) {
-    if at == 0 {
-        done.push(read_part(graph, modules, read_functions, read_facts, rows, bounds[0], bounds[1]))
-        return
-    }
-    sema_core_demand_read_threads: #Task(.Group) {
-        head: #Task read_part(graph, modules, read_functions, read_facts, rows, bounds[at], bounds[at + 1])
-        read_parts(graph, modules, read_functions, read_facts, rows, bounds, at - 1, ^done)
-        done.push(threads_mod.compiler_threads_joined(head))
-    }
 }
 
 // O(1) cached-range check for whether `id` names a Core function or method.
@@ -1096,13 +1377,9 @@ priv core_demand_symbol_is_core: fn(symbols: types.SymbolTable, id: foundation.S
     symbols.ranges[r].keys.texts[row].starts_with("function:<corelib>/")
 }
 
-// Pushes `id`'s key to `out` iff it (or its generic template) names an
-// unchecked deferred Core body in `graph.core_demand`.
-priv core_demand_part_check_decl: fn(graph: shared3.RegistrationGraph, id: foundation.DeclID, cached_range: ^Int, out: ^[String]) {
-    index: id.row.index()
-    if index >= graph.decls.rows.len() { return }
-    sid: graph.decls.rows[id.row].symbol
-    if !core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) { return }
+// Pushes a known-Core decl `index` (`sid`) to `out` iff it (or its generic
+// template) names an unchecked deferred Core body in `graph.core_demand`.
+priv core_demand_push_core_decl: fn(graph: shared3.RegistrationGraph, index: Int, sid: foundation.SymbolID, out: ^[String]) {
     if graph.core_demand.indexed_count >= graph.core_demand.modules.len() {
         if graph.core_demand.deferred_decls.get(index) == .Val(row) {
             if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
@@ -1120,10 +1397,9 @@ priv core_demand_part_check_decl: fn(graph: shared3.RegistrationGraph, id: found
     }
 }
 
-// Pushes run-wide `id`'s key to `out` iff it (or its generic template) names
-// an unchecked deferred Core body in `graph.core_demand`.
-priv core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, cached_range: ^Int, out: ^[String]) {
-    if !core_demand_symbol_is_core(graph.symbols, id, ^cached_range) { return }
+// Pushes a known-Core run-wide `id` to `out` iff it (or its generic template)
+// names an unchecked deferred Core body in `graph.core_demand`.
+priv core_demand_push_core_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, out: ^[String]) {
     if graph.core_demand.indexed_count >= graph.core_demand.modules.len() {
         if graph.core_demand.deferred_symbols.get(id.id) == .Val(row) {
             if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
@@ -1141,44 +1417,79 @@ priv core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: fou
     }
 }
 
-priv read_part_template_items: fn(symbols: types.SymbolTable, args: [foundation.CallArg2], full_out: ^[String]) {
+// Pushes run-wide `id`'s key to `out` iff it (or its generic template) names
+// an unchecked deferred Core body in `graph.core_demand`.
+priv core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, cached_range: ^Int, out: ^[String]) {
+    if !core_demand_symbol_is_core(graph.symbols, id, ^cached_range) { return }
+    core_demand_push_core_symbol(graph, id, ^out)
+}
+
+priv core_demand_push_if_deferred: fn(graph: shared3.RegistrationGraph, key: String, out: ^[String]) {
+    if shared3.deferred2(graph, key) || (key.ends_with(">") && shared3.deferred2(graph, shared3.template_key(key))) {
+        out.push(key.copy())
+    }
+}
+
+priv read_part_template_items: fn(graph: shared3.RegistrationGraph, args: [foundation.CallArg2], has_deferred: Bool, stand_ins_possible: Bool, seen_symbols: ^[U32:Bool], cached_range: ^Int, full_out: ^[String], keys_out: ^[String]) {
     loop argument in args {
         loop item in argument.template_items {
-            if !types.symbol_is_local(item) {
-                full_out.push(types.symbol_table_key(symbols, item))
+            if types.symbol_is_local(item) { skip }
+            if stand_ins_possible {
+                full_out.push(types.symbol_table_key(graph.symbols, item))
+            } else if has_deferred && core_demand_symbol_is_core(graph.symbols, item, ^cached_range) && seen_symbols.get(item.id) == None {
+                seen_symbols[item.id] = true
+                core_demand_push_core_symbol(graph, item, ^keys_out)
             }
         }
     }
 }
 
-priv read_part_conversion: fn(graph: shared3.RegistrationGraph, conversion: foundation.TTryConvert, full_out: ^[String]) {
+priv read_part_conversion: fn(graph: shared3.RegistrationGraph, conversion: foundation.TTryConvert, has_deferred: Bool, stand_ins_possible: Bool, full_out: ^[String], keys_out: ^[String]) {
     if conversion == {
         .Typed(key, source, target) -> {
-            full_out.push(key.copy())
-            if is_err_type(graph.interner, target) {
-                transient_source_into(graph, source, ^full_out)
+            if stand_ins_possible {
+                full_out.push(key.copy())
+                if is_err_type(graph.interner, target) {
+                    transient_source_into(graph, source, ^full_out)
+                }
+            } else if has_deferred {
+                core_demand_push_if_deferred(graph, key, ^keys_out)
+                if is_err_type(graph.interner, target) {
+                    ^tmp: [String]{}
+                    transient_source_into(graph, source, ^tmp)
+                    loop tk in tmp { core_demand_push_if_deferred(graph, tk, ^keys_out) }
+                }
             }
         }
         .TypedIntoUnion(key, source, target, _, _) -> {
-            full_out.push(key.copy())
-            if is_err_type(graph.interner, target) {
-                transient_source_into(graph, source, ^full_out)
+            if stand_ins_possible {
+                full_out.push(key.copy())
+                if is_err_type(graph.interner, target) {
+                    transient_source_into(graph, source, ^full_out)
+                }
+            } else if has_deferred {
+                core_demand_push_if_deferred(graph, key, ^keys_out)
+                if is_err_type(graph.interner, target) {
+                    ^tmp: [String]{}
+                    transient_source_into(graph, source, ^tmp)
+                    loop tk in tmp { core_demand_push_if_deferred(graph, tk, ^keys_out) }
+                }
             }
         }
         .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {}
     }
 }
 
-// Direct zero-allocation scan of a checked body for `read_part`: skips
+// Direct zero-allocation scan of a checked body for `read_slice_range`: skips
 // per-call `Reads` map insertions and key string allocations for non-Core
-// symbols while preserving exact demand order for Core calls, function values,
+// symbols while preserving exact demand for Core calls, function values,
 // shared globals, template items, and error conversions.
-priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.FnBody, has_deferred: Bool, seen_decls: ^[Int:Bool], seen_symbols: ^[U32:Bool], cached_range: ^Int, part: ^Part) {
+priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.FnBody, has_deferred: Bool, stand_ins_possible: Bool, seen_decls: ^[Int:Bool], seen_symbols: ^[U32:Bool], cached_range: ^Int, part: ^Part) {
     loop idx in 0..<function.tree.nodes.len() {
         if function.tree.nodes[idx].kind == .ConstRef(symbol) {
             if has_deferred && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                 seen_symbols[symbol.id] = true
-                core_demand_part_check_symbol(graph, symbol, ^cached_range, ^part.keys)
+                core_demand_push_core_symbol(graph, symbol, ^part.keys)
             }
             skip
         }
@@ -1187,57 +1498,87 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
             .Call(callee, _, args) -> {
                 if has_deferred {
                     index: callee.row.index()
-                    if index < graph.decls.rows.len() && core_demand_symbol_is_core(graph.symbols, graph.decls.rows[callee.row].symbol, ^cached_range) && seen_decls.get(index) == None {
-                        seen_decls[index] = true
-                        core_demand_part_check_decl(graph, callee, ^cached_range, ^part.keys)
+                    if index < graph.decls.rows.len() {
+                        sid: graph.decls.rows[callee.row].symbol
+                        if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
+                            seen_decls[index] = true
+                            core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                        }
                     }
                 }
-                read_part_template_items(graph.symbols, args, ^part.full)
+                read_part_template_items(graph, args, has_deferred, stand_ins_possible, ^seen_symbols, ^cached_range, ^part.full, ^part.keys)
             }
             .MethodCall(_, method, _, args) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, method.symbol, ^cached_range) && seen_symbols.get(method.symbol.id) == None {
                     seen_symbols[method.symbol.id] = true
-                    core_demand_part_check_symbol(graph, method.symbol, ^cached_range, ^part.keys)
+                    core_demand_push_core_symbol(graph, method.symbol, ^part.keys)
                 }
-                read_part_template_items(graph.symbols, args, ^part.full)
+                read_part_template_items(graph, args, has_deferred, stand_ins_possible, ^seen_symbols, ^cached_range, ^part.full, ^part.keys)
             }
             .StaticCall(_, _, method, _, args) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, method.symbol, ^cached_range) && seen_symbols.get(method.symbol.id) == None {
                     seen_symbols[method.symbol.id] = true
-                    core_demand_part_check_symbol(graph, method.symbol, ^cached_range, ^part.keys)
+                    core_demand_push_core_symbol(graph, method.symbol, ^part.keys)
                 }
-                read_part_template_items(graph.symbols, args, ^part.full)
+                read_part_template_items(graph, args, has_deferred, stand_ins_possible, ^seen_symbols, ^cached_range, ^part.full, ^part.keys)
             }
             .Index(_, _, _, _, checked_call, _) -> {
                 if has_deferred && checked_call == .Val(symbol) && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                     seen_symbols[symbol.id] = true
-                    core_demand_part_check_symbol(graph, symbol, ^cached_range, ^part.keys)
+                    core_demand_push_core_symbol(graph, symbol, ^part.keys)
                 }
             }
             .FnValue(value) -> {
                 if value == .NamedFn(target_fn, _) {
-                    if target_fn == .Val(id) && id.row.index() < graph.decls.rows.len() {
-                        part.values.push(types.decl_table_key(graph.decls, graph.symbols, id))
+                    if target_fn == .Val(id) {
+                        index: id.row.index()
+                        if index < graph.decls.rows.len() {
+                            if stand_ins_possible {
+                                part.values.push(types.decl_table_key(graph.decls, graph.symbols, id))
+                            } else if has_deferred {
+                                sid: graph.decls.rows[id.row].symbol
+                                if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
+                                    seen_decls[index] = true
+                                    core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                                }
+                            }
+                        }
                     }
                 }
             }
             .ConstRef(symbol) -> {
                 if has_deferred && core_demand_symbol_is_core(graph.symbols, symbol, ^cached_range) && seen_symbols.get(symbol.id) == None {
                     seen_symbols[symbol.id] = true
-                    core_demand_part_check_symbol(graph, symbol, ^cached_range, ^part.keys)
+                    core_demand_push_core_symbol(graph, symbol, ^part.keys)
                 }
             }
             .GlobalShared(initializer, _) -> {
-                if initializer.row.index() < graph.decls.rows.len() {
-                    part.full.push(types.decl_table_key(graph.decls, graph.symbols, initializer))
+                index: initializer.row.index()
+                if index < graph.decls.rows.len() {
+                    if stand_ins_possible {
+                        part.full.push(types.decl_table_key(graph.decls, graph.symbols, initializer))
+                    } else if has_deferred {
+                        sid: graph.decls.rows[initializer.row].symbol
+                        if core_demand_symbol_is_core(graph.symbols, sid, ^cached_range) && seen_decls.get(index) == None {
+                            seen_decls[index] = true
+                            core_demand_push_core_decl(graph, index, sid, ^part.keys)
+                        }
+                    }
                 }
             }
-            .Try(_, conversion, _) -> { read_part_conversion(graph, conversion, ^part.full) }
-            .TryWithContext(_, _, conversion, _, _, _) -> { read_part_conversion(graph, conversion, ^part.full) }
+            .Try(_, conversion, _) -> { read_part_conversion(graph, conversion, has_deferred, stand_ins_possible, ^part.full, ^part.keys) }
+            .TryWithContext(_, _, conversion, _, _, _) -> { read_part_conversion(graph, conversion, has_deferred, stand_ins_possible, ^part.full, ^part.keys) }
             .HostCall(_) -> {
                 if checked_mod.failure_into_err_node(function.tree, function.tree.wide_nodes[slot]) == .Val(read) {
-                    part.full.push(read.key.copy())
-                    transient_source_into(graph, read.source, ^part.full)
+                    if stand_ins_possible {
+                        part.full.push(read.key.copy())
+                        transient_source_into(graph, read.source, ^part.full)
+                    } else if has_deferred {
+                        core_demand_push_if_deferred(graph, read.key, ^part.keys)
+                        ^tmp: [String]{}
+                        transient_source_into(graph, read.source, ^tmp)
+                        loop tk in tmp { core_demand_push_if_deferred(graph, tk, ^part.keys) }
+                    }
                 }
             }
             .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
@@ -1245,34 +1586,29 @@ priv read_part_body: fn(graph: shared3.RegistrationGraph, function: foundation.F
     }
 }
 
-// One part's parallel read and resolution: positions `first..<last` in rows, each from
-// its first unread function and first unread call-site fact.
-read_part: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], read_functions: [Int], read_facts: [Int], rows: [Int], first: Int, last: Int) -> Part {
+// One part's parallel read and resolution over `slices[first..<last]`,
+// reusing the worker's `seen_decls`, `seen_symbols`, and `cached_range`.
+priv read_slice_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], slices: [CoreReadSlice], first: Int, last: Int, has_deferred: Bool, stand_ins_possible: Bool, seen_decls: ^[Int:Bool], seen_symbols: ^[U32:Bool], cached_range: ^Int) -> Part {
     ^part: Part{first: first, function_ends: [Int]{}, fact_ends: [Int]{}, keys: [String]{}, full: [String]{}, values: [String]{}}
-    ^seen_decls: [Int:Bool]{}
-    ^seen_symbols: [U32:Bool]{}
-    ^cached_range: 0
-    has_deferred: graph.core_demand.modules.len() > 1
-    loop position_in_rows in first..<last {
-        module_index: rows[position_in_rows]
-        from: read_functions[module_index]
-        fn_len: modules[module_index].functions.len()
-        loop position in from..<fn_len {
-            read_part_body(graph, modules[module_index].functions[position], has_deferred, ^seen_decls, ^seen_symbols, ^cached_range, ^part)
+    loop si in first..<last {
+        module_index: slices[si].module_index
+        fn_from: slices[si].fn_from
+        fn_to: slices[si].fn_to
+        loop position in fn_from..<fn_to {
+            read_part_body(graph, modules[module_index].functions[position], has_deferred, stand_ins_possible, ^seen_decls, ^seen_symbols, ^cached_range, ^part)
         }
-        fact_len: modules[module_index].call_facts.len()
         if has_deferred {
-            loop position in read_facts[module_index]..<fact_len {
+            fact_from: slices[si].fact_from
+            fact_to: slices[si].fact_to
+            loop position in fact_from..<fact_to {
                 if modules[module_index].call_facts[position].callee == .Val(callee) {
                     if core_demand_symbol_is_core(graph.symbols, callee, ^cached_range) && seen_symbols.get(callee.id) == None {
                         seen_symbols[callee.id] = true
-                        core_demand_part_check_symbol(graph, callee, ^cached_range, ^part.keys)
+                        core_demand_push_core_symbol(graph, callee, ^part.keys)
                     }
                 }
             }
         }
-        part.function_ends.push(fn_len)
-        part.fact_ends.push(fact_len)
     }
     part
 }
@@ -1385,8 +1721,8 @@ transient_source_into: fn(graph: shared3.RegistrationGraph, source: foundation.T
         return
     }
     ^delta: [foundation.InternerDelta]{}
-    loop graph_module in graph.modules {
-        loop implementation in graph_module.impls {
+    loop m in 0..<graph.modules.len() {
+        loop implementation in graph.modules[m].impls {
             if transient_impl_matches(head, leaf, implementation) && shared3.type_graph_impl_trait(^delta, graph, implementation) == (Val(selected)) {
                 transient_impl_push_into(graph, implementation, ^full_out)
             }
@@ -1404,8 +1740,18 @@ transient_source: fn(graph: shared3.RegistrationGraph, source: foundation.TypeID
 // generic declaration. The bodies that join the wave go to `joined`.
 key2: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], joined: ^[Join]) {
     add(^graph, key, ^names, ^wave, ^affected, ^joined)
-    template: shared3.template_key(key)
-    if template != key { add(^graph, template, ^names, ^wave, ^affected, ^joined) }
+    if key.ends_with(">") {
+        template: shared3.template_key(key)
+        if template != key { add(^graph, template, ^names, ^wave, ^affected, ^joined) }
+    }
+}
+
+priv key2_seen: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join]) {
+    add_seen(^graph, key, ^names, ^wave, ^affected, ^affected_seen, ^joined)
+    if key.ends_with(">") {
+        template: shared3.template_key(key)
+        if template != key { add_seen(^graph, template, ^names, ^wave, ^affected, ^affected_seen, ^joined) }
+    }
 }
 
 // Reads the Core seal of a run that may bind to the Core image
@@ -1460,6 +1806,29 @@ add: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^na
     joined.push(Join{row: row, module_index: module_index})
 }
 
+priv add_seen: fn(graph: ^shared3.RegistrationGraph, key: String, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], affected_seen: ^[Bool], joined: ^[Join]) {
+    demand_row: shared3.row2(graph.core_demand, key) ?? return
+    if graph.core_demand.checked[demand_row] {
+        return
+    }
+    module_index: graph.core_demand.modules[demand_row]
+    graph.core_demand.checked[demand_row] = true
+    if core_stand_in_wait(^graph, demand_row, key, ^names) {
+        return
+    }
+    ^_: names_mod.name_intern(^wave, key)
+    if module_index >= 0 && module_index < affected_seen.len() {
+        if !affected_seen[module_index] {
+            affected_seen[module_index] = true
+            affected.push(module_index)
+        }
+    } else if !affected.contains(module_index) {
+        affected.push(module_index)
+    }
+    row: shared3.registration_callable_row(graph, key) ?? return
+    joined.push(Join{row: row, module_index: module_index})
+}
+
 // A deferred body that joined a wave (sema_core_demand_add): its callable
 // row, and the module whose scope resolves its calls.
 Join: struct {
@@ -1470,7 +1839,7 @@ Join: struct {
 // The fewest joined bodies whose calls a thread reads: reading one body's
 // calls and resolving them costs about as much as starting a thread costs
 // per few dozen.
-CALLEES_PER_THREAD: 64
+CALLEES_PER_THREAD: 8
 
 // The calls a function's syntax makes by name, read before its check
 // (sema_core_demand_calls_func): `plain` holds each `name(…)` call's name,
@@ -1488,32 +1857,70 @@ Qualified: struct {
     name: String,
 }
 
+priv CoreCalleeChunk: struct {
+    part: Int,
+    keys: [String],
+}
+
+priv callees_claimed: fn(graph: shared3.RegistrationGraph, joined: [Join], bounds: [Int], queue: CoreReadQueue) -> [CoreCalleeChunk] {
+    ^done: [CoreCalleeChunk]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        keys: callees_part(graph, joined, bounds[part], bounds[part + 1])
+        done.push(CoreCalleeChunk{part: part, keys: ^^keys})
+    }
+    done
+}
+
+priv callees_workers: fn(graph: shared3.RegistrationGraph, joined: [Join], bounds: [Int], queue: CoreReadQueue, workers: Int, slots: ^[[String]?]) {
+    if workers <= 1 {
+        ^local: callees_claimed(graph, joined, bounds, queue)
+        loop local.len() > 0 {
+            chunk: local.pop() ?? break
+            part_idx: chunk.part
+            slots[part_idx] = Val(^^chunk.keys)
+        }
+        return
+    }
+    sema_core_demand_callee_threads: #Task(.Group) {
+        head: #Task callees_claimed(graph, joined, bounds, queue)
+        callees_workers(graph, joined, bounds, queue, workers - 1, ^slots)
+        ^got: threads_mod.compiler_threads_joined(head)
+        loop got.len() > 0 {
+            chunk: got.pop() ?? break
+            part_idx: chunk.part
+            slots[part_idx] = Val(^^chunk.keys)
+        }
+    }
+}
+
 // The keys of the deferred bodies not yet checked that the bodies of
 // `joined` call by name (sema_core_demand_join_callees), each body's in
-// order and the bodies in `joined`'s order, in consecutive parts read on up
-// to `threads` threads. The graph is only read until every part is done.
+// order and the bodies in `joined`'s order, in oversubscribed consecutive
+// parts claimed dynamically on up to `threads` threads. The graph is only
+// read until every part is done.
 callees2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, joined: [Join], threads: threads_mod.CompilerThreads) -> [[String]] {
     workers: threads_mod.compiler_threads_admit(threads, joined.len(), joined.len(), CALLEES_PER_THREAD, 0, 0)
     if workers <= 1 {
         return [[String]]{callees_part(graph, joined, 0, joined.len())}
     }
     weights: [loop _ in joined { 1 }]
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^chunk_count: workers * 4
+    if chunk_count > joined.len() { chunk_count = joined.len() }
+    bounds: threads_mod.compiler_threads_partition(weights, chunk_count)
+    queue: CoreReadQueue{next: 0, order: [loop p in 0..<(bounds.len() - 1) { p }]}
+    ^slots: [[String]?]{}
+    slots.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { slots.push(None) }
+    callees_workers(graph, joined, bounds, queue, workers, ^slots)
     ^done: [[String]]{}
-    callees_parts(graph, joined, bounds, bounds.len() - 2, ^done)
+    done.try_reserve(slots.len()) !! ()
+    loop p in 0..<slots.len() {
+        done.push(threads_mod.compiler_threads_slot_taken(replace(^slots[p], [String]?{None})))
+    }
     done
-}
-
-callees_parts: fn(graph: shared3.RegistrationGraph, joined: [Join], bounds: [Int], at: Int, done: ^[[String]]) {
-    if at == 0 {
-        done.push(callees_part(graph, joined, bounds[0], bounds[1]))
-        return
-    }
-    sema_core_demand_callee_threads: #Task(.Group) {
-        head: #Task callees_part(graph, joined, bounds[at], bounds[at + 1])
-        callees_parts(graph, joined, bounds, at - 1, ^done)
-        done.push(threads_mod.compiler_threads_joined(head))
-    }
 }
 
 // The callees of the bodies `joined[first..<last]`, in order.
@@ -1912,20 +2319,10 @@ core_stand_in_wait: fn(graph: ^shared3.RegistrationGraph, demand_row: Int, key: 
 core_stand_in_flush: fn(graph: ^shared3.RegistrationGraph, names: ^Names) -> [foundation.DeclID] {
     ^flushed: [foundation.DeclID]{}
     if names.pending.len() == 0 { return flushed }
-    ^full: names.valued
-    loop id in names.pending {
-        if names.full_rows.get(types.decl_id_index(id)) != None { full = true }
-    }
-    ^reversed: [foundation.DeclID]{}
-    loop names.pending.len() > 0 {
-        id: names.pending.pop() ?? break
-        reversed.push(id)
-    }
-    ^waiting: [foundation.DeclID]{}
-    loop reversed.len() > 0 {
-        id: reversed.pop() ?? break
-        waiting.push(id)
-    }
+    full: names.valued || (loop id in names.pending {
+        if names.full_rows.has_key(types.decl_id_index(id)) { break true }
+    } ?? false)
+    waiting: replace(^names.pending, [foundation.DeclID]{})
     loop id in ^^waiting {
         row: types.decl_id_index(id)
         if full && !names.valued && names.full_rows.get(row) == None {
@@ -1949,17 +2346,7 @@ body_keys_in_graph: fn(function: foundation.FnBody, graph: shared3.RegistrationG
 
 // Every key of `list`, in order, leaving it empty.
 take2: fn(list: ^[String]) -> [String] {
-    ^reversed: [String]{}
-    loop list.len() > 0 {
-        key: list.pop() ?? break
-        reversed.push(key)
-    }
-    ^taken: [String]{}
-    loop reversed.len() > 0 {
-        key: reversed.pop() ?? break
-        taken.push(key)
-    }
-    taken
+    foundation.compiler_take_rows<String>(^list)
 }
 
 // sema_core_demand_body_keys with the keys named where a stand-in will not
@@ -2212,10 +2599,9 @@ deferred2: fn(graph: RegistrationGraph, key: String) -> Bool {
 // Whether top-level item `item_index` of module `module_index` waits for
 // demand (sema_core_demand_deferred).
 check_registered_item_deferred: fn(environment: ScopeEnvironment, program: ProgramTables, module_index: Int, item_index: Int) -> Bool {
-    graph: program.registration_graph
-    if !any2(graph.core_demand) { return false }
-    if graph.modules[module_index].program.items[item_index] == .Func(func) {
-        return deferred2(graph, types.symbol_key_text(types.SymbolKind.Function, names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity), "", program_name_text(program, func.name)))
+    if !any2(program.registration_graph.core_demand) { return false }
+    if program.registration_graph.modules[module_index].program.items[item_index] == .Func(func) {
+        return deferred2(program.registration_graph, types.symbol_key_text(types.SymbolKind.Function, names_mod.module_text(program.registration_graph.module_table, program.registration_graph.modules[module_index].module_identity), "", program_name_text(program, func.name)))
     }
     false
 }
@@ -2284,11 +2670,16 @@ waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, 
         graph.core_stand_in_wave = false
         named2(^type_delta, ^graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads)
         if core_wave_size(wave) == 0 {
+            ^seen_modules: [Int:Bool]{}
+            loop m in affected { seen_modules[m] = true }
             loop id in core_stand_in_flush(^graph, ^tally.names) {
                 key: types.decl_table_key(graph.decls, graph.symbols, id)
                 ^_: names_mod.name_intern(^wave, key)
                 module_index: module2(graph.core_demand, key) ?? skip
-                if !affected.contains(module_index) { affected.push(module_index) }
+                if !seen_modules.has_key(module_index) {
+                    seen_modules[module_index] = true
+                    affected.push(module_index)
+                }
             }
         }
         if trace_sink == .Val(sink) { sink.end("sema.core_demand.name", core_wave_size(wave)) }
@@ -2402,11 +2793,13 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         ^ready: ^^bodies.bodies
         ^ready_deltas: ^^bodies.body_deltas
         ^functions_checked: 0
-        // The functions already in the result made their conversion demands.
-        loop position in 0..<before { prelude_demands[position] = [PreludeConversionDemand]{} }
-        tops: if indexed { program.registration_graph.core_demand.active[module_index].tops.copy() } else { [loop index in 0..<item_count { index }] }
-        loop item_index in tops {
-            if !check_registered_item_is_jet_function(environment, program, module_index, item_index) {
+        top_count: if indexed { program.registration_graph.core_demand.active[module_index].tops.len() } else { item_count }
+        loop pos in 0..<top_count {
+            item_index: if indexed { program.registration_graph.core_demand.active[module_index].tops[pos] } else { pos }
+            // Active native jobs already passed the registration, guest
+            // and unusable-body filters when their worklist was built.
+            queued: indexed && ready.len() > 0 && ready[ready.len() - 1].job_index == item_index && ready[ready.len() - 1].native.len() > 0
+            if !queued && !check_registered_item_is_jet_function(environment, program, module_index, item_index) {
                 skip
             }
             started: if timed { core_bound_clock(trace_sink) } else { 0 }
@@ -2422,14 +2815,20 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         method_deltas = ^^bodies.method_deltas
     }
     ^scanned: 0
-    jobs: if indexed {
-        program.registration_graph.core_demand.active[module_index].methods.copy()
+    scanned_jobs: if indexed {
+        [MethodJob]{}
     } else {
         check_registered_method_jobs(^type_delta, environment, program, module_index, ^scanned, false)
     }
-    // As the module check's method half does (check_registration_module_tail).
-    scope_rebind_types(program.registration_graph.interner, type_delta, ^result.type_delta, ^scopes)
-    loop job in jobs {
+    method_count: if indexed { program.registration_graph.core_demand.active[module_index].methods.len() } else { scanned_jobs.len() }
+    // Only methods and conversion injection read the scope after top-level
+    // publication. Avoid walking and re-interning every summary binding if
+    // the scope is about to be discarded.
+    if method_count > 0 {
+        scope_rebind_types(program.registration_graph.interner, type_delta, ^result.type_delta, ^scopes)
+    }
+    loop pos in 0..<method_count {
+        job: if indexed { program.registration_graph.core_demand.active[module_index].methods[pos] } else { scanned_jobs[pos] }
         started: if timed { core_bound_clock(trace_sink) } else { 0 }
         count: result.functions.len()
         if !check_apply_method_job(tables, module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.generic_crossing_facts, ^result.failure_facts, ^result.recorded_calls, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, ^result.faults, pending_obligations) {
@@ -2437,14 +2836,33 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         }
         if timed { core_bound_charge(trace_sink, started, count, ^result) }
     }
-    if core {
-        module_identity: check_registered_module_identity(environment, program, module_index)
-        injected_from: result.functions.len()
-        if !inject_prelude_error_conversions(tables, check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_services(host_hooks), ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons) {
-            result.complete = false
+    if core && result.functions.len() > before {
+        ^need_inject: false
+        loop pos in before..<result.functions.len() {
+            if prelude_demands.get(pos) == .Val(found) {
+                if found.len() > 0 {
+                    need_inject = true
+                    break
+                }
+            } else {
+                need_inject = true
+                break
+            }
         }
-        loop index in injected_from..<result.functions.len() {
-            result.injected_function_keys.push(result.functions[index].key.copy())
+        if need_inject {
+            if method_count == 0 {
+                scope_rebind_types(program.registration_graph.interner, type_delta, ^result.type_delta, ^scopes)
+            }
+            // The functions already in the result made their conversion demands.
+            loop position in 0..<before { prelude_demands[position] = [PreludeConversionDemand]{} }
+            module_identity: check_registered_module_identity(environment, program, module_index)
+            injected_from: result.functions.len()
+            if !inject_prelude_error_conversions(tables, check_registered_module_text(program, module_identity), ^environment, program, ^scopes, host_services(host_hooks), ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons) {
+                result.complete = false
+            }
+            loop index in injected_from..<result.functions.len() {
+                result.injected_function_keys.push(result.functions[index].key.copy())
+            }
         }
     }
     check_registered_locate_diagnostics(environment, program, module_index, diagnostics_before, ^result.diagnostics)

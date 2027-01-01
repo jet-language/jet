@@ -303,7 +303,7 @@ core_catalog_action_json: fn(module_path: String, source_callee_prefix: String, 
     status: core_member_status(member)
     descriptor_id: node_catalog.insert_descriptor_id("insert_call", member.pure)
     rank_fields: node_catalog.palette_rank_fields(descriptor_id)
-    "{{\"action_id\":{canvas.str(action_id)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.core_catalog\",\"title\":{canvas.str("{member.name} · {module_path}")},\"module_path\":{canvas.str(module_path)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"insert_op\":\"insert_call\",\"engine\":\"checked+jit\",\"execution\":\"source_transaction\",{core_member_status_json(status)}\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"audit\":[\"source\",\"module_path\",\"signature\",\"diff\",\"diagnostics\"],\"signature\":{canvas.str(member.signature)},\"ret\":{canvas.str(member.ret)},\"pure\":{canvas.json_bool(member.pure)},\"summary\":{canvas.str(member.summary)},\"source\":{canvas.str(member.source)},\"pins\":[{core_member_pins_json(member.params, status.receiver_type)}],\"default_args\":[{default_args_json(member.params)}]}}"
+    "{{\"action_id\":{canvas.str(action_id)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.core_catalog\",\"title\":{canvas.str("{member.name} · {module_path}")},\"module_path\":{canvas.str(module_path)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"insert_op\":\"insert_call\",\"engine\":\"checked+jit\",\"execution\":\"source_transaction\",{core_member_status_json(status)}\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"audit\":[\"source\",\"module_path\",\"signature\",\"diff\",\"diagnostics\"],{core_call_fields_json(member, status)}}}"
 }
 
 // The Core export registry's modules and members, filtered by `query` and
@@ -506,7 +506,30 @@ core_member_json: fn(src: String, module_path: String, member: CoreCatalogMember
     status: core_member_status(member)
     descriptor_id: node_catalog.insert_descriptor_id("insert_call", member.pure)
     rank_fields: node_catalog.palette_rank_fields(descriptor_id)
-    "{{\"name\":{canvas.str(member.name)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"signature\":{canvas.str(member.signature)},\"ret\":{canvas.str(member.ret)},\"pure\":{canvas.json_bool(member.pure)},\"summary\":{canvas.str(member.summary)},\"source\":{canvas.str(member.source)},\"writes\":\"none\",{core_member_status_json(status)}\"pins\":[{core_member_pins_json(member.params, status.receiver_type)}],\"default_args\":[{default_args_json(member.params)}]}}"
+    "{{\"name\":{canvas.str(member.name)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"writes\":\"none\",{core_member_status_json(status)}{core_call_fields_json(member, status)}}}"
+}
+
+// Both catalog surfaces publish the same checked call facts. The declaration's
+// defaults are not the example arguments Canvas synthesizes for a new node.
+core_call_fields_json: fn(member: CoreCatalogMember, status: CoreMemberStatus) -> String {
+    ^fallible: "null"
+    ^defaults: [String]{}
+    if member.declared == .Val(row) && row.def.kind == .Function(callable) {
+        if callable.failure_contract == .Val(contract) {
+            fallible = if contract == {
+                .DeclaredNever | .ProvenUnreachable(_) | .InferredNever(_) -> "false"
+                .Default(_, _) | .Optional(_) | .Explicit(_, _) | .Converted(_, _, _) | .Inferred(_, _) -> "true"
+            }
+        }
+        loop param in callable.params {
+            if param.default == .Val(value) {
+                defaults.push(canvas.str(value.source_text))
+            } else {
+                defaults.push("null")
+            }
+        }
+    }
+    "\"signature\":{canvas.str(member.signature)},\"ret\":{canvas.str(member.ret)},\"pure\":{canvas.json_bool(member.pure)},\"summary\":{canvas.str(member.summary)},\"source\":{canvas.str(member.source)},\"pins\":[{core_member_pins_json(member.params, status.receiver_type)}],\"default_args\":[{default_args_json(member.params)}],\"fallible\":{fallible},\"parameter_defaults\":[{defaults.join(",")}]"
 }
 
 core_member_status_json: fn(status: CoreMemberStatus) -> String {

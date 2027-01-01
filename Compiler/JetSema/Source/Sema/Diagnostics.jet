@@ -829,6 +829,69 @@ core_path_unimported: fn(ast_names: names_mod.NameTable, tables: foundation.ASTT
 // bindings above it, so there the binding is below the use and the cause is
 // the order. In a body comptime site's staged check, a run-time local or
 // parameter of the function around the site is E0640 instead.
+// Same-package qualified candidates for an unresolved bare name `name`:
+// checks every other module in the same package for a public export named
+// `name` (filtering to functions when `want_function` is true). When the
+// current module already imports that module under a local alias, returns the
+// ready-to-use `alias.name` spelling; otherwise returns `module_name.name`.
+same_package_qualified_candidates: fn(name: String, environment: ScopeEnvironment, program: ProgramTables, want_function: Bool) -> [String] {
+    graph: program.registration_graph
+    cur_index: registration_module_index2(graph, environment.module_identity) ?? return [String]{}
+    cur_mod: graph.modules[cur_index]
+    cur_pkg: cur_mod.package_identity
+    ^imported_hits: [String]{}
+    ^package_hits: [String]{}
+    loop other_index in 0..<graph.modules.len() {
+        if other_index == cur_index { skip }
+        other: graph.modules[other_index]
+        if other.package_identity != cur_pkg { skip }
+        ^matched: false
+        loop exp in other.exports {
+            if exp.name != name || exp.visibility == 0 { skip }
+            if want_function && exp.symbol.kind != types.SymbolKind.Function { skip }
+            matched = true
+            break
+        }
+        if !matched { skip }
+        // Prefer an alias this file already imports for `other`.
+        ^alias: String?{None}
+        loop imp in cur_mod.imports {
+            if imp.target_module_identity == other.module_identity {
+                alias_text: names_mod.ast_name_text(graph.interner.names, imp.declaration.alias)
+                if alias_text != "" {
+                    alias = Val(alias_text)
+                    break
+                }
+            }
+        }
+        if alias == .Val(local_alias) {
+            cand: "{local_alias}.{name}"
+            if !imported_hits.contains(cand) { imported_hits.push(cand) }
+        } else {
+            qual: if other.declared_module != "" { other.declared_module.copy() } else { other.module_name.copy() }
+            if qual != "" {
+                cand: "{qual}.{name}"
+                if !package_hits.contains(cand) { package_hits.push(cand) }
+            }
+        }
+    }
+    if imported_hits.len() > 0 { return imported_hits }
+    package_hits
+}
+
+same_package_qualified_fix: fn(name: String, candidates: [String]) -> String {
+    limit: if candidates.len() > 3 { 3 } else { candidates.len() }
+    ^listed: ""
+    loop index in 0..<limit {
+        listed = if {
+            index == 0 -> "`{candidates[index]}`"
+            index == limit - 1 -> "{listed} or `{candidates[index]}`"
+            else -> "{listed}, `{candidates[index]}`"
+        }
+    }
+    "qualify it with its module in this package: {listed} (or add a `use` import for `{name}`)"
+}
+
 unknown_name_at: fn(name: String, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable) -> foundation.Diagnostic {
     if scopes.comptime_runtime_locals.contains(name) {
         return comptime_reads_runtime_value(name, span)
@@ -847,7 +910,14 @@ unknown_name_at: fn(name: String, span: foundation.Span, environment: ScopeEnvir
             return error2("E0107", span, "`{name}` is a local of this file's top-level statements, which a function can't see", "a file's top-level statements are its entry, and the names they bind are that entry's locals", "pass `{name}` as a parameter")
         }
     }
-    unknown_name_in(name, span, scopes)
+    fallback: unknown_name_in(name, span, scopes)
+    if fallback.code == "E0107" && fallback.edit == None {
+        pkg_cands: same_package_qualified_candidates(name, environment, program, false)
+        if pkg_cands.len() > 0 {
+            return error2("E0107", span, "nothing named `{name}` exists here", "declarations in other files or `module` blocks of this package are accessed through their module name or a `use` import", same_package_qualified_fix(name, pkg_cands))
+        }
+    }
+    fallback
 }
 
 // E0640: compile-time code reads a run-time local or parameter.

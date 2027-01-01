@@ -154,7 +154,6 @@ effects_edit: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGr
 
 // effects_edit while the call index holds the graph's symbol table.
 effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, modules: ^[GraphModuleResult], held: ^HeldEffects, fresh: [EffectNode], input: Int, row: Int, edited: [Int], threads: threads_mod.CompilerThreads) -> String Err! {
-    interner: graph.interner
     spans: [loop index in edited { modules[row].functions[index].source_span }]
     runtime: runtime_package(modules[row].package_identity)
     ^own: [Int]{}
@@ -168,7 +167,7 @@ effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
         if held.state && runtime { return "`{name}` is part of the runtime" }
         own.push(at)
         before.push(replace(^held.nodes[at], fresh[index].copy()))
-        checks.effect_collect_one(interner, ^type_delta, ^held.nodes, at, modules[row].functions[index], held.calls, modules[row].call_facts, input, true, ^found)
+        checks.effect_collect_one(graph.interner, ^type_delta, ^held.nodes, at, modules[row].functions[index], held.calls, modules[row].call_facts, input, true, ^found)
         if found.len() > 0 { return "`{name}` has a report on its effects" }
         targets: checks.effect_node_targets(held.nodes[at], held.calls)
         checks.effect_place_targets(^held.nodes[at], targets)
@@ -177,7 +176,7 @@ effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
     // generic callee makes for this body are the held ones: its
     // instantiations are the same (held_node_rest).
     if held.state {
-        checks.effect_collect_implicit_calls(interner, type_delta, modules, graph.modules, held.inputs, held.function_nodes, ^held.nodes, held.calls)
+        checks.effect_collect_implicit_calls(graph.interner, type_delta, modules, graph.modules, held.inputs, held.function_nodes, ^held.nodes, held.calls)
         loop (position, at) in own {
             old: before[position].rare ?? skip
             kept: [loop implicit in old.implicit_calls if implicit.in_callee { implicit.copy() }]
@@ -195,7 +194,7 @@ effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
         // Who keeps a function it is given, or runs it on a task, is a
         // question over every caller.
         loop param in modules[row].functions[index].params {
-            if foundation.type_name(foundation.types_syntax(interner, type_delta, param.ty)).contains("fn(") { return "`{modules[row].functions[index].name}` takes a function" }
+            if foundation.type_name(foundation.types_syntax(graph.interner, type_delta, param.ty)).contains("fn(") { return "`{modules[row].functions[index].name}` takes a function" }
         }
     }
     sites: writer_tasks.writer_task_scan_range(modules, held.inputs, held.function_nodes, held.nodes.len(), writers, held.calls, input, input + 1)
@@ -224,12 +223,12 @@ effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
     ^nominals: effect_nominal_index_unbuilt()
     checks.effect_nominal_index_ensure(^nominals, modules, graph.modules, held.calls.symbols)
     ruled: graph.modules.any(fn(module_row) { module_row.check_rules.len() > 0 })
-    scanned: checks.effect_key_path_scan_range(interner, type_delta, modules, graph.modules, held.inputs, held.nodes, held.calls, nominals, ruled, input, input + 1)
+    scanned: checks.effect_key_path_scan_range(graph.interner, type_delta, modules, graph.modules, held.inputs, held.nodes, held.calls, nominals, ruled, input, input + 1)
     if held_reports_in(scanned.diagnostics, spans) { return "the edit has a report on a field path" }
     loop update in scanned.updates { if own.contains(update.fn_node) { return "the edited function works on a type its trait leaves open" } }
     // Only the edited module's index is read.
     sources: [loop (index, module_row) in held.inputs { checks.effect_source_index(if index == input { module_row.sources } else { [EffectFunctionSource]{} }) }]
-    passes: checks.effect_check_module_passes_range(interner, modules, held.inputs, sources, reaches.solved, held.calls, held.nodes, input, input + 1)
+    passes: checks.effect_check_module_passes_range(graph.interner, modules, held.inputs, sources, reaches.solved, held.calls, held.nodes, input, input + 1)
     if held_reports_in(passes.region_diags, spans) || held_reports_in(passes.call_diags, spans) { return "the edit has a report on its effects" }
     if held.state {
         ^seen: [loop _ in held.nodes { false }]
@@ -238,7 +237,7 @@ effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: Registrat
         checks.effect_storage_range(modules, held.inputs, held.function_nodes, held.nodes, held.calls, held.raw_words, checks.effect_tracked_names(held.nodes, held.raw_words), input, input + 1, ^seen, ^visited, ^shared)
         if held_reports_in(shared, spans) { return "the edit has a report on a module variable" }
     }
-    effect_check_wait_under_lock(interner, type_delta, ^modules, held.inputs, held.calls, reaches.solved)
+    effect_check_wait_under_lock(graph.interner, type_delta, ^modules, held.inputs, held.calls, reaches.solved)
 
     loop stamp in checks.effect_build_tfacts_range(modules, held.inputs, held.function_nodes, held.nodes, reaches.solved, held.touches, held.unknown, input, input + 1) {
         if edited.contains(stamp.function_index) { modules[row].functions[stamp.function_index].effects = stamp.effects.copy() }

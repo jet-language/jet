@@ -1,0 +1,163 @@
+// A static call graph. The names in an edge are for display only: neither
+// receiver spelling nor a shared leaf name establishes an edge.
+use {
+    foundation: jet_foundation.common
+    graph: "../Docs/Graph.jet"
+    json_mod: jet_foundation.json
+    types
+}
+
+SemImpactEdge: struct {
+    depth: Int,
+    caller: String,
+    callee: String,
+    caller_identity: String,
+    declaration: String,
+    module_path: String,
+    span: foundation.Span,
+}
+
+edge: fn(call: types.SemCall, depth: Int) -> SemImpactEdge {
+    SemImpactEdge{depth: depth, caller: call.caller.copy(), callee: call.callee.copy(), caller_identity: call.caller_identity.copy(), declaration: call.declaration.copy() ?? "", module_path: call.module_path.copy(), span: call.span}
+}
+
+edges_json: fn(edges: [SemImpactEdge]) -> String {
+    rows: [loop item in edges { "{{\"depth\":{item.depth},\"caller\":{json_mod.quote2(item.caller)},\"callee\":{json_mod.quote2(item.callee)},\"module_path\":{json_mod.quote2(item.module_path)},\"span\":{{\"start\":{item.span.start},\"end\":{item.span.end}}},\"caller_identity\":{json_mod.quote2(item.caller_identity)},\"declaration\":{json_mod.quote2(item.declaration)}}}" }]
+    "[{rows.join(",")}]"
+}
+
+// Multi-source BFS also serves review. Each reachable vertex is expanded
+// once, each directed pair emitted once (call_sites retains repeated sites).
+walk: fn(calls: [types.SemCall], roots: [String], limit: Int, upstream: Bool) -> [SemImpactEdge] {
+    ^edges: [SemImpactEdge]{}
+    if roots.len() == 0 || limit <= 0 { return edges }
+    ^slots: [String:Int]{}
+    ^adjacent: [[Int]]{}
+    loop (at, call) in calls {
+        target: call.declaration ?? skip
+        if call.caller_identity == "" { skip }
+        key: if upstream { target.copy() } else { call.caller_identity.copy() }
+        if !slots.has_key(key) {
+            slots[key] = adjacent.len()
+            adjacent.push([Int]{})
+        }
+        slot: slots.get(key) ?? skip
+        adjacent[slot].push(at)
+    }
+    ^seen: [String:Bool]{}
+    ^queue: [String]{}
+    ^depths: [Int]{}
+    loop root in roots {
+        if seen.has_key(root) { skip }
+        seen[root] = true
+        queue.push(root.copy())
+        depths.push(0)
+    }
+    ^cursor: 0
+    loop cursor < queue.len() {
+        current: queue[cursor].copy() // copy: enqueueing may relocate the queue.
+        depth: depths[cursor] + 1
+        cursor += 1
+        if depth > limit { break }
+        slot: slots.get(current) ?? skip
+        ^emitted: [String:Bool]{}
+        loop at in adjacent[slot] {
+            call: calls[at]
+            target: call.declaration ?? skip
+            next: if upstream { call.caller_identity.copy() } else { target.copy() }
+            if emitted.has_key(next) { skip }
+            emitted[next] = true
+            edges.push(edge(call, depth))
+            if seen.has_key(next) { skip }
+            seen[next] = true
+            queue.push(next)
+            depths.push(depth)
+        }
+    }
+    edges
+}
+
+SemImpact: struct {
+    symbol: String,
+    found: Bool{false},
+    status: String{"not_found"},
+    scope: String,
+    identity: String{""},
+    origin: String{"unknown"},
+    depth_limit: Int,
+    definition_module: String?{None},
+    references: [types.SemRef]{[types.SemRef]{}},
+    call_sites: [SemImpactEdge]{[SemImpactEdge]{}},
+    upstream_callers: [SemImpactEdge]{[SemImpactEdge]{}},
+    downstream_callees: [SemImpactEdge]{[SemImpactEdge]{}},
+    revision: types.SemRevision,
+    inputs: [types.SemDocSource],
+    exclusions: [String]{[String]{}},
+
+    to_json: fn(self) -> String {
+        refs: [loop reference in self.references { "{{\"depth\":1,\"name\":{json_mod.quote2(reference.name)},\"module_path\":{json_mod.quote2(reference.module_path)},\"span\":{{\"start\":{reference.span.start},\"end\":{reference.span.end}}}}}" }]
+        location: if self.definition_module == .Val(label) { json_mod.quote2(label) } else { "null" }
+        inputs: [loop source in self.inputs { "{{\"path\":{json_mod.quote2(source.label)},\"module\":{json_mod.quote2(source.module_name)},\"origin\":{json_mod.quote2(source.origin)},\"sha256\":{json_mod.quote2(source.digest)}}}" }]
+        exclusions: [loop reason in self.exclusions { json_mod.quote2(reason) }]
+        ^body: "{{\"symbol\":{json_mod.quote2(self.symbol)},\"found\":{self.found},\"depth_limit\":{self.depth_limit},\"definition_module\":{location},\"references\":[{refs.join(",")}],\"call_sites\":{edges_json(self.call_sites)},\"upstream_callers\":{edges_json(self.upstream_callers)},\"downstream_callees\":{edges_json(self.downstream_callees)}"
+        body += ",\"status\":{json_mod.quote2(self.status)},\"definition_identity\":{json_mod.quote2(self.identity)},\"origin\":{json_mod.quote2(self.origin)},\"observation_scope\":{json_mod.quote2(self.scope)},\"runtime_reachability\":\"unknown\",\"exclusions\":[{exclusions.join(",")}]"
+        body += ",\"source_snapshot\":{json_mod.quote2(self.revision.source_snapshot)},\"build_identity\":{json_mod.quote2(self.revision.build_identity)},\"target_scope\":{json_mod.quote2(self.revision.target_scope)},\"inputs\":[{inputs.join(",")}]}}"
+        body
+    }
+}
+
+impact: fn(index: types.SemIndex, symbol: String, depth: Int, mode: String{"static"}) -> SemImpact {
+    ^report: SemImpact{symbol: symbol.copy(), depth_limit: depth, scope: mode.copy(), revision: graph.revision(index), inputs: index.sources.copy()}
+    if mode != "static" {
+        report.status = "unsupported"
+        report.exclusions.push("no observations in a checked source index")
+        return report
+    }
+    ^selected: Int?{None}
+    loop (at, definition) in index.definitions {
+        row: definition.def
+        if row.kind == .Local(_, _) || row.kind == .Param(_) { skip }
+        if row.name != symbol && row.identity != symbol && types.identity_path(row.identity) != symbol { skip }
+        if selected != None {
+            report.status = "ambiguous"
+            return report
+        }
+        selected = Val(at)
+    }
+    if selected == .Val(at) {
+        row: index.definitions[at].def
+        report.found = true
+        report.status = "found"
+        report.definition_module = Val(row.module_path.copy())
+        report.identity = row.identity.copy()
+        loop source in index.sources {
+            if source.label == row.module_path { report.origin = source.origin.copy() }
+        }
+        if row.kind == .Function(callable) && callable.foreign_boundary {
+            report.origin = "external"
+            report.exclusions.push("foreign implementation")
+        }
+        loop reference in index.references {
+            if reference.target == .Val(anchor) && anchor.semantic_identity == Val(row.identity) { report.references.push(reference.copy()) }
+        }
+    }
+    target: if report.found { report.identity.copy() } else { "declared:{symbol}" }
+    ^unresolved: 0
+    loop call in index.calls {
+        if call.declaration == None { unresolved += 1 }
+        if call.declaration == .Val(declaration) && declaration == target { report.call_sites.push(edge(call, 1)) }
+    }
+    if unresolved > 0 { report.exclusions.push("{unresolved} unresolved call sites in index") }
+    if !report.found {
+        if report.call_sites.len() != 0 {
+            report.identity = target
+            report.status = "excluded"
+            report.origin = "external"
+            report.exclusions.push("declaration outside checked sources")
+        }
+        return report
+    }
+    report.upstream_callers = walk(index.calls, [String]{target.copy()}, depth, true)
+    report.downstream_callees = walk(index.calls, [String]{target}, depth, false)
+    report
+}

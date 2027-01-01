@@ -4157,6 +4157,20 @@ derive_index_codec_methods: fn(ast_names: names_mod.NameTable, index: ^shared3.D
     }
 }
 
+derive_index_codec_methods_ids: fn(verb_ids: [U32], index: ^shared3.DeriveItemIndex, type_name_value: String, methods: [foundation.Func]) {
+    if methods.len() == 0 { return }
+    n_codecs: DERIVE_CODEC_METHODS.len()
+    loop method in methods {
+        mid: method.name.id
+        loop c_idx in 0..<n_codecs {
+            if verb_ids[c_idx] != U32{0} && mid == verb_ids[c_idx] {
+                slot: derive_index_pair(^index, type_name_value, DERIVE_CODEC_METHODS[c_idx].name)
+                index.codec_method[slot] = true
+            }
+        }
+    }
+}
+
 // The sources of one (type, trait) impl pair: bit 1 a written impl item or
 // inline trait block, bit 2 a compiler-generated one (a generated codec impl
 // item, or a derived inline block).
@@ -4211,11 +4225,23 @@ codec_names_has: fn(codecs: shared3.CodecNames, trait_name: String, leaf: String
     codecs.held.get(slot) != None
 }
 
+codec_names_has_id: fn(codecs: shared3.CodecNames, trait_id: Int, leaf: String) -> Bool {
+    if trait_id < 0 { return false }
+    leaf_name: names_mod.name_find(codecs.names, leaf) ?? return false
+    codecs.held.get((trait_id << 32) | names_mod.name_index(leaf_name)) != None
+}
+
 // A data format spelling's codec is the one written for the tree it spells
 // (sema_data_trait_owner), when `codecs` holds that.
 codec_names_tree_has: fn(codecs: shared3.CodecNames, trait_name: String, leaf: String) -> Bool {
     owner: shared3.data_trait_owner(leaf, trait_name) ?? return false
     codec_names_has(codecs, trait_name, owner)
+}
+
+codec_names_tree_has_id: fn(codecs: shared3.CodecNames, trait_id: Int, trait_name: String, leaf: String) -> Bool {
+    if trait_id < 0 { return false }
+    owner: shared3.data_trait_owner(leaf, trait_name) ?? return false
+    codec_names_has_id(codecs, trait_id, owner)
 }
 
 // The node of the candidate named `name`.
@@ -4581,14 +4607,13 @@ DeriveForeignScan: struct {
 }
 
 derive_foreign_scan_range: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], from: Int, to: Int) -> DeriveForeignScan {
-    ^type_delta: [foundation.InternerDelta]{}
     ^indexes: [shared3.DeriveItemIndex]{}
+    indexes.try_reserve(to - from) !! ()
     ^held_names: [[String]]{}
+    held_names.try_reserve(to - from) !! ()
     loop index in from..<to {
         indexes.push(shared3.derive_item_index(ast_names, inputs[index].program.items))
-        ^names: [String]{}
-        loop item in inputs[index].program.items { shared3.derive_held_type_names(type_table, ^type_delta, item, ^names) }
-        held_names.push(^^names)
+        held_names.push(shared3.derive_collect_module_held_names(ast_names, inputs[index]))
     }
     DeriveForeignScan{indexes: ^^indexes, held_names: ^^held_names}
 }
@@ -4615,19 +4640,121 @@ derive_foreign_scan_spawn: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
 }
 
-priv DeriveCodecCandidateRow: struct {
+DeriveCodecCandidateRow: struct {
     name: String,
     module_index: Int,
     position: Int,
 }
 
-priv DeriveCodecCollectPart: struct {
+DeriveCodecCollectPart: struct {
     written: [String],
     candidates: [DeriveCodecCandidateRow],
 }
 
+// Single-pass collector for all codec traits (`codec_names`) over one module's
+// items using its L1-hot `DeriveItemIndex`, checking `derive_syntax_*_auto_ok`
+// at most once per nominal across all codecs.
+derive_codec_collect_module_all_with: fn(ast_names: names_mod.NameTable, mod_index: shared3.DeriveItemIndex, input: shared3.RegistrationModuleInput, module_index: Int, codec_names: [String], codec_name_ids: [U32], written_out: ^[[String]], candidates_out: ^[[DeriveCodecCandidateRow]]) {
+    if input.program.items.len() == 0 { return }
+    if mod_index.keys.texts.len() <= 1 && !mod_index.has_type_alias { return }
+    n_codecs: codec_names.len()
+    loop (position, item) in input.program.items {
+        if item == {
+            .Struct(definition) -> {
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                ^auto_checked: false
+                ^auto_ok: false
+                has_derives: definition.derives.len() > 0
+                loop c_idx in 0..<n_codecs {
+                    trait_name: codec_names[c_idx]
+                    if (has_derives && shared3.derive_has_name(ast_names, definition.derives, trait_name)) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written_out[c_idx].push(name.copy())
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                    if !requested { skip }
+                    if !auto_checked {
+                        auto_ok = shared3.derive_syntax_struct_auto_ok(definition)
+                        auto_checked = true
+                    }
+                    if !auto_ok { skip }
+                    candidates_out[c_idx].push(DeriveCodecCandidateRow{name: name.copy(), module_index: module_index, position: position})
+                }
+            }
+            .Enum(definition) -> {
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                ^auto_checked: false
+                ^auto_ok: false
+                has_derives: definition.derives.len() > 0
+                loop c_idx in 0..<n_codecs {
+                    trait_name: codec_names[c_idx]
+                    if (has_derives && shared3.derive_has_name(ast_names, definition.derives, trait_name)) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written_out[c_idx].push(name.copy())
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                    if !requested { skip }
+                    if !auto_checked {
+                        auto_ok = shared3.derive_syntax_enum_auto_ok(definition)
+                        auto_checked = true
+                    }
+                    if !auto_ok { skip }
+                    candidates_out[c_idx].push(DeriveCodecCandidateRow{name: name.copy(), module_index: module_index, position: position})
+                }
+            }
+            .Distinct(definition) -> {
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                has_derives: definition.derives.len() > 0
+                loop c_idx in 0..<n_codecs {
+                    trait_name: codec_names[c_idx]
+                    if (has_derives && shared3.derive_has_name(ast_names, definition.derives, trait_name)) || derive_has_trait_impl(mod_index, name, trait_name) {
+                        written_out[c_idx].push(name.copy())
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                    if !requested { skip }
+                    candidates_out[c_idx].push(DeriveCodecCandidateRow{name: name.copy(), module_index: module_index, position: position})
+                }
+            }
+            .TypeAlias(definition) -> {
+                name: names_mod.ast_name_text(ast_names, definition.name)
+                loop c_idx in 0..<n_codecs {
+                    trait_name: codec_names[c_idx]
+                    if derive_has_trait_impl(mod_index, name, trait_name) {
+                        written_out[c_idx].push(name.copy())
+                        skip
+                    }
+                    if derive_has_codec_method(mod_index, name, trait_name) { skip }
+                    candidates_out[c_idx].push(DeriveCodecCandidateRow{name: name.copy(), module_index: module_index, position: position})
+                }
+            }
+            .Impl(definition) -> {
+                tid: definition.trait_name.id
+                if tid == U32{0} { skip }
+                loop c_idx in 0..<n_codecs {
+                    if codec_name_ids[c_idx] != U32{0} && tid == codec_name_ids[c_idx] {
+                        written_out[c_idx].push(foundation.symbol_key_leaf(names_mod.ast_name_text(ast_names, definition.type_name)))
+                    }
+                }
+            }
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+derive_codec_collect_module_all: fn(ast_names: names_mod.NameTable, mod_index: shared3.DeriveItemIndex, input: shared3.RegistrationModuleInput, module_index: Int, codec_names: [String], written_out: ^[[String]], candidates_out: ^[[DeriveCodecCandidateRow]]) {
+    codec_name_ids: [loop c_idx in 0..<codec_names.len() {
+        if names_mod.name_find(ast_names, codec_names[c_idx]) == .Val(nid) { nid.id } else { U32{0} }
+    }]
+    derive_codec_collect_module_all_with(ast_names, mod_index, input, module_index, codec_names, codec_name_ids, ^written_out, ^candidates_out)
+}
+
 priv derive_codec_collect_module: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, mod_index: shared3.DeriveItemIndex, input: shared3.RegistrationModuleInput, module_index: Int, trait_name: String, written: ^[String], candidates: ^[DeriveCodecCandidateRow]) {
     if input.program.items.len() == 0 { return }
+    if mod_index.keys.texts.len() <= 1 && !mod_index.has_type_alias { return }
     loop (position, item) in input.program.items {
         if item == {
             .Struct(definition) -> {
@@ -4637,10 +4764,9 @@ priv derive_codec_collect_module: fn(type_table: foundation.Interner, type_delta
                     skip
                 }
                 if derive_has_codec_method(mod_index, name, trait_name) { skip }
-                if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
-                    skip
-                }
-                if !type_metadata.struct_auto_ok(type_table, ^type_delta, definition) { skip }
+                requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                if !requested { skip }
+                if !shared3.derive_syntax_struct_auto_ok(definition) { skip }
                 candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
             }
             .Enum(definition) -> {
@@ -4650,10 +4776,9 @@ priv derive_codec_collect_module: fn(type_table: foundation.Interner, type_delta
                     skip
                 }
                 if derive_has_codec_method(mod_index, name, trait_name) { skip }
-                if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
-                    skip
-                }
-                if !type_metadata.enum_auto_ok(type_table, ^type_delta, definition) { skip }
+                requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                if !requested { skip }
+                if !shared3.derive_syntax_enum_auto_ok(definition) { skip }
                 candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
             }
             .Distinct(definition) -> {
@@ -4663,9 +4788,8 @@ priv derive_codec_collect_module: fn(type_table: foundation.Interner, type_delta
                     skip
                 }
                 if derive_has_codec_method(mod_index, name, trait_name) { skip }
-                if !(owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
-                    skip
-                }
+                requested: if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, input.program.tables, input.program.tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }
+                if !requested { skip }
                 candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
             }
             .TypeAlias(definition) -> {
@@ -4757,6 +4881,100 @@ priv derive_fields_ready_parts: fn(ast_names: names_mod.NameTable, indexes: [sha
     done
 }
 
+// Fixed-point readiness over pre-collected `written` and `candidates` (built
+// during `registration_foreign_scan_parts`, skipping the redundant 2,200-module
+// AST re-walk).
+derive_codec_ready_collected: fn(ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], readiness: ^DeriveReadiness, inputs: [shared3.RegistrationModuleInput], trait_name: String, written_in: ^^[String], candidates_in: ^^[DeriveCodecCandidateRow], ready: ^shared3.CodecNames, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    ^cands: ^^candidates_in
+    written: ^^written_in
+    readiness.trait_name = trait_name.copy()
+    readiness.candidate_names = names_mod.name_table_sized(cands.len() * 2 + 4)
+    readiness.candidate_nodes = [Int]{-1}
+    readiness.foreign = shared3.CodecNames{names: names_mod.name_table_sized(written.len() + 4)}
+    ^names: [String]{}
+    ^node_modules: [Int]{}
+    ^node_positions: [Int]{}
+    names.try_reserve(cands.len()) !! ()
+    node_modules.try_reserve(cands.len()) !! ()
+    node_positions.try_reserve(cands.len()) !! ()
+    loop i in 0..<cands.len() {
+        id: names_mod.name_index(names_mod.name_intern(^readiness.candidate_names, cands[i].name))
+        if id < readiness.candidate_nodes.len() {
+            if readiness.candidate_nodes[id] >= 0 { skip }
+            readiness.candidate_nodes[id] = names.len()
+        } else {
+            loop readiness.candidate_nodes.len() <= id { readiness.candidate_nodes.push(-1) }
+            readiness.candidate_nodes[id] = names.len()
+        }
+        names.push(replace(^cands[i].name, ""))
+        node_modules.push(cands[i].module_index)
+        node_positions.push(cands[i].position)
+    }
+    foreign_trait_id: names_mod.name_index(names_mod.name_intern(^readiness.foreign.names, trait_name))
+    loop leaf in written { shared3.codec_names_add_id(^readiness.foreign, foreign_trait_id, leaf) }
+    ready_trait_id: names_mod.name_index(names_mod.name_intern(^ready.names, trait_name))
+    if names.len() > 0 {
+        ^failed: [Bool]{}
+        ^dependents: [[Int]]{}
+        failed.try_reserve(names.len()) !! ()
+        dependents.try_reserve(names.len()) !! ()
+        loop _ in names {
+            failed.push(false)
+            dependents.push([Int]{})
+        }
+        check_workers: threads_mod.compiler_threads_admit(threads, names.len(), names.len(), 8, 0, 0)
+        if check_workers <= 1 {
+            ^relied_on: [Int]{}
+            loop (node, module_index) in node_modules {
+                relied_on.clear()
+                if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
+                    loop dependency in relied_on {
+                        if dependency != node { dependents[dependency].push(node) }
+                    }
+                } else { failed[node] = true }
+            }
+        } else {
+            ^weights: [Int]{}
+            weights.try_reserve(names.len()) !! ()
+            ^total_w: 0
+            loop node in 0..<names.len() {
+                w: if inputs[node_modules[node]].program.items[node_positions[node]] == {
+                    .Struct(d) -> 1 + d.fields.len()
+                    .Enum(d) -> 1 + d.variants.len()
+                    .Distinct(_) | .TypeAlias(_) | .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> 1
+                }
+                weights.push(w)
+                total_w += w
+            }
+            ^bounds: [Int]{0}
+            bounds.try_reserve(check_workers + 1) !! ()
+            ^acc: 0
+            ^cursor: 0
+            loop k in 1..<check_workers {
+                target: k * total_w /% check_workers
+                loop cursor < names.len() && acc < target {
+                    acc += weights[cursor]
+                    cursor += 1
+                }
+                bounds.push(cursor)
+            }
+            bounds.push(names.len())
+            parts: derive_fields_ready_parts(ast_names, indexes, readiness, inputs, node_modules, node_positions, bounds, 0)
+            loop part in parts {
+                loop node in part.failed { failed[node] = true }
+                loop ei in 0..<part.edges_dep.len() {
+                    dependents[part.edges_dep[ei]].push(part.edges_node[ei])
+                }
+            }
+        }
+        derive_fail_dependents(^failed, dependents)
+        loop (node, name) in names {
+            if !failed[node] { shared3.codec_names_add_id(^ready, ready_trait_id, name) }
+        }
+    }
+    loop leaf in written { shared3.codec_names_add_id(^ready, ready_trait_id, leaf) }
+}
+
 // One codec's graph-wide fixed point, into `ready`: a type has it when it
 // asks for it explicitly or writes it (`readiness.foreign`), or when the
 // structural auto-derive selects it over every module at once, as
@@ -4771,10 +4989,13 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
     ^names: [String]{}
     ^node_modules: [Int]{}
     ^node_positions: [Int]{}
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 8, 0, 0)
     if workers <= 1 {
         ^part: derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, 0, inputs.len())
         written = replace(^part.written, [String]{})
+        names.try_reserve(part.candidates.len()) !! ()
+        node_modules.try_reserve(part.candidates.len()) !! ()
+        node_positions.try_reserve(part.candidates.len()) !! ()
         loop i in 0..<part.candidates.len() {
             if derive_candidate(readiness, part.candidates[i].name) != None { skip }
             derive_candidate_add(^readiness, part.candidates[i].name, names.len())
@@ -4788,6 +5009,16 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
         loop input in inputs { weights.push(1 + input.program.items.len()) }
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         ^parts: derive_codec_collect_parts(type_table, ast_names, indexes, inputs, trait_name, bounds, 0)
+        ^total_written: 0
+        ^total_cands: 0
+        loop p in 0..<parts.len() {
+            total_written += parts[p].written.len()
+            total_cands += parts[p].candidates.len()
+        }
+        written.try_reserve(total_written) !! ()
+        names.try_reserve(total_cands) !! ()
+        node_modules.try_reserve(total_cands) !! ()
+        node_positions.try_reserve(total_cands) !! ()
         loop p in 0..<parts.len() {
             written.extend(replace(^parts[p].written, [String]{}))
             loop i in 0..<parts[p].candidates.len() {
@@ -4809,7 +5040,7 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
             failed.push(false)
             dependents.push([Int]{})
         }
-        check_workers: threads_mod.compiler_threads_admit(threads, names.len(), names.len(), 32, 0, 0)
+        check_workers: threads_mod.compiler_threads_admit(threads, names.len(), names.len(), 8, 0, 0)
         if check_workers <= 1 {
             ^relied_on: [Int]{}
             loop (node, module_index) in node_modules {
@@ -6140,59 +6371,101 @@ DeriveItemIndex: struct {
     nominal_rows: [Int],
     distinct: [Bool],
     codec_method: [Int:Bool],
+    has_type_alias: Bool{false},
 }
 
-derive_item_index: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> DeriveItemIndex {
+derive_codec_verb_ids: fn(ast_names: names_mod.NameTable) -> [U32] {
+    [loop codec in DERIVE_CODEC_METHODS {
+        if names_mod.name_find(ast_names, codec.verb) == .Val(nid) { nid.id } else { U32{0} }
+    }]
+}
+
+derive_codec_trait_ids: fn(ast_names: names_mod.NameTable) -> [U32] {
+    [loop codec in DERIVE_CODEC_METHODS {
+        if names_mod.name_find(ast_names, codec.name) == .Val(nid) { nid.id } else { U32{0} }
+    }]
+}
+
+derive_item_index_with: fn(ast_names: names_mod.NameTable, items: [foundation.Item], has_codec_verb: Bool, codec_verb_ids: [U32], codec_trait_ids: [U32]) -> DeriveItemIndex {
     ^relevant: 0
+    ^has_type_alias: false
     loop item in items {
         if item == {
             .Impl(_) | .Struct(_) | .Enum(_) | .Distinct(_) -> relevant += 1
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            .TypeAlias(_) -> has_type_alias = true
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     if relevant == 0 {
-        return DeriveItemIndex{keys: names_mod.name_table_sized(1), impl_flags: [Int:Int]{}, nominal_rows: [Int]{-1}, distinct: [Bool]{false}, codec_method: [Int:Bool]{}}
+        return DeriveItemIndex{keys: names_mod.name_table_sized(1), impl_flags: [Int:Int]{}, nominal_rows: [Int]{-1}, distinct: [Bool]{false}, codec_method: [Int:Bool]{}, has_type_alias: has_type_alias}
     }
-    ^index: DeriveItemIndex{keys: names_mod.name_table_sized(relevant * 2 + 4), impl_flags: [Int:Int]{}, nominal_rows: [Int]{-1}, distinct: [Bool]{false}, codec_method: [Int:Bool]{}}
+    ^index: DeriveItemIndex{keys: names_mod.name_table_sized(relevant * 2 + 4), impl_flags: [Int:Int]{}, nominal_rows: [Int]{-1}, distinct: [Bool]{false}, codec_method: [Int:Bool]{}, has_type_alias: has_type_alias}
     loop (position, item) in items {
         if item == {
             .Impl(definition) -> {
-                slot: derive_index_pair(^index, names_mod.ast_name_text(ast_names, definition.type_name), names_mod.ast_name_text(ast_names, definition.trait_name))
+                tname: names_mod.ast_name_text(ast_names, definition.type_name)
+                trname: names_mod.ast_name_text(ast_names, definition.trait_name)
+                slot: derive_index_pair(^index, tname, trname)
                 index.impl_flags[slot] = derive_impl_flags(index.impl_flags.get(slot) ?? 0, definition.is_lazy_derive)
-                if !derive_is_codec_trait(names_mod.ast_name_text(ast_names, definition.trait_name)) {
-                    derive_index_codec_methods(ast_names, ^index, names_mod.ast_name_text(ast_names, definition.type_name), definition.methods)
+                if has_codec_verb && definition.methods.len() > 0 {
+                    tr_id: definition.trait_name.id
+                    is_codec: loop cid in codec_trait_ids { if cid != U32{0} && cid == tr_id { break true } } ?? false
+                    if !is_codec {
+                        derive_index_codec_methods_ids(codec_verb_ids, ^index, tname, definition.methods)
+                    }
                 }
             }
             .Struct(definition) -> {
+                dname: names_mod.ast_name_text(ast_names, definition.name)
                 loop block in definition.trait_impls {
-                    slot: derive_index_pair(^index, names_mod.ast_name_text(ast_names, definition.name), names_mod.ast_name_text(ast_names, block.trait_name))
+                    trname: names_mod.ast_name_text(ast_names, block.trait_name)
+                    slot: derive_index_pair(^index, dname, trname)
                     index.impl_flags[slot] = derive_impl_flags(index.impl_flags.get(slot) ?? 0, block.compiler_generated)
-                    if !derive_is_codec_trait(names_mod.ast_name_text(ast_names, block.trait_name)) {
-                        derive_index_codec_methods(ast_names, ^index, names_mod.ast_name_text(ast_names, definition.name), block.methods)
+                    if has_codec_verb && block.methods.len() > 0 {
+                        tr_id: block.trait_name.id
+                        is_codec: loop cid in codec_trait_ids { if cid != U32{0} && cid == tr_id { break true } } ?? false
+                        if !is_codec {
+                            derive_index_codec_methods_ids(codec_verb_ids, ^index, dname, block.methods)
+                        }
                     }
                 }
-                derive_index_codec_methods(ast_names, ^index, names_mod.ast_name_text(ast_names, definition.name), definition.methods)
-                derive_index_nominal(^index, names_mod.ast_name_text(ast_names, definition.name), position)
+                if has_codec_verb { derive_index_codec_methods_ids(codec_verb_ids, ^index, dname, definition.methods) }
+                derive_index_nominal(^index, dname, position)
             }
             .Enum(definition) -> {
+                dname: names_mod.ast_name_text(ast_names, definition.name)
                 loop block in definition.trait_impls {
-                    slot: derive_index_pair(^index, names_mod.ast_name_text(ast_names, definition.name), names_mod.ast_name_text(ast_names, block.trait_name))
+                    trname: names_mod.ast_name_text(ast_names, block.trait_name)
+                    slot: derive_index_pair(^index, dname, trname)
                     index.impl_flags[slot] = derive_impl_flags(index.impl_flags.get(slot) ?? 0, block.compiler_generated)
-                    if !derive_is_codec_trait(names_mod.ast_name_text(ast_names, block.trait_name)) {
-                        derive_index_codec_methods(ast_names, ^index, names_mod.ast_name_text(ast_names, definition.name), block.methods)
+                    if has_codec_verb && block.methods.len() > 0 {
+                        tr_id: block.trait_name.id
+                        is_codec: loop cid in codec_trait_ids { if cid != U32{0} && cid == tr_id { break true } } ?? false
+                        if !is_codec {
+                            derive_index_codec_methods_ids(codec_verb_ids, ^index, dname, block.methods)
+                        }
                     }
                 }
-                derive_index_codec_methods(ast_names, ^index, names_mod.ast_name_text(ast_names, definition.name), definition.methods)
-                derive_index_nominal(^index, names_mod.ast_name_text(ast_names, definition.name), position)
+                if has_codec_verb { derive_index_codec_methods_ids(codec_verb_ids, ^index, dname, definition.methods) }
+                derive_index_nominal(^index, dname, position)
             }
             .Distinct(definition) -> {
-                index.distinct[derive_index_id(^index, names_mod.ast_name_text(ast_names, definition.name))] = true
-                derive_index_nominal(^index, names_mod.ast_name_text(ast_names, definition.name), position)
+                dname: names_mod.ast_name_text(ast_names, definition.name)
+                index.distinct[derive_index_id(^index, dname)] = true
+                derive_index_nominal(^index, dname, position)
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     index
+}
+
+derive_item_index: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> DeriveItemIndex {
+    codec_verb_ids: derive_codec_verb_ids(ast_names)
+    ^has_codec_verb: false
+    loop vid in codec_verb_ids { if vid != U32{0} { has_codec_verb = true } }
+    codec_trait_ids: derive_codec_trait_ids(ast_names)
+    derive_item_index_with(ast_names, items, has_codec_verb, codec_verb_ids, codec_trait_ids)
 }
 
 // An `Encode`/`Decode` impl is the codec itself; any other impl's `encode` or
@@ -6213,6 +6486,10 @@ CodecNames: struct {
 
 codec_names_add: fn(codecs: ^CodecNames, trait_name: String, leaf: String) {
     codecs.held[names_mod.name_pair_slot(^codecs.names, trait_name, leaf)] = true
+}
+
+codec_names_add_id: fn(codecs: ^CodecNames, trait_id: Int, leaf: String) {
+    codecs.held[(trait_id << 32) | names_mod.name_index(names_mod.name_intern(^codecs.names, leaf))] = true
 }
 
 TIME_MONOTONIC_TYPES: #run derive_core_time_monotonic_types(CORE_TIME_SOURCE)
@@ -6241,13 +6518,187 @@ derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
     name == "Range" || name == "TLSVersion" || name == "EncodingErrorKind" || name == "EncodingFormat" || name == "EncodingCause" || name == "EncodingError" || name == "EncodingLimits" || name == "DataError" || name == "DataErrorKind" || name == "DataLimits" || name == "ComputeError"
 }
 
+derive_syntax_field_auto_ok: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) | .Named(_) | .Never -> true
+        .List(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> derive_syntax_field_auto_ok(inner)
+        .Map(key, _, value) | .Result(key, value) -> derive_syntax_field_auto_ok(key) && derive_syntax_field_auto_ok(value)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if !derive_syntax_field_auto_ok(field.ty) { return false }
+            }
+            true
+        }
+        .Union(members) -> {
+            loop member in members {
+                if !derive_syntax_field_auto_ok(member) { return false }
+            }
+            true
+        }
+        .Apply(name, _) -> name != "SharedGuard"
+        .Shared(_) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> false
+    }
+}
+
+derive_syntax_struct_auto_ok: fn(definition: foundation.StructDef) -> Bool {
+    if definition.is_linear { return false }
+    if !foundation.ast_struct_is_data(definition) { return false }
+    if items_mod.ast_struct_role_impl(definition, names_mod.NAME_MARKER) != None || items_mod.ast_struct_role_impl(definition, names_mod.NAME_EFFECT) != None { return false }
+    loop field in definition.fields {
+        if field.computed != None { skip }
+        if !derive_syntax_field_auto_ok(field.ty) { return false }
+    }
+    true
+}
+
+derive_syntax_enum_auto_ok: fn(definition: foundation.EnumDef) -> Bool {
+    if definition.is_linear { return false }
+    loop variant in definition.variants {
+        ok: if variant.payload == {
+            .Unit -> true
+            .Single(ty, _) -> derive_syntax_field_auto_ok(ty)
+            .Named(fields) -> (loop field in fields {
+                if !derive_syntax_field_auto_ok(field.ty) { break false }
+            } ?? true)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv derive_item_codec_possible: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], auto_default: Bool) -> Bool {
+    if markers.len() == 0 { return auto_default }
+    loop codec in DERIVE_CODEC_METHODS {
+        if owned_traits.owned_trait_requested(ast_names, tables, tables, markers, codec.name) ?? auto_default {
+            return true
+        }
+    }
+    false
+}
+
+priv derive_held_leaf_is_builtin_codec: fn(leaf: String) -> Bool {
+    leaf == "Int" || leaf == "Float" || leaf == "Bool" || leaf == "String" || leaf == "Char" || leaf == "U8" || leaf == "Decimal" || leaf == "Duration" || leaf == "Never"
+}
+
+priv derive_push_held_dedup: fn(seen: ^names_mod.NameTable, names: ^[String], leaf: String) {
+    if derive_held_leaf_is_builtin_codec(leaf) { return }
+    before: names_mod.name_count(seen)
+    if names_mod.name_index(names_mod.name_intern(^seen, leaf)) >= before {
+        names.push(leaf.copy())
+    }
+}
+
+priv derive_held_syntax_type_names_dedup: fn(ty: foundation.Type, seen: ^names_mod.NameTable, names: ^[String]) {
+    if ty == {
+        .Never -> {}
+        .Named(name) -> derive_push_held_dedup(^seen, ^names, foundation.symbol_key_leaf(name))
+        .Apply(name, args) -> {
+            derive_push_held_dedup(^seen, ^names, foundation.symbol_key_leaf(name))
+            loop arg in args { derive_held_syntax_type_names_dedup(arg, ^seen, ^names) }
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> {
+            derive_held_syntax_type_names_dedup(inner, ^seen, ^names)
+        }
+        .Map(key, _, value) -> {
+            derive_held_syntax_type_names_dedup(key, ^seen, ^names)
+            derive_held_syntax_type_names_dedup(value, ^seen, ^names)
+        }
+        .Result(ok, err) -> {
+            derive_held_syntax_type_names_dedup(ok, ^seen, ^names)
+            derive_held_syntax_type_names_dedup(err, ^seen, ^names)
+        }
+        .Tuple(fields) -> {
+            loop field in fields { derive_held_syntax_type_names_dedup(field.ty, ^seen, ^names) }
+        }
+        .Union(members) -> {
+            loop member in members { derive_held_syntax_type_names_dedup(member, ^seen, ^names) }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+    }
+}
+
+// Fast module-level gate: true only when this module contains a declaration
+// that can actually invoke `derive_auto_selected` for a codec trait and read a
+// foreign type name.
+derive_input_may_auto_codec: fn(ast_names: names_mod.NameTable, input: RegistrationModuleInput) -> Bool {
+    if input.source_file == prelude_derives.PRELUDE_ERROR_SOURCE_PATH { return false }
+    if input.program.applied_rules.len() > 0 || input.program.rule_facts.len() > 0 { return true }
+    loop item in input.program.items {
+        if item == {
+            .Struct(d) -> {
+                if d.fields.len() > 0 && derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) && derive_syntax_struct_auto_ok(d) {
+                    return true
+                }
+            }
+            .Enum(d) -> {
+                has_payload: loop v in d.variants {
+                    if v.payload != .Unit { break true }
+                } ?? false
+                if has_payload && derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) && derive_syntax_enum_auto_ok(d) {
+                    return true
+                }
+            }
+            .Distinct(d) -> {
+                if derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) {
+                    return true
+                }
+            }
+            .Comptime(_) -> return true
+            .Module(m) -> if m.body != None || items_mod.ast_module_is_template(m) || items_mod.ast_module_is_instance(m) { return true }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) -> {}
+        }
+    }
+    false
+}
+
+// Deduplicated foreign leaf names held by declarations in `input` that can
+// actually auto-derive a codec. Skips builtin codec scalars and modules with
+// no codec candidates.
+derive_collect_module_held_names: fn(ast_names: names_mod.NameTable, input: RegistrationModuleInput) -> [String] {
+    if input.program.items.len() == 0 { return [String]{} }
+    ^seen: names_mod.name_table_sized(4)
+    ^names: [String]{}
+    conservative: input.program.applied_rules.len() > 0 || input.program.rule_facts.len() > 0
+    loop item in input.program.items {
+        if item == {
+            .Struct(d) -> {
+                if d.fields.len() == 0 { skip }
+                if !conservative && (!derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) || !derive_syntax_struct_auto_ok(d)) { skip }
+                loop field in d.fields {
+                    if field.computed == None { derive_held_syntax_type_names_dedup(field.ty, ^seen, ^names) }
+                }
+            }
+            .Enum(d) -> {
+                if !conservative && (!derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) || !derive_syntax_enum_auto_ok(d)) { skip }
+                loop variant in d.variants {
+                    if variant.payload == {
+                        .Unit -> {}
+                        .Single(ty, _) -> derive_held_syntax_type_names_dedup(ty, ^seen, ^names)
+                        .Named(fields) -> {
+                            loop field in fields { derive_held_syntax_type_names_dedup(field.ty, ^seen, ^names) }
+                        }
+                    }
+                }
+            }
+            .Distinct(d) -> {
+                if !conservative && !derive_item_codec_possible(ast_names, input.program.tables, d.type_markers, d.auto_derive_default) { skip }
+                derive_held_syntax_type_names_dedup(d.base, ^seen, ^names)
+            }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    ^^names
+}
+
 // `foreign` holds the codecs other modules give the types this module's
 // declarations hold (sema_derive_foreign_codecs); empty for any other trait.
 // A distinct type is a candidate for a codec only: it codes as its base
 // unless `#!Codable` refuses it.
 // The result holds the names of the selected declarations.
 derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], index: DeriveItemIndex, trait_name: String, foreign: CodecNames) -> names_mod.NameTable {
-    ^readiness: DeriveReadiness{trait_name: trait_name.copy(), candidate_names: names_mod.name_table_sized(items.len() + 1), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: foreign.copy(), global: false}
+    is_codec: derive_is_codec_trait(trait_name)
+    init_cap: if items.len() < 16 { items.len() + 1 } else { 16 }
+    ^readiness: DeriveReadiness{trait_name: trait_name.copy(), candidate_names: names_mod.name_table_sized(init_cap), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: CodecNames{}, global: false}
     ^names: [String]{}
     ^node_positions: [Int]{}
     loop (position, item) in items {
@@ -6257,10 +6708,10 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
                 if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
                     skip
                 }
-                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                if !(if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }) {
                     skip
                 }
-                if !type_metadata.struct_auto_ok(type_table, ^type_delta, definition) { skip }
+                if !derive_syntax_struct_auto_ok(definition) { skip }
                 derive_candidate_add(^readiness, name, names.len())
                 names.push(name)
                 node_positions.push(position)
@@ -6270,21 +6721,21 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
                 if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
                     skip
                 }
-                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                if !(if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }) {
                     skip
                 }
-                if !type_metadata.enum_auto_ok(type_table, ^type_delta, definition) { skip }
+                if !derive_syntax_enum_auto_ok(definition) { skip }
                 derive_candidate_add(^readiness, name, names.len())
                 names.push(name)
                 node_positions.push(position)
             }
             .Distinct(definition) -> {
-                if !derive_is_codec_trait(trait_name) { skip }
+                if !is_codec { skip }
                 name: names_mod.ast_name_text(ast_names, definition.name)
                 if derive_candidate(readiness, name) != None || derive_has_trait_impl(index, name, trait_name) || derive_key_supplies(index, name, trait_name) || derive_has_codec_method(index, name, trait_name) {
                     skip
                 }
-                if !(owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default) {
+                if !(if definition.type_markers.len() == 0 { definition.auto_derive_default } else { owned_traits.owned_trait_requested(ast_names, tables, tables, definition.type_markers, trait_name) ?? definition.auto_derive_default }) {
                     skip
                 }
                 derive_candidate_add(^readiness, name, names.len())
@@ -6295,8 +6746,11 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
         }
     }
     if names.len() == 0 { return names_mod.name_table_sized(4) }
+    if is_codec && foreign.held.len() > 0 { readiness.foreign = foreign.copy() }
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
+    failed.try_reserve(names.len()) !! ()
+    dependents.try_reserve(names.len()) !! ()
     loop _ in names {
         failed.push(false)
         dependents.push([Int]{})
@@ -6384,6 +6838,19 @@ derive_foreign_codecs: fn(type_table: foundation.Interner, type_delta: ^[foundat
         indexes = replace(^done.indexes, [DeriveItemIndex]{})
         held_names = replace(^done.held_names, [[String]]{})
     } else { derive_foreign_scan_spawn(type_table, ^type_delta, ast_names, inputs, 0, workers, ^indexes, ^held_names)! }
+    ^any_held: false
+    loop names in held_names {
+        if names.len() > 0 {
+            any_held = true
+            break
+        }
+    }
+    if !any_held {
+        ^empty_tables: [CodecNames]{}
+        empty_tables.try_reserve(inputs.len()) !! ()
+        loop _ in 0..<inputs.len() { empty_tables.push(CodecNames{}) }
+        return Ok(^^empty_tables)
+    }
     codec_names: [loop codec in DERIVE_CODEC_METHODS { codec.name.copy() }]
     ^ready_per_codec: [CodecNames]{}
     ready_per_codec.try_reserve(codec_names.len()) !! ()
@@ -6551,24 +7018,23 @@ derive_fill_demanded_rows: fn(graph: ^RegistrationGraph, rows: [DeriveMethodRow]
         }
     }
     if need.len() == 0 { return }
-    ^own_names: graph.interner.names.copy()
-    base_len: own_names.texts.len()
+    local_interner: foundation.interner()
     ^facts_by_mod: [Int:DeriveItemIndex]{}
     loop row in need {
         m_idx: row.module_index
         nom_idx: row.nominal
         meth_idx: row.method
-        method_name: names_mod.ast_name_text(own_names, graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration.name)
+        method_name: names_mod.ast_name_text(graph.interner.names, graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration.name)
         trait_name: if method_name == "equal" { "Equatable" } else if method_name == "compare" { "Comparable" } else { skip }
         if facts_by_mod.get(m_idx) == None {
-            facts_by_mod[m_idx] = derive_item_index(own_names, graph.modules[m_idx].program.items)
+            facts_by_mod[m_idx] = derive_item_index(graph.interner.names, graph.modules[m_idx].program.items)
         }
         facts: facts_by_mod.get(m_idx) ?? skip
         raw_item_idx: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].item_index
         item_index: if raw_item_idx >= 0 { raw_item_idx } else { derive_nominal_row(facts, graph.modules[m_idx].nominals[nom_idx].symbol.name) ?? skip }
         ^local_types: [foundation.InternerDelta]{}
-        input: derive_builtin_demand_input(graph.interner, ^local_types, own_names, graph.modules[m_idx].program.tables, graph.modules[m_idx].program.items, facts, item_index) ?? skip
-        body: derive_builtin_expand_body_for(graph.interner, ^local_types, ^own_names, ^graph.modules[m_idx].program.tables, ^graph.modules[m_idx].derive_imports, trait_name, method_name, input) ?? skip
+        input: derive_builtin_demand_input(local_interner, ^local_types, graph.interner.names, graph.modules[m_idx].program.tables, graph.modules[m_idx].program.items, facts, item_index) ?? skip
+        body: derive_builtin_expand_body_for(local_interner, ^local_types, ^graph.interner.names, ^graph.modules[m_idx].program.tables, ^graph.modules[m_idx].derive_imports, trait_name, method_name, input) ?? skip
         graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].declaration.body = body.copy()
         tb_idx: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].trait_block_index
         m_pos: graph.modules[m_idx].nominals[nom_idx].methods[meth_idx].method_index
@@ -6582,11 +7048,6 @@ derive_fill_demanded_rows: fn(graph: ^RegistrationGraph, rows: [DeriveMethodRow]
                     def.trait_impls[tb_idx].methods[m_pos].body = ^^body
                 }
             }
-        }
-    }
-    if own_names.texts.len() > base_len {
-        loop idx in base_len..<own_names.texts.len() {
-            ^_: names_mod.name_intern(^graph.interner.names, own_names.texts[idx])
         }
     }
 }

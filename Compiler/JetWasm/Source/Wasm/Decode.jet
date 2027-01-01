@@ -27,7 +27,14 @@ section_rank: fn(id: Int) -> Int {
     return -1
 }
 
-module2: fn(bytes: ^^[U8]) -> module_mod.Module bytes_mod.Error! {
+module2: fn(bytes: ^^[U8]) -> module_mod.Module bytes_mod.Error! { module_with(bytes, opcodes.OpTable.new())! }
+
+// A module Jet's web code generator emitted: the same decoding, with the tail
+// calls it selects (opcodes.OpTable.emitted). The frame checker (Frames.jet)
+// reads emitted modules through it.
+emitted_module: fn(bytes: ^^[U8]) -> module_mod.Module bytes_mod.Error! { module_with(bytes, opcodes.OpTable.emitted())! }
+
+module_with: fn(bytes: ^^[U8], ops: opcodes.OpTable) -> module_mod.Module bytes_mod.Error! {
     end: bytes.len()
     ^reader: bytes_mod.Reader2.new(bytes)
     magic: reader.fixed(4) !! return Err(bytes_mod.Error.new("unexpected end: not a WebAssembly binary", 0))
@@ -41,14 +48,14 @@ module2: fn(bytes: ^^[U8]) -> module_mod.Module bytes_mod.Error! {
         }
         return Err(bytes_mod.Error.new("unknown binary version 0x{bytes_mod.hex(version)}", 4))
     }
-    module_body(^^reader.bytes, 8, end)!
+    module_body(^^reader.bytes, 8, end, ops)!
 }
 
 // The sections of one core module whose header ends at `start`, up to `end`
-// (a whole file, or a module nested in a component).
-module_body: fn(bytes: ^^[U8], start: Int, end: Int) -> module_mod.Module bytes_mod.Error! {
+// (a whole file, or a module nested in a component), its bodies decoded with
+// the instruction table `ops`.
+module_body: fn(bytes: ^^[U8], start: Int, end: Int, ops: opcodes.OpTable{opcodes.OpTable.new()}) -> module_mod.Module bytes_mod.Error! {
     ^reader: bytes_mod.Reader2{bytes: bytes, at: start, end: end}
-    ops: opcodes.OpTable.new()
     ^wm: module_mod.Module.empty()
     ^last_rank: 0
     ^code_seen: false

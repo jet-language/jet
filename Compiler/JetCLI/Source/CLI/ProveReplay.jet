@@ -2911,6 +2911,21 @@ ReplayRecord: struct {
     run: ReplayRun,
 }
 
+// Record-specific safe-capture predicate: refuses reachable raw Rand, Env,
+// Secret, or stdin IO sites before running so no raw secret or sensitive input
+// is stored under a safe label, while leaving FS file reads and ordinary
+// output recording untouched.
+replay_record_safe_refusal: fn(sites: [ReplaySite]) -> Refusal? {
+    loop site in sites {
+        authority: site.authority ?? skip
+        raw_input: authority == "Rand" || authority == "Env" || authority == "Secret" || replay_is_stdin_read(site)
+        if raw_input {
+            return Val(replay_refusal("E3627", "replay capture refused sensitive data", "safe recording reached raw {authority} at {site.operation}; raw Rand, Env, IO input and Secret reads cannot be stored in a safe recording", "inject deterministic data or remove the raw {authority} read before recording"))
+        }
+    }
+    None
+}
+
 // Binds a recording of `file`, whose compile authorized `files`, before its
 // program builds: a refusal leaves no artifact. A file named from the
 // working directory (`jet run --record NAME prog.jet`) resolves there, as
@@ -2943,6 +2958,9 @@ replay_record_begin: fn(file: String, files: [String], name: String, profile: St
         return Err(replay_refusal("E3630", "the recording name `{name}` is taken, and nothing ran", "`{path}` already holds a recording, and `--record` never replaces one, so the program was refused before it ran", "choose another NAME, such as `--record {name}-2`, or remove `{path}` and record again"))
     }
     sites: replay_sites(members)
+    if replay_record_safe_refusal(sites) == .Val(refusal) {
+        return Err(refusal)
+    }
     site_id: replay_site_id(identity, members, sites)
     run: ReplayRun{
         time_ms: replay_clock_ms(),

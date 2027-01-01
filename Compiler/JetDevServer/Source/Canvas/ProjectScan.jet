@@ -171,7 +171,11 @@ collect_project_files: fn(cache: ^shared5.WorkspaceDeclarationCache, project_roo
     ^paths: [String:Bool]{}
     ^diagnostic: foundation.Diagnostic?{None}
     push_existing(^paths, entry_path)
-    push_existing(^paths, scan_files.join(project_root_value, syntax_registry.ENV_FILE))
+    standalone: workspace_root == None && manifest_root == None && ecosystem_root == None
+    if !standalone {
+        push_existing(^paths, scan_files.join(project_root_value, syntax_registry.ENV_FILE))
+        push_existing(^paths, shared5.pkg_lock_file_path(project_root_value))
+    }
     if manifest_root == .Val(root) { push_existing(^paths, scan_files.join(root, syntax_registry.PACKAGE_FILE)) }
     if ecosystem_root == .Val(root) { push_existing(^paths, scan_files.join(root, syntax_registry.PACKAGE_FILE)) }
     ^workspace_source: ""
@@ -183,7 +187,6 @@ collect_project_files: fn(cache: ^shared5.WorkspaceDeclarationCache, project_roo
             workspace_source = source_path.copy()
             push_existing(^paths, source_path)
         }
-        push_existing(^paths, shared5.pkg_lock_file_path(root))
         loop member in view.members {
             member_root: scan_files.join(root, member.path)
             push_existing(^paths, scan_files.join(member_root, syntax_registry.PACKAGE_FILE))
@@ -193,14 +196,16 @@ collect_project_files: fn(cache: ^shared5.WorkspaceDeclarationCache, project_roo
         if view.diagnostic != None { diagnostic = view.diagnostic.copy() }
     }
     resolver: shared5.AuthorityResolver.open(project_root_value) !! return ProjectFiles{records: [shared4.ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
-    discovered: resolver.discover_source_files() !! {
-        keep_first(^diagnostic, err.diagnostic())
-        [shared5.CheckedFile]{}
-    }
-    loop file in discovered {
-        if file.path == fallback_workspace { skip }
-        if workspace_root != None && !within_any(file.path, member_roots) { skip }
-        paths[file.path] = true
+    if !standalone {
+        discovered: resolver.discover_source_files() !! {
+            keep_first(^diagnostic, err.diagnostic())
+            [shared5.CheckedFile]{}
+        }
+        loop file in discovered {
+            if file.path == fallback_workspace { skip }
+            if workspace_root != None && !within_any(file.path, member_roots) { skip }
+            paths[file.path] = true
+        }
     }
     ^records: [shared4.ProjectFileRec]{}
     loop path in shared3.sorted_keys(paths) {

@@ -1,0 +1,57 @@
+use {
+    live_host: jet_canvas.live_host
+}
+
+SHARE_HOSTS_TOKEN: "share-hosts-token-0123456789abcdef-0123456789"
+
+#Test("only loopback literals and localhost listen without a token") {
+    assert(live_host.loopback("127.0.0.1"))
+    assert(live_host.loopback("127.10.20.30"))
+    assert(live_host.loopback("localhost"))
+    assert(live_host.loopback("LOCALHOST"))
+    assert(live_host.loopback("::1"))
+    assert(!live_host.loopback("0.0.0.0"))
+    assert(!live_host.loopback("::"))
+    assert(!live_host.loopback("192.168.1.10"))
+    assert(!live_host.loopback("127.example.test"))
+    assert(!live_host.loopback("devbox.local"))
+}
+
+#Test("a wildcard listener takes any one host with its port and that host's origin") {
+    assert(live_host.wildcard("0.0.0.0"))
+    assert(live_host.wildcard("::"))
+    assert(!live_host.wildcard("127.0.0.1"))
+    assert(live_host.host_allowed("192.168.1.10:8080", "0.0.0.0", 8080))
+    assert(live_host.host_allowed("devbox.local:8080", "0.0.0.0", 8080))
+    assert(!live_host.host_allowed("192.168.1.10:9090", "0.0.0.0", 8080))
+    assert(!live_host.host_allowed(":8080", "0.0.0.0", 8080))
+    assert(!live_host.host_allowed("user@devbox.local:8080", "0.0.0.0", 8080))
+    // A named LAN listener keeps the exact Host and Origin it was bound to.
+    assert(live_host.host_allowed("192.168.1.10:8080", "192.168.1.10", 8080))
+    assert(!live_host.host_allowed("localhost:8080", "192.168.1.10", 8080))
+    assert(!live_host.origin_allowed("http://localhost:8080", "192.168.1.10", 8080))
+}
+
+#Test("a session with a file token binds 0.0.0.0 and keeps the token out of its printed page address") {
+    state: live_host.new("prog.jet", "prog.jet", "0.0.0.0", Val(SHARE_HOSTS_TOKEN)) !! panic("cannot open a Canvas session: {err.message}")
+    live_host.host_bound(state, 8080)
+    page: live_host.page_url(state)
+    assert_eq(page, "http://0.0.0.0:8080/canvas")
+    assert(!page.contains("session="), page)
+    assert(!page.contains(SHARE_HOSTS_TOKEN), page)
+    assert_eq(live_host.secret(state), SHARE_HOSTS_TOKEN)
+    assert(live_host.url(state).ends_with("?session={SHARE_HOSTS_TOKEN}"))
+}
+
+#Test("a loopback session keeps its generated secret out of the printed page URL and puts it only in the launch HTML") {
+    state: live_host.new("prog.jet", "prog.jet", "127.0.0.1") !! panic("cannot open a Canvas session: {err.message}")
+    live_host.host_bound(state, 4321)
+    page: live_host.page_url(state)
+    token: live_host.secret(state)
+    assert_eq(page, "http://127.0.0.1:4321/canvas")
+    assert(!page.contains("session="), page)
+    assert(token.len() >= 64, token)
+    assert(!page.contains(token), page)
+    launch: live_host.launch_html(state)
+    assert(launch.contains("http://127.0.0.1:4321/canvas?session={token}"), launch)
+}

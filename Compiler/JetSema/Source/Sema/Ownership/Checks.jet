@@ -4864,34 +4864,33 @@ ownership_call_result_views: fn(type_table: foundation.Interner, type_delta: ^[f
 // even after a positive: later provenance queries can start at any of them.
 priv ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, caller: names_mod.ModuleID, cache: ^[U32:Bool], ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) { return false }
-    table: program.registration_graph.interner
-    kind: foundation.types_kind(table, type_delta, ty)
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, ty)
     if shared3.expr_view_leaf(kind, ty) { return false }
     if cache.get(ty.id) == .Val(known) { return known }
     ^holds: false
     if kind == {
         .Fn | .Apply | .Tuple | .Union -> {
             if kind == foundation.TypeKind.Fn {
-                ret: type_i_ds.types_a_type(table, type_delta, ty)
+                ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty)
                 ^_: ownership_record_view(^type_delta, program, caller, ^cache, ret)
             }
-            loop index in 0..<foundation.types_child_count(table, type_delta, ty) {
+            loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) {
                 if !foundation.type_child_is_type(kind, index) { skip }
-                child: type_i_ds.types_child_type(table, type_delta, ty, index)
+                child: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index)
                 if ownership_record_view(^type_delta, program, caller, ^cache, child) && kind != foundation.TypeKind.Fn { holds = true }
             }
             if kind == foundation.TypeKind.Apply && !holds {
-                holds = shared3.expr_view_application(table, type_delta, ty) || shared3.expr_program_nominal_view(^type_delta, program, caller, ty)
+                holds = shared3.expr_view_application(program.registration_graph.interner, type_delta, ty) || shared3.expr_program_nominal_view(^type_delta, program, caller, ty)
             }
         }
         .Named -> holds = shared3.expr_program_nominal_view(^type_delta, program, caller, ty)
         .Option | .List | .Shared | .Tagged | .FixedList | .Quantity | .Case | .Result | .Map -> {
             if kind != foundation.TypeKind.Case {
-                first: type_i_ds.types_a_type(table, type_delta, ty)
+                first: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty)
                 holds = ownership_record_view(^type_delta, program, caller, ^cache, first)
             }
             if kind == foundation.TypeKind.Case || kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Map {
-                second: type_i_ds.types_b_type(table, type_delta, ty)
+                second: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, ty)
                 if ownership_record_view(^type_delta, program, caller, ^cache, second) { holds = true }
             }
         }
@@ -9015,8 +9014,7 @@ ownership_note_exit_moves: fn(state: ^OwnershipState, frame_depth: Int) {
 // registry refuses, a view that would materialize and a dynamic loan have no
 // copy to give, so they keep the move and a later use is E0121.
 ownership_move_origin: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, generic_params: [foundation.TGenericParam], expr: foundation.ExprNode, ty: foundation.TypeID, consumer: String, unmarked: Bool) -> OwnershipMoveOrigin {
-    names: program.registration_graph.interner.names
-    named: ownership_moved_name(names, tables, own, expr, true)
+    named: ownership_moved_name(program.registration_graph.interner.names, tables, own, expr, true)
     moved_ty: if named != None { ty } else { foundation.type_none() }
     ^origin: OwnershipMoveOrigin{span: overlay.ast_over_expr_span(tables, own, expr), consumer: consumer.copy(), retained_ty: foundation.type_none(), moved_ty: moved_ty}
     if foundation.type_is_none(ty) || call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return origin }
@@ -9170,9 +9168,22 @@ ownership_report_unwritten_marks: fn(ast_names: names_mod.NameTable, check: ^Bod
 // fact of kind Function (a call records none), and each module's report
 // sits at its own parameter's name.
 ownership_drop_unwritten_marks_of_values: fn(graph: RegistrationGraph, modules: ^[GraphModuleResult]) {
+    ^any_e0518: false
+    loop m in 0..<modules.len() {
+        loop di in 0..<modules[m].diagnostics.len() {
+            if modules[m].diagnostics[di].code == "E0518" {
+                any_e0518 = true
+                break
+            }
+        }
+        if any_e0518 { break }
+    }
+    if !any_e0518 {
+        return
+    }
     ^valued: [U32:Bool]{}
-    loop module_result in modules {
-        loop reference in module_result.name_references {
+    loop m in 0..<modules.len() {
+        loop reference in modules[m].name_references {
             if reference.kind == Val(types.SymbolKind.Function) && !types.symbol_is_local(reference.symbol.id) {
                 valued[reference.symbol.id.id] = true
             }
@@ -9652,9 +9663,8 @@ ownership_check_write_change: fn(type_table: foundation.Interner, type_delta: ^[
 // Whether a value of `ty` has its own Close implementation (a nominal Close
 // impl, or a generic parameter bounded by Close).
 ownership_type_owns_close: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
-    graph: program.registration_graph
-    if type_resolve_nominal_row_at(^type_delta, graph, ty, scope_caller_row(environment, graph)) == .Val(row) {
-        if nominal_close(^type_delta, program.registration_graph, program.copy_facts, graph.modules[row.module_index].nominals[row.row], row).value {
+    if type_resolve_nominal_row_at(^type_delta, program.registration_graph, ty, scope_caller_row(environment, program.registration_graph)) == .Val(row) {
+        if nominal_close(^type_delta, program.registration_graph, program.copy_facts, program.registration_graph.modules[row.module_index].nominals[row.row], row).value {
             return true
         }
     }
@@ -9971,12 +9981,11 @@ ownership_signature_denies_panic: fn(type_table: foundation.Interner, type_delta
 
 ownership_callable_denies_panic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, symbol_id: foundation.SymbolID, signature: foundation.TypeID) -> Bool {
     if ownership_signature_denies_panic(type_table, type_delta, signature) { return true }
-    graph: program.registration_graph
-    if registration_callable_row_of(graph, symbol_id) == .Val(row) {
+    if registration_callable_row_of(program.registration_graph, symbol_id) == .Val(row) {
         return if row == {
-            .Function(module_index, index) -> ownership_effects_deny_panic(graph.modules[module_index].functions[index].declaration.declared_effects)
-            .NominalMethod(module_index, owner, index) -> ownership_effects_deny_panic(graph.modules[module_index].nominals[owner].methods[index].declaration.declared_effects)
-            .ImplMethod(module_index, owner, index) -> ownership_effects_deny_panic(graph.modules[module_index].impls[owner].methods[index].declaration.declared_effects)
+            .Function(module_index, index) -> ownership_effects_deny_panic(program.registration_graph.modules[module_index].functions[index].declaration.declared_effects)
+            .NominalMethod(module_index, owner, index) -> ownership_effects_deny_panic(program.registration_graph.modules[module_index].nominals[owner].methods[index].declaration.declared_effects)
+            .ImplMethod(module_index, owner, index) -> ownership_effects_deny_panic(program.registration_graph.modules[module_index].impls[owner].methods[index].declaration.declared_effects)
             .Foreign(_, _) -> false
         }
     }
@@ -11172,11 +11181,10 @@ ownership_stash_pending_binding_views: fn(type_delta: ^[foundation.InternerDelta
     if !ownership_cached_type_holds_view(program.registration_graph.interner, type_delta, check.state, init_ty) {
         return
     }
-    ast_names: program.registration_graph.interner.names
-    if !ownership_expr_has_erased_view_carrier(ast_names, tables, check.tables_own, check.state, init) {
+    if !ownership_expr_has_erased_view_carrier(program.registration_graph.interner.names, tables, check.tables_own, check.state, init) {
         return
     }
-    raw_facts: ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, check.state, init)
+    raw_facts: ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, init)
     if raw_facts.len() == 0 { return }
     ^owner_facts: [OwnershipCallViewFact]{}
     loop fact in raw_facts {
@@ -11211,10 +11219,9 @@ ownership_check_returned_view_carrier_escape: fn(type_delta: ^[foundation.Intern
             }
         }
     }
-    ast_names: program.registration_graph.interner.names
-    facts: ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, check.state, value)
+    facts: ownership_call_arg_view_facts(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, value)
     if facts.len() == 0 { return }
-    erased: ownership_expr_has_erased_view_carrier(ast_names, tables, check.tables_own, check.state, value)
+    erased: ownership_expr_has_erased_view_carrier(program.registration_graph.interner.names, tables, check.tables_own, check.state, value)
     receiver_id: check.context.return_view_receiver_id
     parameter_ids: check.context.return_view_parameter_ids
     loop fact in facts {

@@ -97,8 +97,8 @@ tail_has_candidate: fn(m: shared3.Module, f: shared3.Function, poll: Int, trap: 
     false
 }
 
-tail_candidate_parts: fn(m: shared3.Module, bounds: [Int], poll: Int, trap: Int, at: Int) -> [[Int]] {
-    ^done: [[Int]]{}
+tail_candidate_parts: fn(m: shared3.Module, bounds: [Int], poll: Int, trap: Int, at: Int) -> [[shared3.TailFound]] {
+    ^done: [[shared3.TailFound]]{}
     last: bounds.len() - 2
     if at > last { return done }
     if at == last {
@@ -114,10 +114,13 @@ tail_candidate_parts: fn(m: shared3.Module, bounds: [Int], poll: Int, trap: Int,
     done
 }
 
-tail_candidate_range: fn(m: shared3.Module, start: Int, end: Int, poll: Int, trap: Int) -> [Int] {
-    ^found: [Int]{}
+tail_candidate_range: fn(m: shared3.Module, start: Int, end: Int, poll: Int, trap: Int) -> [shared3.TailFound] {
+    ^found: [shared3.TailFound]{}
+    ^ownable: [Int:Int]{}
     loop id in start..<end {
-        if tail_has_candidate(m, m.functions[id], poll, trap) { found.push(id) }
+        if !tail_has_candidate(m, m.functions[id], poll, trap) { skip }
+        plan: tail_sites(m, m.functions[id], 0, poll, trap, ^ownable)
+        if plan.calls.len() > 0 { found.push(shared3.TailFound{id: id, plan: ^^plan}) }
     }
     found
 }
@@ -387,11 +390,8 @@ tail_calls: fn(m: ^Module, threads: threads_mod.CompilerThreads) {
     loop work in found { tail_rewrite(^m.functions[work.id], work.plan, work.owned) }
 }
 
-// Each function's tail-call candidacy reads only its own body and callee
-// signatures, so candidates are gathered in one parallel wave over equal-size
-// function slices; `ir_tail_ownable` and `ir_tail_sites` then run only on
-// the sparse candidate functions and their tail-called callees, in function
-// order, producing the exact same variants and rewrites for any thread count.
+// Plan original bodies against immutable signatures with worker-local
+// ownership caches. Join in function order before assigning variant IDs.
 // Freeze all target IDs before changing any source body. A closed O0
 // selector can then materialize each planned body at its point of use.
 priv(package) ir_tail_plan_calls: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> [TailFound] {
@@ -402,34 +402,20 @@ priv(package) ir_tail_plan_calls: fn(m: ^Module, threads: threads_mod.CompilerTh
     poll: keyed_function(m, STOP_POLL_KEY) ?? -1
     trap: keyed_function(m, STOP_TRAP_KEY) ?? -1
     workers: threads_mod.compiler_threads_admit(threads, count, count, MIN_FUNCTIONS_PER_THREAD, 0, 0)
-    ^candidates: [Int]{}
-    if {
-        workers <= 1 -> {
-            loop id in 0..<count {
-                if tail_has_candidate(m, m.functions[id], poll, trap) { candidates.push(id) }
-            }
-        }
-        else -> {
-            step: (count + workers - 1).div_nonneg(workers)
-            ^bounds: [Int]{0}
-            ^at: step
-            loop at < count {
-                bounds.push(at)
-                at += step
-            }
-            bounds.push(count)
-            parts: tail_candidate_parts(m, bounds, poll, trap, 0)
-            loop part in ^^parts { candidates.extend(part) }
-        }
-    }
-    if candidates.len() == 0 {
-        return [TailFound]{}
-    }
-    ^ownable: [Int:Int]{}
     ^found: [TailFound]{}
-    loop id in candidates {
-        plan: tail_sites(m, m.functions[id], 0, poll, trap, ^ownable)
-        if plan.calls.len() > 0 { found.push(TailFound{id: id, plan: ^^plan}) }
+    if workers <= 1 {
+        found = tail_candidate_range(m, 0, count, poll, trap)
+    } else {
+        step: (count + workers - 1).div_nonneg(workers)
+        ^bounds: [Int]{0}
+        ^at: step
+        loop at < count {
+            bounds.push(at)
+            at += step
+        }
+        bounds.push(count)
+        parts: tail_candidate_parts(m, bounds, poll, trap, 0)
+        loop part in ^^parts { found.extend(^^part) }
     }
     if found.len() == 0 {
         return found
@@ -443,6 +429,7 @@ priv(package) ir_tail_plan_calls: fn(m: ^Module, threads: threads_mod.CompilerTh
     loop idx in 0..<found.len() {
         tail_targets2(^found[idx].plan, ^keys, ^rows, count, ^variant_sources, ^variant_masks)
     }
+    ^ownable: [Int:Int]{}
     ^item: 0
     loop item < variant_sources.len() {
         ^plan: tail_sites(m, m.functions[variant_sources[item]], variant_masks[item], poll, trap, ^ownable)
@@ -460,7 +447,7 @@ priv(package) ir_tail_plan_calls: fn(m: ^Module, threads: threads_mod.CompilerTh
         v.symbol = name_of(^m, symbol)
         v.symbol_hash = U64{0}
         function_bind_name(^m, v.key, m.functions.len())
-        m.functions.push(v)
+        m.functions.push(^^v)
     }
     found
 }

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Jet notebook</title>
+<style>
+body{max-width:58rem;margin:2rem auto;padding:0 1rem;color:#193039;background:#f7fafb;font:16px system-ui}
+header,section{background:white;border:1px solid #c9d6da;padding:1rem;border-radius:.6rem;margin:1rem 0}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid #afc4ca;border-radius:.3rem;padding:.4rem;margin:.2rem}
+button{background:#e9f4f7;cursor:pointer}button:hover{background:#c9edf3}textarea,iframe{width:100%;box-sizing:border-box}
+textarea,pre{font:15px monospace;white-space:pre-wrap;overflow-wrap:anywhere}iframe{border:0}label{display:block}
+[role=alert],.stale{color:#943404}#status{display:block;margin:.5rem}a{color:#125b70}
+</style>
+<header><strong>Jet notebook</strong> <button id="reset">Reset session</button>
+<div id="editor" hidden>
+<input id="path" placeholder="document.jetnb" aria-label="Document path"><button id="save">Save</button><button id="open">Open</button><button id="reopen">Reopen</button><button id="merge">Merge</button>
+<button id="export-jet">Export Jet</button><button id="export-ipynb">Export ipynb</button><br>
+<button id="new-jet">New Jet</button><button id="new-md">New Markdown</button>
+<select id="client" aria-label="Client"><option>first-party</option><option>canvas</option><option>jupyter</option></select>
+<input id="stdin" placeholder="Standard input"><button id="send-stdin">Queue input</button><button id="interrupt">Interrupt</button><br>
+<input id="complete" placeholder="Binding prefix"><button id="complete-button">Complete</button><output id="completion"></output></div>
+<output id="status" aria-live="polite">Connecting…</output><div id="notice"></div></header>
+<main id="cells"></main>
+<script>
+'use strict';
+// A capability is per tab. A newly navigated tab must not reuse an
+// opener's copy of sessionStorage; reload and history restoration may.
+const el=id=>document.getElementById(id), statusLine=el('status');
+const fragment=new URLSearchParams(location.hash.slice(1));
+const restore=performance.getEntriesByType('navigation')[0]?.type!=='navigate' && !fragment.has('token');
+let token=fragment.get('token') || (restore && sessionStorage.getItem('token')) || '';
+if(location.hash) history.replaceState(null,'',location.pathname);
+sessionStorage.setItem('token',token);
+let identity=restore && JSON.parse(sessionStorage.getItem('identity') || 'null');
+if(!restore) sessionStorage.removeItem('identity');
+let queue=Promise.resolve(), restricted=false, busy=0, version='';
+function node(parent,tag,text='') {
+  const n=document.createElement(tag); n.textContent=text; parent.append(n); return n;
+}
+function send(command) {
+  ++busy;
+  queue=queue.then(async()=>{
+    const headers={'X-Jet-Notebook':'1'};
+    if(token) headers.Authorization='Bearer '+token;
+    if(identity) for(const [key,value] of Object.entries(identity)) headers['X-'+key]=value;
+    const response=await fetch('/kernel',{method:'POST',headers,body:command});
+    const data=await response.json();
+    if(!response.ok) {
+      if(response.status===403 && command==='connect') {
+        const login=el('notice'); login.replaceChildren();
+        const field=node(login,'input'); field.type='password'; field.placeholder='Access token';
+        node(login,'button','Connect').onclick=()=>{
+          token=field.value.trim(); field.value=''; send('connect');
+        };
+      }
+      if(command==='state') version='';
+      throw Error(data.body);
+    }
+    sessionStorage.setItem('token',token);
+    const {state,reply,app}=data;
+    restricted=data.restricted;
+    identity=state.identity;
+    sessionStorage.setItem('identity',JSON.stringify(identity));
+    if(command==='state' && version===identity.source) return;
+    version=identity.source;
+    if(command==='connect'||command==='reconnect') el('path').value=state.path || '';
+    el('editor').hidden=restricted;
+    el('notice').textContent=state.notice || '';
+    if(busy===1 || !command.startsWith('edit ')) draw(state,app);
+    let text=reply.body;
+    if(reply.status==='ok') {
+      if(command.startsWith('complete ')) el('completion').textContent='completions='+text;
+      if(command.startsWith('exec ') && text.startsWith('status=ok;')) text='ran='+command.split(' ')[2];
+      if(command.startsWith('stdin ')) text='input queued';
+      if(command.startsWith('inspect ')) text='inspected='+text;
+      if(command.startsWith('merge ')) text='merged by stable cell ID; '+text;
+      if(command==='interrupt') text='interrupt requested';
+    }
+    statusLine.textContent=text;
+  }).catch(error=>{statusLine.textContent=error.message}).finally(()=>--busy);
+}
+function draw(state,app) {
+  const focus=document.activeElement;
+  const cursor=focus?.tagName==='TEXTAREA' && [focus.parentNode.id,focus.selectionStart,focus.selectionEnd];
+  const cells=el('cells'); cells.replaceChildren();
+  for(const cell of state.cells) {
+    const section=node(cells,'section'); section.className='cell'; section.id='cell-'+cell.id;
+    const anchor=node(section,'a',cell.id); anchor.href='#'+section.id;
+    if(cell.kind==='markdown') node(section,'pre',cell.source);
+    if(!restricted) {
+      const area=node(section,'textarea'); area.value=cell.source; area.rows=Math.max(3,cell.source.split('\n').length);
+      area.oninput=()=>send('edit '+cell.id+' '+area.value);
+      if(cursor && cursor[0]===section.id) {
+        area.focus({preventScroll:true}); area.setSelectionRange(cursor[1],cursor[2]);
+      }
+      const action=(label,command)=>node(section,'button',label).onclick=()=>send(command());
+      if(cell.kind==='jet') {
+        action('Run',()=> 'exec '+el('client').value+' '+cell.id);
+        action('Inspect',()=> 'inspect '+cell.id);
+        action('Debug',()=> 'debug');
+        action('Profile',()=> 'profile '+el('client').value+' '+cell.id);
+        if(cell.pending_confirmation) action('Confirm',()=> 'confirm '+cell.id);
+      }
+      action('Delete',()=> 'delete '+cell.id);
+    }
+    for(const c of state.controls.filter(c=>c.cell===cell.id && (!app||app===c.function))) {
+      const label=node(section,'label',c.function+'.'+c.name+' : '+c.type);
+      const control=node(label,c.type==='Bool'?'select':'input');
+      if(c.type==='Bool') for(const value of ['','true','false']) node(control,'option',value);
+      control.disabled=!c.supported; control.value=c.value ?? '';
+      control.onchange=()=>send('control '+c.function+' '+c.name+' '+control.value);
+      if(c.error) node(label,'span',c.error).role='alert';
+    }
+    const out=node(section,'div'); out.className='output';
+    if(cell.error) node(out,'pre',cell.error).role='alert';
+    if(cell.pending_confirmation) node(out,'p','Stale: confirmation required').className='stale';
+    const result=cell.output;
+    if(!result) continue;
+    if(!result.live || result.quarantined) {
+      node(out,'p',result.quarantined?'Quarantined imported output':'Stale: dependency changed').className='stale';
+      if(result.quarantined) node(out,'pre',result.text);
+      continue;
+    }
+    const rich=result.mime.find(m=>['text/html','image/svg+xml'].includes(m.type));
+    if(!rich) node(out,'pre',result.text);
+    else {
+      const frame=node(out,'iframe'); frame.setAttribute('sandbox',''); frame.title=cell.id;
+      frame.srcdoc="<meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'\">"+rich.data;
+    }
+  }
+}
+for(const name of ['reset','interrupt','reopen']) el(name).onclick=()=>send(name);
+for(const name of ['open','save','merge']) el(name).onclick=()=>send(name+' '+el('path').value);
+for(const kind of ['jet','md']) el('new-'+kind).onclick=()=>send('add-'+kind);
+for(const kind of ['jet','ipynb']) el('export-'+kind).onclick=()=>send('export-'+kind+' '+el('path').value.replace(/\.jetnb$/,'')+'.'+kind);
+el('send-stdin').onclick=()=>send('stdin '+el('stdin').value);
+el('complete-button').onclick=()=>send('complete '+el('complete').value);
+send(identity?'reconnect':'connect');
+setInterval(()=>{if(restricted && !busy && !document.hidden) send('state')},1000);
+</script></html>

@@ -1411,12 +1411,14 @@ priv authority_region_from_marker: fn(ast_names: names_mod.NameTable, tables: fo
 
 collect_rule_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span, regions: ^[shared3.EffectFxRegion]) {
     loop fact in rule_facts {
-        name: names_mod.ast_name_text(ast_names, fact.marker.name)
-        is_fx: fact.site == (Val(items_mod.RuleSite.Block)) && name == marker_names.MARKER_FX
-        is_deep: (fact.site == (Val(items_mod.RuleSite.Block)) || fact.site == (Val(items_mod.RuleSite.Statement))) && name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, fact.marker) == "Deep"
-        if !is_fx && !is_deep { skip }
+        block: fact.site == (Val(items_mod.RuleSite.Block))
+        if !block && fact.site != (Val(items_mod.RuleSite.Statement)) { skip }
         target: fact.target ?? skip
         if target.start < func_span.start || target.end > func_span.end { skip }
+        name: names_mod.ast_name_text(ast_names, fact.marker.name)
+        is_fx: block && name == marker_names.MARKER_FX
+        is_deep: name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, fact.marker) == "Deep"
+        if !is_fx && !is_deep { skip }
         ^already: false
         loop existing in regions {
             if existing.span.start == target.start && existing.span.end == target.end {
@@ -1433,176 +1435,157 @@ collect_rule_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.A
     }
 }
 
+priv tables_have_authority_scope: fn(tables: foundation.ASTTables) -> Bool {
+    loop tag in tables.stmt_tag {
+        if tag == .AuthorityScope { return true }
+    }
+    false
+}
+
+priv collect_fx_regions_stmt: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, regions: ^[shared3.EffectFxRegion]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .AuthorityScope -> {
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+            caps: foundation.ast_view_owned(authority_scope_view.caps)
+            caps_span: authority_scope_view.caps_span
+            span: authority_scope_view.span
+            if region_caps_valid(ast_names, caps) {
+                binding_span: if authority_scope_view.binding == .Val(handle) { Val(handle.span) } else { None }
+                regions.push(shared3.EffectFxRegion{caps: region_caps2(ast_names, caps), denied: region_denials(ast_names, caps), memory_denials: region_memory_denials(ast_names, caps), bounded: region_bounded(ast_names, caps), caps_span: caps_span, span: span, binding_span: binding_span})
+            }
+            collect_fx_regions_view(ast_names, tables, authority_scope_view.body, ^regions)
+        }
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
+            span: marked_view.span
+            if marked_view.kind == .Switched(marker) {
+                if names_mod.ast_name_text(ast_names, marker.name) == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, marker) == "Deep" {
+                    regions.push(shared3.EffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
+                }
+                if !shared3.switched_erased(names_mod.ast_name_text(ast_names, marker.name)) {
+                    collect_fx_regions_view(ast_names, tables, marked_view.body, ^regions)
+                }
+            } else {
+                collect_fx_regions_view(ast_names, tables, marked_view.body, ^regions)
+            }
+        }
+        .Loop -> {
+            collect_fx_regions_view(ast_names, tables, foundation.ast_stmt_loop(tables, statement).body, ^regions)
+        }
+        .Defer -> {
+            collect_fx_regions_view(ast_names, tables, foundation.ast_stmt_defer(tables, statement).body, ^regions)
+        }
+        .TaskGroup -> {
+            collect_fx_regions_view(ast_names, tables, foundation.ast_stmt_task_group(tables, statement).body, ^regions)
+        }
+        .ScopeMember -> {
+            collect_fx_regions_view(ast_names, tables, foundation.ast_stmt_scope_member(tables, statement).body, ^regions)
+        }
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            loop arm in switch_view.arms { collect_fx_regions(ast_names, tables, arm.body, ^regions) }
+            if switch_view.else_body == .Val(body) { collect_fx_regions_view(ast_names, tables, body, ^regions) }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
+            collect_fx_regions_view(ast_names, tables, comptime_if_view.then_body, ^regions)
+            if comptime_if_view.else_body == .Val(body) { collect_fx_regions_view(ast_names, tables, body, ^regions) }
+        }
+        .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+    }
+}
+
+priv collect_fx_regions_view: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: View<foundation.StmtNode>, regions: ^[shared3.EffectFxRegion]) {
+    loop statement in statements {
+        collect_fx_regions_stmt(ast_names, tables, statement, ^regions)
+    }
+}
+
 collect_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], regions: ^[shared3.EffectFxRegion]) {
     loop statement in statements {
-        if foundation.ast_stmt_kind(tables, statement) == {
-            .AuthorityScope -> {
-                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: foundation.ast_view_owned(authority_scope_view.caps)
-                caps_span: authority_scope_view.caps_span
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(authority_scope_view.body)
-                span: authority_scope_view.span
-                if region_caps_valid(ast_names, caps) {
-                    binding_span: if authority_scope_view.binding == .Val(handle) { Val(handle.span) } else { None }
-                    regions.push(shared3.EffectFxRegion{caps: region_caps2(ast_names, caps), denied: region_denials(ast_names, caps), memory_denials: region_memory_denials(ast_names, caps), bounded: region_bounded(ast_names, caps), caps_span: caps_span, span: span, binding_span: binding_span})
-                }
-                collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Marked -> {
-                marked_view: foundation.ast_stmt_marked(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(marked_view.body)
-                span: marked_view.span
-                if marked_view.kind == .Switched(marker) {
-                    if names_mod.ast_name_text(ast_names, marker.name) == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, marker) == "Deep" {
-                        regions.push(shared3.EffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
-                    }
-                    if !shared3.switched_erased(names_mod.ast_name_text(ast_names, marker.name)) {
-                        collect_fx_regions(ast_names, tables, body, ^regions)
-                    }
-                } else {
-                    collect_fx_regions(ast_names, tables, body, ^regions)
-                }
-            }
-            .Loop -> {
-                loop_view: foundation.ast_stmt_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(loop_view.body)
-                collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Defer -> {
-                defer_view: foundation.ast_stmt_defer(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(defer_view.body)
-                collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .TaskGroup -> {
-                task_group_view: foundation.ast_stmt_task_group(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(task_group_view.body)
-                collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .ScopeMember -> {
-                scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(scope_member_view.body)
-                collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Switch -> {
-                switch_view: foundation.ast_stmt_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
-                loop arm in arms { collect_fx_regions(ast_names, tables, arm.body, ^regions) }
-                if else_body == .Val(body) { collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
-            }
-            .ComptimeIf -> {
-                comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
-                collect_fx_regions(ast_names, tables, then_body, ^regions)
-                if else_body == .Val(body) { collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
-            }
-            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
-        }
+        collect_fx_regions_stmt(ast_names, tables, statement, ^regions)
     }
 }
 
 // `outer` is the cap set of the enclosing `#FX` region, if any.
+priv check_statement: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, outer: [String]?, diagnostics: ^[foundation.Diagnostic]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .AuthorityScope -> {
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+            caps: foundation.ast_view_owned(authority_scope_view.caps)
+            caps_span: authority_scope_view.caps_span
+            binding: authority_scope_view.binding
+            loop cap in caps {
+                effect_name: shared3.effect_parse_name(names_mod.ast_name_text(ast_names, cap.name)) ?? skip
+                if shared3.effect_root2(effect_name) == "Panic" {
+                    diagnostics.push(shared3.effect_positive_panic(cap.span))
+                }
+            }
+            region_caps: region_caps2(ast_names, caps)
+            bounded: region_bounded(ast_names, caps)
+            // A nested scope may attenuate the enclosing
+            // grant, but it cannot mint a right the outer scope did not hold.
+            if bounded && outer == .Val(outer_caps) {
+                widening: shared3.effect_uncovered(region_caps, outer_caps)
+                if widening.len() > 0 {
+                    diagnostics.push(shared3.effect_scope_diagnostic("FX", widening, outer_caps, caps_span))
+                }
+            }
+            if binding == .Val(handle) {
+                body: foundation.ast_view_owned(authority_scope_view.body)
+                escape: handle_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body, names_mod.ast_name_text(ast_names, handle.name))
+                if escape == .Val(span) {
+                    diagnostics.push(shared3.error2("E0711", span, "the `Authority` handle `{names_mod.ast_name_text(ast_names, handle.name)}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{names_mod.ast_name_text(ast_names, handle.name)}` would let revoked rights outlive the scope", "use `{names_mod.ast_name_text(ast_names, handle.name)}` only inside the `#FX` block, or perform the work there"))
+                }
+            }
+            // A head of only denials keeps the enclosing ceiling.
+            if {
+                bounded -> check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, authority_scope_view.body, Val(region_caps), ^diagnostics)
+                else -> check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, authority_scope_view.body, outer, ^diagnostics)
+            }
+        }
+        .Loop -> {
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_loop(tables, statement).body, outer, ^diagnostics)
+        }
+        .Marked -> {
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_marked(tables, statement).body, outer, ^diagnostics)
+        }
+        .Defer -> {
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_defer(tables, statement).body, outer, ^diagnostics)
+        }
+        .TaskGroup -> {
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_task_group(tables, statement).body, outer, ^diagnostics)
+        }
+        .ScopeMember -> {
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_stmt_scope_member(tables, statement).body, outer, ^diagnostics)
+        }
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            loop arm in switch_view.arms { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, outer, ^diagnostics) }
+            if switch_view.else_body == .Val(body) {
+                check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
+            check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, comptime_if_view.then_body, outer, ^diagnostics)
+            if comptime_if_view.else_body == .Val(body) {
+                check_statements_view(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+        }
+        .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+    }
+}
+
+priv check_statements_view: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: View<foundation.StmtNode>, outer: [String]?, diagnostics: ^[foundation.Diagnostic]) {
+    loop statement in statements {
+        check_statement(graph, module_index, type_table, ^type_delta, ast_names, tables, statement, outer, ^diagnostics)
+    }
+}
+
 check_statements: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], outer: [String]?, diagnostics: ^[foundation.Diagnostic]) {
     loop statement in statements {
-        if foundation.ast_stmt_kind(tables, statement) == {
-            .AuthorityScope -> {
-                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: foundation.ast_view_owned(authority_scope_view.caps)
-                caps_span: authority_scope_view.caps_span
-                binding: authority_scope_view.binding
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(authority_scope_view.body)
-                loop cap in caps {
-                    effect_name: shared3.effect_parse_name(names_mod.ast_name_text(ast_names, cap.name)) ?? skip
-                    if shared3.effect_root2(effect_name) == "Panic" {
-                        diagnostics.push(shared3.effect_positive_panic(cap.span))
-                    }
-                }
-                region_caps: region_caps2(ast_names, caps)
-                bounded: region_bounded(ast_names, caps)
-                // A nested scope may attenuate the enclosing
-                // grant, but it cannot mint a right the outer scope did not hold.
-                if bounded && outer == .Val(outer_caps) {
-                    widening: shared3.effect_uncovered(region_caps, outer_caps)
-                    if widening.len() > 0 {
-                        diagnostics.push(shared3.effect_scope_diagnostic("FX", widening, outer_caps, caps_span))
-                    }
-                }
-                if binding == .Val(handle) {
-                    escape: handle_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body, names_mod.ast_name_text(ast_names, handle.name))
-                    if escape == .Val(span) {
-                        diagnostics.push(shared3.error2("E0711", span, "the `Authority` handle `{names_mod.ast_name_text(ast_names, handle.name)}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{names_mod.ast_name_text(ast_names, handle.name)}` would let revoked rights outlive the scope", "use `{names_mod.ast_name_text(ast_names, handle.name)}` only inside the `#FX` block, or perform the work there"))
-                    }
-                }
-                // A head of only denials keeps the enclosing ceiling.
-                if {
-                    bounded -> check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, Val(region_caps), ^diagnostics)
-                    else -> check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-                }
-            }
-            .Loop -> {
-                loop_view: foundation.ast_stmt_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(loop_view.body)
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Marked -> {
-                marked_view: foundation.ast_stmt_marked(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(marked_view.body)
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Defer -> {
-                defer_view: foundation.ast_stmt_defer(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(defer_view.body)
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .TaskGroup -> {
-                task_group_view: foundation.ast_stmt_task_group(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(task_group_view.body)
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .ScopeMember -> {
-                scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(scope_member_view.body)
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Switch -> {
-                switch_view: foundation.ast_stmt_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
-                loop arm in arms { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, outer, ^diagnostics) }
-                if else_body == .Val(body) {
-                    check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
-                }
-            }
-            .ComptimeIf -> {
-                comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
-                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, then_body, outer, ^diagnostics)
-                if else_body == .Val(body) {
-                    check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
-                }
-            }
-            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
-        }
+        check_statement(graph, module_index, type_table, ^type_delta, ast_names, tables, statement, outer, ^diagnostics)
     }
 }
 
@@ -1664,7 +1647,9 @@ fx_regions2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, st
 
 fx_regions_in_program: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span) -> [EffectFxRegion] {
     ^regions: fx_regions2(ast_names, tables, statements)
-    collect_rule_fx_regions(ast_names, tables, rule_facts, func_span, ^regions)
+    if rule_facts.len() > 0 {
+        collect_rule_fx_regions(ast_names, tables, rule_facts, func_span, ^regions)
+    }
     regions
 }
 
@@ -1677,6 +1662,9 @@ scope_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, 
 }
 
 scope_regions_in_program: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span, function_name: String) -> [body_mod.EffectScopeRegion] {
+    if tables.list_named_span.len() == 0 && rule_facts.len() == 0 {
+        return [body_mod.EffectScopeRegion]{}
+    }
     ^frames: [body_mod.EffectScopeRegion]{}
     loop region in fx_regions_in_program(ast_names, tables, statements, rule_facts, func_span) {
         if region.deep || !region.bounded { skip }
@@ -1745,6 +1733,7 @@ delegations: fn(sites: [ProcessDelegation], source_file: String, segments: [Sour
 effect_check_authority_handles: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, first: Int, last: Int, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^found: false
     loop source_module_index in first..<last {
+        if !tables_have_authority_scope(graph.modules[source_module_index].program.tables) { skip }
         start: diagnostics.len()
         check_items(graph, source_module_index, graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].program.items, ^diagnostics)
         if diagnostics.len() > start {

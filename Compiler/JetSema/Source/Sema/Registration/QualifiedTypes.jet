@@ -13,12 +13,15 @@ use {
     foundation: jet_foundation.common
     threads_mod: jet_foundation.threads
     type_i_ds: jet_foundation.type_i_ds
+    type_id_ops: jet_foundation.type_id_ops
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
 }
 
-priv registration_bind_definition_generic_modules: fn(graph: ^shared3.RegistrationGraph) {
+priv registration_bind_definition_generic_modules: fn(graph: ^shared3.RegistrationGraph, has_def_mod: [Bool]{[Bool]{}}) {
+    check_flags: has_def_mod.len() == graph.modules.len()
     loop mi in 0..<graph.modules.len() {
+        if check_flags && !has_def_mod[mi] { skip }
         if mi < graph.jci_mounted.len() && graph.jci_mounted[mi] { skip }
         loop fi in 0..<graph.modules[mi].functions.len() {
             if graph.modules[mi].functions[fi].declaration.definition_module == "" || graph.modules[mi].functions[fi].generic_params.len() == 0 { skip }
@@ -47,12 +50,17 @@ priv registration_bind_definition_generic_modules: fn(graph: ^shared3.Registrati
 // the calling thread.
 QUALIFIED_MIN_BYTES_PER_THREAD: 16384
 
-// A module's written type names and what each resolves to: `rows` binds a
-// name to its place in `types`.
+// Shared names already have stable IDs. Only names local to an interner
+// delta need a spelling index, since another delta may reuse the same ID.
 QualifiedKeys: struct {
     names: names_mod.NameTable{names_mod.name_column_table()},
     rows: [Int]{names_mod.name_column()},
     types: [foundation.TypeID]{[foundation.TypeID]{}},
+    by_name_id: [U32:Int]{[U32:Int]{}},
+}
+
+priv qualified_keys_empty: fn() -> QualifiedKeys {
+    QualifiedKeys{names: names_mod.name_table_sized(0), rows: [Int]{}, types: [foundation.TypeID]{}, by_name_id: [U32:Int]{}}
 }
 
 registration_qualified_take: fn(slot: ^^shared3.GraphScanFound?) -> shared3.QualifiedFound {
@@ -66,21 +74,24 @@ registration_qualified_take: fn(slot: ^^shared3.GraphScanFound?) -> shared3.Qual
 // its import bindings' symbol types, an import binding being a copy of its
 // declaring module's symbol, written in that module's names.
 registration_qualified_types: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, jobs: shared3.QualifiedJobs) -> [foundation.TypeID] {
-    registration_qualified_types_for(^type_delta, graph, graph.modules[module_index], module_index, jobs)
+    ^found: [String]{}
+    ^actuals: [foundation.TypeID]{}
+    ^local_memo: [U32:foundation.TypeID]{}
+    ^foreign_memo: [U64:foundation.TypeID]{}
+    has_def_mod: registration_module_has_def_mod(graph.modules[module_index])
+    registration_qualified_types_for(^type_delta, graph, graph.modules[module_index], module_index, jobs, has_def_mod, ^found, ^actuals, ^local_memo, ^foreign_memo)
 }
 
-priv registration_qualified_types_for: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_row: shared3.RegistrationModule, module_index: Int, jobs: shared3.QualifiedJobs) -> [foundation.TypeID] {
+priv registration_qualified_types_for: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_row: shared3.RegistrationModule, module_index: Int, jobs: shared3.QualifiedJobs, has_def_mod: Bool, found: ^[String], actuals: ^[foundation.TypeID], local_memo: ^[U32:foundation.TypeID], foreign_memo: ^[U64:foundation.TypeID]) -> [foundation.TypeID] {
     ^est_slots: mod_row.symbols.len() + mod_row.functions.len() * 3
     loop nominal in mod_row.nominals { est_slots += nominal.methods.len() * 3 + nominal.trait_methods.len() }
     loop implementation in mod_row.impls { est_slots += implementation.methods.len() * 3 }
-    loop import in mod_row.imports { est_slots += import.bindings.len() }
     ^slots: [foundation.TypeID]{}
     slots.try_reserve(est_slots) !! ()
-    ^found: [String]{}
-    ^actuals: [foundation.TypeID]{}
-    registration_qualified_function_types_with(graph, ^type_delta, mod_row.functions, jobs, module_index, ^found, ^actuals, ^slots)
+    local_memo.clear()
+    registration_qualified_function_types_with(graph, ^type_delta, mod_row.functions, jobs, module_index, ^found, ^actuals, ^local_memo, ^foreign_memo, ^slots)
     loop nominal in mod_row.nominals {
-        registration_qualified_function_types_with(graph, ^type_delta, nominal.methods, jobs, module_index, ^found, ^actuals, ^slots)
+        registration_qualified_function_types_with(graph, ^type_delta, nominal.methods, jobs, module_index, ^found, ^actuals, ^local_memo, ^foreign_memo, ^slots)
         // Resolve the contract before an impl or a caller substitutes its
         // own types. Only Self, associated types and parameters stay open.
         if nominal.trait_methods.len() == 0 { skip }
@@ -95,40 +106,42 @@ priv registration_qualified_types_for: fn(type_delta: ^[foundation.InternerDelta
         }
     }
     loop implementation in mod_row.impls {
-        registration_qualified_function_types_with(graph, ^type_delta, implementation.methods, jobs, module_index, ^found, ^actuals, ^slots)
+        registration_qualified_function_types_with(graph, ^type_delta, implementation.methods, jobs, module_index, ^found, ^actuals, ^local_memo, ^foreign_memo, ^slots)
     }
     // Index only declarations carrying a non-empty `definition_module` once
     // in O(C + F + M) so symbol canonicalization stays O(S) and never
     // interns or scans declarations for ordinary modules (99%+ have none).
     ^def_constants: [U32:Int]{}
-    loop ci in 0..<mod_row.constants.len() {
-        if mod_row.constants[ci].declaration.definition_module != "" {
-            sid: mod_row.constants[ci].symbol.id.id
-            if !def_constants.has_key(sid) { def_constants[sid] = ci }
-        }
-    }
     ^def_functions: [U32:Int]{}
-    loop fi in 0..<mod_row.functions.len() {
-        if mod_row.functions[fi].declaration.definition_module != "" {
-            sid: mod_row.functions[fi].symbol.id.id
-            if !def_functions.has_key(sid) { def_functions[sid] = fi }
-        }
-    }
     ^def_nom_methods: [U32:Int]{}
-    loop ni in 0..<mod_row.nominals.len() {
-        loop mi in 0..<mod_row.nominals[ni].methods.len() {
-            if mod_row.nominals[ni].methods[mi].declaration.definition_module != "" {
-                sid: mod_row.nominals[ni].methods[mi].symbol.id.id
-                if !def_nom_methods.has_key(sid) { def_nom_methods[sid] = (ni << 32) | mi }
+    ^def_impl_methods: [U32:Int]{}
+    if mod_row.symbols.len() > 0 && has_def_mod {
+        loop ci in 0..<mod_row.constants.len() {
+            if mod_row.constants[ci].declaration.definition_module != "" {
+                sid: mod_row.constants[ci].symbol.id.id
+                if !def_constants.has_key(sid) { def_constants[sid] = ci }
             }
         }
-    }
-    ^def_impl_methods: [U32:Int]{}
-    loop ii in 0..<mod_row.impls.len() {
-        loop mi in 0..<mod_row.impls[ii].methods.len() {
-            if mod_row.impls[ii].methods[mi].declaration.definition_module != "" {
-                sid: mod_row.impls[ii].methods[mi].symbol.id.id
-                if !def_impl_methods.has_key(sid) { def_impl_methods[sid] = (ii << 32) | mi }
+        loop fi in 0..<mod_row.functions.len() {
+            if mod_row.functions[fi].declaration.definition_module != "" {
+                sid: mod_row.functions[fi].symbol.id.id
+                if !def_functions.has_key(sid) { def_functions[sid] = fi }
+            }
+        }
+        loop ni in 0..<mod_row.nominals.len() {
+            loop mi in 0..<mod_row.nominals[ni].methods.len() {
+                if mod_row.nominals[ni].methods[mi].declaration.definition_module != "" {
+                    sid: mod_row.nominals[ni].methods[mi].symbol.id.id
+                    if !def_nom_methods.has_key(sid) { def_nom_methods[sid] = (ni << 32) | mi }
+                }
+            }
+        }
+        loop ii in 0..<mod_row.impls.len() {
+            loop mi in 0..<mod_row.impls[ii].methods.len() {
+                if mod_row.impls[ii].methods[mi].declaration.definition_module != "" {
+                    sid: mod_row.impls[ii].methods[mi].symbol.id.id
+                    if !def_impl_methods.has_key(sid) { def_impl_methods[sid] = (ii << 32) | mi }
+                }
             }
         }
     }
@@ -169,21 +182,27 @@ priv registration_qualified_types_for: fn(type_delta: ^[foundation.InternerDelta
             }
         }
         if !handled_def_mod {
-            resolved = registration_qualified_symbol_type_with(graph.interner, ^type_delta, symbol, jobs, module_index, ^found, ^actuals)
+            resolved = registration_canonical_type_memo(graph.interner, ^type_delta, symbol.ty, jobs, module_index, module_index, ^found, ^actuals, ^local_memo, ^foreign_memo)
         }
         slots.push(resolved)
-    }
-    loop import in mod_row.imports {
-        loop binding in import.bindings {
-            if !foundation.type_is_none(binding.symbol.ty) && shared3.registration_module_index2(graph, binding.symbol.module_identity) == .Val(source) {
-                slots.push(registration_qualified_symbol_type_with(graph.interner, ^type_delta, binding.symbol, jobs, source, ^found, ^actuals))
-            } else { slots.push(foundation.type_none()) }
-        }
     }
     ^^slots
 }
 
-priv registration_qualified_function_types_with: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], functions: [shared3.RegistrationFunction], jobs: shared3.QualifiedJobs, module_index: Int, found: ^[String], actuals: ^[foundation.TypeID], slots: ^[foundation.TypeID]) {
+priv registration_canonical_type_memo: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, jobs: shared3.QualifiedJobs, module_index: Int, source: Int, found: ^[String], actuals: ^[foundation.TypeID], local_memo: ^[U32:foundation.TypeID], foreign_memo: ^[U64:foundation.TypeID]) -> foundation.TypeID {
+    if foundation.type_is_none(ty) || jobs.keys[source].types.len() == 0 { return foundation.type_none() }
+    if source == module_index {
+        rewritten: registration_canonical_rewrite_memo(type_table, ^type_delta, ty, jobs.keys[source], ^local_memo)
+        return if rewritten == ty { foundation.type_none() } else { rewritten }
+    }
+    mkey: (U64{source} << U64{32}) | U64{ty.id}
+    if foreign_memo.get(mkey) == .Val(cached) { return cached }
+    res: registration_canonical_type_with(type_table, ^type_delta, ty, jobs.keys[source], ^found, ^actuals)
+    foreign_memo[mkey] = res
+    res
+}
+
+priv registration_qualified_function_types_with: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], functions: [shared3.RegistrationFunction], jobs: shared3.QualifiedJobs, module_index: Int, found: ^[String], actuals: ^[foundation.TypeID], local_memo: ^[U32:foundation.TypeID], foreign_memo: ^[U64:foundation.TypeID], slots: ^[foundation.TypeID]) {
     loop function in functions {
         // An attached method still uses the imports of its impl file.
         source: if function.symbol.module_identity == graph.modules[module_index].module_identity { module_index } else { shared3.registration_module_index2(graph, function.symbol.module_identity) ?? module_index }
@@ -205,9 +224,9 @@ priv registration_qualified_function_types_with: fn(graph: shared3.RegistrationG
                 }
             }
             else -> {
-                slots.push(registration_canonical_type_with(graph.interner, ^type_delta, function.signature, jobs.keys[source], ^found, ^actuals))
+                slots.push(registration_canonical_type_memo(graph.interner, ^type_delta, function.signature, jobs, module_index, source, ^found, ^actuals, ^local_memo, ^foreign_memo))
                 loop parameter in function.parameters {
-                    slots.push(registration_canonical_type_with(graph.interner, ^type_delta, parameter.ty, jobs.keys[source], ^found, ^actuals))
+                    slots.push(registration_canonical_type_memo(graph.interner, ^type_delta, parameter.ty, jobs, module_index, source, ^found, ^actuals, ^local_memo, ^foreign_memo))
                 }
             }
         }
@@ -217,12 +236,9 @@ priv registration_qualified_function_types_with: fn(graph: shared3.RegistrationG
 registration_qualified_function_types: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], functions: [shared3.RegistrationFunction], jobs: shared3.QualifiedJobs, module_index: Int, slots: ^[foundation.TypeID]) {
     ^found: [String]{}
     ^actuals: [foundation.TypeID]{}
-    registration_qualified_function_types_with(graph, ^type_delta, functions, jobs, module_index, ^found, ^actuals, ^slots)
-}
-
-priv registration_qualified_symbol_type_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], symbol: types_mod.Symbol, jobs: shared3.QualifiedJobs, source: Int, found: ^[String], actuals: ^[foundation.TypeID]) -> foundation.TypeID {
-    if foundation.type_is_none(symbol.ty) || jobs.keys[source].types.len() == 0 { return foundation.type_none() }
-    registration_canonical_type_with(type_table, ^type_delta, symbol.ty, jobs.keys[source], ^found, ^actuals)
+    ^local_memo: [U32:foundation.TypeID]{}
+    ^foreign_memo: [U64:foundation.TypeID]{}
+    registration_qualified_function_types_with(graph, ^type_delta, functions, jobs, module_index, ^found, ^actuals, ^local_memo, ^foreign_memo, ^slots)
 }
 
 // The symbol's type with module `source`'s keys, if it has one they change.
@@ -238,60 +254,93 @@ registration_qualified_symbol_type: fn(type_table: foundation.Interner, type_del
 // keeps its rows untouched, so rows another holder shares are not copied;
 // within a module, only a row a slot rewrites is written, so a list whose
 // rows keep their types is not copied either.
-registration_qualified_apply: fn(graph: ^shared3.RegistrationGraph, module_index: Int, types: ^^[foundation.TypeID]) {
-    ^slots: ^^types
-    if !registration_qualified_rewrites(slots) {
+priv registration_module_has_def_mod: fn(mod_row: shared3.RegistrationModule) -> Bool {
+    loop c in mod_row.constants {
+        if c.declaration.definition_module != "" { return true }
+    }
+    loop f in mod_row.functions {
+        if f.declaration.definition_module != "" { return true }
+    }
+    loop n in mod_row.nominals {
+        loop m in n.methods {
+            if m.declaration.definition_module != "" { return true }
+        }
+    }
+    loop imp in mod_row.impls {
+        loop m in imp.methods {
+            if m.declaration.definition_module != "" { return true }
+        }
+    }
+    false
+}
+
+priv qualified_unchanged_cache: fn(mod_row: shared3.RegistrationModule) -> [U32:foundation.TypeID] {
+    ^cache: [U32:foundation.TypeID]{}
+    loop sym in mod_row.symbols {
+        if !foundation.type_is_none(sym.ty) { cache[sym.ty.id] = foundation.type_none() }
+    }
+    ^^cache
+}
+
+priv registration_qualified_apply_module: fn(interner: foundation.Interner, mod_row: ^shared3.RegistrationModule, types: ^^[foundation.TypeID], cache_symbols: Bool, ty_cache: ^[U32:foundation.TypeID], known_changed: Bool{false}) {
+    slots: ^^types
+    if !known_changed && !registration_qualified_rewrites(slots) {
+        if cache_symbols { ty_cache = qualified_unchanged_cache(mod_row) }
         return
     }
-    slots.reverse()
-    registration_qualified_apply_functions(^graph.modules[module_index].functions, ^slots)
-    loop nominal in 0..<graph.modules[module_index].nominals.len() {
-        registration_qualified_apply_functions(^graph.modules[module_index].nominals[nominal].methods, ^slots)
-        loop method in 0..<graph.modules[module_index].nominals[nominal].trait_methods.len() {
-            signature: registration_qualified_next(^slots)
+    ^cursor: 0
+    registration_qualified_apply_functions(^mod_row.functions, slots, ^cursor)
+    loop nominal in 0..<mod_row.nominals.len() {
+        registration_qualified_apply_functions(^mod_row.nominals[nominal].methods, slots, ^cursor)
+        loop method in 0..<mod_row.nominals[nominal].trait_methods.len() {
+            signature: registration_qualified_next(slots, ^cursor)
             if foundation.type_is_none(signature) { skip }
-            graph.modules[module_index].nominals[nominal].trait_methods[method].signature = signature
-            graph.modules[module_index].nominals[nominal].trait_methods[method].symbol.ty = signature
-            if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, signature) == .Fn(params, _, _, _, _, _) {
+            mod_row.nominals[nominal].trait_methods[method].signature = signature
+            mod_row.nominals[nominal].trait_methods[method].symbol.ty = signature
+            if foundation.types_view(interner, [foundation.InternerDelta]{}, signature) == .Fn(params, _, _, _, _, _) {
                 loop index in 0..<params.len() {
-                    graph.modules[module_index].nominals[nominal].trait_methods[method].parameters[index].ty = params[index]
+                    mod_row.nominals[nominal].trait_methods[method].parameters[index].ty = params[index]
                 }
             }
         }
     }
-    loop implementation in 0..<graph.modules[module_index].impls.len() {
-        registration_qualified_apply_functions(^graph.modules[module_index].impls[implementation].methods, ^slots)
+    loop implementation in 0..<mod_row.impls.len() {
+        registration_qualified_apply_functions(^mod_row.impls[implementation].methods, slots, ^cursor)
     }
-    // Apply runs in module order on the joining thread. Index on the first
-    // constant rewrite rather than scanning every constant for every symbol.
+    // Index on the first constant rewrite rather than scanning every constant for every symbol.
     ^constant_rows: [U32:Int]{}
-    loop position in 0..<graph.modules[module_index].symbols.len() {
-        ty2: registration_qualified_next(^slots)
+    loop position in 0..<mod_row.symbols.len() {
+        ty2: registration_qualified_next(slots, ^cursor)
+        old_ty: mod_row.symbols[position].ty
+        if cache_symbols && !foundation.type_is_none(old_ty) && !ty_cache.has_key(old_ty.id) {
+            ty_cache[old_ty.id] = ty2
+        }
         if !foundation.type_is_none(ty2) {
-            graph.modules[module_index].symbols[position].ty = ty2
-            if graph.modules[module_index].symbols[position].kind == types_mod.SymbolKind.Constant {
+            mod_row.symbols[position].ty = ty2
+            if mod_row.symbols[position].kind == types_mod.SymbolKind.Constant {
                 if constant_rows.len() == 0 {
-                    loop ci in 0..<graph.modules[module_index].constants.len() {
-                        sid: graph.modules[module_index].constants[ci].symbol.id.id
+                    loop ci in 0..<mod_row.constants.len() {
+                        sid: mod_row.constants[ci].symbol.id.id
                         if !constant_rows.has_key(sid) { constant_rows[sid] = ci }
                     }
                 }
-                sym_id: graph.modules[module_index].symbols[position].id.id
+                sym_id: mod_row.symbols[position].id.id
                 if constant_rows.get(sym_id) == .Val(c_idx) {
-                    graph.modules[module_index].constants[c_idx].ty = ty2
-                    graph.modules[module_index].constants[c_idx].symbol.ty = ty2
+                    mod_row.constants[c_idx].ty = ty2
+                    mod_row.constants[c_idx].symbol.ty = ty2
                 }
             }
         }
     }
-    loop import_index in 0..<graph.modules[module_index].imports.len() {
-        loop binding in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
-            ty3: registration_qualified_next(^slots)
-            if !foundation.type_is_none(ty3) {
-                graph.modules[module_index].imports[import_index].bindings[binding].symbol.ty = ty3
-            }
-        }
-    }
+}
+
+priv registration_qualified_apply_with_cache: fn(graph: ^shared3.RegistrationGraph, module_index: Int, types: ^^[foundation.TypeID], cache_symbols: Bool, ty_cache: ^[U32:foundation.TypeID]) {
+    registration_qualified_apply_module(graph.interner, ^graph.modules[module_index], ^^types, cache_symbols, ^ty_cache)
+}
+
+registration_qualified_apply: fn(graph: ^shared3.RegistrationGraph, module_index: Int, types: ^^[foundation.TypeID]) {
+    ^unused_cache: [U32:foundation.TypeID]{}
+    registration_qualified_apply_with_cache(^graph, module_index, ^^types, false, ^unused_cache)
 }
 
 // Whether one of a module's slots holds a rewritten type.
@@ -302,12 +351,12 @@ registration_qualified_rewrites: fn(slots: [foundation.TypeID]) -> Bool {
     false
 }
 
-registration_qualified_apply_functions: fn(functions: ^[shared3.RegistrationFunction], slots: ^[foundation.TypeID]) {
+registration_qualified_apply_functions: fn(functions: ^[shared3.RegistrationFunction], slots: [foundation.TypeID], cursor: ^Int) {
     loop row in 0..<functions.len() {
-        ty2: registration_qualified_next(^slots)
+        ty2: registration_qualified_next(slots, ^cursor)
         if !foundation.type_is_none(ty2) { functions[row].signature = ty2 }
         loop parameter in 0..<functions[row].parameters.len() {
-            ty3: registration_qualified_next(^slots)
+            ty3: registration_qualified_next(slots, ^cursor)
             if !foundation.type_is_none(ty3) {
                 functions[row].parameters[parameter].ty = ty3
             }
@@ -317,7 +366,11 @@ registration_qualified_apply_functions: fn(functions: ^[shared3.RegistrationFunc
 
 // The next slot's rewritten type, None to keep the row's own (as every row
 // past the last slot does).
-registration_qualified_next: fn(slots: ^[foundation.TypeID]) -> foundation.TypeID { slots.pop() ?? foundation.type_none() }
+registration_qualified_next: fn(slots: [foundation.TypeID], cursor: ^Int) -> foundation.TypeID {
+    if cursor >= slots.len() { return foundation.type_none() }
+    cursor += 1
+    slots[cursor - 1]
+}
 
 // Each alias-qualified or bare type name the module's declarations write,
 // mapped to the type it resolves to in that module (the checker's own
@@ -325,37 +378,54 @@ registration_qualified_next: fn(slots: ^[foundation.TypeID]) -> foundation.TypeI
 // their spelling, as does a name some generic parameter or associated type
 // of the module spells, which means that parameter where it is written.
 registration_module_qualified_keys: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int) -> QualifiedKeys {
-    registration_module_qualified_keys_for(^type_delta, graph, graph.modules[module_index], module_index)
+    ^names: [String]{}
+    ^name_ids: [U32]{}
+    ^seen_names: names_mod.name_table_sized(1)
+    ^seen_name_ids: [U32:Bool]{}
+    ^seen_types: [U32:Bool]{}
+    registration_module_qualified_keys_for(^type_delta, graph, graph.modules[module_index], module_index, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types)
 }
 
-priv registration_module_qualified_keys_for: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_row: shared3.RegistrationModule, module_index: Int) -> QualifiedKeys {
+priv registration_module_qualified_keys_for: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_row: shared3.RegistrationModule, module_index: Int, names: ^[String], name_ids: ^[U32], seen_names: ^names_mod.NameTable, seen_name_ids: ^[U32:Bool], seen_types: ^[U32:Bool]) -> QualifiedKeys {
     if mod_row.functions.len() == 0 && mod_row.nominals.len() == 0 && mod_row.impls.len() == 0 && mod_row.symbols.len() == 0 {
-        return QualifiedKeys{}
+        return qualified_keys_empty()
     }
-    ^names: [String]{}
-    ^seen_names: names_mod.name_table_sized(64)
+    names.clear()
+    name_ids.clear()
+    if names_mod.name_count(seen_names) > 1 { names_mod.name_table_truncate(^seen_names, 1) }
+    seen_name_ids.clear()
+    seen_types.clear()
     loop function in mod_row.functions {
-        registration_function_qualified_names(graph.interner, type_delta, function, ^names, ^seen_names)
+        registration_function_qualified_names_seen(graph.interner, type_delta, function, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types)
     }
     loop nominal in mod_row.nominals {
-        loop method in nominal.methods { registration_function_qualified_names(graph.interner, type_delta, method, ^names, ^seen_names) }
+        loop method in nominal.methods { registration_function_qualified_names_seen(graph.interner, type_delta, method, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types) }
     }
     loop implementation in mod_row.impls {
         loop method in implementation.methods {
-            registration_function_qualified_names(graph.interner, type_delta, method, ^names, ^seen_names)
+            registration_function_qualified_names_seen(graph.interner, type_delta, method, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types)
         }
     }
     loop symbol in mod_row.symbols {
-        if !foundation.type_is_none(symbol.ty) { registration_type_qualified_names(graph.interner, type_delta, symbol.ty, ^names, ^seen_names) }
+        if !foundation.type_is_none(symbol.ty) { registration_type_qualified_names_seen(graph.interner, type_delta, symbol.ty, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types) }
     }
-    if names.len() == 0 { return QualifiedKeys{} }
-    ^keys: QualifiedKeys{}
+    if name_ids.len() == 0 { return qualified_keys_empty() }
+    ^keys: qualified_keys_empty()
     identity: mod_row.module_identity
     ^param_names: names_mod.name_table_sized(1)
     ^param_names_built: false
-    loop name in names {
-        if registration_canonical_spelling(graph, name) { skip }
-        if !name.contains(".") {
+    // Zero marks a delta-local spelling. Keep the original encounter order
+    // without copying shared strings into the worker's scratch list.
+    ^local_at: 0
+    loop nid_val in name_ids {
+        name: if nid_val == U32{0} {
+            local_at += 1
+            names[local_at - 1].copy()
+        } else { graph.interner.names.texts[Int{nid_val}].copy() }
+        has_dot: name.contains(".")
+        if has_dot {
+            if registration_canonical_spelling(graph, name) { skip }
+        } else {
             if !registration_bare_user_type(graph, module_index, identity, name) { skip }
             if !param_names_built {
                 param_names = registration_module_parameter_names(graph.interner.names, mod_row)
@@ -363,19 +433,35 @@ priv registration_module_qualified_keys_for: fn(type_delta: ^[foundation.Interne
             }
             if names_mod.name_find(param_names, name) != None { skip }
         }
-        written: type_views.types_named(graph.interner, ^type_delta, name)
+        written: if nid_val != U32{0} {
+            type_views.types_intern_row(graph.interner, ^type_delta, foundation.TypeKind.Named, nid_val, U32{0}, U32{0})
+        } else {
+            type_views.types_named(graph.interner, ^type_delta, name)
+        }
         resolved: shared3.type_resolve_declared(^type_delta, graph, written, identity)
-        if !shared3.call_identity_equal(graph.interner, type_delta, resolved, written) && names_mod.name_column_get(keys.names, keys.rows, name) == None {
-            names_mod.name_column_set(^keys.names, ^keys.rows, name, keys.types.len())
+        if !shared3.call_identity_equal(graph.interner, type_delta, resolved, written) {
+            idx: keys.types.len()
+            if nid_val != U32{0} {
+                // The scan deduplicated shared heads by ID.
+                keys.by_name_id[nid_val] = idx
+            } else {
+                if names_mod.name_column_get(keys.names, keys.rows, name) != None { skip }
+                names_mod.name_column_set(^keys.names, ^keys.rows, name, idx)
+                if names_mod.name_find(graph.interner.names, name) == .Val(nid) {
+                    keys.by_name_id[nid.id] = idx
+                }
+            }
             keys.types.push(resolved)
         }
     }
-    keys
+    ^^keys
 }
 
 // The type module keys resolve `name` to, if they key it.
-registration_qualified_key: fn(keys: QualifiedKeys, name: String) -> foundation.TypeID {
-    keys.types[names_mod.name_column_get(keys.names, keys.rows, name) ?? return foundation.type_none()]
+registration_qualified_key: fn(keys: QualifiedKeys, name: String, shared_names: names_mod.NameTable) -> foundation.TypeID {
+    if names_mod.name_column_get(keys.names, keys.rows, name) == .Val(idx) { return keys.types[idx] }
+    nid: names_mod.name_find(shared_names, name) ?? return foundation.type_none()
+    keys.types[keys.by_name_id.get(nid.id) ?? return foundation.type_none()]
 }
 
 // Whether `name` is a canonical key, `{module identity}.{Name}` of a module
@@ -461,20 +547,61 @@ registration_function_spells_parameter: fn(ast_names: names_mod.NameTable, funct
     false
 }
 
+priv registration_function_qualified_names_seen: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], function: shared3.RegistrationFunction, names: ^[String], name_ids: ^[U32], seen: ^names_mod.NameTable, seen_name_ids: ^[U32:Bool], seen_types: ^[U32:Bool]) {
+    registration_type_qualified_names_seen(type_table, type_delta, function.signature, ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types)
+    loop parameter in function.parameters {
+        registration_type_qualified_names_seen(type_table, type_delta, parameter.ty, ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types)
+    }
+}
+
+priv registration_type_qualified_names_seen: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, names: ^[String], name_ids: ^[U32], seen: ^names_mod.NameTable, seen_name_ids: ^[U32:Bool], seen_types: ^[U32:Bool]) {
+    if seen_types.has_key(ty.id) { return }
+    seen_types[ty.id] = true
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply || kind == foundation.TypeKind.Never {
+        head: type_i_ds.types_a_name(type_table, type_delta, ty)
+        local: type_i_ds.types_name_local(type_delta, head)
+        if local == 0 {
+            if !seen_name_ids.has_key(head.id) {
+                seen_name_ids[head.id] = true
+                text: type_table.names.texts[Int{head.id}]
+                if text != "" && !text.starts_with("type:") {
+                    name_ids.push(head.id)
+                }
+            }
+        } else {
+            before_len: names.len()
+            registration_push_qualified_name(type_delta[0].names.texts[local], ^names, ^seen)
+            if names.len() > before_len { name_ids.push(U32{0}) }
+        }
+    }
+    if kind == {
+        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure | .Named -> {}
+        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity -> {
+            registration_type_qualified_names_seen(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types)
+        }
+        .Map | .Result | .Case -> {
+            if kind != foundation.TypeKind.Case { registration_type_qualified_names_seen(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types) }
+            registration_type_qualified_names_seen(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types)
+        }
+        .Fn | .Tuple | .Union | .Apply -> {
+            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if foundation.type_child_is_type(kind, index) {
+                    registration_type_qualified_names_seen(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types)
+                }
+            }
+            if kind == foundation.TypeKind.Fn {
+                ret: type_i_ds.types_a_type(type_table, type_delta, ty)
+                if !foundation.type_is_none(ret) { registration_type_qualified_names_seen(type_table, type_delta, ret, ^names, ^name_ids, ^seen, ^seen_name_ids, ^seen_types) }
+            }
+        }
+    }
+}
+
 registration_function_qualified_names: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], function: shared3.RegistrationFunction, names: ^[String], seen: ^names_mod.NameTable) {
     registration_type_qualified_names(type_table, type_delta, function.signature, ^names, ^seen)
     loop parameter in function.parameters {
         registration_type_qualified_names(type_table, type_delta, parameter.ty, ^names, ^seen)
-    }
-}
-
-priv registration_collect_keyed_name: fn(name: String, keys: QualifiedKeys, found: ^[String], actuals: ^[foundation.TypeID]) {
-    if name == "" || name.starts_with("type:") { return }
-    resolved: registration_qualified_key(keys, name)
-    if foundation.type_is_none(resolved) { return }
-    if !found.contains(name) {
-        found.push(name.copy())
-        actuals.push(resolved)
     }
 }
 
@@ -485,77 +612,207 @@ priv registration_type_kind_is_leaf: fn(kind: foundation.TypeKind) -> Bool {
     }
 }
 
-priv registration_collect_keyed_names: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, keys: QualifiedKeys, has_apply: ^Bool, found: ^[String], actuals: ^[foundation.TypeID]) {
+// Single-pass canonical rewriter using direct O(1) `keys.by_name_id` integer
+// lookups: replaces `Named` leaves with their resolved type (canonicalizing
+// any generic heads inside non-leaf replacements), rewrites `Apply` heads,
+// and flattens failure unions identically to `inference_substitute_type` +
+// `registration_canonical_heads` without allocating binding lists or walking
+// the type tree multiple times.
+priv registration_canonical_rewrite_memo: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, keys: QualifiedKeys, local_memo: ^[U32:foundation.TypeID]) -> foundation.TypeID {
+    // Signatures, their parameter slots and symbols share the same local
+    // keys. Cache named children too, with one lookup per non-scalar visit.
     kind: foundation.types_kind(type_table, type_delta, ty)
-    if kind == foundation.TypeKind.Apply { has_apply = true }
-    if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply || kind == foundation.TypeKind.Never {
-        head: type_i_ds.types_a_name(type_table, type_delta, ty)
-        local: type_i_ds.types_name_local(type_delta, head)
-        if local == 0 {
-            registration_collect_keyed_name(type_table.names.texts[Int{head.id}], keys, ^found, ^actuals)
-        } else {
-            registration_collect_keyed_name(type_delta[0].names.texts[local], keys, ^found, ^actuals)
-        }
-    }
     if kind == {
-        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure | .Named -> {}
-        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity -> {
-            registration_collect_keyed_names(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), keys, ^has_apply, ^found, ^actuals)
+        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> ty
+        .Named -> {
+            if local_memo.get(ty.id) == .Val(cached) { return cached }
+            head: type_i_ds.types_a_name(type_table, type_delta, ty)
+            local: type_i_ds.types_name_local(type_delta, head)
+            resolved: if local == 0 {
+                if keys.by_name_id.get(head.id) == .Val(idx) { keys.types[idx] } else { foundation.type_none() }
+            } else {
+                registration_qualified_key(keys, type_delta[0].names.texts[local], type_table.names)
+            }
+            out: if foundation.type_is_none(resolved) { ty } else if registration_type_kind_is_leaf(foundation.types_kind(type_table, type_delta, resolved)) { resolved } else { registration_canonical_heads(type_table, ^type_delta, resolved, keys) }
+            local_memo[ty.id] = out
+            out
         }
-        .Map | .Result | .Case -> {
-            if kind != foundation.TypeKind.Case { registration_collect_keyed_names(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), keys, ^has_apply, ^found, ^actuals) }
-            registration_collect_keyed_names(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), keys, ^has_apply, ^found, ^actuals)
+        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity -> {
+            if local_memo.get(ty.id) == .Val(cached) { return cached }
+            inner: type_i_ds.types_a_type(type_table, type_delta, ty)
+            next: registration_canonical_rewrite_memo(type_table, ^type_delta, inner, keys, ^local_memo)
+            out: if inner == next {
+                ty
+            } else {
+                side: foundation.types_side(type_table, type_delta, ty)
+                type_views.types_intern_row(type_table, ^type_delta, kind, next.id, U32{0}, side)
+            }
+            local_memo[ty.id] = out
+            out
+        }
+        .Case | .Map | .Result -> {
+            if local_memo.get(ty.id) == .Val(cached) { return cached }
+            a: if kind == foundation.TypeKind.Case { type_i_ds.types_a_name(type_table, type_delta, ty).id } else { type_i_ds.types_a_type(type_table, type_delta, ty).id }
+            b: type_i_ds.types_b_type(type_table, type_delta, ty)
+            first: if kind == foundation.TypeKind.Case { a } else { registration_canonical_rewrite_memo(type_table, ^type_delta, foundation.TypeID{id: a}, keys, ^local_memo).id }
+            second: registration_canonical_rewrite_memo(type_table, ^type_delta, b, keys, ^local_memo)
+            out: if first == a && second == b {
+                ty
+            } else {
+                side: foundation.types_side(type_table, type_delta, ty)
+                type_views.types_intern_row(type_table, ^type_delta, kind, first, second.id, side)
+            }
+            local_memo[ty.id] = out
+            out
         }
         .Fn | .Tuple | .Union | .Apply -> {
-            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+            if local_memo.get(ty.id) == .Val(cached) { return cached }
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^children: [U32]{}
+            ^failure: false
+            loop index in 0..<count {
+                child: type_i_ds.types_child(type_table, type_delta, ty, index)
+                ^next: child
                 if foundation.type_child_is_type(kind, index) {
-                    registration_collect_keyed_names(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), keys, ^has_apply, ^found, ^actuals)
+                    member: foundation.TypeID{id: child}
+                    next = registration_canonical_rewrite_memo(type_table, ^type_delta, member, keys, ^local_memo).id
+                    if kind == foundation.TypeKind.Union && !failure && next != child && foundation.types_kind(type_table, type_delta, member) == foundation.TypeKind.Named {
+                        failure = true
+                    }
+                }
+                if children.len() == 0 {
+                    if next == child && !failure { skip }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<index { children.push(type_i_ds.types_child(type_table, type_delta, ty, prior)) }
+                }
+                children.push(next)
+            }
+            if failure {
+                out: shared3.inference_failure_union(type_table, ^type_delta, [loop word in children { foundation.TypeID{id: word} }])
+                local_memo[ty.id] = out
+                return out
+            }
+            ret: if kind == foundation.TypeKind.Fn { type_i_ds.types_a_type(type_table, type_delta, ty) } else { foundation.type_none() }
+            result: if foundation.type_is_none(ret) { ret } else { registration_canonical_rewrite_memo(type_table, ^type_delta, ret, keys, ^local_memo) }
+            ^a: result.id
+            ^changed: ret != result
+            if kind == foundation.TypeKind.Apply {
+                head: type_i_ds.types_a_name(type_table, type_delta, ty)
+                local: type_i_ds.types_name_local(type_delta, head)
+                resolved: if local == 0 {
+                    if keys.by_name_id.get(head.id) == .Val(idx) { keys.types[idx] } else { foundation.type_none() }
+                } else {
+                    registration_qualified_key(keys, type_delta[0].names.texts[local], type_table.names)
+                }
+                a = head.id
+                if !foundation.type_is_none(resolved) && foundation.types_kind(type_table, type_delta, resolved) == foundation.TypeKind.Named {
+                    a = type_i_ds.types_a_name(type_table, type_delta, resolved).id
+                    changed = a != head.id
                 }
             }
-            if kind == foundation.TypeKind.Fn {
-                ret: type_i_ds.types_a_type(type_table, type_delta, ty)
-                if !foundation.type_is_none(ret) { registration_collect_keyed_names(type_table, type_delta, ret, keys, ^has_apply, ^found, ^actuals) }
+            if children.len() == 0 {
+                if !changed {
+                    local_memo[ty.id] = ty
+                    return ty
+                }
+                children.try_reserve(count) !! ()
+                loop index in 0..<count { children.push(type_i_ds.types_child(type_table, type_delta, ty, index)) }
             }
+            side: foundation.types_side(type_table, type_delta, ty)
+            out: type_views.types_intern_row(type_table, ^type_delta, kind, a, U32{0}, side, children)
+            local_memo[ty.id] = out
+            out
+        }
+    }
+}
+
+priv registration_canonical_rewrite: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, keys: QualifiedKeys) -> foundation.TypeID {
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
+        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> ty
+        .Named -> {
+            head: type_i_ds.types_a_name(type_table, type_delta, ty)
+            local: type_i_ds.types_name_local(type_delta, head)
+            resolved: if local == 0 {
+                if keys.by_name_id.get(head.id) == .Val(idx) { keys.types[idx] } else { foundation.type_none() }
+            } else {
+                registration_qualified_key(keys, type_delta[0].names.texts[local], type_table.names)
+            }
+            if foundation.type_is_none(resolved) { return ty }
+            if registration_type_kind_is_leaf(foundation.types_kind(type_table, type_delta, resolved)) { return resolved }
+            registration_canonical_heads(type_table, ^type_delta, resolved, keys)
+        }
+        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity -> {
+            inner: type_i_ds.types_a_type(type_table, type_delta, ty)
+            next: registration_canonical_rewrite(type_table, ^type_delta, inner, keys)
+            if inner == next { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, next.id, U32{0}, side)
+        }
+        .Case | .Map | .Result -> {
+            a: if kind == foundation.TypeKind.Case { type_i_ds.types_a_name(type_table, type_delta, ty).id } else { type_i_ds.types_a_type(type_table, type_delta, ty).id }
+            b: type_i_ds.types_b_type(type_table, type_delta, ty)
+            first: if kind == foundation.TypeKind.Case { a } else { registration_canonical_rewrite(type_table, ^type_delta, foundation.TypeID{id: a}, keys).id }
+            second: registration_canonical_rewrite(type_table, ^type_delta, b, keys)
+            if first == a && second == b { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, first, second.id, side)
+        }
+        .Fn | .Tuple | .Union | .Apply -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^children: [U32]{}
+            ^failure: false
+            loop index in 0..<count {
+                child: type_i_ds.types_child(type_table, type_delta, ty, index)
+                ^next: child
+                if foundation.type_child_is_type(kind, index) {
+                    member: foundation.TypeID{id: child}
+                    next = registration_canonical_rewrite(type_table, ^type_delta, member, keys).id
+                    if kind == foundation.TypeKind.Union && !failure && next != child && foundation.types_kind(type_table, type_delta, member) == foundation.TypeKind.Named {
+                        failure = true
+                    }
+                }
+                if children.len() == 0 {
+                    if next == child && !failure { skip }
+                    loop prior in 0..<index { children.push(type_i_ds.types_child(type_table, type_delta, ty, prior)) }
+                }
+                children.push(next)
+            }
+            if failure {
+                return shared3.inference_failure_union(type_table, ^type_delta, [loop word in children { foundation.TypeID{id: word} }])
+            }
+            ret: if kind == foundation.TypeKind.Fn { type_i_ds.types_a_type(type_table, type_delta, ty) } else { foundation.type_none() }
+            result: if foundation.type_is_none(ret) { ret } else { registration_canonical_rewrite(type_table, ^type_delta, ret, keys) }
+            ^a: result.id
+            ^changed: ret != result
+            if kind == foundation.TypeKind.Apply {
+                head: type_i_ds.types_a_name(type_table, type_delta, ty)
+                local: type_i_ds.types_name_local(type_delta, head)
+                resolved: if local == 0 {
+                    if keys.by_name_id.get(head.id) == .Val(idx) { keys.types[idx] } else { foundation.type_none() }
+                } else {
+                    registration_qualified_key(keys, type_delta[0].names.texts[local], type_table.names)
+                }
+                a = head.id
+                if !foundation.type_is_none(resolved) && foundation.types_kind(type_table, type_delta, resolved) == foundation.TypeKind.Named {
+                    a = type_i_ds.types_a_name(type_table, type_delta, resolved).id
+                    changed = a != head.id
+                }
+            }
+            if children.len() == 0 {
+                if !changed { return ty }
+                loop index in 0..<count { children.push(type_i_ds.types_child(type_table, type_delta, ty, index)) }
+            }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, a, U32{0}, side, children)
         }
     }
 }
 
 priv registration_canonical_type_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, keys: QualifiedKeys, found: ^[String], actuals: ^[foundation.TypeID]) -> foundation.TypeID {
     if foundation.type_is_none(ty) || keys.types.len() == 0 { return foundation.type_none() }
-    kind: foundation.types_kind(type_table, type_delta, ty)
-    if kind == {
-        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> return foundation.type_none()
-        .Named -> {
-            head: type_i_ds.types_a_name(type_table, type_delta, ty)
-            local: type_i_ds.types_name_local(type_delta, head)
-            resolved: if local == 0 {
-                registration_qualified_key(keys, type_table.names.texts[Int{head.id}])
-            } else {
-                registration_qualified_key(keys, type_delta[0].names.texts[local])
-            }
-            if foundation.type_is_none(resolved) { return foundation.type_none() }
-            if registration_type_kind_is_leaf(foundation.types_kind(type_table, type_delta, resolved)) { return resolved }
-            return registration_canonical_heads(type_table, ^type_delta, resolved, keys)
-        }
-        .Never | .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity | .Map | .Result | .Case | .Fn | .Tuple | .Union | .Apply -> {}
-    }
-    found.clear()
-    actuals.clear()
-    ^has_apply: false
-    registration_collect_keyed_names(type_table, type_delta, ty, keys, ^has_apply, ^found, ^actuals)
-    if found.len() == 0 { return foundation.type_none() }
-    substituted: shared3.inference_substitute_type(type_table, ^type_delta, ty, found, actuals)
-    if !has_apply {
-        ^all_leaf: true
-        loop actual in actuals {
-            if !registration_type_kind_is_leaf(foundation.types_kind(type_table, type_delta, actual)) {
-                all_leaf = false
-                break
-            }
-        }
-        if all_leaf { return substituted }
-    }
-    registration_canonical_heads(type_table, ^type_delta, substituted, keys)
+    rewritten: registration_canonical_rewrite(type_table, ^type_delta, ty, keys)
+    if rewritten == ty { foundation.type_none() } else { rewritten }
 }
 
 // `ty` with `keys`, or None when it writes no name they key.
@@ -613,7 +870,11 @@ registration_canonical_heads: fn(type_table: foundation.Interner, type_delta: ^[
             if kind == foundation.TypeKind.Apply {
                 head: type_i_ds.types_a_name(type_table, type_delta, ty)
                 local: type_i_ds.types_name_local(type_delta, head)
-                resolved: if local == 0 { registration_qualified_key(keys, type_table.names.texts[Int{head.id}]) } else { registration_qualified_key(keys, type_delta[0].names.texts[local]) }
+                resolved: if local == 0 {
+                    if keys.by_name_id.get(head.id) == .Val(idx) { keys.types[idx] } else { foundation.type_none() }
+                } else {
+                    registration_qualified_key(keys, type_delta[0].names.texts[local], type_table.names)
+                }
                 a = head.id
                 if !foundation.type_is_none(resolved) && foundation.types_kind(type_table, type_delta, resolved) == foundation.TypeKind.Named {
                     a = type_i_ds.types_a_name(type_table, type_delta, resolved).id
@@ -676,11 +937,610 @@ registration_push_qualified_name: fn(name: String, names: ^[String], seen: ^name
     }
 }
 
+priv QualifiedQueue: struct {
+    next: Atomic<Int>,
+    order: [Int],
+}
+
+priv qualified_part_order: fn(weights: [Int], bounds: [Int]) -> [Int] {
+    ^totals: [Int]{}
+    totals.try_reserve(bounds.len() - 1) !! ()
+    loop part in 0..<(bounds.len() - 1) {
+        ^total: 0
+        loop index in bounds[part]..<bounds[part + 1] { total += weights[index] }
+        totals.push(total)
+    }
+    threads_mod.compiler_threads_heaviest_first(totals)
+}
+
+priv QualifiedKeysPart: struct {
+    keys: [QualifiedKeys],
+    delta: [foundation.InternerDelta],
+}
+
+priv QualifiedKeysChunk: struct {
+    part: Int,
+    data: QualifiedKeysPart,
+}
+
+priv QualifiedTypesPart: struct {
+    import_rows: [Int],
+    import_weights: [Int],
+    import_work: Int,
+    unchanged: [[U32:foundation.TypeID]],
+    types: [[foundation.TypeID]],
+    has_def_mod: [Bool],
+    delta: [foundation.InternerDelta],
+}
+
+priv QualifiedTypesChunk: struct {
+    part: Int,
+    data: QualifiedTypesPart,
+}
+
+priv registration_qualified_keys_range_with: fn(graph: shared3.RegistrationGraph, rows: [Int], from: Int, to: Int, names: ^[String], name_ids: ^[U32], seen_names: ^names_mod.NameTable, seen_name_ids: ^[U32:Bool], seen_types: ^[U32:Bool]) -> QualifiedKeysPart {
+    ^part_delta: [foundation.InternerDelta]{}
+    ^keys: [QualifiedKeys]{}
+    keys.try_reserve(to - from) !! ()
+    loop pos in from..<to {
+        mi: rows[pos]
+        keys.push(registration_module_qualified_keys_for(^part_delta, graph, graph.modules[mi], mi, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types))
+    }
+    QualifiedKeysPart{keys: ^^keys, delta: ^^part_delta}
+}
+
+priv registration_qualified_keys_range: fn(graph: shared3.RegistrationGraph, rows: [Int], from: Int, to: Int) -> QualifiedKeysPart {
+    ^names: [String]{}
+    ^name_ids: [U32]{}
+    ^seen_names: names_mod.name_table_sized(1)
+    ^seen_name_ids: [U32:Bool]{}
+    ^seen_types: [U32:Bool]{}
+    registration_qualified_keys_range_with(graph, rows, from, to, ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types)
+}
+
+priv registration_qualified_keys_claimed: fn(graph: shared3.RegistrationGraph, rows: [Int], bounds: [Int], queue: QualifiedQueue) -> [QualifiedKeysChunk] {
+    ^done: [QualifiedKeysChunk]{}
+    ^names: [String]{}
+    ^name_ids: [U32]{}
+    ^seen_names: names_mod.name_table_sized(1)
+    ^seen_name_ids: [U32:Bool]{}
+    ^seen_types: [U32:Bool]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        data: registration_qualified_keys_range_with(graph, rows, bounds[part], bounds[part + 1], ^names, ^name_ids, ^seen_names, ^seen_name_ids, ^seen_types)
+        done.push(QualifiedKeysChunk{part: part, data: ^^data})
+    }
+    done
+}
+
+priv registration_qualified_keys_workers: fn(graph: shared3.RegistrationGraph, rows: [Int], bounds: [Int], queue: QualifiedQueue, workers: Int, parts: ^[QualifiedKeysPart?]) Err! {
+    if workers <= 1 {
+        ^local: registration_qualified_keys_claimed(graph, rows, bounds, queue)
+        loop local.len() > 0 {
+            chunk: local.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+        return
+    }
+    sema_qualified_keys_group: #Task(.Group) {
+        head: #Task registration_qualified_keys_claimed(graph, rows, bounds, queue)
+        registration_qualified_keys_workers(graph, rows, bounds, queue, workers - 1, ^parts)!
+        ^got: threads_mod.compiler_threads_joined(head)
+        loop got.len() > 0 {
+            chunk: got.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+    }
+}
+
+priv qualified_local_only: fn(row: shared3.RegistrationModule) -> Bool {
+    loop f in row.functions {
+        if f.symbol.module_identity != row.module_identity { return false }
+    }
+    loop nominal in row.nominals {
+        if nominal.trait_methods.len() > 0 { return false }
+        loop method in nominal.methods {
+            if method.symbol.module_identity != row.module_identity { return false }
+        }
+    }
+    loop impl_row in row.impls {
+        loop method in impl_row.methods {
+            if method.symbol.module_identity != row.module_identity { return false }
+        }
+    }
+    true
+}
+
+priv registration_qualified_types_range_with: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, rows: [Int], from: Int, to: Int, found: ^[String], actuals: ^[foundation.TypeID], local_memo: ^[U32:foundation.TypeID], foreign_memo: ^[U64:foundation.TypeID]) -> QualifiedTypesPart {
+    ^part_delta: [foundation.InternerDelta]{}
+    ^types: [[foundation.TypeID]]{}
+    ^unchanged: [[U32:foundation.TypeID]]{}
+    unchanged.try_reserve(to - from) !! ()
+    ^has_def_mod: [Bool]{}
+    types.try_reserve(to - from) !! ()
+    has_def_mod.try_reserve(to - from) !! ()
+    foreign_memo.clear()
+    ^import_rows: [Int]{}
+    ^import_weights: [Int]{}
+    ^import_work: 0
+    loop pos in from..<to {
+        mi: rows[pos]
+        // Applying local types never changes import cardinality. Count
+        // bindings here while workers already own disjoint module ranges.
+        if graph.modules[mi].imports.len() > 0 {
+            ^weight: 1
+            loop imp in graph.modules[mi].imports { weight += imp.bindings.len() }
+            if weight > 1 {
+                import_rows.push(mi)
+                import_weights.push(weight)
+                import_work += weight
+            }
+        }
+        def_mod: registration_module_has_def_mod(graph.modules[mi])
+        // With no local keys, only attached functions from other modules,
+        // trait contracts or definition-site resolution can change a slot.
+        if !def_mod && jobs.keys[mi].types.len() == 0 && qualified_local_only(graph.modules[mi]) {
+            unchanged.push([U32:foundation.TypeID]{})
+            types.push([foundation.TypeID]{})
+            has_def_mod.push(false)
+            skip
+        }
+        slots: registration_qualified_types_for(^part_delta, graph, graph.modules[mi], mi, jobs, def_mod, ^found, ^actuals, ^local_memo, ^foreign_memo)
+        // An empty row and an all-None row have identical apply semantics,
+        // including cache population. Discard the latter on the scan worker.
+        // Build negative cache entries here while symbols are hot. An unchanged
+        // module then stays in the graph throughout the parallel apply pass.
+        rewrites: registration_qualified_rewrites(slots)
+        if !rewrites && jobs.imported[mi] && jobs.keys[mi].types.len() > 0 && !def_mod {
+            unchanged.push(qualified_unchanged_cache(graph.modules[mi]))
+        } else {
+            unchanged.push([U32:foundation.TypeID]{})
+        }
+        if rewrites { types.push(^^slots) } else { types.push([foundation.TypeID]{}) }
+        has_def_mod.push(def_mod)
+    }
+    QualifiedTypesPart{import_rows: ^^import_rows, import_weights: ^^import_weights, import_work: import_work, unchanged: ^^unchanged, types: ^^types, has_def_mod: ^^has_def_mod, delta: ^^part_delta}
+}
+
+priv registration_qualified_types_range: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, rows: [Int], from: Int, to: Int) -> QualifiedTypesPart {
+    ^found: [String]{}
+    ^actuals: [foundation.TypeID]{}
+    ^local_memo: [U32:foundation.TypeID]{}
+    ^foreign_memo: [U64:foundation.TypeID]{}
+    registration_qualified_types_range_with(graph, jobs, rows, from, to, ^found, ^actuals, ^local_memo, ^foreign_memo)
+}
+
+priv registration_qualified_types_claimed: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, rows: [Int], bounds: [Int], queue: QualifiedQueue) -> [QualifiedTypesChunk] {
+    ^done: [QualifiedTypesChunk]{}
+    ^found: [String]{}
+    ^actuals: [foundation.TypeID]{}
+    ^local_memo: [U32:foundation.TypeID]{}
+    ^foreign_memo: [U64:foundation.TypeID]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        data: registration_qualified_types_range_with(graph, jobs, rows, bounds[part], bounds[part + 1], ^found, ^actuals, ^local_memo, ^foreign_memo)
+        done.push(QualifiedTypesChunk{part: part, data: ^^data})
+    }
+    done
+}
+
+priv registration_qualified_types_workers: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, rows: [Int], bounds: [Int], queue: QualifiedQueue, workers: Int, parts: ^[QualifiedTypesPart?]) Err! {
+    if workers <= 1 {
+        ^local: registration_qualified_types_claimed(graph, jobs, rows, bounds, queue)
+        loop local.len() > 0 {
+            chunk: local.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+        return
+    }
+    sema_qualified_types_group: #Task(.Group) {
+        head: #Task registration_qualified_types_claimed(graph, jobs, rows, bounds, queue)
+        registration_qualified_types_workers(graph, jobs, rows, bounds, queue, workers - 1, ^parts)!
+        ^got: threads_mod.compiler_threads_joined(head)
+        loop got.len() > 0 {
+            chunk: got.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+    }
+}
+
+priv ImportBindingPatch: struct {
+    imp_idx: Int,
+    b_idx: Int,
+    ty: foundation.TypeID,
+}
+
+priv QualifiedImportModPatches: struct {
+    module_index: Int,
+    patches: [ImportBindingPatch],
+}
+
+priv QualifiedImportPart: struct {
+    mods: [QualifiedImportModPatches],
+    delta: [foundation.InternerDelta],
+}
+
+priv registration_qualified_imports_range_with: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, has_keys: [Bool], source_ty_cache: [[U32:foundation.TypeID]], rows: [Int], from: Int, to: Int, fb_found: ^[String], fb_actuals: ^[foundation.TypeID], miss_memo: ^[U64:foundation.TypeID]) -> QualifiedImportPart {
+    ^part_delta: [foundation.InternerDelta]{}
+    ^mods: [QualifiedImportModPatches]{}
+    miss_memo.clear()
+    loop pos in from..<to {
+        mi: rows[pos]
+        imp_count: graph.modules[mi].imports.len()
+        if imp_count == 0 { skip }
+        ^patches: [ImportBindingPatch]{}
+        ^last_mod: names_mod.module_none()
+        ^last_src: -1
+        ^last_has_keys: false
+        loop imp_idx in 0..<imp_count {
+            bind_count: graph.modules[mi].imports[imp_idx].bindings.len()
+            loop b_idx in 0..<bind_count {
+                orig_ty: graph.modules[mi].imports[imp_idx].bindings[b_idx].symbol.ty
+                if foundation.type_is_none(orig_ty) { skip }
+                sym_mod: graph.modules[mi].imports[imp_idx].bindings[b_idx].symbol.module_identity
+                source: if sym_mod == last_mod && last_src >= 0 {
+                    last_src
+                } else {
+                    resolved_src: shared3.registration_module_index2(graph, sym_mod) ?? skip
+                    last_mod = sym_mod
+                    last_src = resolved_src
+                    last_has_keys = has_keys[resolved_src]
+                    resolved_src
+                }
+                if !last_has_keys { skip }
+                if source_ty_cache[source].get(orig_ty.id) == .Val(cached) {
+                    if !foundation.type_is_none(cached) {
+                        patches.push(ImportBindingPatch{imp_idx: imp_idx, b_idx: b_idx, ty: cached})
+                    }
+                    skip
+                }
+                mkey: (U64{source} << U64{32}) | U64{orig_ty.id}
+                if miss_memo.get(mkey) == .Val(cached_miss) {
+                    if !foundation.type_is_none(cached_miss) {
+                        patches.push(ImportBindingPatch{imp_idx: imp_idx, b_idx: b_idx, ty: cached_miss})
+                    }
+                    skip
+                }
+                computed: registration_canonical_type_with(graph.interner, ^part_delta, orig_ty, jobs.keys[source], ^fb_found, ^fb_actuals)
+                miss_memo[mkey] = computed
+                if !foundation.type_is_none(computed) {
+                    patches.push(ImportBindingPatch{imp_idx: imp_idx, b_idx: b_idx, ty: computed})
+                }
+            }
+        }
+        if patches.len() > 0 {
+            mods.push(QualifiedImportModPatches{module_index: mi, patches: ^^patches})
+        }
+    }
+    QualifiedImportPart{mods: ^^mods, delta: ^^part_delta}
+}
+
+priv registration_qualified_imports_range: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, has_keys: [Bool], source_ty_cache: [[U32:foundation.TypeID]], rows: [Int], from: Int, to: Int) -> QualifiedImportPart {
+    ^fb_found: [String]{}
+    ^fb_actuals: [foundation.TypeID]{}
+    ^miss_memo: [U64:foundation.TypeID]{}
+    registration_qualified_imports_range_with(graph, jobs, has_keys, source_ty_cache, rows, from, to, ^fb_found, ^fb_actuals, ^miss_memo)
+}
+
+priv QualifiedImportChunk: struct {
+    part: Int,
+    data: QualifiedImportPart,
+}
+
+priv registration_qualified_imports_claimed: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, has_keys: [Bool], source_ty_cache: [[U32:foundation.TypeID]], rows: [Int], bounds: [Int], queue: QualifiedQueue) -> [QualifiedImportChunk] {
+    ^done: [QualifiedImportChunk]{}
+    ^fb_found: [String]{}
+    ^fb_actuals: [foundation.TypeID]{}
+    ^miss_memo: [U64:foundation.TypeID]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        data: registration_qualified_imports_range_with(graph, jobs, has_keys, source_ty_cache, rows, bounds[part], bounds[part + 1], ^fb_found, ^fb_actuals, ^miss_memo)
+        done.push(QualifiedImportChunk{part: part, data: ^^data})
+    }
+    done
+}
+
+priv registration_qualified_imports_workers: fn(graph: shared3.RegistrationGraph, jobs: shared3.QualifiedJobs, has_keys: [Bool], source_ty_cache: [[U32:foundation.TypeID]], rows: [Int], bounds: [Int], queue: QualifiedQueue, workers: Int, parts: ^[QualifiedImportPart?]) Err! {
+    if workers <= 1 {
+        ^local: registration_qualified_imports_claimed(graph, jobs, has_keys, source_ty_cache, rows, bounds, queue)
+        loop local.len() > 0 {
+            chunk: local.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+        return
+    }
+    sema_qualified_imports_group: #Task(.Group) {
+        head: #Task registration_qualified_imports_claimed(graph, jobs, has_keys, source_ty_cache, rows, bounds, queue)
+        registration_qualified_imports_workers(graph, jobs, has_keys, source_ty_cache, rows, bounds, queue, workers - 1, ^parts)!
+        ^got: threads_mod.compiler_threads_joined(head)
+        loop got.len() > 0 {
+            chunk: got.pop() ?? break
+            part_idx: chunk.part
+            parts[part_idx] = Val(^^chunk.data)
+        }
+    }
+}
+
+priv QualifiedApplyChunkJob: struct {
+    mod_indices: [Int],
+    modules: [shared3.RegistrationModule],
+    types: [[foundation.TypeID]],
+    cache_flags: [Bool],
+    remap: foundation.InternerRemap?,
+}
+
+priv QualifiedApplyChunkDone: struct {
+    mod_indices: [Int],
+    modules: [shared3.RegistrationModule],
+    caches: [[U32:foundation.TypeID]],
+}
+
+priv qualified_apply_chunk_pop: fn(queue: Shared<[QualifiedApplyChunkJob]>) -> QualifiedApplyChunkJob? {
+    ^guard: queue.guard_edit()
+    guard.value.pop()
+}
+
+priv qualified_apply_chunk_worker: fn(interner: foundation.Interner, queue: Shared<[QualifiedApplyChunkJob]>) -> [QualifiedApplyChunkDone] {
+    ^done: [QualifiedApplyChunkDone]{}
+    loop {
+        ^job: qualified_apply_chunk_pop(queue) ?? break
+        if ^^job.remap == .Val(remap) {
+            loop ti in 0..<job.types.len() {
+                loop si in 0..<job.types[ti].len() {
+                    job.types[ti][si] = foundation.type_id_remap(job.types[ti][si], remap)
+                }
+            }
+        }
+        n: job.modules.len()
+        ^caches: [[U32:foundation.TypeID]]{}
+        caches.try_reserve(n) !! ()
+        loop i in 0..<n {
+            ^cache: [U32:foundation.TypeID]{}
+            slots: replace(^job.types[i], [foundation.TypeID]{})
+            registration_qualified_apply_module(interner, ^job.modules[i], ^^slots, job.cache_flags[i], ^cache, known_changed: true)
+            caches.push(^^cache)
+        }
+        done.push(QualifiedApplyChunkDone{mod_indices: ^^job.mod_indices, modules: ^^job.modules, caches: ^^caches})
+    }
+    ^^done
+}
+
+priv qualified_apply_chunk_place: fn(done: ^[QualifiedApplyChunkDone], modules: ^[shared3.RegistrationModule], source_ty_cache: ^[[U32:foundation.TypeID]]) {
+    loop done.len() > 0 {
+        ^chunk: done.pop() ?? break
+        loop i in 0..<chunk.mod_indices.len() {
+            mi: chunk.mod_indices[i]
+            swap(^modules[mi], ^chunk.modules[i])
+            swap(^source_ty_cache[mi], ^chunk.caches[i])
+        }
+    }
+}
+
+priv qualified_apply_chunk_workers: fn(interner: foundation.Interner, queue: Shared<[QualifiedApplyChunkJob]>, workers: Int, modules: ^[shared3.RegistrationModule], source_ty_cache: ^[[U32:foundation.TypeID]]) Err! {
+    if workers <= 1 {
+        ^local: qualified_apply_chunk_worker(interner, queue)
+        qualified_apply_chunk_place(^local, ^modules, ^source_ty_cache)
+        return
+    }
+    sema_qualified_apply_group: #Task(.Group) {
+        head: #Task qualified_apply_chunk_worker(interner, queue)
+        qualified_apply_chunk_workers(interner, queue, workers - 1, ^modules, ^source_ty_cache)!
+        ^got: threads_mod.compiler_threads_joined(head)
+        qualified_apply_chunk_place(^got, ^modules, ^source_ty_cache)
+    }
+}
+
+priv QualifiedImportApplyJob: struct {
+    mods: [QualifiedImportModPatches],
+    mod_imports: [[shared3.RegistrationImport]],
+    remap: foundation.InternerRemap?,
+}
+
+priv QualifiedImportApplyDone: struct {
+    mod_indices: [Int],
+    mod_imports: [[shared3.RegistrationImport]],
+}
+
+priv qualified_import_apply_pop: fn(queue: Shared<[QualifiedImportApplyJob]>) -> QualifiedImportApplyJob? {
+    ^guard: queue.guard_edit()
+    guard.value.pop()
+}
+
+priv qualified_import_apply_worker: fn(queue: Shared<[QualifiedImportApplyJob]>) -> [QualifiedImportApplyDone] {
+    ^done: [QualifiedImportApplyDone]{}
+    loop {
+        ^job: qualified_import_apply_pop(queue) ?? break
+        if ^^job.remap == .Val(remap) {
+            loop m in 0..<job.mods.len() {
+                loop pi in 0..<job.mods[m].patches.len() {
+                    patch: job.mods[m].patches[pi]
+                    job.mod_imports[m][patch.imp_idx].bindings[patch.b_idx].symbol.ty = foundation.type_id_remap(patch.ty, remap)
+                }
+            }
+        } else {
+            loop m in 0..<job.mods.len() {
+                loop pi in 0..<job.mods[m].patches.len() {
+                    patch: job.mods[m].patches[pi]
+                    job.mod_imports[m][patch.imp_idx].bindings[patch.b_idx].symbol.ty = patch.ty
+                }
+            }
+        }
+        ^indices: [Int]{}
+        indices.try_reserve(job.mods.len()) !! ()
+        loop m in 0..<job.mods.len() { indices.push(job.mods[m].module_index) }
+        done.push(QualifiedImportApplyDone{mod_indices: ^^indices, mod_imports: ^^job.mod_imports})
+    }
+    ^^done
+}
+
+priv qualified_import_apply_place: fn(done: ^[QualifiedImportApplyDone], modules: ^[shared3.RegistrationModule]) {
+    loop done.len() > 0 {
+        ^chunk: done.pop() ?? break
+        loop i in 0..<chunk.mod_indices.len() {
+            mi: chunk.mod_indices[i]
+            swap(^modules[mi].imports, ^chunk.mod_imports[i])
+        }
+    }
+}
+
+priv qualified_import_apply_workers: fn(queue: Shared<[QualifiedImportApplyJob]>, workers: Int, modules: ^[shared3.RegistrationModule]) Err! {
+    if workers <= 1 {
+        ^local: qualified_import_apply_worker(queue)
+        qualified_import_apply_place(^local, ^modules)
+        return
+    }
+    sema_qualified_imp_apply_group: #Task(.Group) {
+        head: #Task qualified_import_apply_worker(queue)
+        qualified_import_apply_workers(queue, workers - 1, ^modules)!
+        ^got: threads_mod.compiler_threads_joined(head)
+        qualified_import_apply_place(^got, ^modules)
+    }
+}
+
+priv registration_qualified_apply_import_part: fn(owned: ^shared3.RegistrationGraph, part_in: ^^QualifiedImportPart) {
+    ^part: ^^part_in
+    if part.delta.pop() == .Val(d) {
+        ^mut_d: ^^d
+        if type_id_ops.delta_has_rows(mut_d) {
+            remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+            if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                loop m in 0..<part.mods.len() {
+                    loop pi in 0..<part.mods[m].patches.len() {
+                        part.mods[m].patches[pi].ty = foundation.type_id_remap(part.mods[m].patches[pi].ty, remap)
+                    }
+                }
+            }
+        }
+    }
+    loop m in 0..<part.mods.len() {
+        mi: part.mods[m].module_index
+        loop pi in 0..<part.mods[m].patches.len() {
+            patch: part.mods[m].patches[pi]
+            owned.modules[mi].imports[patch.imp_idx].bindings[patch.b_idx].symbol.ty = patch.ty
+        }
+    }
+}
+
+priv SeedNominalMiss: struct {
+    text: String,
+    hash: Int,
+    name_id: U32,
+}
+
+priv registration_seed_nominal_names_range: fn(graph: shared3.RegistrationGraph, from: Int, to: Int) -> [SeedNominalMiss] {
+    ^out: [SeedNominalMiss]{}
+    zero: U32{0}
+    loop mi in from..<to {
+        nom_count: graph.modules[mi].nominals.len()
+        if nom_count == 0 { skip }
+        ^last_mod: names_mod.module_none()
+        ^last_prefix: ""
+        loop row in 0..<nom_count {
+            mod_id: graph.modules[mi].nominals[row].symbol.module_identity
+            if mod_id != last_mod {
+                last_mod = mod_id
+                last_prefix = names_mod.module_text(graph.module_table, mod_id)
+            }
+            leaf: graph.modules[mi].nominals[row].symbol.name
+            canonical: "{last_prefix}.{leaf}"
+            hash: names_mod.name_text_hash(canonical)
+            if names_mod.name_find_hashed(graph.interner.names, canonical, hash) == .Val(nid) {
+                existing: foundation.type_find_scalar(graph.interner, foundation.TypeKind.Named, nid.id, zero, zero)
+                all_present: if existing == .Val(tid) {
+                    foundation.type_find_scalar(graph.interner, foundation.TypeKind.List, tid.id, zero, zero) != None && foundation.type_find_scalar(graph.interner, foundation.TypeKind.Option, tid.id, zero, zero) != None
+                } else {
+                    false
+                }
+                if !all_present {
+                    out.push(SeedNominalMiss{text: "", hash: 0, name_id: nid.id})
+                }
+            } else {
+                out.push(SeedNominalMiss{text: ^^canonical, hash: hash, name_id: zero})
+            }
+        }
+    }
+    ^^out
+}
+
+priv registration_seed_nominal_names_parts: fn(graph: shared3.RegistrationGraph, bounds: [Int], at: Int, parts: ^[[SeedNominalMiss]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(registration_seed_nominal_names_range(graph, from, to))
+        return
+    }
+    sema_seed_nom_names_group: #Task(.Group) {
+        head: #Task registration_seed_nominal_names_range(graph, from, to)
+        registration_seed_nominal_names_parts(graph, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registration_seed_canonical_nominal_types: fn(graph: ^shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) Err! {
+    mod_count: graph.modules.len()
+    workers: if mod_count >= 64 { threads_mod.compiler_threads_admit(threads, mod_count, mod_count, 32, 0, 0) } else { 1 }
+    if workers <= 1 {
+        loop mi in 0..<mod_count {
+            nom_count: graph.modules[mi].nominals.len()
+            if nom_count == 0 { skip }
+            ^last_mod: names_mod.module_none()
+            ^last_prefix: ""
+            loop row in 0..<nom_count {
+                mod_id: graph.modules[mi].nominals[row].symbol.module_identity
+                if mod_id != last_mod {
+                    last_mod = mod_id
+                    last_prefix = names_mod.module_text(graph.module_table, mod_id)
+                }
+                leaf: graph.modules[mi].nominals[row].symbol.name
+                tid: foundation.type_id_named(^graph.interner, "{last_prefix}.{leaf}")
+                _: foundation.type_id_list(^graph.interner, tid)
+                _: foundation.type_id_option(^graph.interner, tid)
+            }
+        }
+        return
+    }
+    ^weights: [Int]{}
+    weights.try_reserve(mod_count) !! ()
+    loop mi in 0..<mod_count { weights.push(1 + graph.modules[mi].nominals.len()) }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[SeedNominalMiss]?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    registration_seed_nominal_names_parts(graph, bounds, 0, ^parts)!
+    zero: U32{0}
+    loop p in 0..<parts.len() {
+        miss_chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [SeedNominalMiss]?{None}))
+        loop miss in miss_chunk {
+            nid_val: if miss.name_id != zero {
+                miss.name_id
+            } else {
+                names_mod.name_intern_hashed(^graph.interner.names, miss.text, miss.hash).id
+            }
+            tid: foundation.type_intern_scalar(^graph.interner, foundation.TypeKind.Named, nid_val, zero, zero)
+            _: foundation.type_id_list(^graph.interner, tid)
+            _: foundation.type_id_option(^graph.interner, tid)
+        }
+    }
+}
+
 shared3: module {
 // Every module's keys, then its rewritten types,
-// are read off the graph alone, each module's by itself, so both run as graph
-// scans (sema_graph_scan), claimed largest source first; each module's
-// rewritten types then move into its rows, the same for any thread count.
+// are read off the graph alone, each module's by itself, using contiguous
+// module-order partitions with one `InternerDelta` per worker (bit-identical
+// `T1 == T20` TypeID ordering without 2,200 per-module delta merges or
+// `QualifiedKeys` deep copies).
 registration_canonicalize_qualified_types: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, threads: threads_mod.CompilerThreads) -> RegistrationGraph Err! {
     ^owned: ^^graph
     count: owned.modules.len()
@@ -690,44 +1550,256 @@ registration_canonicalize_qualified_types: fn(type_delta: ^[foundation.InternerD
     loop module_index in 0..<count {
         if module_index < owned.jci_mounted.len() && owned.jci_mounted[module_index] { skip }
         bytes: owned.modules[module_index].source.count_bytes()
+        decl_w: 1 + owned.modules[module_index].functions.len() * 4 + owned.modules[module_index].symbols.len() + owned.modules[module_index].nominals.len() * 4 + owned.modules[module_index].impls.len() * 4
         rows.push(module_index)
-        weights.push(bytes)
+        weights.push(decl_w)
         work += bytes
     }
     if rows.len() == 0 {
         registration_bind_definition_generic_modules(^owned)
         return ^^owned
     }
+    // Pre-seed `{module_text}.{nominal}` Named types in deterministic module
+    // order so Round 1 hits `owned.interner` directly with near-zero deltas.
+    registration_seed_canonical_nominal_types(^owned, threads)!
+    // Track which modules are actually imported by any other module so Round 2
+    // only allocates `source_ty_cache[mi]` for modules Round 3 can consult.
+    ^is_imported: [loop _ in 0..<count { false }]
+    loop edge in owned.edges {
+        if registration_module_index2(owned, edge.target_module_identity) == .Val(target_mi) {
+            is_imported[target_mi] = true
+        }
+    }
     workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
-    keyed: graph_scan(^type_delta, graph_scan_new(^^owned, [GraphModuleResult]{}, ^^rows, threads_mod.compiler_threads_heaviest_first(weights)), workers)!
-    ^jobs: QualifiedJobs{keys: [QualifiedKeys]{}}
+    ^jobs: QualifiedJobs{keys: [QualifiedKeys]{}, imported: ^^is_imported}
     jobs.keys.try_reserve(count) !! ()
-    loop _ in 0..<count { jobs.keys.push(QualifiedKeys{}) }
-    // Each result belongs to the row at the same index, independent of
-    // worker completion order. After a pop the new length is that index.
-    ^found_keys: ^^keyed.found
-    loop found_keys.len() > 0 {
-        slot: found_keys.pop() ?? break
-        found: registration_qualified_take(^^slot)
-        jobs.keys[keyed.rows[found_keys.len()]] = threads_mod.compiler_threads_slot_taken(^^found.keys)
+    // Parts arrive in ascending module order. Only skipped image rows
+    // need empty name tables. Live modules supply their own tables.
+    ^bounds: [Int]{}
+    ^chunk_order: [Int]{}
+    if workers <= 1 {
+        ^part: registration_qualified_keys_range(owned, rows, 0, rows.len())
+        if part.delta.pop() == .Val(d) {
+            ^mut_d: ^^d
+            if type_id_ops.delta_has_rows(mut_d) {
+                remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+                if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                    loop ki in 0..<part.keys.len() {
+                        loop ti in 0..<part.keys[ki].types.len() {
+                            part.keys[ki].types[ti] = foundation.type_id_remap(part.keys[ki].types[ti], remap)
+                        }
+                    }
+                }
+            }
+        }
+        loop (pos, key) in ^^part.keys {
+            loop jobs.keys.len() < rows[pos] { jobs.keys.push(qualified_keys_empty()) }
+            jobs.keys.push(^^key)
+        }
+    } else {
+        ^chunk_count: workers * 8
+        if chunk_count > rows.len() { chunk_count = rows.len() }
+        bounds = threads_mod.compiler_threads_partition(weights, chunk_count)
+        chunk_order = qualified_part_order(weights, bounds)
+        key_queue: QualifiedQueue{next: 0, order: chunk_order.copy()}
+        ^key_parts: [QualifiedKeysPart?]{}
+        key_parts.try_reserve(bounds.len() - 1) !! ()
+        loop _ in 0..<(bounds.len() - 1) { key_parts.push(None) }
+        registration_qualified_keys_workers(owned, rows, bounds, key_queue, workers, ^key_parts)!
+        loop p in 0..<key_parts.len() {
+            ^part: threads_mod.compiler_threads_slot_taken(replace(^key_parts[p], QualifiedKeysPart?{None}))
+            if part.delta.pop() == .Val(d) {
+                ^mut_d: ^^d
+                if type_id_ops.delta_has_rows(mut_d) {
+                    remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+                    if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                        loop ki in 0..<part.keys.len() {
+                            loop ti in 0..<part.keys[ki].types.len() {
+                                part.keys[ki].types[ti] = foundation.type_id_remap(part.keys[ki].types[ti], remap)
+                            }
+                        }
+                    }
+                }
+            }
+            loop (off, key) in ^^part.keys {
+                loop jobs.keys.len() < rows[bounds[p] + off] { jobs.keys.push(qualified_keys_empty()) }
+                jobs.keys.push(^^key)
+            }
+        }
     }
-    ^scan: graph_scan_new(^^keyed.graph, [GraphModuleResult]{}, ^^keyed.rows, ^^keyed.order)
-    scan.qualified = Val(^^jobs)
-    rewritten: graph_scan(^type_delta, ^^scan, workers)!
-    owned = ^^rewritten.graph
-    ^rewrites: ^^rewritten.found
-    loop rewrites.len() > 0 {
-        slot: rewrites.pop() ?? break
-        found: registration_qualified_take(^^slot)
-        registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], ^^found.types)
+    loop jobs.keys.len() < count { jobs.keys.push(qualified_keys_empty()) }
+    ^has_keys: [Bool]{}
+    has_keys.try_reserve(count) !! ()
+    loop mi in 0..<count {
+        has_keys.push(jobs.keys[mi].types.len() > 0)
     }
-    registration_bind_definition_generic_modules(^owned)
+    // Build per-source canonical type caches from each declaring module's
+    // already-canonicalized symbols so import bindings across hundreds of
+    // importing modules reuse the exact remapped `TypeID` in O(1) instead of
+    // re-canonicalizing and duplicating `InternerDelta` rows 300x.
+    ^source_ty_cache: [[U32:foundation.TypeID]]{}
+    source_ty_cache.try_reserve(count) !! ()
+    ^all_has_def_mod: [Bool]{}
+    all_has_def_mod.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        source_ty_cache.push([U32:foundation.TypeID]{})
+        all_has_def_mod.push(false)
+    }
+    ^imp_rows: [Int]{}
+    ^imp_weights: [Int]{}
+    ^imp_work: 0
+    if workers <= 1 {
+        ^part: registration_qualified_types_range(owned, jobs, rows, 0, rows.len())
+        imp_rows = ^^part.import_rows
+        imp_weights = ^^part.import_weights
+        imp_work = part.import_work
+        if part.delta.pop() == .Val(d) {
+            ^mut_d: ^^d
+            if type_id_ops.delta_has_rows(mut_d) {
+                remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+                if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                    loop ti in 0..<part.types.len() {
+                        loop si in 0..<part.types[ti].len() {
+                            part.types[ti][si] = foundation.type_id_remap(part.types[ti][si], remap)
+                        }
+                    }
+                }
+            }
+        }
+        part.types.reverse()
+        part.has_def_mod.reverse()
+        loop pos in 0..<rows.len() {
+            mi: rows[pos]
+            slots: part.types.pop() ?? [foundation.TypeID]{}
+            def_mod: part.has_def_mod.pop() ?? true
+            all_has_def_mod[mi] = def_mod
+            if slots.len() == 0 {
+                swap(^source_ty_cache[mi], ^part.unchanged[pos])
+                skip
+            }
+            cache_ok: jobs.imported[mi] && has_keys[mi] && !def_mod
+            registration_qualified_apply_with_cache(^owned, mi, ^^slots, cache_ok, ^source_ty_cache[mi])
+        }
+    } else {
+        type_queue: QualifiedQueue{next: 0, order: ^^chunk_order}
+        ^type_parts: [QualifiedTypesPart?]{}
+        type_parts.try_reserve(bounds.len() - 1) !! ()
+        loop _ in 0..<(bounds.len() - 1) { type_parts.push(None) }
+        registration_qualified_types_workers(owned, jobs, rows, bounds, type_queue, workers, ^type_parts)!
+        // Merge each chunk's InternerDelta serially in exact ascending chunk
+        // order (T1 == T20), then run type_id_remap + module row apply +
+        // source_ty_cache construction concurrently across all workers.
+        ^apply_jobs: [QualifiedApplyChunkJob]{}
+        apply_jobs.try_reserve(type_parts.len()) !! ()
+        loop p in 0..<type_parts.len() {
+            ^part: threads_mod.compiler_threads_slot_taken(replace(^type_parts[p], QualifiedTypesPart?{None}))
+            imp_rows.extend(^^part.import_rows)
+            imp_weights.extend(^^part.import_weights)
+            imp_work += part.import_work
+            ^chunk_remap: foundation.InternerRemap?{None}
+            if part.delta.pop() == .Val(d) {
+                ^mut_d: ^^d
+                if type_id_ops.delta_has_rows(mut_d) {
+                    remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+                    if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                        chunk_remap = Val(^^remap)
+                    }
+                }
+            }
+            from_p: bounds[p]
+            to_p: bounds[p + 1]
+            span_n: to_p - from_p
+            ^mod_indices: [Int]{}
+            ^mod_rows: [shared3.RegistrationModule]{}
+            ^cache_flags: [Bool]{}
+            ^patches: [[foundation.TypeID]]{}
+            // Allocate the large module staging vector only for changed rows.
+            ^changed: 0
+            loop patch in part.types { if patch.len() > 0 { changed += 1 } }
+            if changed > 0 {
+                patches.try_reserve(changed) !! ()
+                mod_indices.try_reserve(changed) !! ()
+                mod_rows.try_reserve(changed) !! ()
+                cache_flags.try_reserve(changed) !! ()
+            }
+            loop off in 0..<span_n {
+                mi: rows[from_p + off]
+                def_mod: part.has_def_mod[off]
+                all_has_def_mod[mi] = def_mod
+                if part.types[off].len() == 0 {
+                    swap(^source_ty_cache[mi], ^part.unchanged[off])
+                    skip
+                }
+                cache: jobs.imported[mi] && has_keys[mi] && !def_mod
+                patches.push(replace(^part.types[off], [foundation.TypeID]{}))
+                mod_indices.push(mi)
+                mod_rows.push(replace(^owned.modules[mi], shared3.sema_registration_jci_placeholder(names_mod.module_none())))
+                cache_flags.push(cache)
+            }
+            if mod_indices.len() == 0 { skip }
+            apply_jobs.push(QualifiedApplyChunkJob{mod_indices: ^^mod_indices, modules: ^^mod_rows, types: ^^patches, cache_flags: ^^cache_flags, remap: ^^chunk_remap})
+        }
+        apply_w: if apply_jobs.len() < workers { apply_jobs.len() } else { workers }
+        if apply_w > 0 {
+            qualified_apply_chunk_workers(owned.interner, Shared{^^apply_jobs}, apply_w, ^owned.modules, ^source_ty_cache)!
+        }
+    }
+    // Canonicalize every non-JCI module's import bindings in parallel across
+    // compiler threads via read-only `source_ty_cache` (with heaviest-first
+    // contiguous chunks and deterministic ascending merges).
+    if imp_rows.len() > 0 {
+        imp_workers: threads_mod.compiler_threads_admit(threads, imp_rows.len(), imp_work, 256, 0, 0)
+        if imp_workers <= 1 {
+            part: registration_qualified_imports_range(owned, jobs, has_keys, source_ty_cache, imp_rows, 0, imp_rows.len())
+            registration_qualified_apply_import_part(^owned, ^^part)
+        } else {
+            ^imp_chunks: imp_workers * 4
+            if imp_chunks > imp_rows.len() { imp_chunks = imp_rows.len() }
+            imp_bounds: threads_mod.compiler_threads_partition(imp_weights, imp_chunks)
+            imp_queue: QualifiedQueue{next: 0, order: qualified_part_order(imp_weights, imp_bounds)}
+            ^imp_parts: [QualifiedImportPart?]{}
+            imp_parts.try_reserve(imp_bounds.len() - 1) !! ()
+            loop _ in 0..<(imp_bounds.len() - 1) { imp_parts.push(None) }
+            registration_qualified_imports_workers(owned, jobs, has_keys, source_ty_cache, imp_rows, imp_bounds, imp_queue, imp_workers, ^imp_parts)!
+            // Merge Round-3 InternerDeltas serially in ascending chunk order
+            // (T1 == T20), then remap and apply import binding patches in parallel.
+            ^imp_apply_jobs: [QualifiedImportApplyJob]{}
+            imp_apply_jobs.try_reserve(imp_parts.len()) !! ()
+            loop p in 0..<imp_parts.len() {
+                ^part: threads_mod.compiler_threads_slot_taken(replace(^imp_parts[p], QualifiedImportPart?{None}))
+                ^chunk_remap: foundation.InternerRemap?{None}
+                if part.delta.pop() == .Val(d) {
+                    ^mut_d: ^^d
+                    if type_id_ops.delta_has_rows(mut_d) {
+                        remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
+                        if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
+                            chunk_remap = Val(^^remap)
+                        }
+                    }
+                }
+                if part.mods.len() == 0 { skip }
+                ^mod_imports: [[shared3.RegistrationImport]]{}
+                mod_imports.try_reserve(part.mods.len()) !! ()
+                loop m in 0..<part.mods.len() {
+                    mi: part.mods[m].module_index
+                    mod_imports.push(replace(^owned.modules[mi].imports, [shared3.RegistrationImport]{}))
+                }
+                imp_apply_jobs.push(QualifiedImportApplyJob{mods: ^^part.mods, mod_imports: ^^mod_imports, remap: ^^chunk_remap})
+            }
+            imp_apply_w: if imp_apply_jobs.len() < imp_workers { imp_apply_jobs.len() } else { imp_workers }
+            if imp_apply_w > 0 {
+                qualified_import_apply_workers(Shared{^^imp_apply_jobs}, imp_apply_w, ^owned.modules)!
+            }
+        }
+    }
+    registration_bind_definition_generic_modules(^owned, all_has_def_mod)
     ^^owned
 }
 
 // What a module's qualified scan reads besides the graph: every graph
 // module's keys.
 QualifiedJobs: struct {
+    imported: [Bool],
     keys: [QualifiedKeys],
 }
 

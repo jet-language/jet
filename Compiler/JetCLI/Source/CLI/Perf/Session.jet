@@ -174,8 +174,8 @@ perf_run_binary_command: fn(action: String, parsed: PerfSessionArgs) -[FS, Env, 
     if target.starts_with("-") || target.ends_with(".jet") { return None }
     ^resolved: ""
     if {
-        perf_files.is_file(target) && perf_file_is_executable(target) -> {
-            resolved = if target.contains("/") { "{target}" } else { "./{target}" }
+        target.contains("/") && perf_files.is_file(target) && perf_file_is_executable(target) -> {
+            resolved = "{target}"
         }
         !target.contains("/") -> {
             found: perf_process.which(target) ?? return None
@@ -988,6 +988,12 @@ perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS,
     extension: validate.artifact_extension()
     parsed: perf_session_args(args) !! return perf_error(err.message, "run `jet perf {action} <file.jet|executable> [--lens cpu,memory,alloc,topdown|causal] [--out <path{extension}>]`", color)
     if perf_run_binary_command(action, parsed) == .Val(binary_cmd) {
+        if parsed.lenses.contains("alloc") {
+            return perf_error("the `alloc` lens instruments a Jet source file with `--checked-alloc`, so it cannot run on an already-built executable", "run `jet perf run <file.jet> --lens alloc`, or attach to a running `--observe --checked-alloc` process with `jet perf attach <pid> --lens alloc --source <file.jet>`", color)
+        }
+        if parsed.lenses.contains("memory") || parsed.lenses.contains("topdown") || parsed.lenses.contains("causal") {
+            return perf_error("only the `cpu` lens can sample an already-built executable via `jet perf run`", "run `jet perf run <file.jet> --lens {parsed.lenses.join(",")}` on the source file, or drop `--lens` to sample CPU on `{binary_cmd[0]}`", color)
+        }
         return perf_attach_sampled(^^binary_cmd, parsed.out, parsed.allowlist, quiet, color)
     }
     memory: parsed.lenses.contains("memory")

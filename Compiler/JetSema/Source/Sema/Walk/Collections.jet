@@ -2,6 +2,34 @@
 use {
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
+    types: jet_foundation.types
+}
+
+shared3: module {
+// Walk treats some records with custom operators as opaque. Only the
+// registered nominal's own Display block proves a plain hole for these.
+core_opaque_display: fn(body: ^shared5.Body, graph: RegistrationGraph, facts: CoreFacts) {
+    ^opaque: [U32:U32]{}
+    loop (row, symbol) in facts.type_symbol {
+        if facts.program.type_kind[row] == shared5.KIND_OPAQUE && !types.symbol_is_none(symbol) && !foundation.type_is_none(facts.type_id[row]) {
+            opaque[symbol.id] = U32{row}
+        }
+    }
+    if opaque.len() == 0 { return }
+    ^delta: [foundation.InternerDelta]{}
+    loop module_row in graph.modules {
+        loop nominal in module_row.nominals {
+            row: opaque.get(nominal.symbol.id.id) ?? skip
+            if nominal.generic_params.len() != 0 || names_mod.module_is_core(nominal.symbol.module_identity) { skip }
+            if nominal.source == .SourceAST(item) && item == .Struct(definition) {
+                if !type_owned_block(^delta, graph, nominal.symbol.module_identity, definition.trait_impls, "Display") { skip }
+                ty: facts.type_id[Int{row}]
+                if call_reflection_secret_bearing(graph.interner, delta, ty) || call_reflection_one_pass(graph.interner, delta, ty) { skip }
+                body.opaque_display[row] = true
+            }
+        }
+    }
+}
 }
 
 shared5: module {
@@ -22,12 +50,23 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     // Check the actual opening delimiter, as JetSema StringIndent does.
     begin: Int{tables.expr_span_start[row]}
     end_byte: Int{tables.expr_span_end[row]}
-    if begin < 0 || end_byte < begin || end_byte > file.source.len() { return refuse(^body, 309) }
-    triple: end_byte - begin >= 6 && file.source[begin] == (U8{34}) && file.source[begin + 1] == (U8{34}) && file.source[begin + 2] == (U8{34})
-    if triple && file.source[begin..<end_byte].contains(U8{10}) {
-        ^tagged: false
-        loop index in first..<end { if tables.list_str_part[index] == .Lit(text) { if text_has_html_tag(names_mod.name_text(names, text)) { tagged = true } } }
-        if tagged { told(^body, "L0524", foundation.Span{start: begin, end: begin + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`") }
+    if file.source.len() == 0 {
+        // Core modules keep no source bytes (`Facts.jet`); only refuse if a
+        // literal part has both a newline and an HTML tag where L0524 matters.
+        loop index in first..<end {
+            if tables.list_str_part[index] == .Lit(text) {
+                piece: names_mod.name_text(names, text)
+                if piece.contains("\n") && text_has_html_tag(piece) { return refuse(^body, 309) }
+            }
+        }
+    } else {
+        if begin < 0 || end_byte < begin || end_byte > file.source.len() { return refuse(^body, 309) }
+        triple: end_byte - begin >= 6 && file.source[begin] == (U8{34}) && file.source[begin + 1] == (U8{34}) && file.source[begin + 2] == (U8{34})
+        if triple && file.source[begin..<end_byte].contains(U8{10}) {
+            ^tagged: false
+            loop index in first..<end { if tables.list_str_part[index] == .Lit(text) { if text_has_html_tag(names_mod.name_text(names, text)) { tagged = true } } }
+            if tagged { told(^body, "L0524", foundation.Span{start: begin, end: begin + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`") }
+        }
     }
     ^leading: true
     ^indented: false
@@ -51,16 +90,19 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
                 leading = false
                 ^use_debug: false
                 if format == .Val(selector) {
-                    if selector.name != names_mod.NAME_DEBUG || selector.args.len() > 0 { return refuse(^body, 305) }
+                    is_debug: selector.name == names_mod.NAME_DEBUG
+                    is_pretty: !is_debug && names_mod.name_text(names, selector.name) == "Pretty"
+                    if (!is_debug && !is_pretty) || selector.args.len() > 0 { return refuse(^body, 305) }
                     use_debug = true
+                    if is_pretty { body.extended_literal = true }
                 }
                 value: expr(^body, ^program, file, names, tables, inner.id, TYPE_NONE)
                 if value < 0 { return -1 }
                 ty: body.node_type[value]
-                if !(if use_debug { debugged(program, names, ty, 8) } else { shown(program, ty, 8) }) { return refuse(^body, 306) }
-                if ty >= TYPE_USER && shows_own(program, names, ty, use_debug, 8) { fact(^body, FACT_OPEN, U32{0}, node) }
+                explicit_display: !use_debug && ty >= TYPE_USER && body.opaque_display.has_key(ty)
+                if !explicit_display && !(if use_debug { debugged(program, names, ty, 8) } else { shown(program, ty, 8) }) { return refuse(^body, 306) }
+                if explicit_display || (ty >= TYPE_USER && shows_own(program, names, ty, use_debug, 8)) { fact(^body, FACT_OPEN, U32{0}, node) }
                 if indented && (ty == TYPE_STRING || ty == TYPE_CHAR || ty >= TYPE_USER) {
-                    if triple { return refuse(^body, 309) }
                     body.extended_literal = true
                 }
                 body.list[slot] = U32{value}
@@ -204,7 +246,10 @@ guards_kept: fn(body: ^Body, program: Program) -> Bool {
     ^last: -1
     loop node in 0..<body.node_kind.len() {
         kind: body.node_kind[node]
-        if kind == NODE_FN && last >= 0 { return refuse(^body, 311) > 0 }
+        // NODE_FN.a begins the closure's rows, including its write header.
+        // A guard or a view of it in that interval still disqualifies it.
+        if kind == NODE_FN && last >= Int{body.node_a[node]} { return refuse(^body, 311) > 0 }
+        if last >= 0 && kind == NODE_LOCAL && guard_over(body, program, node) != TYPE_NONE { last = node }
         if kind == NODE_FIELD && body.node_kind[Int{body.node_a[node]}] == NODE_LOCAL && guard_type(program, body.node_type[Int{body.node_a[node]}]) { open -= 1 }
         if !guard_type(program, body.node_type[node]) { skip }
         if kind != NODE_LOCAL && kind != NODE_COPY { return refuse(^body, 311) > 0 }
@@ -275,7 +320,7 @@ map_key: fn(program: Program, fields: [U32], ty: U32, depth: Int) -> Bool {
     row: Int{program.type_row[Int{ty}]}
     if kind == KIND_LIST { return map_key(program, fields, U32{row}, depth - 1) }
     // A written `==` or order is a rule of its own.
-    if (kind != KIND_STRUCT && kind != KIND_ENUM) || program.written_equality { return false }
+    if (kind != KIND_STRUCT && kind != KIND_ENUM) || program.written_equality || program.denied_equality.get(ty) != None { return false }
     if kind == KIND_ENUM {
         first: Int{program.enum_start[row]}
         end: Int{program.enum_start[row + 1]}
@@ -317,20 +362,34 @@ map_keys_hold: fn(program: Program, fields: [U32]) -> Bool {
 // Whether `{value}` in a text can show a value of type `ty`: all in it must
 // be, and an `#Error` type never is (JetSema type_item_auto_display).
 shown: fn(program: Program, ty: U32, depth: Int) -> Bool {
-    if (type_plain(ty) && ty != TYPE_UNIT) || ty == TYPE_STRING { return true }
-    if ty < TYPE_USER || depth == 0 || program.core_home.get(ty) != None { return false }
+    ^seen: [U32:Bool]{}
+    shown_inner(program, ty, ^seen, if depth < 64 { 64 } else { depth })
+}
+
+shown_inner: fn(program: Program, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT) || ty == TYPE_STRING || ty == TYPE_ERR { return true }
+    if ty < TYPE_USER { return false }
+    // A registered Core handle can have its own Display implementation.
+    if program.core_home.get(ty) == .Val(home) {
+        return home == program.heads.io_error || home == program.heads.alloc_error || home == program.heads.ordering
+    }
+    if seen.get(ty) != None { return true }
+    if depth <= 0 { return false }
+    seen[ty] = true
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
-    if kind == KIND_LIST || kind == KIND_OPTION { return shown(program, U32{row}, depth - 1) }
+    if kind == KIND_LIST || kind == KIND_OPTION { return shown_inner(program, U32{row}, ^seen, depth - 1) }
+    // Prelude supplies Display for IOError, including its IOContext payload.
+    if kind == KIND_CORE && (program.core_head[row] == program.heads.ordering || program.core_head[row] == program.heads.io_error || program.core_head[row] == program.heads.alloc_error) { return true }
     if program.type_error[Int{ty}] != U8{0} { return false }
     if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !shown(program, program.field_type[field], depth - 1) { return false } }
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !shown_inner(program, program.field_type[field], ^seen, depth - 1) { return false } }
         return true
     }
     if kind != KIND_ENUM { return false }
     first: Int{program.payload_start[Int{program.enum_start[row]}]}
     end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
-    loop part in first..<end { if !shown(program, program.payload_type[part], depth - 1) { return false } }
+    loop part in first..<end { if !shown_inner(program, program.payload_type[part], ^seen, depth - 1) { return false } }
     true
 }
 
@@ -339,27 +398,37 @@ shown: fn(program: Program, ty: U32, depth: Int) -> Bool {
 // the shown forms the compiler makes itself touch nothing.
 shows_own: fn(program: Program, names: names_mod.NameTable, ty: U32, use_debug: Bool, depth: Int) -> Bool {
     word: names_mod.name_find(names, if use_debug { "debug" } else { "display" }) ?? return false
-    program.method_loose.get(word.id) != None || shows_method(program, ty, word.id, depth)
+    ^seen: [U32:Bool]{}
+    program.method_loose.get(word.id) != None || shows_method_inner(program, ty, word.id, ^seen, if depth < 64 { 64 } else { depth })
 }
 
 shows_method: fn(program: Program, ty: U32, word: U32, depth: Int) -> Bool {
+    ^seen: [U32:Bool]{}
+    shows_method_inner(program, ty, word, ^seen, if depth < 64 { 64 } else { depth })
+}
+
+shows_method_inner: fn(program: Program, ty: U32, word: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
     if ty < TYPE_USER { return false }
-    if depth == 0 || program.own_methods.get((Int{ty} << 32) | Int{word}) != None { return true }
+    if program.own_methods.get((Int{ty} << 32) | Int{word}) != None { return true }
+    if seen.get(ty) != None { return false }
+    if depth <= 0 { return true }
+    seen[ty] = true
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
-    if kind == KIND_LIST || kind == KIND_OPTION { return shows_method(program, U32{row}, word, depth - 1) }
+    if kind == KIND_LIST || kind == KIND_OPTION { return shows_method_inner(program, U32{row}, word, ^seen, depth - 1) }
+    if kind == KIND_RESULT { return shows_method_inner(program, U32{row}, word, ^seen, depth - 1) || shows_method_inner(program, program.argument[Int{ty}], word, ^seen, depth - 1) }
     if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if shows_method(program, program.field_type[field], word, depth - 1) { return true } }
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if shows_method_inner(program, program.field_type[field], word, ^seen, depth - 1) { return true } }
         return false
     }
     if kind == KIND_ENUM {
         first: Int{program.payload_start[Int{program.enum_start[row]}]}
         end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
-        loop part in first..<end { if shows_method(program, program.payload_type[part], word, depth - 1) { return true } }
+        loop part in first..<end { if shows_method_inner(program, program.payload_type[part], word, ^seen, depth - 1) { return true } }
         return false
     }
     if kind != KIND_CORE { return true }
-    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if shows_method(program, program.core_part[part], word, depth - 1) { return true } }
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if shows_method_inner(program, program.core_part[part], word, ^seen, depth - 1) { return true } }
     false
 }
 
@@ -391,26 +460,39 @@ type_text: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32)
 // Whether `{value:Debug}` shows a value of type `ty`: unlike a plain hole also
 // errors, maps and the records of Core's modules.
 debugged: fn(program: Program, names: names_mod.NameTable, ty: U32, depth: Int) -> Bool {
-    if (type_plain(ty) && ty != TYPE_UNIT && ty != TYPE_NEVER) || ty == TYPE_STRING || ty == TYPE_ERR { return true }
-    if ty < TYPE_USER || depth == 0 { return false }
+    ^seen: [U32:Bool]{}
+    debugged_inner(program, names, ty, ^seen, if depth < 64 { 64 } else { depth })
+}
+
+debugged_inner: fn(program: Program, names: names_mod.NameTable, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT && ty != TYPE_NEVER) || ty == TYPE_STRING || ty == TYPE_ERR || ty == TYPE_DYN || ty == TYPE_RANGE { return true }
+    if ty < TYPE_USER { return false }
+    if seen.get(ty) != None { return true }
+    if depth <= 0 { return false }
+    seen[ty] = true
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
-    if kind == KIND_LIST || kind == KIND_OPTION { return debugged(program, names, U32{row}, depth - 1) }
+    if kind == KIND_LIST || kind == KIND_OPTION { return debugged_inner(program, names, U32{row}, ^seen, depth - 1) }
+    if kind == KIND_RESULT {
+        ok_ty: U32{row}
+        err_ty: program.argument[Int{ty}]
+        return (ok_ty == TYPE_UNIT || debugged_inner(program, names, ok_ty, ^seen, depth - 1)) && debugged_inner(program, names, err_ty, ^seen, depth - 1)
+    }
     if kind == KIND_STRUCT {
-        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !debugged(program, names, program.field_type[field], depth - 1) { return false } }
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !debugged_inner(program, names, program.field_type[field], ^seen, depth - 1) { return false } }
         return true
     }
     if kind == KIND_ENUM {
         first: Int{program.payload_start[Int{program.enum_start[row]}]}
         end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
-        loop part in first..<end { if !debugged(program, names, program.payload_type[part], depth - 1) { return false } }
+        loop part in first..<end { if !debugged_inner(program, names, program.payload_type[part], ^seen, depth - 1) { return false } }
         return true
     }
     if kind != KIND_CORE { return false }
     head: program.core_head[row]
-    if names_mod.name_text(names, names_mod.Name{id: head}) == "IOError" { return true }
-    if head != program.heads.map && head != program.heads.set { return false }
-    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if !debugged(program, names, program.core_part[part], depth - 1) { return false } }
+    if head == program.heads.ordering || head == program.heads.io_error || head == program.heads.alloc_error || core_error_family_text(names_mod.name_text(names, names_mod.Name{id: head})) { return true }
+    if head != program.heads.map && head != program.heads.set && head != program.heads.view && head != program.heads.shared { return false }
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if !debugged_inner(program, names, program.core_part[part], ^seen, depth - 1) { return false } }
     true
 }
 
@@ -433,7 +515,6 @@ seen_as: fn(program: Program, body: Body, value: Int, into: U32) -> Bool {
 slice_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     parts: foundation.ast_expr_slice(tables, foundation.ExprNode{id: node})
     named: body.binding_expr == node
-    range: parts.range ?? return refuse(^body, 387)
     place: expr(^body, ^program, file, names, tables, parts.base.id, TYPE_NONE)
     if place < 0 { return -1 }
     ty: body.node_type[place]
@@ -444,6 +525,12 @@ slice_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     if listed {
         ^seen: [U32:Bool]{}
         if !copy_shape(program, item, ^seen, 128) { return refuse(^body, 387) }
+    }
+    range: if parts.range == .Val(r) { r } else {
+        if !listed || named { return refuse(^body, 387) }
+        if body.loop_depth > 0 { told(^body, "L0501", row_span(tables, node), "slicing inside a loop copies every time", "each slice makes a fresh copy of the range — that adds up in a loop", "build indices outside the loop, or collect into one list") }
+        copy_fact(^body, program, ty, node)
+        return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
     }
     bounds: number_expr(^body, ^program, file, names, tables, range.id, TYPE_NONE)
     if bounds < 0 { return -1 }
@@ -537,16 +624,32 @@ collection_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     refuse(^body, 399)
 }
 
-// JetSema map_written_key checks decoded text, integer value (irrespective
-// of radix), and constant identity. A computed or wide key needs more proof.
-written_key: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTables, slot: Int) -> String? {
-    index: Int{body.list[slot]}
-    kind: body.node_kind[index]
+// JetSema map_written_key checks decoded text, integer/bool/char/unit-enum
+// literals, and constant identity; dynamic keys are never compile-time duplicates.
+written_key: fn(body: Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, slot: Int) -> String? {
+    ^index: Int{body.list[slot]}
+    ^kind: body.node_kind[index]
+    if kind == NODE_CONVERT && body.node_kind[Int{body.node_a[index]}] == NODE_LITERAL {
+        index = Int{body.node_a[index]}
+        kind = NODE_LITERAL
+    }
     if kind == NODE_CONST { return Val("constant/{body.node_a[index]}") }
     if kind == NODE_LITERAL && body.node_b[index] & NUMBER_WIDE == U32{0} {
         value: tables.ints[Int{body.node_a[index]}]
         signed: if body.node_b[index] & NUMBER_MINUS == U32{0} { value } else { -value }
         return Val("int/{signed}")
+    }
+    if kind == NODE_VALUE {
+        ty: body.node_type[index]
+        if ty == TYPE_BOOL { return Val("bool/{body.node_a[index]}") }
+        if ty == TYPE_CHAR { return Val("char/{body.node_a[index]}") }
+        if program.type_kind[Int{ty}] == KIND_ENUM {
+            v: Int{body.node_b[index]}
+            if v >= 0 && v + 1 < program.payload_start.len() && program.payload_start[v] == program.payload_start[v + 1] {
+                return Val("enum/{ty}/{v}")
+            }
+        }
+        return None
     }
     if kind != NODE_TEXT { return None }
     ^row: Int{body.node_expr[index] - tables.expr_base}
@@ -562,16 +665,28 @@ written_key: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTa
     Val(text)
 }
 
+// Whether key slot `slot` holds a wide integer literal whose equality can't be proved here.
+wide_key: fn(body: Body, slot: Int) -> Bool {
+    ^index: Int{body.list[slot]}
+    if body.node_kind[index] == NODE_CONVERT && body.node_kind[Int{body.node_a[index]}] == NODE_LITERAL { index = Int{body.node_a[index]} }
+    body.node_kind[index] == NODE_LITERAL && body.node_b[index] & NUMBER_WIDE != U32{0}
+}
+
 map_entries: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32, key: U32, value: U32, entries: [foundation.ExprPair], first: Int, count: Int) -> Int {
     ^keys: [String:Bool]{}
+    ^saw_const: false
+    ^saw_lit: false
     start: reserve_children(^body, count * 2)
     loop index in 0..<count {
         slot: start + index * 2
         if !handed_at(^body, ^program, file, names, tables, entries[first + index].key.id, key, slot) { return -1 }
         if count > 1 {
-            written: written_key(body, names, tables, slot) ?? return refuse(^body, 394)
-            if keys.get(written) != None { return refuse(^body, 394) }
-            keys[written] = true
+            if wide_key(body, slot) { return refuse(^body, 394) }
+            if written_key(body, program, names, tables, slot) == .Val(written) {
+                if body.node_kind[Int{body.list[slot]}] == NODE_CONST { saw_const = true } else { saw_lit = true }
+                if (saw_const && saw_lit) || keys.get(written) != None { return refuse(^body, 394) }
+                keys[written] = true
+            }
         }
         if !handed_at(^body, ^program, file, names, tables, entries[first + index].value.id, value, slot + 1) { return -1 }
     }

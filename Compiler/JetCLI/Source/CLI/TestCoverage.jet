@@ -120,3 +120,145 @@ coverage_status: fn(file: String, functions: [CoverageFunction], hits: [Int:Bool
     )
     "{status.render10("coverage", true, [status.Field2]{status.field4("coverage", payload)})}\n"
 }
+
+// One evaluated atomic condition inside a boolean decision, recorded for
+// optional independent-condition witness-pair evidence. Short-circuited
+// evaluations are marked explicitly so short-circuiting semantics are always
+// preserved and never fabricated.
+ConditionOutcome: struct {
+    decision_id: String,
+    condition_index: Int,
+    condition_text: String,
+    condition_value: Bool,
+    decision_value: Bool,
+    other_mask: String,
+    short_circuited: Bool,
+    case_id: String,
+}
+
+// A witnessed independence pair for one condition in a boolean decision: two
+// executions where only this condition and the overall decision outcome flip
+// while all other evaluated conditions hold their values (`other_mask`).
+ConditionWitnessPair: struct {
+    decision_id: String,
+    condition_index: Int,
+    condition_text: String,
+    true_case: String,
+    false_case: String,
+}
+
+// Optional independent-condition coverage evidence record. Bitmask-only runs
+// never claim independence (`bitmask_claims_independence: false`).
+ConditionEvidence: struct {
+    scope: String,
+    build_identity: String,
+    target_identity: String,
+    bitmask_claims_independence: Bool,
+    pairs: [ConditionWitnessPair],
+    uncovered: [String],
+}
+
+// Finds independent-condition witness pairs from recorded condition outcomes.
+// Short-circuited evaluations cannot witness independence; a pair requires
+// two non-short-circuited observations of the same (decision_id, condition_index)
+// with identical `other_mask` where both `condition_value` and `decision_value`
+// flip.
+condition_witness_pairs: fn(outcomes: [ConditionOutcome]) -> [ConditionWitnessPair] {
+    ^pairs: [ConditionWitnessPair]{}
+    ^found: [String:Bool]{}
+    loop (i, left) in outcomes {
+        if left.short_circuited { skip }
+        key: "{left.decision_id}#{left.condition_index}"
+        if found.get(key) != None { skip }
+        loop j in (i + 1)..<outcomes.len() {
+            right: outcomes[j]
+            if right.short_circuited { skip }
+            if right.decision_id != left.decision_id || right.condition_index != left.condition_index { skip }
+            if right.other_mask != left.other_mask { skip }
+            if right.condition_value == left.condition_value || right.decision_value == left.decision_value { skip }
+            true_case: if left.condition_value { "{left.case_id}" } else { "{right.case_id}" }
+            false_case: if left.condition_value { "{right.case_id}" } else { "{left.case_id}" }
+            pairs.push(ConditionWitnessPair{
+                decision_id: "{left.decision_id}",
+                condition_index: left.condition_index,
+                condition_text: "{left.condition_text}",
+                true_case: ^^true_case,
+                false_case: ^^false_case,
+            })
+            found["{key}"] = true
+            break
+        }
+    }
+    pairs
+}
+
+// Builds an optional condition-coverage evidence record over `outcomes`.
+// Bitmask-only coverage always records `bitmask_claims_independence: false`.
+condition_evidence: fn(scope: String, build_identity: String, target_identity: String, outcomes: [ConditionOutcome]) -> ConditionEvidence {
+    pairs: condition_witness_pairs(outcomes)
+    ^paired: [String:Bool]{}
+    loop pair in pairs { paired["{pair.decision_id}#{pair.condition_index}"] = true }
+    ^seen: [String:Bool]{}
+    ^uncovered: [String]{}
+    loop outcome in outcomes {
+        key: "{outcome.decision_id}#{outcome.condition_index}"
+        if seen.get(key) != None { skip }
+        seen["{key}"] = true
+        if paired.get(key) == None { uncovered.push(^^key) }
+    }
+    ConditionEvidence{
+        scope: "{scope}",
+        build_identity: "{build_identity}",
+        target_identity: "{target_identity}",
+        bitmask_claims_independence: false,
+        pairs: ^^pairs,
+        uncovered: ^^uncovered,
+    }
+}
+
+// Renders optional condition-coverage evidence as a canonical JSON status line.
+condition_evidence_status: fn(evidence: ConditionEvidence) -> String {
+    pair_rows: [loop pair in evidence.pairs {
+        status.object3([status.Field2]{
+            status.field4("decision_id", status.text10(pair.decision_id)),
+            status.field4("condition_index", status.int2(pair.condition_index)),
+            status.field4("condition", status.text10(pair.condition_text)),
+            status.field4("true_case", status.text10(pair.true_case)),
+            status.field4("false_case", status.text10(pair.false_case)),
+        })
+    }]
+    uncovered_rows: [loop item in evidence.uncovered { status.text10(item) }]
+    payload: status.object3([status.Field2]{
+        status.field4("scope", status.text10(evidence.scope)),
+        status.field4("build_identity", status.text10(evidence.build_identity)),
+        status.field4("target_identity", status.text10(evidence.target_identity)),
+        status.field4("bitmask_claims_independence", status.bool4(evidence.bitmask_claims_independence)),
+        status.field4("witness_pairs", status.array3(pair_rows)),
+        status.field4("uncovered", status.array3(uncovered_rows)),
+    })
+    "{status.render10("condition_coverage", true, [status.Field2]{status.field4("condition_coverage", payload)})}\n"
+}
+
+#Test("independent condition coverage uses witness pairs preserves short-circuiting and never claims bitmask independence") {
+    // Decision `a && b`:
+    //   c1: a=true,  b=true  -> true
+    //   c2: a=true,  b=false -> false  (witness pair for b with c1)
+    //   c3: a=false, b=short-circuited -> false (witness pair for a with c1 when other_mask="b=1")
+    outcomes: [ConditionOutcome]{
+        ConditionOutcome{decision_id: "d1", condition_index: 0, condition_text: "a", condition_value: true, decision_value: true, other_mask: "b=1", short_circuited: false, case_id: "c1"},
+        ConditionOutcome{decision_id: "d1", condition_index: 0, condition_text: "a", condition_value: false, decision_value: false, other_mask: "b=1", short_circuited: false, case_id: "c3"},
+        ConditionOutcome{decision_id: "d1", condition_index: 1, condition_text: "b", condition_value: true, decision_value: true, other_mask: "a=1", short_circuited: false, case_id: "c1"},
+        ConditionOutcome{decision_id: "d1", condition_index: 1, condition_text: "b", condition_value: false, decision_value: false, other_mask: "a=1", short_circuited: false, case_id: "c2"},
+        ConditionOutcome{decision_id: "d1", condition_index: 1, condition_text: "b", condition_value: false, decision_value: false, other_mask: "a=0", short_circuited: true, case_id: "c3"},
+    }
+    evidence: condition_evidence("source", "build-1", "x86_64-linux", outcomes)
+    assert_eq(evidence.scope, "source")
+    assert_eq(evidence.build_identity, "build-1")
+    assert_eq(evidence.target_identity, "x86_64-linux")
+    assert(!evidence.bitmask_claims_independence)
+    assert_eq(evidence.pairs.len(), 2)
+    assert_eq(evidence.uncovered.len(), 0)
+    json: condition_evidence_status(evidence)
+    assert(json.contains("\"bitmask_claims_independence\":false"))
+    assert(json.contains("\"scope\":\"source\""))
+}

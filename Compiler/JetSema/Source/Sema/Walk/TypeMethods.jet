@@ -116,7 +116,13 @@ method_add: fn(program: ^Program, names: names_mod.NameTable, file: File, source
         refused: param.variadic || param.public_label != None || param.declared_view_from_names != None || param.declared_footprint != None || param.script_variable || param.default_run
         // `^self.[rows]` changes those fields only; here the whole counts as
         // changed, which refuses more and never less.
-        ty: if index == 0 && receiver { owner } else if refused { TYPE_NONE } else if !shaped && param.ty == .Named("Self") { owner } else { type_written(^program, file, names, param.ty) }
+        ty: if index == 0 && receiver {
+            owner
+        } else if refused {
+            TYPE_NONE
+        } else {
+            self_type_written(^program, file, names, owner, shaped, param.ty, false, false)
+        }
         base: if ty != TYPE_NONE && param.zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
         settled: if param.default == .Val(value) { if ty != TYPE_NONE && default_settled(^program, file, names, source.parsed.program.tables, ty, value.id) { value.id } else { U32{0} } } else { U32{0} }
         program.param_default.push(settled)
@@ -128,8 +134,25 @@ method_add: fn(program: ^Program, names: names_mod.NameTable, file: File, source
         })
     }
     program.func_start.push(U32{program.param_type.len()})
-    result: if !shaped && return_type == .Val(.Named("Self")) { owner } else if return_type == .Val(written) { result_written(^program, file, names, written, public) } else { TYPE_UNIT }
+    result: if return_type == .Val(written) {
+        self_type_written(^program, file, names, owner, shaped, written, true, public)
+    } else {
+        TYPE_UNIT
+    }
     program.func_result.push(result)
+}
+
+self_type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, owner: U32, shaped: Bool, written: foundation.Type, as_result: Bool, public: Bool) -> U32 {
+    if !shaped {
+        if written == .Named("Self") { return owner }
+        if written == .Option(inner) {
+            if inner == .Named("Self") { return type_option(^program, owner) }
+        }
+        if written == .List(inner) {
+            if inner == .Named("Self") { return type_list(^program, owner) }
+        }
+    }
+    if as_result { result_written(^program, file, names, written, public) } else { type_written(^program, file, names, written) }
 }
 
 // The function `place.name(…)` calls on a value of a type of the program's;

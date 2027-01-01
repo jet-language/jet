@@ -1,0 +1,26 @@
+use {
+    component_mod: jet_wasm.component
+    validate: jet_wasm.validate
+    wasm: jet_wasm.shared
+    wit_export: jet_wasm.wit_export
+}
+
+#Test("wit_export checks the whole pinned world and the core signature") {
+    exports: [wit_export.WitExport]{wit_export.WitExport{symbol: "is_set", names: [String]{"flag"}, params: [String]{"bool"}, result: "bool"}}
+    pin: "package example:switches@1.2.3; // pinned\nworld switches {{ export is-set: func(flag: bool) -> bool; }}"
+    assert(wit_export.problem(pin, exports) == None)
+    loop invalid in [String]{pin.replace("@1.2.3", ""), pin.replace("world switches", "world flags"), pin.replace("flag:", "other:"), pin.replace("-> bool", "-> s64"), pin.replace("is-set", "other"), pin.replace("; }}", "; export is-set: func(flag: bool) -> bool; }}"), "package example:switches@1.2.3; world switches {{}}"} {
+        assert(wit_export.problem(invalid, exports) != None)
+    }
+    core: wasm.to_binary("(module (func (export \"is_set\") (param i64) (result i64) local.get 0))") !! panic(err.render())
+    receipt: "layout\t1024\t0\nexport\tis_set\tl:l\n"
+    binary: wit_export.component(core, receipt, exports, 65536) !! panic(err.render())
+    component: component_mod.decode_component(binary) !! panic(err.render())
+    assert_eq(component.modules.len(), 3)
+    assert_eq(component.exports.len(), 1)
+    loop m in component.modules {
+        if validate.module3(m) == .Err(error) { panic(error.render()) }
+    }
+    if wit_export.component(core, receipt.replace("l:l", "i:i"), exports, 65536) == .Ok(_) { panic("accepted mismatched core signature") }
+    if wit_export.component(core, "{receipt}import\thost\tread\tl:l\n", exports, 65536) == .Ok(_) { panic("accepted unresolved import") }
+}

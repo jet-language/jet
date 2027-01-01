@@ -195,7 +195,12 @@ close_parts: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registra
     done
 }
 
-priv copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
+priv copy_nominal_views: fn(graph: shared3.RegistrationGraph) -> [U32:Bool] {
+    ^scratch: [foundation.InternerDelta]{}
+    shared3.expr_nominal_view_facts(^scratch, graph)
+}
+
+priv copy_finish_table_rows: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
     ^table: shared3.FactsTable{rows: [[TypeFacts?]]{}, close: ^^close}
     ^rows: [[TypeFacts?]]{}
     ^walk: shared3.walk3()
@@ -215,6 +220,11 @@ priv copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: share
         rows.push(module_rows)
     }
     table.rows = ^^rows
+    ^^table
+}
+
+priv copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
+    ^table: copy_finish_table_rows(^type_delta, graph, ^^close)
     table.nominal_views = shared3.expr_nominal_view_facts(^type_delta, graph)
     ^^table
 }
@@ -1022,16 +1032,24 @@ facts_table_threads: fn(type_delta: ^[foundation.InternerDelta], graph: Registra
         work += count
     }
     workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, CLOSE_MIN_NOMINALS_PER_THREAD, 0, 0)
-    ^close: [[{known: Bool, value: Bool}]]{}
-    if workers <= 1 { close = close_range(graph, 0, graph.modules.len()) } else {
+    if workers <= 1 {
+        close: close_range(graph, 0, graph.modules.len())
+        return copy_finish_table(^type_delta, graph, ^^close)
+    }
+    ^table: facts_table_empty()
+    sema_copy_table_group: #Task(.Group) {
+        views_task: #Task copy_nominal_views(graph)
+        ^close: [[{known: Bool, value: Bool}]]{}
         ^parts: close_parts(^type_delta, graph, threads_mod.compiler_threads_partition(weights, workers), 0)
         parts.reverse()
         loop parts.len() > 0 {
             part: parts.pop() ?? break
             close.extend(^^part)
         }
+        table = copy_finish_table_rows(^type_delta, graph, ^^close)
+        table.nominal_views = threads_mod.compiler_threads_joined(views_task)
     }
-    copy_finish_table(^type_delta, graph, ^^close)
+    ^^table
 }
 
 facts_table: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> FactsTable {
@@ -1358,21 +1376,19 @@ holds_no_owned_part: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.
 // itself keeps that part in a box of its own.
 unowned_walk: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam], path: ^[foundation.TypeID]) -> Bool {
     if is_copy2(^type_delta, ty, env, program, generic_params) { return true }
-    graph: program.registration_graph
-    parts: if foundation.types_kind(graph.interner, type_delta, ty) == {
-        .Option | .FixedList | .Tagged -> [foundation.TypeID]{type_i_ds.types_a_type(graph.interner, type_delta, ty)}
-        .Result -> [foundation.TypeID]{type_i_ds.types_a_type(graph.interner, type_delta, ty), type_i_ds.types_b_type(graph.interner, type_delta, ty)}
-        .Tuple | .Union -> [loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) if foundation.type_child_is_type(foundation.types_kind(graph.interner, type_delta, ty), index) { type_i_ds.types_child_type(graph.interner, type_delta, ty, index) }]
+    parts: if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == {
+        .Option | .FixedList | .Tagged -> [foundation.TypeID]{type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty)}
+        .Result -> [foundation.TypeID]{type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty), type_i_ds.types_b_type(program.registration_graph.interner, type_delta, ty)}
+        .Tuple | .Union -> [loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) if foundation.type_child_is_type(foundation.types_kind(program.registration_graph.interner, type_delta, ty), index) { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index) }]
         .Named | .Apply -> {
-            caller: type_module_row(graph, env.module_identity)
-            row: fork_row_at(^type_delta, ty, graph, caller) ?? return false
-            nominal: graph.modules[row.module_index].nominals[row.row]
-            if path.contains(ty) || nominal_linear(nominal) || nominal_declares(graph.interner.names, nominal, marker_hooks.MarkerHook.Copy) { return false }
+            caller: type_module_row(program.registration_graph, env.module_identity)
+            row: fork_row_at(^type_delta, ty, program.registration_graph, caller) ?? return false
+            if path.contains(ty) || nominal_linear(program.registration_graph.modules[row.module_index].nominals[row.row]) || nominal_declares(program.registration_graph.interner.names, program.registration_graph.modules[row.module_index].nominals[row.row], marker_hooks.MarkerHook.Copy) { return false }
             ^walk: walk3()
-            facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+            facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
             if !facts.complete || !facts.cloneable || facts.holds_resource || facts.heap || facts.observable_clock { return false }
             path.push(ty)
-            fork_parts(^type_delta, nominal, ty, graph)
+            fork_parts(^type_delta, program.registration_graph.modules[row.module_index].nominals[row.row], ty, program.registration_graph)
         }
         .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Never | .Case | .Quantity | .Measure -> return false
     }
@@ -1387,20 +1403,19 @@ unowned_walk: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID,
 is_copy_walked: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> Bool {
     if scope_type_is_copy(^type_delta, ty, env, program) { return true }
     if lends_view(program.registration_graph.interner, type_delta, ty) { return true }
-    graph: program.registration_graph
-    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, ty)
     if kind == {
         .Named | .Never | .Apply | .Tuple | .Tagged -> {
-            caller: type_module_row(graph, env.module_identity)
+            caller: type_module_row(program.registration_graph, env.module_identity)
             if kind == foundation.TypeKind.Named && generic_params.len() == 0 {
-                if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
+                if type_resolve_nominal_row_at(^type_delta, program.registration_graph, ty, caller) == .Val(row) {
                     if table_facts(program.copy_facts, row) == .Val(known) {
                         return known.complete && known.copyable
                     }
                 }
             }
             ^walk: walk3()
-            facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+            facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
             facts.complete && facts.copyable
         }
         .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .FixedList | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> false
@@ -1417,8 +1432,7 @@ classify: fn(type_delta: ^[foundation.InternerDelta],
 ) -> Facts {
     owned: owned_view_type(program.registration_graph.interner, ^type_delta, source, string_view)
     materializes_view: owned.materialized
-    graph: program.registration_graph
-    caller: type_module_row(graph, env.module_identity)
+    caller: type_module_row(program.registration_graph, env.module_identity)
     ^source_walk: walk3()
     source_facts: type_facts(^type_delta, source, program.registration_graph, program.copy_facts, caller, generic_params, ^source_walk)
     // Only a materialized view copies into a different type; otherwise the
@@ -1462,14 +1476,13 @@ classify: fn(type_delta: ^[foundation.InternerDelta],
 // its path. Each call to the generic code decides with its type argument
 // (GenericDuties.jet).
 generic_reach: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> [CrossingGenericReach] {
-    graph: program.registration_graph
-    if generic_params.len() == 0 || !ownership_type_mentions_generic(graph.interner, type_delta, ty, generic_params) {
+    if generic_params.len() == 0 || !ownership_type_mentions_generic(program.registration_graph.interner, type_delta, ty, generic_params) {
         return [CrossingGenericReach]{}
     }
-    caller: type_module_row(graph, environment.module_identity)
-    head: if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named { type_i_ds.types_a_name_text(graph.interner, type_delta, ty) } else { "" }
+    caller: type_module_row(program.registration_graph, environment.module_identity)
+    head: if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == foundation.TypeKind.Named { type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty) } else { "" }
     ^names: [loop param in generic_params {
-        if !ownership_type_mentions_generic_named(graph.interner, type_delta, ty, generic_params, param.name) { skip }
+        if !ownership_type_mentions_generic_named(program.registration_graph.interner, type_delta, ty, generic_params, param.name) { skip }
         param.name.copy()
     }]
     ^reaches: [CrossingGenericReach]{}
@@ -1479,7 +1492,7 @@ generic_reach: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID
         cursor += 1
         ^walk: walk3()
         walk.noncopy_param = name.copy()
-        facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+        facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
         // Every walk meets every path, so the parameters' walks list them.
         loop path in ^^walk.paths {
             if !names.contains(path) { names.push(path) }
@@ -1608,9 +1621,8 @@ holds_declared: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeI
 
 // `sema_copy_holds_declared` from a checked scope.
 holds_declared_in: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, hook: marker_hooks.MarkerHook) -> Bool {
-    graph: program.registration_graph
     ^seen: [U32]{}
-    holds_declared_ids(^type_delta, ty, graph, type_module_row(graph, environment.module_identity), ^seen, hook)
+    holds_declared_ids(^type_delta, ty, program.registration_graph, type_module_row(program.registration_graph, environment.module_identity), ^seen, hook)
 }
 
 // Whether a value of `ty` acts when it goes: a resource or a value holding
@@ -1620,8 +1632,7 @@ holds_declared_in: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
 // `#Linear` carrier such as a task handle (its duty speaks for it). A binding
 // of one is used by being held, so it is no unused binding (L0101).
 acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, generic_params: [foundation.TGenericParam]) -> Bool {
-    graph: program.registration_graph
-    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, ty)
     if kind == {
         .Int | .Float | .Bool | .IntN | .Float32 | .Char | .String | .Fn | .Measure | .TraitObject -> return false
         .Never | .List | .FixedList | .Option | .Result | .Map | .Shared | .Tuple | .Union | .Case | .InlineRange | .Quantity | .Tagged | .Named | .Apply -> {}
@@ -1632,12 +1643,12 @@ acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
         kept: type_facts_kept(type_delta, ty, module_row)
         if (kept & TYPE_FACT_DROP_KNOWN) != 0 { return (kept & TYPE_FACT_DROP) != 0 }
     }
-    caller: type_module_row(graph, environment.module_identity)
+    caller: type_module_row(program.registration_graph, environment.module_identity)
     answer: if acts_when_dropped_fast(^type_delta, ty, program, caller, generic_params, false) == .Val(fast) {
         fast
     } else {
         ^walk: walk3()
-        facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+        facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
         facts.drop_acts || facts.holds_resource
     }
     if !generic {
@@ -1650,33 +1661,32 @@ acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
 // directly from precomputed `program.copy_facts` and scalar kinds without
 // constructing a `Walk` table, returning None only for uncached/applied types.
 priv acts_when_dropped_fast: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, caller: Int, generic_params: [foundation.TGenericParam], under_shared: Bool) -> Bool? {
-    graph: program.registration_graph
-    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, ty)
     if kind == {
         .Int | .Float | .Bool | .IntN | .Float32 | .Char | .String | .Measure | .TraitObject -> Val(false)
-        .Fn -> Val(!under_shared && expr_call_flags(graph.interner, type_delta, ty) != 0)
-        .Shared -> acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(graph.interner, type_delta, ty), program, caller, generic_params, true)
-        .List | .FixedList | .Option | .Tagged | .InlineRange | .Quantity -> acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(graph.interner, type_delta, ty), program, caller, generic_params, false)
-        .Case -> acts_when_dropped_fast(^type_delta, type_i_ds.types_b_type(graph.interner, type_delta, ty), program, caller, generic_params, false)
+        .Fn -> Val(!under_shared && expr_call_flags(program.registration_graph.interner, type_delta, ty) != 0)
+        .Shared -> acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty), program, caller, generic_params, true)
+        .List | .FixedList | .Option | .Tagged | .InlineRange | .Quantity -> acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty), program, caller, generic_params, false)
+        .Case -> acts_when_dropped_fast(^type_delta, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, ty), program, caller, generic_params, false)
         .Result | .Map -> {
-            first: acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(graph.interner, type_delta, ty), program, caller, generic_params, false) ?? return None
+            first: acts_when_dropped_fast(^type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ty), program, caller, generic_params, false) ?? return None
             if first { return Val(true) }
-            acts_when_dropped_fast(^type_delta, type_i_ds.types_b_type(graph.interner, type_delta, ty), program, caller, generic_params, false)
+            acts_when_dropped_fast(^type_delta, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, ty), program, caller, generic_params, false)
         }
         .Tuple | .Union -> {
-            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+            loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) {
                 if !foundation.type_child_is_type(kind, index) { skip }
-                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                child: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index)
                 part: acts_when_dropped_fast(^type_delta, child, program, caller, generic_params, false) ?? return None
                 if part { return Val(true) }
             }
             Val(false)
         }
         .Named -> {
-            if generic_params.len() > 0 && generic_param_facts(type_delta, ty, generic_params, graph) == .Val(gfacts) {
+            if generic_params.len() > 0 && generic_param_facts(type_delta, ty, generic_params, program.registration_graph) == .Val(gfacts) {
                 return Val(gfacts.drop_acts || gfacts.holds_resource)
             }
-            if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
+            if type_resolve_nominal_row_at(^type_delta, program.registration_graph, ty, caller) == .Val(row) {
                 if table_facts(program.copy_facts, row) == .Val(known) {
                     return Val(known.drop_acts || known.holds_resource)
                 }
@@ -1702,10 +1712,9 @@ copy_refusal: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, environm
     if facts.accepted || !facts.complete { return None }
     shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, facts.source))
     fix: "move it instead with `^^`; a second one has to come from wherever this one came from"
-    graph: program.registration_graph
-    found: fork_row_at(^type_delta, facts.source, graph, type_module_row(graph, environment.module_identity))
+    found: fork_row_at(^type_delta, facts.source, program.registration_graph, type_module_row(program.registration_graph, environment.module_identity))
     if holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Linear) {
-        if found == .Val(row) && nominal_linear(graph.modules[row.module_index].nominals[row.row]) {
+        if found == .Val(row) && nominal_linear(program.registration_graph.modules[row.module_index].nominals[row.row]) {
             return Val(CopyRefusal{why: "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix: fix})
         }
         return Val(CopyRefusal{why: "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix: fix})
@@ -1713,11 +1722,11 @@ copy_refusal: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, environm
     if facts.resource || !holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Copy) {
         return Val(unmarked_refusal(program.registration_graph.interner, type_delta, facts))
     }
-    caller: type_module_row(graph, environment.module_identity)
-    if declares_at(^type_delta, facts.source, graph, caller, marker_hooks.MarkerHook.Copy) {
+    caller: type_module_row(program.registration_graph, environment.module_identity)
+    if declares_at(^type_delta, facts.source, program.registration_graph, caller, marker_hooks.MarkerHook.Copy) {
         return Val(CopyRefusal{why: "`{shown}` is `#!Copy`: its values move and never copy", fix: fix})
     }
-    why: never_copy_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
+    why: never_copy_field_why(^type_delta, shown, facts.source, program.registration_graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
     Val(CopyRefusal{why: why, fix: fix})
 }
 

@@ -19,7 +19,9 @@ use {
     derivation_store: jet_foundation.derivation_store
     derivation_types: jet_foundation.derivation_types
     derivations_mod: jet_foundation.derivations
+    dossier
     foundation: jet_foundation.common
+    doc_graph: "../Docs/Graph.jet"
     identity_mod: jet_driver.identity
     local_obligations
     names_2: jet_foundation.names
@@ -788,7 +790,7 @@ structural_expr_span: fn(tables: foundation.ASTTables, expr: foundation.ExprNode
 record_call: fn(db: ^shared.SemDB, ctx: SemWalk, callee: String, span: foundation.Span) {
     if ctx.caller_stack.len() == 0 { return }
     frame: ctx.caller_stack[ctx.caller_stack.len() - 1]
-    db.calls.push(types_mod.SemCall{caller: effect_key(frame.owner, frame.name), callee: callee.copy(), module_path: ctx.module_path.copy(), span: span})
+    db.calls.push(types_mod.SemCall{caller: effect_key(frame.owner, frame.name), caller_identity: frame.identity.copy(), callee: callee.copy(), module_path: ctx.module_path.copy(), span: span})
 }
 
 allow_markers: fn(markers: [foundation.Marker], site: String, db: ^shared.SemDB, ctx: SemWalk) {
@@ -2838,23 +2840,23 @@ LINE_COMMENT_SECOND: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[1]} }
 normalize_definition: fn(source: String) -> String {
     bytes: source.bytes()
     ^output: [U8]{}
-    ^in_string: false
+    ^delimiter: 0
     ^index: 0
     loop index < bytes.len() {
         code: Int{bytes[index]}
-        if in_string {
+        if delimiter != 0 {
             output.push(bytes[index])
-            if code == 92 && index + 1 < bytes.len() {
+            if delimiter == 34 && code == 92 && index + 1 < bytes.len() {
                 output.push(bytes[index + 1])
                 index += 2
                 skip
             }
-            if code == 34 { in_string = false }
+            if code == delimiter { delimiter = 0 }
             index += 1
             skip
         }
-        if code == 34 {
-            in_string = true
+        if code == 34 || code == 96 {
+            delimiter = code
             output.push(bytes[index])
             index += 1
             skip
@@ -3447,6 +3449,7 @@ build2: fn(modules: [shared4.DocModule], interner_value: foundation.Interner, ef
     call_targets(^db, modules, name_ledger)
     align_reference_targets(^db)
     shared.call_declarations(^db, modules)
+    dossier.sort_members(^db.members)
     definitions: convert_defs(^^db.defs, db.members, db.view_provenance, modules)
     definition_facts: definition_facts2(definitions, modules)
     // One relation holds every derivation the check made: each written
@@ -3460,6 +3463,7 @@ build2: fn(modules: [shared4.DocModule], interner_value: foundation.Interner, ef
     ^display_paths: name_display.NamePaths{}
     loop doc_module in modules { name_display.name_generated_type_paths(doc_module.ast_names, doc_module.items, ^display_paths) }
     types_mod.SemIndex{
+        sources: doc_graph.doc_sources(modules),
         definitions: definitions,
         definition_facts: definition_facts,
         derivations: derivations,
@@ -3492,8 +3496,10 @@ outline: fn(modules: [shared4.DocModule]) -> types_mod.SemIndex {
         loop item in doc_module.items { item2(item, ^db, ^ctx, modules) }
     }
     import_alias_defs(^db, modules)
+    dossier.sort_members(^db.members)
     definitions: convert_defs(^^db.defs, db.members, db.view_provenance, modules)
     types_mod.SemIndex{
+        sources: doc_graph.doc_sources(modules),
         definitions: definitions,
         definition_facts: [types_mod.SemDefinitionFact]{},
         derivations: derivation_store.store_new(),

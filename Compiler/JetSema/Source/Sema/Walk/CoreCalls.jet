@@ -11,7 +11,7 @@ shared5: module {
 // The modules whose functions are called like the program's own. The others
 // have rules beside their signatures (CoreModuleMethods.jet: mem, math,
 // reactive, data, ui, perf, vault, http, plugin), so their calls stay refused.
-CORE_CALLED: [String]{"core.files", "core.sys", "core.time", "core.process", "core.text", "core.text.parse", "core.encoding.hex", "core.crypto", "core.encoding.base64", "core.encoding.json", "core.term", "core.collections", "core.math", "core.net.url", "core.net.ip", "core.crypto.random", "core.compress.gzip", "core.text.fmt", "core.encoding.yaml", "core.tasks"}
+CORE_CALLED: [String]{"core.files", "core.files.path", "core.sys", "core.time", "core.process", "core.text", "core.text.parse", "core.encoding.hex", "core.crypto", "core.encoding.base64", "core.encoding.json", "core.term", "core.collections", "core.math", "core.net.url", "core.net.ip", "core.crypto.random", "core.compress.gzip", "core.text.fmt", "core.encoding.yaml", "core.tasks"}
 
 // Those of them that the program's files import, each once, and the module
 // whose types their records hold.
@@ -38,10 +38,57 @@ core_modules_named: fn(sources: [Source], names: names_mod.NameTable) -> [String
 core_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     base: Int{tables.expr_a[Int{node - tables.expr_base}]}
     alias: file_alias(file, tables.expr_a[Int{tables.extra[base] - tables.expr_base}])
-    if alias & MODULE_CORE == U32{0} { return refuse(^body, 398) }
-    row: method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), tables.extra[base + 1], Int{tables.extra[base + 7]})
-    if row < 0 { return refuse(^body, 398) }
+    if alias & MODULE_CORE == U32{0} { return refuse(^body, 39801) }
+    count: Int{tables.extra[base + 7]}
+    if count == 1 && names_mod.name_text(names, names_mod.Name{id: alias - MODULE_CORE}) == "core.mem" && names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) == "address_of" {
+        arg: tables.list_call_arg[Int{tables.extra[base + 6]}]
+        if !argument_plain(arg) { return refuse(^body, 39802) }
+        place: expr(^body, ^program, file, names, tables, arg.expr.id, TYPE_NONE)
+        if place < 0 { return -1 }
+        if !address_place(body, program, place) { return refuse(^body, 39802) }
+        return node_add(^body, U8{54}, TYPE_INT, U32{place}, U32{0}, node)
+    }
+    if count == 2 && names_mod.name_text(names, names_mod.Name{id: alias - MODULE_CORE}) == "core.mem" {
+        mname: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
+        if mname == "swap" || mname == "replace" {
+            first: Int{tables.extra[base + 6]}
+            return call_exchange(^body, ^program, file, names, tables, tables.list_call_arg[first], tables.list_call_arg[first + 1], mname == "swap", node)
+        }
+    }
+    row: method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), tables.extra[base + 1], count)
+    if row < 0 { return refuse(^body, 39802) }
     core_given(^body, ^program, file, names, tables, node, -1, row)
+}
+
+// Only list indexing preserves storage. A direct scalar needs either a
+// caller-provided address or a let binding Machine can give a stack cell.
+address_place: fn(body: Body, program: Program, place: Int) -> Bool {
+    ^root: place
+    loop body.node_kind[root] == NODE_FIELD || body.node_kind[root] == NODE_INDEX {
+        base: Int{body.node_a[root]}
+        if body.node_kind[root] == NODE_INDEX && program.type_kind[Int{body.node_type[base]}] != KIND_LIST { return false }
+        if body.node_kind[root] == NODE_FIELD && Int{body.node_b[root]} >= program.field_type.len() { return false }
+        root = base
+    }
+    if body.node_kind[root] != NODE_LOCAL { return false }
+    local: Int{body.node_a[root]}
+    ty: body.local_type[local]
+    if guard_type(program, ty) || ty != body.node_type[root] || body.local_flags[local] & LOCAL_MOVED != U8{0} { return false }
+    kind: program.type_kind[Int{ty}]
+    if root != place || kind == KIND_LIST || kind == KIND_STRUCT || ty == TYPE_STRING || ty == TYPE_RANGE { return true }
+    if kind == KIND_CORE {
+        head: program.core_head[Int{program.type_row[Int{ty}]}]
+        if head == program.heads.map || head == program.heads.set || head == program.heads.view || head == program.heads.range || head == program.heads.atomic { return true }
+    }
+    function: Int{body.function}
+    if body.fn_mark >= 0 || function + 1 >= program.func_start.len() { return false }
+    param: Int{program.func_start[function]} + local
+    if param < Int{program.func_start[function + 1]} { return program.param_type[param] & PARAM_WRITE != U32{0} }
+    if !type_sized(ty) && ty != TYPE_FLOAT && ty != TYPE_BOOL && ty != TYPE_CHAR { return false }
+    loop slot in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[slot] == STMT_LET && Int{body.stmt_local[slot]} == local { return true }
+    }
+    false
 }
 
 // The row of `Int.parse(text)`, a function of the built-in type `name`; -1
@@ -60,17 +107,23 @@ core_argument: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
         if into == TYPE_NONE { return refuse(^body, 392) }
         value: expr(^body, ^program, file, names, tables, node, into)
         if value < 0 { return -1 }
-        if !fits(program, ^body, tables, value, into) { return refuse(^body, 391) }
-        return value
+        // Use the same checked widening and optional injection as a read
+        // parameter of a source function. Union members below stay exact.
+        given: lifted(^body, program, tables, value, into)
+        if given < 0 { return refuse(^body, 391) }
+        return given
     }
     value: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
     if value < 0 { return -1 }
     loop part in Int{program.methods.shape_start[at]}..<Int{program.methods.shape_start[at + 1]} {
         member: program.methods.shape_part[part]
-        // Only a text or a list that has the very type: a number's width
-        // could mean another.
-        if member == TYPE_STRING && body.node_type[value] == TYPE_STRING { return value }
-        if member >= SHAPE_FIRST && program.methods.shape_kind[Int{member - SHAPE_FIRST}] == SHAPE_LIST && shape_type(^program, member, [U32]{}) == body.node_type[value] { return value }
+        // Keep and Machine identify the tag from the exact argument type.
+        // A contextual numeric literal may still select another width.
+        if member == body.node_type[value] && (member == TYPE_STRING || member == TYPE_BOOL || member == TYPE_CHAR || ((type_number(member) || member == TYPE_FLOAT) && !number_constant(body, value))) { return value }
+        if member >= SHAPE_FIRST {
+            mk: program.methods.shape_kind[Int{member - SHAPE_FIRST}]
+            if (mk == SHAPE_LIST || mk == SHAPE_NAMED || mk == SHAPE_OPTION) && shape_type(^program, member, [U32]{}) == body.node_type[value] { return value }
+        }
     }
     refuse(^body, 391)
 }
@@ -80,7 +133,7 @@ core_argument: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 core_owned: fn(program: Program, ty: U32, row: Int) -> Bool {
     kind: program.type_kind[Int{ty}]
     if kind == KIND_RESULT || kind == KIND_OPTION { return core_owned(program, program.type_row[Int{ty}], row) }
-    if type_plain(ty) || ty == TYPE_STRING { return true }
+    if type_plain(ty) || ty == TYPE_STRING || ty == TYPE_RANGE { return true }
     // A text owns what it shares; a list or a record may be an argument's part.
     !program.methods.row_lent[row] && core_held(program, ty)
 }
@@ -88,6 +141,17 @@ core_owned: fn(program: Program, ty: U32, row: Int) -> Bool {
 core_held: fn(program: Program, ty: U32) -> Bool {
     kind: program.type_kind[Int{ty}]
     if kind == KIND_OPTION || kind == KIND_LIST { return core_held(program, program.type_row[Int{ty}]) }
+    if kind == KIND_CORE {
+        row: Int{program.type_row[Int{ty}]}
+        head: program.core_head[row]
+        if head == program.heads.ordering || head == program.heads.alloc_error { return true }
+        if head == program.heads.map || head == program.heads.set {
+            loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} {
+                if !core_held(program, program.core_part[part]) { return false }
+            }
+            return true
+        }
+    }
     type_plain(ty) || ty == TYPE_STRING || ty == TYPE_DYN || program.core_home.get(ty) != None
 }
 

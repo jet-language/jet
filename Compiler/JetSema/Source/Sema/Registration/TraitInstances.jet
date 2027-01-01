@@ -120,51 +120,68 @@ priv TraitRewritePart: struct {
 }
 
 priv TraitRewriteJob: struct {
+    pos: Int,
+    weight: Int,
     program: foundation.Program,
     late_names: [String],
+    late_hashes: [Int]{[Int]{}},
     diagnostics: [foundation.Diagnostic],
 }
 
-// The rewrite stores type syntax, not the temporary TypeIDs used to
-// construct it. Only minted names and diagnostics cross the worker boundary.
-// `kept` is the worker's private name table, handed back for the next step.
-priv trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, part: ^^[TraitRewriteJob]) -> TraitRewritePart {
-    ^jobs: ^^part
-    ^local_names: ^^kept
-    if jobs.len() == 0 { return TraitRewritePart{jobs: ^^jobs, names: ^^local_names} }
-    names_mod.name_table_follow(^local_names, names)
-    base: names_mod.name_count(names)
-    ^delta: [foundation.InternerDelta]{}
-    loop index in 0..<jobs.len() {
-        items: replace(^jobs[index].program.items, [foundation.Item]{})
-        ^reported: [foundation.Diagnostic]{}
-        jobs[index].program.items = rewrite_items(type_table, ^delta, ^local_names, ^jobs[index].program.tables, ^^items, ^reported)
-        jobs[index].diagnostics = reported
-        if names_mod.name_count(local_names) > base {
-            jobs[index].late_names = names_mod.name_table_slice_texts(local_names, base)
-            names_mod.name_table_truncate(^local_names, base)
-        }
+priv trait_rewrite_claim: fn(queue: Shared<[TraitRewriteJob]>, batch: ^[TraitRewriteJob]) {
+    ^guard: queue.guard_edit()
+    loop batch.len() < 4 {
+        job: guard.value.pop() ?? break
+        small: job.weight < 16384
+        batch.push(^^job)
+        if !small { break }
     }
-    TraitRewritePart{jobs: ^^jobs, names: ^^local_names}
 }
 
-priv trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, spare: ^[names_mod.NameTable], done: ^[[TraitRewriteJob]]) Err! {
-    ^part: [TraitRewriteJob]{}
-    part.try_reserve(bounds[at + 1] - bounds[at]) !! ()
-    loop pos in bounds[at]..<bounds[at + 1] {
-        index: order[pos]
-        part.push(TraitRewriteJob{program: replace(^inputs[index].program, items_mod.ast_program()), late_names: [String]{}, diagnostics: [foundation.Diagnostic]{}})
+// The rewrite stores type syntax, not the temporary TypeIDs used to
+// construct it. Only minted names, precomputed hashes, and diagnostics cross
+// the worker boundary. `kept` is the worker's private name table.
+priv trait_rewrite_worker: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, queue: Shared<[TraitRewriteJob]>) -> TraitRewritePart {
+    ^done: [TraitRewriteJob]{}
+    ^local_names: ^^kept
+    ^has_local: false
+    base: names_mod.name_count(names)
+    ^delta: [foundation.InternerDelta]{}
+    ^batch: [TraitRewriteJob]{}
+    batch.try_reserve(4) !! ()
+    loop {
+        if batch.len() == 0 { trait_rewrite_claim(queue, ^batch) }
+        ^job: batch.pop() ?? break
+        if !has_local {
+            names_mod.name_table_follow(^local_names, names)
+            has_local = true
+        }
+        items: replace(^job.program.items, [foundation.Item]{})
+        ^reported: [foundation.Diagnostic]{}
+        job.program.items = rewrite_items(type_table, ^delta, ^local_names, ^job.program.tables, ^^items, ^reported)
+        job.diagnostics = reported
+        if names_mod.name_count(local_names) > base {
+            late: names_mod.name_table_slice_texts(local_names, base)
+            job.late_hashes = remap_mod.ast_late_name_hashes(late)
+            job.late_names = ^^late
+            names_mod.name_table_truncate(^local_names, base)
+        }
+        done.push(^^job)
     }
+    TraitRewritePart{jobs: ^^done, names: ^^local_names}
+}
+
+priv trait_rewrite_workers: fn(type_table: foundation.Interner, names: names_mod.NameTable, queue: Shared<[TraitRewriteJob]>, workers: Int, spare: ^[names_mod.NameTable], done: ^[[TraitRewriteJob]]) Err! {
     kept: spare.pop() ?? names_mod.name_table_sized(2)
-    if at == 0 {
-        last: trait_rewrite_part(type_table, names, ^^kept, ^^part)
+    if workers <= 1 {
+        last: trait_rewrite_worker(type_table, names, ^^kept, queue)
         spare.push(^^last.names)
         done.push(^^last.jobs)
         return
     }
     sema_trait_rewrite_group: #Task(.Group) {
-        head: #Task trait_rewrite_part(type_table, names, ^^kept, ^^part)
-        trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^spare, ^done)!
+        head: #Task trait_rewrite_worker(type_table, names, ^^kept, queue)
+        trait_rewrite_workers(type_table, names, queue, workers - 1, ^spare, ^done)!
         joined: threads_mod.compiler_threads_joined(head)
         spare.push(^^joined.names)
         done.push(^^joined.jobs)
@@ -745,7 +762,8 @@ priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Inter
         weights.push(bytes)
         total += bytes
     }
-    workers: threads_mod.compiler_threads_admit(threads, rows.len(), total, REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
+    ^workers: threads_mod.compiler_threads_admit(threads, rows.len(), total, REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
+    if workers > rows.len() { workers = rows.len() }
     if workers <= 1 {
         loop index in rows {
             inputs[index].program.items = rewrite_items(type_table, ^type_delta, ^ast_names, ^inputs[index].program.tables, replace(^inputs[index].program.items, [foundation.Item]{}), ^diagnostics)
@@ -755,35 +773,105 @@ priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Inter
     base: names_mod.name_count(ast_names)
     ^done: [[TraitRewriteJob]]{}
     done.try_reserve(workers) !! ()
-    ^bounds: [Int]{}
-    schedule: registration_lpt(weights, workers, ^bounds)
-    order: [loop pos in schedule { rows[pos] }]
-    trait_rewrite_parts(type_table, ast_names, ^inputs, order, bounds, workers - 1, ^spare, ^done)!
-    // Parts return in lane order. Restore programs by row immediately;
-    // only the small name and diagnostic lists need ordered publication.
+    ^heaviest: threads_mod.compiler_threads_heaviest_first(weights)
+    heaviest.reverse()
+    ^claims: [TraitRewriteJob]{}
+    claims.try_reserve(rows.len()) !! ()
+    loop pos in heaviest {
+        index: rows[pos]
+        claims.push(TraitRewriteJob{pos: pos, weight: weights[pos], program: replace(^inputs[index].program, items_mod.ast_program()), late_names: [String]{}, diagnostics: [foundation.Diagnostic]{}})
+    }
+    trait_rewrite_workers(type_table, ast_names, Shared{^^claims}, workers, ^spare, ^done)!
+    // Restore programs by row immediately; only small name/hash and diagnostic
+    // lists need ordered publication.
     ^late: [loop _ in 0..<rows.len() { [String]{} }]
+    ^late_hashes: [loop _ in 0..<rows.len() { [Int]{} }]
     ^reported: [loop _ in 0..<rows.len() { [foundation.Diagnostic]{} }]
     loop done.len() > 0 {
         ^part: done.pop() ?? break
-        from: bounds[done.len()]
         loop part.len() > 0 {
             ^job: part.pop() ?? break
-            pos: schedule[from + part.len()]
+            pos: job.pos
             swap(^inputs[rows[pos]].program, ^job.program)
             swap(^late[pos], ^job.late_names)
+            swap(^late_hashes[pos], ^job.late_hashes)
             swap(^reported[pos], ^job.diagnostics)
         }
     }
+    ^remap_indices: [Int]{}
+    ^remap_tables: [[names_mod.Name]]{}
     loop (pos, index) in rows {
         if late[pos].len() > 0 {
-            remap: remap_mod.ast_late_names_intern(^ast_names, late[pos])
+            remap: if late_hashes[pos].len() == late[pos].len() {
+                remap_mod.ast_late_names_intern_hashed(^ast_names, late[pos], late_hashes[pos])
+            } else {
+                remap_mod.ast_late_names_intern(^ast_names, late[pos])
+            }
             if !sema_registration_name_remap_is_identity(base, remap) {
-                program: replace(^inputs[index].program, items_mod.ast_program())
-                inputs[index].program = remap_mod.ast_program_remap_names(^^program, base, remap)
+                remap_indices.push(index)
+                remap_tables.push(^^remap)
             }
         }
         if reported[pos].len() > 0 {
             diagnostics.extend(replace(^reported[pos], [foundation.Diagnostic]{}))
+        }
+    }
+    if remap_indices.len() == 1 {
+        index: remap_indices[0]
+        program: replace(^inputs[index].program, items_mod.ast_program())
+        inputs[index].program = remap_mod.ast_program_remap_names(^^program, base, remap_tables[0])
+    } else if remap_indices.len() > 1 {
+        ^rjobs: [TraitRemapJob]{}
+        rjobs.try_reserve(remap_indices.len()) !! ()
+        loop i in 0..<remap_indices.len() {
+            idx: remap_indices[i]
+            prog: replace(^inputs[idx].program, items_mod.ast_program())
+            rmp: replace(^remap_tables[i], [names_mod.Name]{})
+            rjobs.push(TraitRemapJob{index: idx, program: ^^prog, remap: ^^rmp})
+        }
+        ^rworkers: workers
+        if rworkers > rjobs.len() { rworkers = rjobs.len() }
+        trait_remap_workers(base, Shared{^^rjobs}, rworkers, ^inputs)!
+    }
+}
+
+priv TraitRemapJob: struct {
+    index: Int,
+    program: foundation.Program,
+    remap: [names_mod.Name],
+}
+
+priv trait_remap_pop: fn(queue: Shared<[TraitRemapJob]>) -> TraitRemapJob? {
+    guard: queue.guard_edit()
+    guard.value.pop()
+}
+
+priv trait_remap_part: fn(base: Int, queue: Shared<[TraitRemapJob]>) -> [TraitRemapJob] {
+    ^done: [TraitRemapJob]{}
+    loop {
+        job: trait_remap_pop(queue) ?? break
+        remapped: remap_mod.ast_program_remap_names(^^job.program, base, job.remap)
+        done.push(TraitRemapJob{index: job.index, program: ^^remapped, remap: [names_mod.Name]{}})
+    }
+    done
+}
+
+priv trait_remap_workers: fn(base: Int, queue: Shared<[TraitRemapJob]>, workers: Int, inputs: ^[RegistrationModuleInput]) Err! {
+    if workers <= 1 {
+        ^done: trait_remap_part(base, queue)
+        loop done.len() > 0 {
+            job: done.pop() ?? break
+            inputs[job.index].program = ^^job.program
+        }
+        return
+    }
+    sema_trait_remap_group: #Task(.Group) {
+        head: #Task trait_remap_part(base, queue)
+        trait_remap_workers(base, queue, workers - 1, ^inputs)!
+        ^done: threads_mod.compiler_threads_joined(head)
+        loop done.len() > 0 {
+            job: done.pop() ?? break
+            inputs[job.index].program = ^^job.program
         }
     }
 }
@@ -829,18 +917,28 @@ priv(package) sema_trait_instances_body_candidates: fn(tables: foundation.ASTTab
     loop kind in tables.marked_kinds {
         if kind == .ContextBlock(_) { return true }
     }
-    loop (index, tag) in tables.expr_tag {
+    has_list_type: tables.list_type.len() > 0
+    expr_len: tables.expr_tag.len()
+    has_only_emit: only_emit != None
+    emit_id: if only_emit == .Val(emit) { emit.id } else { U32{0} }
+    loop index in 0..<expr_len {
+        tag: tables.expr_tag[index]
         if tag == .TypeValue {
-            if only_emit == None { return true }
+            if !has_only_emit { return true }
             node: foundation.ExprNode{id: tables.expr_base + U32{index}}
             if foundation.type_name(foundation.ast_expr_type_value(tables, node).ty).starts_with("Emit<") { return true }
+        } else if tag == .MethodCall && has_list_type {
+            base: Int{tables.expr_a[index]}
+            if tables.extra[base + 3] == U32{0} { skip }
+            if !has_only_emit { return true }
+            rec_id: tables.extra[base]
+            if rec_id >= tables.expr_base {
+                rec_row: Int{rec_id - tables.expr_base}
+                if rec_row < expr_len && tables.expr_tag[rec_row] == .Ident && tables.expr_a[rec_row] == emit_id {
+                    return true
+                }
+            }
         }
-        if tag != .MethodCall || tables.list_type.len() == 0 { skip }
-        call: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: tables.expr_base + U32{index}})
-        if call.owner_type_args.len() == 0 { skip }
-        if only_emit == .Val(emit) {
-            if foundation.ast_expr_kind(tables, call.receiver) == .Ident && foundation.ast_expr_ident(tables, call.receiver).name == emit { return true }
-        } else { return true }
     }
     false
 }

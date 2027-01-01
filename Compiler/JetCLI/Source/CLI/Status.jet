@@ -2,7 +2,10 @@
 // `StatusFields`, `StatusEnvelope.json`, `render_status`,
 // `report_json_string`). Producers build typed values; only this file turns
 // them into JSON bytes.
-use foundation: jet_foundation.common
+use {
+    foundation: jet_foundation.common
+    sha256: jet_foundation.sha256
+}
 
 SCHEMA3: "jet.status/v1"
 
@@ -145,4 +148,42 @@ render_with_reports: fn(action: String, ok: Bool, reports: [String], fields: [Fi
     rendered: fields_json(fields)
     if rendered.len() > 0 { out = "{out},{rendered}" }
     "{out}}}"
+}
+
+// A binding names a fact, not its enclosing command or the current
+// working directory. Unbound projections cannot satisfy a proof floor.
+EvidenceBinding: struct {
+    revision: String,
+    target: String,
+    specialization: String,
+    span: String,
+    stable_id: String,
+}
+
+evidence_value: fn(binding: EvidenceBinding, evidence: String, status_word: String) -> Value2 {
+    kind: if ([String]{"declared", "proved", "measured", "trusted", "unknown"}).contains(evidence) { evidence.copy() } else { "unknown" }
+    state: if ([String]{"current", "stale", "failed", "conflict", "none"}).contains(status_word) { status_word.copy() } else { "none" }
+    subject: object3([Field2]{
+        field4("revision", text10(binding.revision)),
+        field4("span", text10(binding.span)),
+        field4("specialization", text10(binding.specialization)),
+        field4("stable_id", text10(binding.stable_id)),
+        field4("target", text10(binding.target)),
+    })
+    object3([Field2]{
+        field4("binding", subject),
+        field4("class", text10(kind)),
+        field4("status", text10(state)),
+    })
+}
+
+// Never promote arbitrary fields named `class` or `proof` in a lens's
+// payload. Preserve the payload verbatim; name each projection separately.
+inspect_evidence: fn(action: String, fields: [Field2], ok: Bool) -> Value2 {
+    ^facts: [Field2]{}
+    loop field in fields {
+        binding: EvidenceBinding{revision: "", target: "", specialization: action.copy(), span: field.name.copy(), stable_id: sha256.hex2("{action}/{field.name}")}
+        facts.push(field4(field.name, evidence_value(binding, "unknown", if ok { "none" } else { "failed" })))
+    }
+    object3(facts)
 }

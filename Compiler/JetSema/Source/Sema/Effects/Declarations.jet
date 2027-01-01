@@ -13,13 +13,13 @@ use {
     effect_vocabulary: jet_foundation.effect_vocabulary
     foundation: jet_foundation.common
     names: jet_foundation.names
-    type_i_ds: jet_foundation.type_i_ds
-    type_nodes: jet_foundation.type_nodes
 }
 
 // The name a leaf check reads: parameters (`Mem.Alloc(above: N)`) and a
 // scope argument (`FS.Read("data/")`) are not part of the leaf name.
-effect_leaf_name: fn(name: String) -> String { name.split("(").to_list()[0].trim() }
+effect_leaf_name: fn(name: String) -> String {
+    if name.split_once("(") == .Val(pair) { pair.before.trim() } else { name.trim() }
+}
 
 // A dotted right under a root whose leaves Prelude/Effects.jet closes
 // (`FS.Bogus`) names no declared leaf.
@@ -37,9 +37,8 @@ effect_builtin_leaf_unknown: fn(name: String) -> Bool {
 
 effect_leaf_member: fn(name: String) -> String? {
     root: shared3.effect_root2(name)
-    prefix: "{root}."
-    if !name.starts_with(prefix) { return None }
-    Val(name.slice(prefix.len(), name.len()))
+    if name.len() <= root.len() || !name.starts_with(root) || name.bytes()[root.len()] != U8{46} { return None }
+    Val(name.slice(root.len() + 1, name.len()))
 }
 
 effect_leaf_add: fn(leaves: ^[shared3.EffectLeaf], name: String) {
@@ -75,15 +74,17 @@ effect_leaf_check_name: fn(leaves: [shared3.EffectLeaf], name: String, span: fou
     bare: effect_leaf_name(name)
     member: effect_leaf_member(bare) ?? return
     root: shared3.effect_root2(bare)
-    members: [loop leaf in leaves if leaf.root == root { leaf.member.copy() }]
-    if members.len() == 0 {
-        return
-    }
-    loop candidate in members {
-        if candidate == member {
-            return
+    ^has_root: false
+    loop leaf in leaves {
+        if leaf.root == root {
+            if leaf.member == member { return }
+            has_root = true
         }
     }
+    if !has_root {
+        return
+    }
+    members: [loop leaf in leaves if leaf.root == root { leaf.member.copy() }]
     diagnostics.push(effect_leaf_unknown_diagnostic(name, root, member, members, span))
 }
 
@@ -129,150 +130,177 @@ effect_leaf_check_row: fn(leaves: [shared3.EffectLeaf], row: [foundation.EffectR
     }
 }
 
-effect_leaf_check_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], leaves: [shared3.EffectLeaf], ty: foundation.TypeID, diagnostics: ^[foundation.Diagnostic]) {
-    if foundation.types_kind(type_table, type_delta, ty) == {
-        .Fn -> {
-            param_count: foundation.types_child_count(type_table, type_delta, ty)
-            loop param_i in 0..<param_count {
-                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, param_i), ^diagnostics)
+effect_leaf_check_ast_type: fn(leaves: [shared3.EffectLeaf], ty: foundation.Type, diagnostics: ^[foundation.Diagnostic]) {
+    if ty == {
+        .Fn(params, ret, effect_bound, _, _, _) -> {
+            loop param in params {
+                effect_leaf_check_ast_type(leaves, param, ^diagnostics)
             }
-            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
-            if !foundation.type_is_none(ret) { effect_leaf_check_type(type_table, type_delta, leaves, ret, ^diagnostics) }
-            if foundation.types_side(type_table, type_delta, ty) != U32{0} {
-                if type_nodes.types_call_metadata(type_table, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound == .Val(row) {
-                    effect_leaf_check_row(leaves, row, ^diagnostics)
-                }
+            if ret == .Val(ret_ty) { effect_leaf_check_ast_type(leaves, ret_ty, ^diagnostics) }
+            if effect_bound == .Val(row) {
+                effect_leaf_check_row(leaves, row, ^diagnostics)
             }
         }
-        .List | .Option | .Shared | .Tagged | .FixedList -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_a_type(type_table, type_delta, ty), ^diagnostics)
+        .List(elem) -> effect_leaf_check_ast_type(leaves, elem, ^diagnostics)
+        .Option(elem) -> effect_leaf_check_ast_type(leaves, elem, ^diagnostics)
+        .Shared(elem) -> effect_leaf_check_ast_type(leaves, elem, ^diagnostics)
+        .Tagged(_, elem) -> effect_leaf_check_ast_type(leaves, elem, ^diagnostics)
+        .FixedList(elem, _) -> effect_leaf_check_ast_type(leaves, elem, ^diagnostics)
+        .Case(_, payload) -> effect_leaf_check_ast_type(leaves, payload, ^diagnostics)
+        .Result(ok, err) -> {
+            effect_leaf_check_ast_type(leaves, ok, ^diagnostics)
+            effect_leaf_check_ast_type(leaves, err, ^diagnostics)
         }
-        .Case -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_b_type(type_table, type_delta, ty), ^diagnostics)
+        .Map(key, _, value) -> {
+            effect_leaf_check_ast_type(leaves, key, ^diagnostics)
+            effect_leaf_check_ast_type(leaves, value, ^diagnostics)
         }
-        .Result | .Map -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_a_type(type_table, type_delta, ty), ^diagnostics)
-            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_b_type(type_table, type_delta, ty), ^diagnostics)
-        }
-        .Apply | .Union -> {
-            arg_count: foundation.types_child_count(type_table, type_delta, ty)
-            loop arg_i in 0..<arg_count {
-                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, arg_i), ^diagnostics)
+        .Apply(_, args) -> {
+            loop arg in args {
+                effect_leaf_check_ast_type(leaves, arg, ^diagnostics)
             }
         }
-        .Tuple -> {
-            child_count: foundation.types_child_count(type_table, type_delta, ty)
-            loop idx in 0..<child_count {
-                if idx % 2 == 1 { skip }
-                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, idx + 1), ^diagnostics)
+        .Union(members) -> {
+            loop member in members {
+                effect_leaf_check_ast_type(leaves, member, ^diagnostics)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> {}
+        .Tuple(fields) -> {
+            loop field in fields {
+                effect_leaf_check_ast_type(leaves, field.ty, ^diagnostics)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
     }
 }
 
-effect_leaf_check_statements: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], statements: [foundation.StmtNode], diagnostics: ^[foundation.Diagnostic]) {
+effect_leaf_check_stmt: fn(ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], statement: foundation.StmtNode, diagnostics: ^[foundation.Diagnostic]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .Val -> {
+            val_view: foundation.ast_stmt_val(tables, statement)
+            if val_view.binding.ty == .Val(ty) {
+                effect_leaf_check_ast_type(leaves, ty, ^diagnostics)
+            }
+        }
+        .Loop -> {
+            loop_view: foundation.ast_stmt_loop(tables, statement)
+            if loop_view.head == .Counted(init, _, _) {
+                if init.ty == .Val(ty) {
+                    effect_leaf_check_ast_type(leaves, ty, ^diagnostics)
+                }
+            }
+            effect_leaf_check_statements_view(ast_names, tables, leaves, loop_view.body, ^diagnostics)
+        }
+        .Marked -> {
+            effect_leaf_check_statements_view(ast_names, tables, leaves, foundation.ast_stmt_marked(tables, statement).body, ^diagnostics)
+        }
+        .Defer -> {
+            effect_leaf_check_statements_view(ast_names, tables, leaves, foundation.ast_stmt_defer(tables, statement).body, ^diagnostics)
+        }
+        .TaskGroup -> {
+            effect_leaf_check_statements_view(ast_names, tables, leaves, foundation.ast_stmt_task_group(tables, statement).body, ^diagnostics)
+        }
+        .ComptimeBlock -> {
+            effect_leaf_check_statements_view(ast_names, tables, leaves, foundation.ast_stmt_comptime_block(tables, statement).body, ^diagnostics)
+        }
+        .ScopeMember -> {
+            effect_leaf_check_statements_view(ast_names, tables, leaves, foundation.ast_stmt_scope_member(tables, statement).body, ^diagnostics)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+            loop cap in authority_scope_view.caps {
+                ^name: names.ast_name_text(ast_names, cap.name)
+                if name.starts_with("!") { name = name.slice(1, name.len()) }
+                effect_leaf_check_name(leaves, name, cap.span, ^diagnostics)
+            }
+            effect_leaf_check_statements_view(ast_names, tables, leaves, authority_scope_view.body, ^diagnostics)
+        }
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            loop arm in switch_view.arms { effect_leaf_check_statements(ast_names, tables, leaves, arm.body, ^diagnostics) }
+            if switch_view.else_body == .Val(body) {
+                effect_leaf_check_statements_view(ast_names, tables, leaves, body, ^diagnostics)
+            }
+        }
+        .ComptimeSwitch -> {
+            comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
+            loop arm in comptime_switch_view.arms { effect_leaf_check_statements(ast_names, tables, leaves, arm.body, ^diagnostics) }
+            if comptime_switch_view.else_body == .Val(body) {
+                effect_leaf_check_statements_view(ast_names, tables, leaves, body, ^diagnostics)
+            }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
+            effect_leaf_check_statements_view(ast_names, tables, leaves, comptime_if_view.then_body, ^diagnostics)
+            if comptime_if_view.else_body == .Val(body) {
+                effect_leaf_check_statements_view(ast_names, tables, leaves, body, ^diagnostics)
+            }
+        }
+        .Expr | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
+    }
+}
+
+effect_leaf_check_statements_view: fn(ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], statements: View<foundation.StmtNode>, diagnostics: ^[foundation.Diagnostic]) {
     loop statement in statements {
-        if foundation.ast_stmt_kind(tables, statement) == {
-            .Val -> {
-                val_view: foundation.ast_stmt_val(tables, statement)
-                binding: ^^val_view.binding
-                if binding.ty == .Val(ty) {
-                    interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                    effect_leaf_check_type(type_table, type_delta, leaves, interned_ty, ^diagnostics)
-                }
-            }
-            .Loop -> {
-                loop_view: foundation.ast_stmt_loop(tables, statement)
-                if loop_view.head == .Counted(init, _, _) {
-                    if init.ty == .Val(ty) {
-                        interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                        effect_leaf_check_type(type_table, type_delta, leaves, interned_ty_2, ^diagnostics)
-                    }
-                }
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(loop_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Marked -> {
-                marked_view: foundation.ast_stmt_marked(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(marked_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Defer -> {
-                defer_view: foundation.ast_stmt_defer(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(defer_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .TaskGroup -> {
-                task_group_view: foundation.ast_stmt_task_group(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(task_group_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .ComptimeBlock -> {
-                comptime_block_view: foundation.ast_stmt_comptime_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(comptime_block_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .ScopeMember -> {
-                scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(scope_member_view.body)
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .AuthorityScope -> {
-                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: foundation.ast_view_owned(authority_scope_view.caps)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: foundation.ast_view_owned(authority_scope_view.body)
-                loop cap in caps {
-                    ^name: names.ast_name_text(ast_names, cap.name)
-                    if name.starts_with("!") { name = name.slice(1, name.len()) }
-                    effect_leaf_check_name(leaves, name, cap.span, ^diagnostics)
-                }
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
-            }
-            .Switch -> {
-                switch_view: foundation.ast_stmt_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
-                loop arm in arms { effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, arm.body, ^diagnostics) }
-                if else_body == .Val(body) {
-                    effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body.copy(), ^diagnostics)
-                }
-            }
-            .ComptimeSwitch -> {
-                comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(comptime_switch_view.arms)
-                else_body: comptime_switch_view.else_body
-                loop arm in arms { effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, arm.body, ^diagnostics) }
-                if else_body == .Val(body) {
-                    effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body.copy(), ^diagnostics)
-                }
-            }
-            .ComptimeIf -> {
-                comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
-                effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, then_body, ^diagnostics)
-                if else_body == .Val(body) {
-                    effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body.copy(), ^diagnostics)
-                }
-            }
-            .Expr | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
-        }
+        effect_leaf_check_stmt(ast_names, tables, leaves, statement, ^diagnostics)
     }
 }
 
-effect_leaf_check_function: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], function: foundation.Func, diagnostics: ^[foundation.Diagnostic]) {
+effect_leaf_check_statements: fn(ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], statements: [foundation.StmtNode], diagnostics: ^[foundation.Diagnostic]) {
+    loop statement in statements {
+        effect_leaf_check_stmt(ast_names, tables, leaves, statement, ^diagnostics)
+    }
+}
+
+priv effect_leaf_type_has_effect_row: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Fn(params, ret, effect_bound, _, _, _) -> {
+            if effect_bound != None { return true }
+            loop param in params {
+                if effect_leaf_type_has_effect_row(param) { return true }
+            }
+            if ret == .Val(ret_ty) { return effect_leaf_type_has_effect_row(ret_ty) }
+            false
+        }
+        .List(elem) | .Option(elem) | .Shared(elem) | .Tagged(_, elem) | .FixedList(elem, _) | .Case(_, elem) -> effect_leaf_type_has_effect_row(elem)
+        .Result(ok, err) -> effect_leaf_type_has_effect_row(ok) || effect_leaf_type_has_effect_row(err)
+        .Map(key, _, value) -> effect_leaf_type_has_effect_row(key) || effect_leaf_type_has_effect_row(value)
+        .Apply(_, args) -> {
+            loop arg in args {
+                if effect_leaf_type_has_effect_row(arg) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if effect_leaf_type_has_effect_row(member) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if effect_leaf_type_has_effect_row(field.ty) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+effect_leaf_tables_need_stmt_walk: fn(tables: foundation.ASTTables) -> Bool {
+    if tables.list_named_span.len() > 0 { return true }
+    loop binding in tables.bindings {
+        if binding.ty == .Val(ty) && effect_leaf_type_has_effect_row(ty) { return true }
+    }
+    loop head in tables.loop_heads {
+        if head == .Counted(init, _, _) {
+            if init.ty == .Val(ty) && effect_leaf_type_has_effect_row(ty) { return true }
+        }
+    }
+    false
+}
+
+effect_leaf_check_function: fn(ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], function: foundation.Func, diagnostics: ^[foundation.Diagnostic], walk_stmts: Bool{true}) {
     if function.declared_effects == .Val(row) {
         loop entry in row {
             ^name: entry.name.copy()
@@ -282,14 +310,14 @@ effect_leaf_check_function: fn(type_table: foundation.Interner, type_delta: ^[fo
         }
     }
     loop parameter_index in 0..<function.params.len() {
-        ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
-        effect_leaf_check_type(type_table, type_delta, leaves, ty_id, ^diagnostics)
+        effect_leaf_check_ast_type(leaves, function.params[parameter_index].ty, ^diagnostics)
     }
     if function.return_type == .Val(ty) {
-        interned_ty_3: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-        effect_leaf_check_type(type_table, type_delta, leaves, interned_ty_3, ^diagnostics)
+        effect_leaf_check_ast_type(leaves, ty, ^diagnostics)
     }
-    effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, function.body, ^diagnostics)
+    if walk_stmts {
+        effect_leaf_check_statements(ast_names, tables, leaves, function.body, ^diagnostics)
+    }
 }
 
 effect_leaf_check_cap: fn(leaves: [shared3.EffectLeaf], cap: foundation.ModuleCap?, diagnostics: ^[foundation.Diagnostic]) {
@@ -305,22 +333,21 @@ effect_leaf_check_cap_entries: fn(leaves: [shared3.EffectLeaf], written: foundat
     }
 }
 
-effect_leaf_check_items: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], items: [foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+effect_leaf_check_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, leaves: [shared3.EffectLeaf], items: [foundation.Item], diagnostics: ^[foundation.Diagnostic], walk_stmts: Bool{true}) {
     loop item in items {
         if item == {
-            .Func(function) -> { effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics) }
+            .Func(function) -> { effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts) }
             .Struct(definition) -> {
                 effect_leaf_check_cap(leaves, definition.cap, ^diagnostics)
                 loop field in definition.fields {
-                    ty_id: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                    effect_leaf_check_type(type_table, type_delta, leaves, ty_id, ^diagnostics)
+                    effect_leaf_check_ast_type(leaves, field.ty, ^diagnostics)
                 }
                 loop function in definition.methods {
-                    effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics)
+                    effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics)
+                        effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts)
                     }
                 }
             }
@@ -329,30 +356,28 @@ effect_leaf_check_items: fn(type_table: foundation.Interner, type_delta: ^[found
                 loop variant in definition.variants {
                     if variant.payload == {
                         .Single(ty, _) -> {
-                            interned_ty_4: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                            effect_leaf_check_type(type_table, type_delta, leaves, interned_ty_4, ^diagnostics)
+                            effect_leaf_check_ast_type(leaves, ty, ^diagnostics)
                         }
                         .Named(fields) -> {
                             loop field in fields {
-                                ty_id2: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                                effect_leaf_check_type(type_table, type_delta, leaves, ty_id2, ^diagnostics)
+                                effect_leaf_check_ast_type(leaves, field.ty, ^diagnostics)
                             }
                         }
                         .Unit -> {}
                     }
                 }
                 loop function in definition.methods {
-                    effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics)
+                    effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics)
+                        effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts)
                     }
                 }
             }
             .Impl(implementation) -> {
                 loop function in implementation.methods {
-                    effect_leaf_check_function(type_table, ^type_delta, ast_names, tables, leaves, function, ^diagnostics)
+                    effect_leaf_check_function(ast_names, tables, leaves, function, ^diagnostics, walk_stmts: walk_stmts)
                 }
             }
             .Trait(definition) -> {
@@ -363,31 +388,33 @@ effect_leaf_check_items: fn(type_table: foundation.Interner, type_delta: ^[found
                         }
                     }
                     loop parameter in method.params {
-                        ty_id3: foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)
-                        effect_leaf_check_type(type_table, type_delta, leaves, ty_id3, ^diagnostics)
+                        effect_leaf_check_ast_type(leaves, parameter.ty, ^diagnostics)
                     }
                     if method.return_type == .Val(ty) {
-                        ty_id4: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                        effect_leaf_check_type(type_table, type_delta, leaves, ty_id4, ^diagnostics)
+                        effect_leaf_check_ast_type(leaves, ty, ^diagnostics)
                     }
-                    if method.default_body == .Val(body) {
-                        effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+                    if walk_stmts {
+                        if method.default_body == .Val(body) {
+                            effect_leaf_check_statements(ast_names, tables, leaves, body, ^diagnostics)
+                        }
                     }
                 }
             }
-            .Test(test) -> { effect_leaf_check_statements(type_table, ^type_delta, ast_names, tables, leaves, test.body, ^diagnostics) }
+            .Test(test) -> {
+                if walk_stmts { effect_leaf_check_statements(ast_names, tables, leaves, test.body, ^diagnostics) }
+            }
             .Module(code_module) -> {
                 if {
                     items_mod.ast_module_is_template(code_module) -> {
                         if code_module.body == .Val(body) {
                             effect_leaf_check_cap(leaves, code_module.cap, ^diagnostics)
-                            effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+                            effect_leaf_check_items(ast_names, tables, leaves, body, ^diagnostics, walk_stmts: walk_stmts)
                         }
                     }
                     items_mod.ast_module_is_code(code_module) -> {
                         effect_leaf_check_cap(leaves, code_module.cap, ^diagnostics)
                         if code_module.body == .Val(body) {
-                            effect_leaf_check_items(type_table, ^type_delta, ast_names, tables, leaves, body, ^diagnostics)
+                            effect_leaf_check_items(ast_names, tables, leaves, body, ^diagnostics, walk_stmts: walk_stmts)
                         }
                     }
                     else -> {}
@@ -439,7 +466,8 @@ effect_check_declared_leaves: fn(type_delta: ^[foundation.InternerDelta], graph:
         loop cap in graph.modules[source_module_index].template_caps {
             effect_leaf_check_cap_entries(leaves, cap, ^diagnostics)
         }
-        effect_leaf_check_items(graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, leaves, graph.modules[source_module_index].program.items, ^diagnostics)
+        walk_stmts: effect_leaf_tables_need_stmt_walk(graph.modules[source_module_index].program.tables)
+        effect_leaf_check_items(graph.interner.names, graph.modules[source_module_index].program.tables, leaves, graph.modules[source_module_index].program.items, ^diagnostics, walk_stmts: walk_stmts)
         effect_check_lists(graph.interner.names, graph.modules[source_module_index].program.items, ^diagnostics)
         effect_check_parents(library, source_module_index, ^diagnostics)
         if diagnostics.len() > start {

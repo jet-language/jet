@@ -32,6 +32,7 @@ WebMeta: struct {
     ceiling: foundation.WebBucket?,
     params: [foundation.TypeID],
     ret: foundation.TypeID,
+    is_stream: Bool{false},
     slot: Int,
     row: Int,
     registration: Int,
@@ -236,7 +237,10 @@ WebRows: struct {
 }
 
 web_rows: fn(functions: [foundation.FnBody]) -> WebRows {
-    web_rows_of([loop function in functions { function.source_span }])
+    ^spans: [foundation.Span]{}
+    spans.try_reserve(functions.len()) !! ()
+    loop function in functions { spans.push(function.source_span) }
+    web_rows_of(^^spans)
 }
 
 web_rows_of: fn(spans: ^^[foundation.Span]) -> WebRows {
@@ -266,6 +270,20 @@ web_row: fn(rows: WebRows, span: foundation.Span) -> Int {
     assert_eq(web_row(rows, foundation.Span{start: 5, end: 9}), -1)
 }
 
+priv web_is_stream_type: fn(ret: foundation.Type?) -> Bool {
+    if ret == .Val(ty) {
+        if ty == .Apply(name, args) { return name == "Stream" && args.len() == 1 }
+    }
+    false
+}
+
+priv web_has_browser: fn(effects: [String]) -> Bool {
+    loop row in effects {
+        if row == "Browser" || row.starts_with("Browser.") { return true }
+    }
+    false
+}
+
 // `function`'s meta. Before a program opts in (`active`), the partition
 // only stamps checked bodies and reads no name, so a function without one
 // has none, and a meta has no key or name.
@@ -285,11 +303,18 @@ web_push: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerD
     }
     // Only a `#Export(wasm)` signature is checked for ABI safety.
     ^params: [foundation.Type]{}
-    if function.web_marker == .Val(.WasmExport) {
+    is_wasm_export: function.web_marker == .Val(.WasmExport)
+    if is_wasm_export {
         loop param in function.params { params.push(param.ty.copy()) }
     }
     ceiling: web_ceiling_or(module_ceiling, file_ceiling)
-    metas.push(WebMeta{key: key, name: name, name_span: function.name_span, marker: function.web_marker.copy(), ceiling: ceiling, params: [loop each_type in params { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }], ret: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }, slot: module_index, row: row, registration: registration})
+    is_stream: web_is_stream_type(function.return_type)
+    ret_id: if is_wasm_export && function.return_type == .Val(each_type) {
+        foundation.types_intern_syntax(type_table, ^type_delta, each_type)
+    } else {
+        foundation.type_none()
+    }
+    metas.push(WebMeta{key: key, name: name, name_span: function.name_span, marker: function.web_marker.copy(), ceiling: ceiling, params: [loop each_type in params { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }], ret: ret_id, is_stream: is_stream, slot: module_index, row: row, registration: registration})
 }
 
 web_ceiling_or: fn(first: foundation.WebBucket?, second: foundation.WebBucket?) -> foundation.WebBucket? {
@@ -301,7 +326,7 @@ web_ceiling_or: fn(first: foundation.WebBucket?, second: foundation.WebBucket?) 
 // Whether `meta`'s checked body uses the `Browser` effect.
 web_uses_browser: fn(modules: [shared3.GraphModuleResult], meta: WebMeta) -> Bool {
     if meta.row < 0 { return false }
-    web_has_root(modules[meta.slot].functions[meta.row].effects.solved, "Browser")
+    web_has_browser(modules[meta.slot].functions[meta.row].effects.solved)
 }
 
 // A function's web bucket, decided in order by the marker, the `Browser`
@@ -313,12 +338,7 @@ web_bucket: fn(type_table: foundation.Interner, type_delta: [foundation.Interner
     }
     if browser { return foundation.WebBucket.JS }
     if meta.ceiling == .Val(ceiling) { return ceiling }
-    if !foundation.type_is_none(meta.ret) {
-        ret: meta.ret
-        if foundation.types_view(type_table, type_delta, ret) == .Apply(name, args) {
-            if name == "Stream" && args.len() == 1 { return foundation.WebBucket.JS }
-        }
-    }
+    if meta.is_stream { return foundation.WebBucket.JS }
     foundation.WebBucket.Wasm
 }
 
@@ -336,13 +356,8 @@ web_bucket_reason: fn(type_table: foundation.Interner, type_delta: [foundation.I
     if meta.ceiling == .Val(ceiling) {
         return "its module's `#Target({shared3.web_bucket_name(ceiling)})` ceiling"
     }
-    if !foundation.type_is_none(meta.ret) {
-        ret: meta.ret
-        if foundation.types_view(type_table, type_delta, ret) == .Apply(name, args) {
-            if name == "Stream" && args.len() == 1 {
-                return "returns a `Stream`, which runs as a JS generator"
-            }
-        }
+    if meta.is_stream {
+        return "returns a `Stream`, which runs as a JS generator"
     }
     "the default for code that nothing places in JS"
 }
@@ -538,13 +553,273 @@ web_core_groups: fn(modules: [shared3.GraphModuleResult], graph: shared3.Registr
     }
 }
 
+priv WebLiteRow: struct {
+    slot: Int,
+    row: Int,
+    registration: Int,
+    ceiling: foundation.WebBucket?,
+    is_stream: Bool,
+    browser: Bool,
+    bucket: foundation.WebBucket,
+}
+
+priv WebLiteChunk: struct {
+    rows: [WebLiteRow],
+    has_js: Bool,
+}
+
+priv WebLiteQueue: struct {
+    next: Atomic<Int>,
+    order: [Int],
+}
+
+priv WebLiteDone: struct {
+    part: Int,
+    chunk: WebLiteChunk,
+}
+
+priv web_active_range: fn(graph: shared3.RegistrationGraph, start: Int, end: Int) -> Bool {
+    loop module_index in start..<end {
+        if shared3.web_program_marked(graph.modules[module_index].program) { return true }
+    }
+    false
+}
+
+priv web_active_parts: fn(graph: shared3.RegistrationGraph, count: Int, workers: Int, part: Int) -> Bool {
+    start: (part * count) /% workers
+    end: ((part + 1) * count) /% workers
+    if part + 1 >= workers { return web_active_range(graph, start, end) }
+    ^found: false
+    sema_web_active_threads: #Task(.Group) {
+        head: #Task web_active_range(graph, start, end)
+        rest: web_active_parts(graph, count, workers, part + 1)
+        found = threads_mod.compiler_threads_joined(head) || rest
+    }
+    found
+}
+
+priv web_active_parallel: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> Bool {
+    count: graph.modules.len()
+    workers: threads_mod.compiler_threads_admit(threads, count, count, 64, 0, 0)
+    if workers <= 1 { return shared3.active2(graph) }
+    web_active_parts(graph, count, workers, 0)
+}
+
+priv web_lite_push: fn(modules: [shared3.GraphModuleResult], function: foundation.Func, file_ceiling: foundation.WebBucket?, module_ceiling: foundation.WebBucket?, module_index: Int, registration: Int, spans: WebRows, out: ^WebLiteChunk) {
+    row: web_row(spans, function.span)
+    if row < 0 { return }
+    ceiling: web_ceiling_or(module_ceiling, file_ceiling)
+    is_stream: web_is_stream_type(function.return_type)
+    browser: web_has_browser(modules[module_index].functions[row].effects.solved)
+    bucket: if browser {
+        foundation.WebBucket.JS
+    } else if ceiling == .Val(c) {
+        c
+    } else if is_stream {
+        foundation.WebBucket.JS
+    } else {
+        foundation.WebBucket.Wasm
+    }
+    if bucket == .JS { out.has_js = true }
+    out.rows.push(WebLiteRow{slot: module_index, row: row, registration: registration, ceiling: ceiling, is_stream: is_stream, browser: browser, bucket: bucket})
+}
+
+priv web_lite_collect: fn(modules: [shared3.GraphModuleResult], items: [foundation.Item], file_ceiling: foundation.WebBucket?, module_ceiling: foundation.WebBucket?, module_index: Int, registration: Int, spans: WebRows, out: ^WebLiteChunk) {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                web_lite_push(modules, function, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+            }
+            .Struct(structure) -> {
+                loop method in structure.methods {
+                    web_lite_push(modules, method, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+                }
+                loop implementation in structure.trait_impls {
+                    loop method in implementation.methods {
+                        web_lite_push(modules, method, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+                    }
+                }
+            }
+            .Enum(enumeration) -> {
+                loop method in enumeration.methods {
+                    web_lite_push(modules, method, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+                }
+                loop implementation in enumeration.trait_impls {
+                    loop method in implementation.methods {
+                        web_lite_push(modules, method, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+                    }
+                }
+            }
+            .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    web_lite_push(modules, method, file_ceiling, module_ceiling, module_index, registration, spans, ^out)
+                }
+            }
+            .Module(code_module) -> {
+                if items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
+                    inner: web_ceiling_or(code_module.web_target, web_ceiling_or(module_ceiling, file_ceiling))
+                    web_lite_collect(modules, body, file_ceiling, inner, module_index, registration, spans, ^out)
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+priv web_lite_range: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, start: Int, end: Int) -> WebLiteChunk {
+    ^out: WebLiteChunk{rows: [WebLiteRow]{}, has_js: false}
+    loop module_index in start..<end {
+        if modules[module_index].functions.len() == 0 { skip }
+        registration: shared3.registration_module_index2(graph, modules[module_index].module_identity) ?? skip
+        program: graph.modules[registration].program
+        spans: web_rows(modules[module_index].functions)
+        web_lite_collect(modules, program.items, program.web_target_ceiling, None, module_index, registration, spans, ^out)
+    }
+    out
+}
+
+priv web_lite_claimed: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, bounds: [Int], queue: WebLiteQueue) -> [WebLiteDone] {
+    ^done: [WebLiteDone]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        part: queue.order[rank]
+        chunk: web_lite_range(modules, graph, bounds[part], bounds[part + 1])
+        done.push(WebLiteDone{part: part, chunk: ^^chunk})
+    }
+    done
+}
+
+priv web_lite_workers: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, bounds: [Int], queue: WebLiteQueue, workers: Int, slots: ^[WebLiteChunk?]) {
+    if workers <= 1 {
+        ^local: web_lite_claimed(modules, graph, bounds, queue)
+        loop local.len() > 0 {
+            got: local.pop() ?? break
+            part_idx: got.part
+            slots[part_idx] = Val(^^got.chunk)
+        }
+        return
+    }
+    sema_web_lite_threads: #Task(.Group) {
+        head: #Task web_lite_claimed(modules, graph, bounds, queue)
+        web_lite_workers(modules, graph, bounds, queue, workers - 1, ^slots)
+        ^claimed: threads_mod.compiler_threads_joined(head)
+        loop claimed.len() > 0 {
+            got: claimed.pop() ?? break
+            part_idx: got.part
+            slots[part_idx] = Val(^^got.chunk)
+        }
+    }
+}
+
+priv web_lite_collect_all: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> [WebLiteChunk] {
+    ^weights: [Int]{}
+    weights.try_reserve(modules.len()) !! ()
+    ^total_fns: 0
+    loop m in 0..<modules.len() {
+        w: modules[m].functions.len()
+        weights.push(w)
+        total_fns += w
+    }
+    if total_fns == 0 { return [WebLiteChunk]{} }
+    workers: threads_mod.compiler_threads_admit(threads, modules.len(), total_fns, 512, 0, 0)
+    if workers <= 1 {
+        return [WebLiteChunk]{web_lite_range(modules, graph, 0, modules.len())}
+    }
+    ^chunks_want: workers * 4
+    if chunks_want > modules.len() { chunks_want = modules.len() }
+    bounds: threads_mod.compiler_threads_partition(weights, chunks_want)
+    part_count: bounds.len() - 1
+    ^totals: [Int]{}
+    totals.try_reserve(part_count) !! ()
+    loop p in 0..<part_count {
+        ^sum: 0
+        loop idx in bounds[p]..<bounds[p + 1] { sum += weights[idx] }
+        totals.push(sum)
+    }
+    queue: WebLiteQueue{next: 0, order: threads_mod.compiler_threads_heaviest_first(totals)}
+    ^slots: [WebLiteChunk?]{}
+    slots.try_reserve(part_count) !! ()
+    loop _ in 0..<part_count { slots.push(None) }
+    web_lite_workers(modules, graph, bounds, queue, workers, ^slots)
+    ^done: [WebLiteChunk]{}
+    done.try_reserve(part_count) !! ()
+    loop p in 0..<part_count {
+        done.push(threads_mod.compiler_threads_slot_taken(replace(^slots[p], WebLiteChunk?{None})))
+    }
+    done
+}
+
 shared3: module {
 check12: fn(type_delta: ^[foundation.InternerDelta], modules: ^[GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
     // Only the checks of a program that opts in read the declarations for the
     // ABI rule, the `#Export(wasm)` signatures, the bucket reasons and the
     // functions without a checked body, so a program that doesn't collects
     // none of them.
-    active: active2(graph)
+    active: web_active_parallel(graph, threads)
+    if !active {
+        chunks: web_lite_collect_all(modules, graph, threads)
+        if chunks.len() == 0 { return }
+        ^any_js_lite: false
+        ^total_rows: 0
+        loop chunk in chunks {
+            if chunk.has_js { any_js_lite = true }
+            total_rows += chunk.rows.len()
+        }
+        if total_rows == 0 { return }
+        if !any_js_lite {
+            loop chunk in chunks {
+                loop r in chunk.rows {
+                    modules[r.slot].functions[r.row].web_bucket = Val(foundation.WebBucket.Wasm)
+                }
+            }
+            return
+        }
+        ^metas_lite: [WebMeta]{}
+        ^buckets_lite: [foundation.WebBucket]{}
+        ^shared_lite: [Bool]{}
+        metas_lite.try_reserve(total_rows) !! ()
+        buckets_lite.try_reserve(total_rows) !! ()
+        shared_lite.try_reserve(total_rows) !! ()
+        empty_span: foundation.Span{start: 0, end: 0}
+        loop chunk in chunks {
+            loop r in chunk.rows {
+                metas_lite.push(WebMeta{key: "", name: "", name_span: empty_span, marker: None, ceiling: r.ceiling.copy(), params: [foundation.TypeID]{}, ret: foundation.type_none(), is_stream: r.is_stream, slot: r.slot, row: r.row, registration: r.registration})
+                buckets_lite.push(r.bucket)
+                shared_lite.push(!r.browser && names.module_is_core(graph.modules[r.registration].module_identity))
+            }
+        }
+        ^keys_lite: names.name_table_sized(total_rows + 64)
+        ^meta_of_lite: [Int]{-1}
+        meta_of_lite.try_reserve(total_rows + 1) !! ()
+        loop at in 0..<metas_lite.len() {
+            id: names.name_index(names.name_intern(^keys_lite, modules[metas_lite[at].slot].functions[metas_lite[at].row].key))
+            if id == meta_of_lite.len() { meta_of_lite.push(at) } else { meta_of_lite[id] = at }
+        }
+        edges_lite: web_resolve_edges(modules, metas_lite, keys_lite, meta_of_lite, threads)!
+        callee_first_lite: ^^edges_lite.first
+        callees_lite: ^^edges_lite.callees
+        ^changed_lite: true
+        loop changed_lite {
+            changed_lite = false
+            loop caller in 0..<metas_lite.len() {
+                loop edge in callee_first_lite[caller]..<callee_first_lite[caller + 1] {
+                    callee: callees_lite[edge]
+                    if buckets_lite[caller] == .Wasm && buckets_lite[callee] == .JS && metas_lite[caller].ceiling == None {
+                        buckets_lite[caller] = foundation.WebBucket.JS
+                        changed_lite = true
+                    } else if buckets_lite[caller] == .JS && buckets_lite[callee] == .Wasm && metas_lite[callee].ceiling == None && !shared_lite[callee] {
+                        buckets_lite[callee] = foundation.WebBucket.JS
+                        changed_lite = true
+                    }
+                }
+            }
+        }
+        loop at in 0..<metas_lite.len() {
+            modules[metas_lite[at].slot].functions[metas_lite[at].row].web_bucket = Val(buckets_lite[at])
+        }
+        return
+    }
     ^metas: [WebMeta]{}
     ^types: WebTypes{names: names.name_table_sized(64), struct_at: [Int]{-1}, enum_at: [Int]{-1}, structs: [foundation.StructDef]{}, enums: [foundation.EnumDef]{}}
     loop module_index in 0..<modules.len() {

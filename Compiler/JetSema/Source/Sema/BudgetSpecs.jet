@@ -127,14 +127,22 @@ budget_graph_findings: fn(type_delta: ^[foundation.InternerDelta], graph: shared
     ^group_names: names.name_column_table()
     ^group_rows: names.name_column()
     ^groups: [[LocatedBudgetSpec]]{}
-    loop (module_index, row) in graph.modules {
+    loop module_index in 0..<graph.modules.len() {
+        ^has_module_item: false
+        loop item in graph.modules[module_index].program.items {
+            if item == .Module(_) {
+                has_module_item = true
+                break
+            }
+        }
+        if !has_module_item { skip }
         ^module_diagnostics: [foundation.Diagnostic]{}
-        module_specs: budget_elaborate_items(graph.interner, ^type_delta, graph.interner.names, row.program.tables, row.program.items, ^module_diagnostics)
+        module_specs: budget_elaborate_items(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, ^module_diagnostics)
         loop diagnostic in module_diagnostics {
             findings.push(BudgetLocatedDiagnostic{module_index: module_index, diagnostic: diagnostic})
         }
         if module_specs.len() == 0 { skip }
-        package: row.package_identity
+        package: graph.modules[module_index].package_identity
         if names.name_column_get(group_names, group_rows, package) == None {
             names.name_column_set(^group_names, ^group_rows, package, groups.len())
             groups.push([LocatedBudgetSpec]{})
@@ -149,9 +157,9 @@ budget_graph_findings: fn(type_delta: ^[foundation.InternerDelta], graph: shared
         package: group_names.texts[entry.id]
         grouped: groups[entry.local]
         ^catalog: budget_empty_catalog()
-        loop row in graph.modules {
-            if row.package_identity == package {
-                budget_catalog_extend(^catalog, budget_attachment_catalog(graph.interner.names, row.program.tables, row.program.items))
+        loop module_index in 0..<graph.modules.len() {
+            if graph.modules[module_index].package_identity == package {
+                budget_catalog_extend(^catalog, budget_attachment_catalog(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items))
             }
         }
         budget_validate_resolution(graph.interner.names, grouped, catalog, ^findings)

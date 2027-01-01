@@ -542,6 +542,19 @@ type_owner: fn(name: String) -> String {
     parts[parts.len() - 1].copy()
 }
 
+// An already resolved use is stronger evidence than overlapping lexical
+// ranges. In particular, the first same-named symbol in index order need
+// not be the binding the cursor is on. Leave new prefixes to scope lookup.
+completion_binding: fn(view: View2, start: Int) -> semindex.SemSymbol? {
+    index: view.checked.index ?? return None
+    target: target_at(view, start) ?? return None
+    if target.module_path == (view.module_path ?? return None) && target.span.start == start { return None }
+    def: definition_at(index, target) ?? return None
+    symbol: symbol_for(view.checked.symbols, def) ?? return None
+    if symbol.kind == symbols.SemSymbolKind.Member { return None }
+    Val(symbol)
+}
+
 response2: fn(server: Server, params: Dyn?, id: Dyn) -> String {
     view: view2(server, params) ?? return response4(id, "null")
     position: params_position(params) ?? return response4(id, "null")
@@ -585,9 +598,14 @@ response2: fn(server: Server, params: Dyn?, id: Dyn) -> String {
         }
     }
     write_slot: if member == None && view.checked.index == .Val(index) { in_write_arg_slot(view, index, start) } else { false }
+    binding: if member == None && prefix != "" { completion_binding(view, start) } else { None }
     loop symbol in view.checked.symbols {
         if !symbol.name.starts_with(prefix) { skip }
-        candidate: if member == .Val(scope) { member_candidate(symbol, scope) } else { scope_candidate(symbol, view.module_path, offset) }
+        candidate: if {
+            member == .Val(scope) -> member_candidate(symbol, scope)
+            binding == .Val(resolved) && resolved.name == symbol.name -> resolved.identity == symbol.identity
+            else -> scope_candidate(symbol, view.module_path, offset)
+        }
         if !candidate || toolchain_module(view, symbol) { skip }
         key: "{symbol.name}:{item_kind(symbol.kind)}"
         if seen.has_key(key) { skip }

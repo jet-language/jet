@@ -1,0 +1,32 @@
+# The editor client matrix in VSCodium: the editor loads this checkout's VS
+# Code extension as its development extension, with no settings, on an X
+# server of the case's own, and runs Tools/Editors/Vscode/Tests/matrix.js
+# against the jet under test, which the extension starts from PATH. Each row
+# is what the editor shows: the unknown name in the Problems list, no
+# diagnostics once an edit fixes it, the function's signature on hover, and
+# the cursor on the definition after Go to Definition. The result names the
+# editor release and the upstream commit it was built from.
+requires: os-name:linux
+requires: tool:Xvfb
+requires: tool:codium
+requires: path-exists:{root}/Tools/Editors/Vscode/node_modules/vscode-languageclient
+fixture: EditorClientMatrix.fixture
+spawn x: sh -c "exec Xvfb -nolisten tcp -screen 0 1280x800x24 -displayfd 3 3>x.ready"
+stdout: file x.stdout
+stderr: file x.stderr
+await: file x.ready nonempty timeout 30s every 50ms # Xvfb writes its display number once it accepts clients
+# --verbose keeps the launcher attached until the extension tests finish.
+step vscodium: sh -c "export DISPLAY=:$(cat x.ready); exec \"$@\"" editor codium --verbose --disable-gpu --password-store=basic --disable-workspace-trust --user-data-dir {work}/codium/user --extensions-dir {work}/codium/extensions --extensionDevelopmentPath={root}/Tools/Editors/Vscode --extensionTestsPath={root}/Tools/Editors/Vscode/Tests/matrix.js {work}/workspace
+env: JET_MATRIX_SPEC={work}/spec.json
+unset: WAYLAND_DISPLAY
+unset: NIXOS_OZONE_WL
+exit: 0
+json: file result.json doc $.editor = "VSCodium"
+json: file result.json doc $.rows[?row="script"] #= 0 # the script ran every check
+json: file result.json doc $.rows[?row="diagnostics"][0].status = "pass" # E0107 shown at 1:19
+json: file result.json doc $.rows[?row="fresh-verdict"][0].status = "pass" # the edit clears it
+json: file result.json doc $.rows[?row="hover"][0].status = "pass" # the hover shows `greeting: fn() -> String`
+json: file result.json doc $.rows[?row="definition"][0].status = "pass" # the cursor lands on line 2
+signal x: TERM
+wait: x timeout 30s
+exit: 0

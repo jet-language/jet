@@ -7,13 +7,19 @@ use {
 use {
     comptime_inputs: jet_sema.comptime_inputs
     foundation: jet_foundation.common
+    threads: jet_foundation.threads
     walk: jet_foundation.walk
 }
 
 // The literal roots of every `.routes(from: "…")` call in the file, once each.
 app_route_names: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> [String] {
+    routes_id: names_mod.name_find(ast_names, "routes") ?? return [String]{}
+    app_route_names_id(ast_names, program, routes_id)
+}
+
+app_route_names_id: fn(ast_names: names_mod.NameTable, program: foundation.Program, routes_id: names_mod.Name) -> [String] {
     ^names: [String]{}
-    if !app_calls_named(ast_names, program.tables, "routes") { return names }
+    if !app_calls_method_id(program.tables, routes_id) { return names }
     ^exprs: [foundation.ExprNode]{}
     loop item in program.items {
         if item == .Func(function) {
@@ -22,35 +28,39 @@ app_route_names: fn(ast_names: names_mod.NameTable, program: foundation.Program)
     }
     walk.ast_visit_body(program.tables, program.tables, program.script_body, fn(^exprs, expression: foundation.ExprNode) { exprs.push(expression) }, false)
     loop expression in exprs {
-        note_app_route_name(ast_names, program.tables, ^names, expression)
+        note_app_route_name(ast_names, program.tables, ^names, expression, routes_id)
     }
     names
 }
 
-// Whether the file holds a method call `.name(…)`, or a call of `name` bare
-// or through an import, in any body. Reads the call rows alone, so a file
-// that only spells the word needs no walk.
-app_calls_named: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, name: String) -> Bool {
-    loop call in tables.calls {
-        text: names_mod.ast_name_text(ast_names, call.name)
-        if text == name || (text.ends_with(name) && text.ends_with(".{name}")) { return true }
-    }
-    loop (row, tag) in tables.expr_tag {
-        if tag != .MethodCall { skip }
-        node: foundation.ExprNode{id: tables.expr_base + U32{row}}
-        if names_mod.ast_name_text(ast_names, foundation.ast_expr_method_call(tables, node).method) == name { return true }
+// Whether `tables` holds any `.routes(…)` method call, comparing the interned
+// method `Name.id` directly with zero String allocation or source-text scans.
+app_calls_method_id: fn(tables: foundation.ASTTables, routes_id: names_mod.Name) -> Bool {
+    target: routes_id.id
+    tag_len: tables.expr_tag.len()
+    extra_len: tables.extra.len()
+    #Raw("row iterates 0..<tag_len matching expr_tag/expr_a lengths, and slot+1 is checked < extra_len") {
+        #Unchecked(bounds) {
+            loop row in 0..<tag_len {
+                if tables.expr_tag[row] == .MethodCall {
+                    slot: Int{tables.expr_a[row]}
+                    if slot >= 0 && slot + 1 < extra_len && tables.extra[slot + 1] == target {
+                        return true
+                    }
+                }
+            }
+        }
     }
     false
 }
 
-note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, names: ^[String], expression: foundation.ExprNode) {
+note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, names: ^[String], expression: foundation.ExprNode, routes_id: names_mod.Name) {
     if foundation.ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: foundation.ast_expr_method_call(tables, expression)
-        method: method_call_view.method
-        args: method_call_view.args
-        if names_mod.ast_name_text(ast_names, method) != "routes" || args.len() != 1 {
+        if method_call_view.method.id != routes_id.id || method_call_view.args.len() != 1 {
             return
         }
+        args: method_call_view.args
         if foundation.ast_expr_kind(tables, args[0].expr) == .Str {
             str_view: foundation.ast_expr_str(tables, args[0].expr)
             parts: str_view.parts
@@ -65,23 +75,78 @@ note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTa
     }
 }
 
+priv route_dirs_range: fn(
+    ast_names: names_mod.NameTable,
+    modules: [shared4.LoadedModule],
+    source_units: [shared4.SourceUnit],
+    members: [Int],
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    routes_id: names_mod.Name,
+    start: Int,
+    end: Int,
+) -> [String] {
+    ^directories: [String]{}
+    loop idx in start..<end {
+        module_index: members[idx]
+        u_idx: modules[module_index].source_unit_index
+        r_idx: source_units[u_idx].root_index
+        if r_idx < 0 || r_idx >= snapshot.roots.len() { skip }
+        f_idx: source_units[u_idx].file_index
+        if f_idx < 0 || f_idx >= snapshot.roots[r_idx].files.len() { skip }
+        found: app_route_names_id(ast_names, modules[module_index].program, routes_id)
+        if found.len() == 0 { skip }
+        directory: shared4.parent_path(snapshot.roots[r_idx].files[f_idx].path)
+        loop name in found {
+            dir: shared4.app_route_directory(directory, name)
+            if !directories.contains(dir) { directories.push(^^dir) }
+        }
+    }
+    directories
+}
+
+priv route_dirs_parts: fn(
+    ast_names: names_mod.NameTable,
+    modules: [shared4.LoadedModule],
+    source_units: [shared4.SourceUnit],
+    members: [Int],
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    routes_id: names_mod.Name,
+    bounds: [Int],
+    part: Int,
+    parts: ^[[String]],
+) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts.push(route_dirs_range(ast_names, modules, source_units, members, snapshot, routes_id, from, to))
+        return
+    }
+    route_dirs_group: #Task(.Group) {
+        head: #Task route_dirs_range(ast_names, modules, source_units, members, snapshot, routes_id, from, to)
+        route_dirs_parts(ast_names, modules, source_units, members, snapshot, routes_id, bounds, part + 1, ^parts)
+        parts.push(threads.compiler_threads_joined(head))
+    }
+}
+
 shared4: module {
 // The member files of the entry package (a `package.jet` namespace) that
 // declare a top-level `run: fn`, in load order: the host's library test
 // (JetCLI `jet_cli_package_is_library_only`) reads them from the load
 // instead of parsing every member again.
 run_member_paths2: fn(ast_names: names_mod.NameTable, modules: [LoadedModule], source_units: [SourceUnit], package_identity: String) -> [String] {
+    run_id: names_mod.name_find(ast_names, "run") ?? return [String]{}
     ^paths: [String]{}
     loop loaded in modules {
         if loaded.package_identity != package_identity || loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
             skip
         }
-        unit: source_units[loaded.source_unit_index]
-        if !unit.in_namespace || unit.path.starts_with("<build-generated>/") { skip }
+        u_idx: loaded.source_unit_index
+        if !source_units[u_idx].in_namespace || source_units[u_idx].path.starts_with("<build-generated>/") { skip }
         loop item in loaded.program.items {
             if item == .Func(function) {
-                if names_mod.ast_name_text(ast_names, function.name) == "run" {
-                    paths.push(unit.path.copy())
+                if function.name.id == run_id.id {
+                    paths.push(source_units[u_idx].path.copy())
                     break
                 }
             }
@@ -106,17 +171,26 @@ app_route_directory: fn(directory: String, name: String) -> String {
 }
 
 // The route directories the package's members name with `.routes(from:)`.
-package_route_directories: fn(ast_names: names_mod.NameTable, modules: [LoadedModule], source_units: [SourceUnit], members: [Int], snapshot: AuthorizedSourceSnapshot) -> [String] {
+package_route_directories: fn(ast_names: names_mod.NameTable, modules: [LoadedModule], source_units: [SourceUnit], members: [Int], snapshot: AuthorizedSourceSnapshot, compiler_threads: threads.CompilerThreads{threads.compiler_threads_single()}) -> [String] {
+    routes_id: names_mod.name_find(ast_names, "routes") ?? return [String]{}
+    workers: if members.len() >= 64 {
+        threads.compiler_threads_admit(compiler_threads, members.len(), members.len(), 32, 0, 0)
+    } else {
+        1
+    }
+    if workers <= 1 {
+        return route_dirs_range(ast_names, modules, source_units, members, snapshot, routes_id, 0, members.len())
+    }
+    weights: [loop _ in 0..<members.len() { 1 }]
+    bounds: threads.compiler_threads_partition(weights, workers)
+    ^parts: [[String]]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    route_dirs_parts(ast_names, modules, source_units, members, snapshot, routes_id, bounds, 0, ^parts)
+    parts.reverse()
     ^directories: [String]{}
-    loop module_index in members {
-        unit: source_units[modules[module_index].source_unit_index]
-        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
-        root: snapshot.roots[unit.root_index]
-        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
-        if !root.files[unit.file_index].source.contains("routes") { skip }
-        directory: parent_path(root.files[unit.file_index].path)
-        loop name in app_route_names(ast_names, modules[module_index].program) {
-            directories.push(app_route_directory(directory, name))
+    loop chunk in ^^parts {
+        loop dir in ^^chunk {
+            if !directories.contains(dir) { directories.push(^^dir) }
         }
     }
     directories
@@ -128,12 +202,10 @@ unit_is_route_page: fn(unit: SourceUnit, snapshot: AuthorizedSourceSnapshot, dir
     if directories.len() == 0 || unit.root_index < 0 || unit.root_index >= snapshot.roots.len() {
         return false
     }
-    root: snapshot.roots[unit.root_index]
-    if unit.file_index < 0 || unit.file_index >= root.files.len() { return false }
-    path: root.files[unit.file_index].path
-    if path_leaf(path).starts_with("_") { return false }
+    if unit.file_index < 0 || unit.file_index >= snapshot.roots[unit.root_index].files.len() { return false }
+    if path_leaf(snapshot.roots[unit.root_index].files[unit.file_index].path).starts_with("_") { return false }
     loop directory in directories {
-        if path.starts_with("{directory}/") { return true }
+        if snapshot.roots[unit.root_index].files[unit.file_index].path.starts_with("{directory}/") { return true }
     }
     false
 }

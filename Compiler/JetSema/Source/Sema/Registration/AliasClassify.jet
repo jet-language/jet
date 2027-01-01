@@ -18,6 +18,7 @@ use {
     core_modules: jet_foundation.core_modules
     foundation: jet_foundation.common
     names: jet_foundation.names
+    threads_mod: jet_foundation.threads
     types: jet_foundation.types
 }
 
@@ -45,36 +46,64 @@ AliasSite: struct {
 
 ALIAS_MAX_DEPTH: 32
 
-// The name `item` declares in its scope (sema_alias_item_declares), "" for
-// none.
+// The name `item` declares in its scope (used by JetCLI Host.jet), "" for none.
 alias_item_name: fn(ast_names: names.NameTable, item: foundation.Item) -> String {
+    id: alias_item_name_id(item)
+    if id == U32{0} { "" } else { names.ast_name_text(ast_names, names.Name{id: id}) }
+}
+
+// The name id `item` declares in its scope (sema_alias_item_declares), U32{0}
+// for none.
+alias_item_name_id: fn(item: foundation.Item) -> U32 {
     if item == {
-        .Struct(value) -> if value.fact != None { "" } else { names.ast_name_text(ast_names, value.name) }
-        .Enum(value) -> names.ast_name_text(ast_names, value.name)
-        .Distinct(value) -> names.ast_name_text(ast_names, value.name)
-        .TypeAlias(value) -> names.ast_name_text(ast_names, value.name)
-        .Trait(value) -> names.ast_name_text(ast_names, value.name)
-        .UnitFamily(value) -> names.ast_name_text(ast_names, value.family)
-        .Func(value) -> names.ast_name_text(ast_names, value.name)
-        .Const(value) -> names.ast_name_text(ast_names, value.name)
+        .Struct(value) -> if value.fact != None { U32{0} } else { value.name.id }
+        .Enum(value) -> value.name.id
+        .Distinct(value) -> value.name.id
+        .TypeAlias(value) -> value.name.id
+        .Trait(value) -> value.name.id
+        .UnitFamily(value) -> value.family.id
+        .Func(value) -> value.name.id
+        .Const(value) -> value.name.id
         .Module(value) -> {
             if {
-                items_mod.ast_module_is_code(value) -> names.ast_name_text(ast_names, value.name)
-                else -> ""
+                items_mod.ast_module_is_code(value) -> value.name.id
+                else -> U32{0}
             }
         }
-        .Impl(_) | .Test(_) | .Comptime(_) -> ""
+        .Impl(_) | .Test(_) | .Comptime(_) -> U32{0}
     }
 }
 
-alias_items_bind_paths: fn(ast_names: names.NameTable, tables: foundation.ASTTables, items: [foundation.Item]) -> Bool {
+alias_expr_is_path: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, value) == {
+        .Ident -> true
+        .Field -> {
+            field_view: foundation.ast_expr_field(tables, value)
+            alias_expr_is_path(tables, field_view.base)
+        }
+        .EnumLit -> {
+            enum_lit_view: foundation.ast_expr_enum_lit(tables, value)
+            !enum_lit_view.leading_dot && enum_lit_view.args.len() == 0 && enum_lit_view.type_name != names.name_empty()
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+alias_const_binds_path: fn(tables: foundation.ASTTables, definition: foundation.ConstDef) -> Bool {
+    if definition.mutable || definition.is_comptime || definition.is_persist || definition.ty != None || definition.meta != None || definition.ct != None || definition.attrs.len() > 0 {
+        return false
+    }
+    alias_expr_is_path(tables, definition.value)
+}
+
+alias_items_bind_paths: fn(tables: foundation.ASTTables, items: [foundation.Item]) -> Bool {
     loop index in 0..<items.len() {
         if items[index] == .Const(definition) {
-            if alias_binding_path(ast_names, tables, definition) != None { return true }
+            if alias_const_binds_path(tables, definition) { return true }
         }
         if items[index] == .Module(code_module) && items_mod.ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
-                if alias_items_bind_paths(ast_names, tables, body) { return true }
+                if alias_items_bind_paths(tables, body) { return true }
             }
         }
     }
@@ -144,21 +173,170 @@ alias_key2: fn(ast_names: names.NameTable, definition: foundation.ConstDef) -> A
 }
 
 // Whether `keys` holds `definition`'s key.
-alias_keyed: fn(ast_names: ^names.NameTable, keys: [AliasKey], definition: foundation.ConstDef) -> Bool {
+alias_keyed: fn(ast_names: names.NameTable, keys: [AliasKey], definition: foundation.ConstDef) -> Bool {
+    def_name: names.ast_name_text(ast_names, definition.name)
     loop key in keys {
-        interned_name_219_0: names.name_intern(^ast_names, key.name)
-        if key.start == definition.name_span.start && key.end == definition.name_span.end && names.ast_name_text(ast_names, interned_name_219_0) == names.ast_name_text(ast_names, definition.name) {
+        if key.start == definition.name_span.start && key.end == definition.name_span.end && key.name == def_name {
             return true
         }
     }
     false
 }
 
-alias_collect_types: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], index: Int, items: [foundation.Item], scope: [String], keys: ^[AliasKey]) {
+priv AliasPeerIndex: struct {
+    pkg_names: names.NameTable,
+    scope_slots: [U64:Int],
+    by_scope: [[Int]],
+    by_member: [U64:[Int]],
+}
+
+priv AliasPeerModHit: struct {
+    index: Int,
+    mod_name_id: U32,
+    scope_id: Int,
+    member_ids: [U32],
+}
+
+priv alias_weighted_bounds: fn(inputs: [shared3.RegistrationModuleInput], workers: Int) -> [Int] {
+    n: inputs.len()
+    ^total: 0
+    loop index in 0..<n { total += 1 + inputs[index].program.items.len() }
+    ^bounds: [Int]{0}
+    bounds.try_reserve(workers + 1) !! ()
+    ^acc: 0
+    ^cursor: 0
+    loop k in 1..<workers {
+        target: k * total /% workers
+        loop cursor < n && acc < target {
+            acc += 1 + inputs[cursor].program.items.len()
+            cursor += 1
+        }
+        bounds.push(cursor)
+    }
+    bounds.push(n)
+    ^^bounds
+}
+
+priv alias_peer_scan_range: fn(inputs: [shared3.RegistrationModuleInput], from: Int, to: Int) -> [AliasPeerModHit] {
+    ^hits: [AliasPeerModHit]{}
+    loop index in from..<to {
+        loop item in inputs[index].program.items {
+            if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) {
+                if code_module.body == .Val(body) {
+                    ^mids: [U32]{}
+                    if body.len() > 0 { mids.try_reserve(body.len()) !! () }
+                    loop member in body {
+                        mid: alias_item_name_id(member)
+                        if mid == U32{0} { skip }
+                        mids.push(mid)
+                    }
+                    hits.push(AliasPeerModHit{index: index, mod_name_id: code_module.name.id, scope_id: -1, member_ids: ^^mids})
+                }
+            }
+        }
+    }
+    ^^hits
+}
+
+priv alias_peer_scan_parts: fn(inputs: [shared3.RegistrationModuleInput], bounds: [Int], at: Int, parts: ^[[AliasPeerModHit]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(alias_peer_scan_range(inputs, from, to))
+        return
+    }
+    sema_alias_peer_group: #Task(.Group) {
+        head: #Task alias_peer_scan_range(inputs, from, to)
+        alias_peer_scan_parts(inputs, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv alias_peer_index_finalize: fn(inputs: [shared3.RegistrationModuleInput], hits: ^[AliasPeerModHit]) -> AliasPeerIndex {
+    ^pkg_names: names.name_table_sized(32)
+    ^scope_slots: [U64:Int]{}
+    ^by_scope: [[Int]]{}
+    ^by_member: [U64:[Int]]{}
+    ^last_pkg: ""
+    ^last_pkg_id: U64{0}
+    ^has_last_pkg: false
+    loop i in 0..<hits.len() {
+        index: hits[i].index
+        pkg: inputs[index].package_identity
+        pkg_id: if has_last_pkg && pkg == last_pkg {
+            last_pkg_id
+        } else {
+            pid: U64{names.name_intern(^pkg_names, pkg).id}
+            last_pkg = pkg.copy()
+            last_pkg_id = pid
+            has_last_pkg = true
+            pid
+        }
+        scope_key: (pkg_id << U64{32}) | U64{hits[i].mod_name_id}
+        scope_id: if scope_slots.get(scope_key) == .Val(existing) {
+            existing
+        } else {
+            next_id: by_scope.len()
+            scope_slots[scope_key] = next_id
+            by_scope.push([Int]{})
+            next_id
+        }
+        hits[i].scope_id = scope_id
+        if by_scope[scope_id].len() == 0 || by_scope[scope_id][by_scope[scope_id].len() - 1] != index {
+            by_scope[scope_id].push(index)
+        }
+    }
+    loop i in 0..<hits.len() {
+        scope_id: hits[i].scope_id
+        if by_scope[scope_id].len() <= 1 { skip }
+        index: hits[i].index
+        scope_hi: U64{scope_id} << U64{32}
+        loop mid in hits[i].member_ids {
+            mkey: scope_hi | U64{mid}
+            if !by_member.has_key(mkey) { by_member[mkey] = [Int]{} }
+            if by_member[mkey].len() == 0 || by_member[mkey][by_member[mkey].len() - 1] != index {
+                by_member[mkey].push(index)
+            }
+        }
+    }
+    AliasPeerIndex{pkg_names: ^^pkg_names, scope_slots: ^^scope_slots, by_scope: ^^by_scope, by_member: ^^by_member}
+}
+
+priv alias_build_peer_index_parallel: fn(inputs: [shared3.RegistrationModuleInput], threads: threads_mod.CompilerThreads) -> AliasPeerIndex Err! {
+    n: inputs.len()
+    workers: threads_mod.compiler_threads_admit(threads, n, n, 32, 0, 0)
+    if workers <= 1 {
+        return Ok(alias_build_peer_index(inputs))
+    }
+    bounds: alias_weighted_bounds(inputs, workers)
+    ^parts: [[AliasPeerModHit]?]{}
+    parts.try_reserve(workers) !! ()
+    loop _ in 0..<workers { parts.push(None) }
+    alias_peer_scan_parts(inputs, bounds, 0, ^parts)!
+    ^total_hits: 0
+    loop p in 0..<parts.len() {
+        if parts[p] == .Val(chunk) { total_hits += chunk.len() }
+    }
+    ^all_hits: [AliasPeerModHit]{}
+    all_hits.try_reserve(total_hits) !! ()
+    loop p in 0..<parts.len() {
+        chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [AliasPeerModHit]?{None}))
+        all_hits.extend(^^chunk)
+    }
+    Ok(alias_peer_index_finalize(inputs, ^all_hits))
+}
+
+priv alias_build_peer_index: fn(inputs: [shared3.RegistrationModuleInput]) -> AliasPeerIndex {
+    ^hits: alias_peer_scan_range(inputs, 0, inputs.len())
+    alias_peer_index_finalize(inputs, ^hits)
+}
+
+alias_collect_types: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], index: Int, items: [foundation.Item], scope: [String], keys: ^[AliasKey]) {
     loop item_index in 0..<items.len() {
         if items[item_index] == .Const(definition) {
             path: alias_binding_path(ast_names, inputs[index].program.tables, definition) ?? skip
-            if alias_path_meaning(ast_names, inputs, edges, rows, AliasSite{input: index, scope: scope.copy(), depth: 0}, path) == .Type {
+            if alias_path_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: index, scope: scope.copy(), depth: 0}, path) == .Type {
                 keys.push(alias_key2(ast_names, definition))
             }
         }
@@ -166,20 +344,20 @@ alias_collect_types: fn(ast_names: names.NameTable, inputs: [shared3.Registratio
             if code_module.body == .Val(body) {
                 ^inner: scope
                 inner.push(names.ast_name_text(ast_names, code_module.name))
-                alias_collect_types(ast_names, inputs, edges, rows, index, body, inner, ^keys)
+                alias_collect_types(ast_names, inputs, edges, edges_by_source, peers, rows, index, body, inner, ^keys)
             }
         }
     }
 }
 
-alias_rewrite_items: fn(ast_names: ^names.NameTable, tables: foundation.ASTTables, items: ^[foundation.Item], keys: [AliasKey]) {
+alias_rewrite_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, items: ^[foundation.Item], keys: [AliasKey]) {
     ^reversed: [foundation.Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { reversed.push(item) }
     }
     loop reversed.len() > 0 {
         item: reversed.pop() ?? break
-        is_alias: if item == .Const(definition) { alias_keyed(^ast_names, keys, definition) } else { false }
+        is_alias: if item == .Const(definition) { alias_keyed(ast_names, keys, definition) } else { false }
         if is_alias {
             if ^^item == .Const(source_definition) {
                 definition: ^^source_definition
@@ -193,7 +371,7 @@ alias_rewrite_items: fn(ast_names: ^names.NameTable, tables: foundation.ASTTable
             if ^^item == .Module(source_module) && items_mod.ast_module_is_code(source_module) {
                 ^row: ^^source_module
                 if row.body.in_place() == .Val(body) {
-                    alias_rewrite_items(^ast_names, tables, ^body, keys)
+                    alias_rewrite_items(ast_names, tables, ^body, keys)
                 }
                 items.push(foundation.Item.Module{value: row})
             }
@@ -205,16 +383,16 @@ alias_rewrite_items: fn(ast_names: ^names.NameTable, tables: foundation.ASTTable
 
 // The meaning of `path` written in `site`: each scope from the innermost
 // outward, with its imports, then the global types.
-alias_path_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], site: AliasSite, path: [String]) -> AliasMeaning {
+alias_path_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], site: AliasSite, path: [String]) -> AliasMeaning {
     if site.depth > ALIAS_MAX_DEPTH || path.len() == 0 { return .Unknown }
     ^level: site.scope.len()
     loop level >= 0 {
         scope: site.scope.slice(0, level)
         declared: alias_declared_in(ast_names, inputs[site.input].program.tables, inputs[site.input].program.items, scope, 0, path[0])
         if declared.meaning != .Unknown {
-            return alias_follow(ast_names, inputs, edges, rows, AliasSite{input: site.input, scope: scope, depth: site.depth}, declared, path)
+            return alias_follow(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: site.input, scope: scope, depth: site.depth}, declared, path)
         }
-        imported: alias_imported(ast_names, inputs, edges, rows, AliasSite{input: site.input, scope: scope, depth: site.depth}, path, false)
+        imported: alias_imported(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: site.input, scope: scope, depth: site.depth}, path, false)
         if imported != .Unknown { return imported }
         level -= 1
     }
@@ -229,42 +407,68 @@ alias_path_meaning: fn(ast_names: names.NameTable, inputs: [shared3.Registration
 
 // The meaning of `path` as a member of the scope `site` names in another
 // module: its declarations, then what it re-exports.
-alias_member_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], site: AliasSite, path: [String]) -> AliasMeaning {
+alias_member_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], site: AliasSite, path: [String]) -> AliasMeaning {
     if site.depth > ALIAS_MAX_DEPTH || path.len() == 0 { return .Unknown }
     declared: alias_declared_in(ast_names, inputs[site.input].program.tables, inputs[site.input].program.items, site.scope, 0, path[0])
     if declared.meaning != .Unknown {
-        return alias_follow(ast_names, inputs, edges, rows, site, declared, path)
+        return alias_follow(ast_names, inputs, edges, edges_by_source, peers, rows, site, declared, path)
     }
     // Classification precedes fragment collection. A selected inline
     // child may be an empty extension of a module defined in a peer file.
     if site.scope.len() > 0 {
-        loop index in 0..<inputs.len() {
-            if index == site.input || inputs[index].package_identity != inputs[site.input].package_identity { skip }
-            peer: alias_declared_in(ast_names, inputs[index].program.tables, inputs[index].program.items, site.scope, 0, path[0])
-            if peer.meaning != .Unknown {
-                owner: AliasSite{input: index, scope: site.scope.copy(), depth: site.depth}
-                return alias_follow(ast_names, inputs, edges, rows, owner, peer, path)
+        pkg: inputs[site.input].package_identity
+        if names.name_find(peers.pkg_names, pkg) == .Val(pkg_name) {
+            if names.name_find(ast_names, site.scope[0]) == .Val(mod_name) {
+                scope_key: (U64{pkg_name.id} << U64{32}) | U64{mod_name.id}
+                if peers.scope_slots.get(scope_key) == .Val(scope_id) {
+                    if peers.by_scope[scope_id].len() > 1 {
+                        if site.scope.len() == 1 {
+                            if names.name_find(ast_names, path[0]) == .Val(mem_name) {
+                                mkey: (U64{scope_id} << U64{32}) | U64{mem_name.id}
+                                if peers.by_member.get(mkey) == .Val(pkg_peers) {
+                                    loop index in pkg_peers {
+                                        if index == site.input { skip }
+                                        peer: alias_declared_in(ast_names, inputs[index].program.tables, inputs[index].program.items, site.scope, 0, path[0])
+                                        if peer.meaning != .Unknown {
+                                            owner: AliasSite{input: index, scope: site.scope.copy(), depth: site.depth}
+                                            return alias_follow(ast_names, inputs, edges, edges_by_source, peers, rows, owner, peer, path)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            loop index in peers.by_scope[scope_id] {
+                                if index == site.input { skip }
+                                peer: alias_declared_in(ast_names, inputs[index].program.tables, inputs[index].program.items, site.scope, 0, path[0])
+                                if peer.meaning != .Unknown {
+                                    owner: AliasSite{input: index, scope: site.scope.copy(), depth: site.depth}
+                                    return alias_follow(ast_names, inputs, edges, edges_by_source, peers, rows, owner, peer, path)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    alias_imported(ast_names, inputs, edges, rows, site, path, true)
+    alias_imported(ast_names, inputs, edges, edges_by_source, peers, rows, site, path, true)
 }
 
 // The meaning of `path` whose head names `declared` in `site`.
-alias_follow: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], site: AliasSite, declared: AliasDeclared, path: [String]) -> AliasMeaning {
+alias_follow: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], site: AliasSite, declared: AliasDeclared, path: [String]) -> AliasMeaning {
     rest: path.slice(1, path.len())
     if declared.meaning == {
         .Type -> if rest.len() == 0 { .Type } else { .Value }
         .Value -> {
             if rest.len() > 0 { return .Value }
             binding: declared.binding ?? return .Value
-            alias_path_meaning(ast_names, inputs, edges, rows, AliasSite{input: site.input, scope: site.scope.copy(), depth: site.depth + 1}, binding)
+            alias_path_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: site.input, scope: site.scope.copy(), depth: site.depth + 1}, binding)
         }
         .Module -> {
             if rest.len() == 0 { return .Unknown }
             ^inner: site.scope.copy()
             inner.push(path[0].copy())
-            alias_member_meaning(ast_names, inputs, edges, rows, AliasSite{input: site.input, scope: inner, depth: site.depth + 1}, rest)
+            alias_member_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: site.input, scope: inner, depth: site.depth + 1}, rest)
         }
         .Unknown -> .Unknown
     }
@@ -273,36 +477,41 @@ alias_follow: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModule
 // The declaration named `name` directly in the scope `scope` of `items`.
 alias_declared_in: fn(ast_names: names.NameTable, tables: foundation.ASTTables, items: [foundation.Item], scope: [String], from: Int, name: String) -> AliasDeclared {
     if from < scope.len() {
+        scope_nid: names.name_find(ast_names, scope[from]) ?? return AliasDeclared{meaning: .Unknown, binding: None}
+        scope_id: scope_nid.id
         loop index in 0..<items.len() {
             if items[index] == .Module(code_module) && items_mod.ast_module_is_code(code_module) {
-                if names.ast_name_text(ast_names, code_module.name) == scope[from] && code_module.body == .Val(body) {
+                if code_module.name.id == scope_id && code_module.body == .Val(body) {
                     return alias_declared_in(ast_names, tables, body, scope, from + 1, name)
                 }
             }
         }
         return AliasDeclared{meaning: .Unknown, binding: None}
     }
+    target_nid: names.name_find(ast_names, name) ?? return AliasDeclared{meaning: .Unknown, binding: None}
+    target_id: target_nid.id
+    if target_id == U32{0} { return AliasDeclared{meaning: .Unknown, binding: None} }
     loop index in 0..<items.len() {
-        declared: alias_item_declares(ast_names, tables, items[index], name)
+        declared: alias_item_declares_id(ast_names, tables, items[index], target_id)
         if declared.meaning != .Unknown { return declared }
     }
     AliasDeclared{meaning: .Unknown, binding: None}
 }
 
-// What `item` means when it declares `name`; `.Unknown` otherwise.
-alias_item_declares: fn(ast_names: names.NameTable, tables: foundation.ASTTables, item: foundation.Item, name: String) -> AliasDeclared {
+// What `item` means when it declares `target_id`; `.Unknown` otherwise.
+alias_item_declares_id: fn(ast_names: names.NameTable, tables: foundation.ASTTables, item: foundation.Item, target_id: U32) -> AliasDeclared {
     meaning: if item == {
-        .Struct(value) -> if value.fact != None { AliasMeaning.Unknown } else { alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Type) }
-        .Enum(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Type)
-        .Distinct(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Type)
-        .TypeAlias(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Type)
-        .Trait(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Type)
-        .UnitFamily(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.family) == name, .Type)
-        .Func(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Value)
-        .Const(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Value)
+        .Struct(value) -> if value.fact != None { AliasMeaning.Unknown } else { alias_meaning_if(value.name.id == target_id, .Type) }
+        .Enum(value) -> alias_meaning_if(value.name.id == target_id, .Type)
+        .Distinct(value) -> alias_meaning_if(value.name.id == target_id, .Type)
+        .TypeAlias(value) -> alias_meaning_if(value.name.id == target_id, .Type)
+        .Trait(value) -> alias_meaning_if(value.name.id == target_id, .Type)
+        .UnitFamily(value) -> alias_meaning_if(value.family.id == target_id, .Type)
+        .Func(value) -> alias_meaning_if(value.name.id == target_id, .Value)
+        .Const(value) -> alias_meaning_if(value.name.id == target_id, .Value)
         .Module(value) -> {
             if {
-                items_mod.ast_module_is_code(value) -> alias_meaning_if(names.ast_name_text(ast_names, value.name) == name, .Module)
+                items_mod.ast_module_is_code(value) -> alias_meaning_if(value.name.id == target_id, .Module)
                 else -> AliasMeaning.Unknown
             }
         }
@@ -320,38 +529,111 @@ alias_meaning_if: fn(matches: Bool, meaning: AliasMeaning) -> AliasMeaning {
 
 // The meaning of `path` through an import of the scope `site`. A module's
 // member (`exported`) is reached only through its re-exports.
-alias_imported: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], site: AliasSite, path: [String], exported: Bool) -> AliasMeaning {
-    identity: inputs[site.input].module_identity
+alias_imported: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], site: AliasSite, path: [String], exported: Bool) -> AliasMeaning {
     source_scope: site.scope.join(".")
-    loop edge in edges {
-        if edge.source_module_identity != identity || edge.source_scope != source_scope { skip }
+    loop edge_index in edges_by_source[site.input] {
+        edge: edges[edge_index]
+        if edge.source_scope != source_scope { skip }
         if exported && !edge.declaration.is_pub { skip }
         target: rows.get(edge.target_module_identity.id) ?? skip
         scope: if edge.declaration.inline_child == "" { [String]{} } else { [String]{edge.declaration.inline_child.copy()} }
-        meaning: alias_import_meaning(ast_names, inputs, edges, rows, AliasSite{input: target, scope: scope, depth: site.depth + 1}, edge.declaration, path)
+        meaning: alias_import_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, AliasSite{input: target, scope: scope, depth: site.depth + 1}, edge.declaration, path)
         if meaning != .Unknown { return meaning }
     }
     AliasMeaning.Unknown
 }
 
-alias_import_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], rows: [U32:Int], target: AliasSite, declaration: foundation.ImportDecl, path: [String]) -> AliasMeaning {
+alias_import_meaning: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], target: AliasSite, declaration: foundation.ImportDecl, path: [String]) -> AliasMeaning {
     rest: path.slice(1, path.len())
     loop binding in items_mod.import_walk_bindings(ast_names, declaration) {
         if binding.original == .Val(original) {
             if binding.local != path[0] { skip }
             ^member: original.split(".").to_list()
             loop part in rest { member.push(part) }
-            return alias_member_meaning(ast_names, inputs, edges, rows, target, member)
+            return alias_member_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, target, member)
         }
         parts: binding.local.split(".").to_list()
         if binding.local != path[0] && parts[parts.len() - 1] != path[0] { skip }
         if rest.len() == 0 { return .Unknown }
-        return alias_member_meaning(ast_names, inputs, edges, rows, target, rest)
+        return alias_member_meaning(ast_names, inputs, edges, edges_by_source, peers, rows, target, rest)
     }
     AliasMeaning.Unknown
 }
 
+priv AliasCollectedRow: struct {
+    input_index: Int,
+    keys: [AliasKey],
+}
+
+priv alias_pending_range: fn(inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], from: Int, to: Int) -> [Int] {
+    ^out: [Int]{}
+    loop index in from..<to {
+        if entries[index] == None && alias_items_bind_paths(inputs[index].program.tables, inputs[index].program.items) {
+            out.push(index)
+        }
+    }
+    ^^out
+}
+
+priv alias_pending_parts: fn(inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], bounds: [Int], at: Int, parts: ^[[Int]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(alias_pending_range(inputs, entries, from, to))
+        return
+    }
+    sema_alias_pending_group: #Task(.Group) {
+        head: #Task alias_pending_range(inputs, entries, from, to)
+        alias_pending_parts(inputs, entries, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv alias_collect_range: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], pending: [Int], from: Int, to: Int) -> [AliasCollectedRow] {
+    ^out: [AliasCollectedRow]{}
+    loop pos in from..<to {
+        index: pending[pos]
+        ^keys: [AliasKey]{}
+        alias_collect_types(ast_names, inputs, edges, edges_by_source, peers, rows, index, inputs[index].program.items, [String]{}, ^keys)
+        if keys.len() > 0 {
+            out.push(AliasCollectedRow{input_index: index, keys: ^^keys})
+        }
+    }
+    ^^out
+}
+
+priv alias_collect_parts: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_source: [[Int]], peers: AliasPeerIndex, rows: [U32:Int], pending: [Int], bounds: [Int], at: Int, parts: ^[[AliasCollectedRow]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(alias_collect_range(ast_names, inputs, edges, edges_by_source, peers, rows, pending, from, to))
+        return
+    }
+    sema_alias_collect_group: #Task(.Group) {
+        head: #Task alias_collect_range(ast_names, inputs, edges, edges_by_source, peers, rows, pending, from, to)
+        alias_collect_parts(ast_names, inputs, edges, edges_by_source, peers, rows, pending, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv alias_build_edges_by_source: fn(input_count: Int, edges: [shared3.RegistrationImportEdge], rows: [U32:Int]) -> [[Int]] {
+    ^edges_by_source: [[Int]]{}
+    edges_by_source.try_reserve(input_count) !! ()
+    loop _ in 0..<input_count { edges_by_source.push([Int]{}) }
+    loop edge_index in 0..<edges.len() {
+        src: rows.get(edges[edge_index].source_module_identity.id) ?? skip
+        edges_by_source[src].push(edge_index)
+    }
+    ^^edges_by_source
+}
+
 shared3: module {
+priv(package) alias_const_items_bind_paths: fn(tables: foundation.ASTTables, items: [foundation.Item]) -> Bool {
+    alias_items_bind_paths(tables, items)
+}
+
 // Rewrites, in place, every bare-path binding whose path names a type into a
 // type alias. Resolve bare names only against declarations and imports.
 inputs2: fn(ast_names: ^names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge]) {
@@ -359,14 +641,82 @@ inputs2: fn(ast_names: ^names.NameTable, inputs: ^[RegistrationModuleInput], edg
     ^pending: [Int]{}
     loop index in 0..<inputs.len() {
         rows[inputs[index].module_identity.id] = index
-        if alias_items_bind_paths(ast_names, inputs[index].program.tables, inputs[index].program.items) { pending.push(index) }
+        if alias_items_bind_paths(inputs[index].program.tables, inputs[index].program.items) { pending.push(index) }
     }
+    if pending.len() == 0 { return }
+    peers: alias_build_peer_index(inputs)
+    edges_by_source: alias_build_edges_by_source(inputs.len(), edges, rows)
     loop index in pending {
         ^keys: [AliasKey]{}
-        alias_collect_types(ast_names, inputs, edges, rows, index, inputs[index].program.items, [String]{}, ^keys)
+        alias_collect_types(ast_names, inputs, edges, edges_by_source, peers, rows, index, inputs[index].program.items, [String]{}, ^keys)
         if keys.len() > 0 {
-            alias_rewrite_items(^ast_names, inputs[index].program.tables, ^inputs[index].program.items, keys)
+            alias_rewrite_items(ast_names, inputs[index].program.tables, ^inputs[index].program.items, keys)
         }
     }
+}
+
+priv(package) inputs2_parallel_with: fn(ast_names: names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], rows: [U32:Int], pending: [Int], threads: threads_mod.CompilerThreads) Err! {
+    input_count: inputs.len()
+    if input_count == 0 || pending.len() == 0 { return }
+    peers: alias_build_peer_index_parallel(inputs, threads)!
+    edges_by_source: alias_build_edges_by_source(input_count, edges, rows)
+    ^weights: [Int]{}
+    weights.try_reserve(pending.len()) !! ()
+    ^total_work: 0
+    loop index in pending {
+        w: 1 + inputs[index].program.items.len()
+        weights.push(w)
+        total_work += w
+    }
+    workers: threads_mod.compiler_threads_admit(threads, pending.len(), total_work, 32, 0, 0)
+    if workers <= 1 {
+        loop index in pending {
+            ^keys: [AliasKey]{}
+            alias_collect_types(ast_names, inputs, edges, edges_by_source, peers, rows, index, inputs[index].program.items, [String]{}, ^keys)
+            if keys.len() > 0 {
+                alias_rewrite_items(ast_names, inputs[index].program.tables, ^inputs[index].program.items, keys)
+            }
+        }
+        return
+    }
+    ^bounds: [Int]{}
+    schedule: registration_lpt(weights, workers, ^bounds)
+    scheduled: [loop pos in schedule { pending[pos] }]
+    ^parts: [[AliasCollectedRow]?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    alias_collect_parts(ast_names, inputs, edges, edges_by_source, peers, rows, scheduled, bounds, 0, ^parts)!
+    loop p in 0..<parts.len() {
+        collected: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [AliasCollectedRow]?{None}))
+        loop row in collected {
+            alias_rewrite_items(ast_names, inputs[row.input_index].program.tables, ^inputs[row.input_index].program.items, row.keys)
+        }
+    }
+}
+
+priv(package) inputs2_parallel: fn(ast_names: names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], entries: [CoreJCIEntry?], threads: threads_mod.CompilerThreads) Err! {
+    input_count: inputs.len()
+    if input_count == 0 { return }
+    ^pending: [Int]{}
+    scan_workers: threads_mod.compiler_threads_admit(threads, input_count, input_count, 32, 0, 0)
+    if scan_workers <= 1 {
+        pending = alias_pending_range(inputs, entries, 0, input_count)
+    } else {
+        scan_bounds: alias_weighted_bounds(inputs, scan_workers)
+        ^scan_parts: [[Int]?]{}
+        scan_parts.try_reserve(scan_workers) !! ()
+        loop _ in 0..<scan_workers { scan_parts.push(None) }
+        alias_pending_parts(inputs, entries, scan_bounds, 0, ^scan_parts)!
+        loop p in 0..<scan_parts.len() {
+            chunk: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], [Int]?{None}))
+            pending.extend(^^chunk)
+        }
+    }
+    if pending.len() == 0 { return }
+    ^rows: [U32:Int]{}
+    loop index in 0..<input_count {
+        rows[inputs[index].module_identity.id] = index
+    }
+    inputs2_parallel_with(ast_names, ^inputs, edges, rows, pending, threads)!
 }
 }

@@ -40,12 +40,23 @@ LazyDeriveBody: struct {
     wire: [foundation.TypeID],
 }
 
+// Pre-extracted empty-body method headers for ordinary `Encode`/`Decode`
+// nominals so header registration skips reflection CtValue construction and
+// template interpretation while emitting identical `Func` signatures.
+priv LazyFastHeaders: struct {
+    ready: Bool{false},
+    encode: [foundation.Func]{[foundation.Func]{}},
+    decode_struct: [foundation.Func]{[foundation.Func]{}},
+    decode_other: [foundation.Func]{[foundation.Func]{}},
+}
+
 // One loaded lazy derive provider (`impl Trait.Derive { lazy: true, ... }`).
 LazyDeriveProvider: struct {
     trait_name: String,
     auto_derive: Bool,
     body: [foundation.DeriveBodyItem],
     headers: [foundation.DeriveBodyItem],
+    fast: LazyFastHeaders{LazyFastHeaders{}},
 }
 
 priv lazy_method_body: fn(generated: LazyDeriveBody, name: String) -> [foundation.StmtNode] {
@@ -264,6 +275,213 @@ priv lazy_collect_registered: fn(type_table: foundation.Interner, type_delta: ^[
         s: foundation.Span{start: span.start, end: span.end}
         generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: s, type_name: names_mod.name_intern(^ast_names, decl_name), type_span: s, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: ^^methods, delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: true, os_target: names_mod.name_empty()}})
     }
+}
+
+priv lazy_func_is_plain_header: fn(function: foundation.Func) -> Bool {
+    if function.body.len() != 0 || function.head_pattern != None || function.markers.len() != 0 || function.pre.len() != 0 || function.post.len() != 0 {
+        return false
+    }
+    loop p in function.params {
+        if p.default != None { return false }
+    }
+    true
+}
+
+priv lazy_find_fast_impl: fn(ast_names: names_mod.NameTable, trait_name: String, items: [foundation.DeriveBodyItem], want_names: [String]) -> [foundation.Func]? {
+    loop entry in items {
+        if entry == {
+            .Item(item) -> {
+                if item == .Impl(definition) && names_mod.ast_name_text(ast_names, definition.trait_name) == trait_name && definition.methods.len() == want_names.len() && definition.assoc_type_impls.len() == 0 && definition.constants.len() == 0 {
+                    ^ok: true
+                    loop idx in 0..<want_names.len() {
+                        if names_mod.ast_name_text(ast_names, definition.methods[idx].name) != want_names[idx] || !lazy_func_is_plain_header(definition.methods[idx]) {
+                            ok = false
+                            break
+                        }
+                    }
+                    if ok { return Val(definition.methods.copy()) }
+                }
+            }
+            .If(_, _, then_body, else_body, _) -> {
+                if lazy_find_fast_impl(ast_names, trait_name, then_body, want_names) == .Val(found) { return Val(found) }
+                if else_body == .Val(eb) {
+                    if lazy_find_fast_impl(ast_names, trait_name, eb, want_names) == .Val(found) { return Val(found) }
+                }
+            }
+            .Stmt(_) | .Use(_, _) -> {}
+        }
+    }
+    None
+}
+
+priv lazy_extract_fast_headers: fn(ast_names: names_mod.NameTable, trait_name: String, headers: [foundation.DeriveBodyItem]) -> LazyFastHeaders {
+    if trait_name == "Encode" {
+        if lazy_find_fast_impl(ast_names, trait_name, headers, [String]{"encode"}) == .Val(found) {
+            return LazyFastHeaders{ready: true, encode: ^^found}
+        }
+    } else if trait_name == "Decode" {
+        if lazy_find_fast_impl(ast_names, trait_name, headers, [String]{"decode", "__read", "__read_append"}) == .Val(found) {
+            decode_other: [foundation.Func]{found[0].copy(), found[1].copy()}
+            return LazyFastHeaders{ready: true, decode_struct: ^^found, decode_other: ^^decode_other}
+        }
+    }
+    LazyFastHeaders{}
+}
+
+priv lazy_syntax_has_tagged: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Tagged(_, _) -> true
+        .List(element) -> lazy_syntax_has_tagged(element)
+        .Option(inner) | .Shared(inner) -> lazy_syntax_has_tagged(inner)
+        .FixedList(elem, _) -> lazy_syntax_has_tagged(elem)
+        .InlineRange(base, _, _) | .Quantity(base, _) -> lazy_syntax_has_tagged(base)
+        .Case(_, payload) -> lazy_syntax_has_tagged(payload)
+        .Map(key, _, value) -> lazy_syntax_has_tagged(key) || lazy_syntax_has_tagged(value)
+        .Result(ok, err) -> lazy_syntax_has_tagged(ok) || lazy_syntax_has_tagged(err)
+        .Apply(_, args) -> {
+            loop arg in args {
+                if lazy_syntax_has_tagged(arg) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop m in members {
+                if lazy_syntax_has_tagged(m) { return true }
+            }
+            false
+        }
+        .Tuple(fields) -> {
+            loop f in fields {
+                if lazy_syntax_has_tagged(f.ty) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop p in params {
+                if lazy_syntax_has_tagged(p) { return true }
+            }
+            if ret == .Val(r) { return lazy_syntax_has_tagged(r) }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) | .Never -> false
+    }
+}
+
+priv lazy_fast_replace_type: fn(ty: foundation.Type, owner_syntax: foundation.Type) -> foundation.Type {
+    if ty == {
+        .Named(name) -> if name == "#{{name}}" { owner_syntax.copy() } else { ty }
+        .List(element) -> foundation.Type.List{element: lazy_fast_replace_type(element, owner_syntax)}
+        .Option(inner) -> foundation.Type.Option{inner: lazy_fast_replace_type(inner, owner_syntax)}
+        .Shared(inner) -> foundation.Type.Shared{inner: lazy_fast_replace_type(inner, owner_syntax)}
+        .Result(ok, err) -> foundation.Type.Result{ok: lazy_fast_replace_type(ok, owner_syntax), err: lazy_fast_replace_type(err, owner_syntax)}
+        .Map(key, key_span, value) -> foundation.Type.Map{key: lazy_fast_replace_type(key, owner_syntax), key_span: key_span.copy(), value: lazy_fast_replace_type(value, owner_syntax)}
+        .Apply(name, args) -> foundation.Type.Apply{name: name.copy(), args: [loop arg in args { lazy_fast_replace_type(arg, owner_syntax) }]}
+        .Union(members) -> foundation.Type.Union{members: [loop m in members { lazy_fast_replace_type(m, owner_syntax) }]}
+        .Case(name, payload) -> foundation.Type.Case{name: name.copy(), payload: lazy_fast_replace_type(payload, owner_syntax)}
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> ty
+    }
+}
+
+priv lazy_item_supports_fast_headers: fn(item: foundation.Item, decl_name: String, provider: LazyDeriveProvider) -> Bool {
+    if !provider.fast.ready { return false }
+    if lazy_item_type_params(item).len() > 0 && (decl_name == "Dyn" || decl_name == "FieldError" || decl_name == "__Source") {
+        return false
+    }
+    if provider.trait_name == "Encode" {
+        if item == {
+            .Struct(d) -> {
+                if d.type_markers.len() > 0 || d.serde_markers.len() > 0 { return false }
+                loop f in d.fields {
+                    if f.serde_markers.len() > 0 || lazy_syntax_has_tagged(f.ty) { return false }
+                }
+                true
+            }
+            .Enum(d) -> d.type_markers.len() == 0 && d.serde_markers.len() == 0
+            .Distinct(d) -> d.type_markers.len() == 0
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
+        }
+    } else if provider.trait_name == "Decode" {
+        if item == {
+            .Struct(d) -> {
+                if d.type_markers.len() > 0 || d.serde_markers.len() > 0 { return false }
+                loop f in d.fields {
+                    if f.serde_markers.len() > 0 || lazy_syntax_has_tagged(f.ty) { return false }
+                }
+                true
+            }
+            .Enum(d) -> {
+                if d.type_markers.len() > 0 || d.serde_markers.len() > 0 || d.fields.len() > 0 { return false }
+                loop v in d.variants {
+                    if v.serde_markers.len() > 0 { return false }
+                }
+                true
+            }
+            .Distinct(d) -> d.type_markers.len() == 0
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
+        }
+    } else {
+        false
+    }
+}
+
+priv lazy_collect_fast_headers: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, items: [foundation.Item], item_index: Int, decl_name: String, provider: LazyDeriveProvider, span: foundation.Span, generated: ^[foundation.Item]) {
+    template_methods: if provider.trait_name == "Encode" {
+        provider.fast.encode.copy()
+    } else if items[item_index] == .Struct(_) {
+        provider.fast.decode_struct.copy()
+    } else {
+        provider.fast.decode_other.copy()
+    }
+    if template_methods.len() == 0 { return }
+    trait_name: provider.trait_name
+    vis: lazy_item_visibility(items[item_index])
+    type_params: lazy_item_type_params(items[item_index])
+    owner_syntax: if type_params.len() == 0 {
+        foundation.Type.Named{name: decl_name.copy()}
+    } else {
+        foundation.Type.Apply{name: decl_name.copy(), args: [loop tp in type_params { foundation.Type.Named{name: names_mod.ast_name_text(ast_names, tp.name)} }]}
+    }
+    wire_types: if type_params.len() > 0 { lazy_item_wire_types(type_table, ^type_delta, ast_names, items[item_index]) } else { [foundation.TypeID]{} }
+    ^methods: [foundation.Func]{}
+    methods.try_reserve(template_methods.len()) !! ()
+    loop function in template_methods {
+        ^method: function.copy()
+        method.is_pub = vis.is_pub
+        method.is_package_pub = vis.is_package_pub
+        method.compiler_generated = true
+        method_span: foundation.Span{start: span.end + methods.len(), end: span.end + methods.len()}
+        method.span = method_span
+        method.name_span = method_span
+        loop param_index in 0..<method.params.len() {
+            method.params[param_index].ty = lazy_fast_replace_type(method.params[param_index].ty, owner_syntax)
+            method.params[param_index].ty_span = method_span
+        }
+        if method.return_type == .Val(return_type) {
+            method.return_type = Val(lazy_fast_replace_type(return_type, owner_syntax))
+            method.return_type_span = Val(method_span)
+        }
+        if type_params.len() > 0 {
+            ^combined: [foundation.TypeParam]{}
+            loop tp in type_params {
+                ^bounds: [loop b in tp.bounds { "{b}" }]
+                pname: names_mod.ast_name_text(ast_names, tp.name)
+                ^reaches: false
+                loop wt in wire_types {
+                    if shared3.type_mentions_parameter(type_table, type_delta, wt, pname) {
+                        reaches = true
+                        break
+                    }
+                }
+                if reaches && !bounds.contains(trait_name) { bounds.push("{trait_name}") }
+                combined.push(foundation.TypeParam{name: names_mod.Name{id: tp.name.id}, name_span: method_span, bounds: ^^bounds, prep: None})
+            }
+            loop existing_tp in method.type_params { combined.push(existing_tp) }
+            method.type_params = ^^combined
+        }
+        methods.push(^^method)
+    }
+    s: foundation.Span{start: span.start, end: span.end}
+    generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: s, type_name: names_mod.name_intern(^ast_names, decl_name), type_span: s, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: ^^methods, delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: true, os_target: names_mod.name_empty()}})
 }
 
 // ---------------------------------------------------------------------------
@@ -1149,12 +1367,16 @@ LazyDeriveProviders: struct {
     decode_shape: DecodeShape{DecodeShape.FieldList},
 }
 
-lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: DecodeShape) -> LazyDeriveProviders {
+priv(package) lazy_derive_intern_words: fn(ast_names: ^names_mod.NameTable) -> [names_mod.Name] {
     ^remap: [names_mod.Name]{}
     remap.try_reserve(prelude_rows.LAZY_DERIVE_WORDS.len()) !! ()
     loop word in prelude_rows.LAZY_DERIVE_WORDS {
         remap.push(names_mod.name_intern(^ast_names, word))
     }
+    ^^remap
+}
+
+priv(package) lazy_derive_build_providers: fn(ast_names: names_mod.NameTable, remap: [names_mod.Name], decode_shape: DecodeShape) -> LazyDeriveProviders {
     ^tables: LAZY_DERIVE_TABLES.copy()
     remap_mod.ast_tables_remap_names(^tables, names_mod.NAME_WELL_KNOWN_COUNT, remap)
     ^providers: [LazyDeriveProvider]{}
@@ -1168,15 +1390,23 @@ lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: De
             derive_template_strip_impl_bodies(^headers)
             ^plan: HeaderPlan{}
             headers = header_plan_body(ast_names, ^tables, headers, true, ^plan)
+            trait_name_text: names_mod.ast_name_text(ast_names, remapped.name)
+            fast: lazy_extract_fast_headers(ast_names, trait_name_text, headers)
             providers.push(LazyDeriveProvider{
-                trait_name: names_mod.ast_name_text(ast_names, remapped.name),
+                trait_name: trait_name_text,
                 auto_derive: remapped.auto_derive,
                 body: body,
                 headers: headers,
+                fast: ^^fast,
             })
         }
     }
     LazyDeriveProviders{loaded: providers.len() > 0, source_tables: ^^tables, providers: ^^providers, decode_shape: decode_shape}
+}
+
+lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: DecodeShape) -> LazyDeriveProviders {
+    remap: lazy_derive_intern_words(^ast_names)
+    lazy_derive_build_providers(ast_names, remap, decode_shape)
 }
 
 priv(package) sema_lazy_find_provider: fn(providers: LazyDeriveProviders, trait_name: String) -> Int? {
@@ -1238,6 +1468,19 @@ priv lazy_derive_register_module_indexed: fn(type_table: foundation.Interner, ty
             matched_providers.push(p_idx)
         }
         if matched_providers.len() == 0 { skip }
+        ^last_slow_index: -1
+        loop (match_index, p_idx) in matched_providers {
+            if !lazy_item_supports_fast_headers(items[index], decl_name, providers.providers[p_idx]) {
+                last_slow_index = match_index
+            }
+        }
+        if last_slow_index < 0 {
+            loop p_idx in matched_providers {
+                span: lazy_item_derive_span(ast_names, items[index], providers.providers[p_idx].trait_name)
+                lazy_collect_fast_headers(type_table, ^type_delta, ^ast_names, items, index, decl_name, providers.providers[p_idx], span, ^generated)
+            }
+            skip
+        }
         if !heads_built {
             heads = lazy_local_heads(type_table, ^type_delta, ast_names, items)
             traits_index = lazy_traits_index_build(ast_names, items)
@@ -1257,9 +1500,13 @@ priv lazy_derive_register_module_indexed: fn(type_table: foundation.Interner, ty
         loop (match_index, p_idx) in matched_providers {
             trait_name: providers.providers[p_idx].trait_name
             span: lazy_item_derive_span(ast_names, items[index], trait_name)
-            // Each provider owns its mutable scope. Give the last (often
-            // only) provider the original reflection tree and handle list.
-            last: match_index + 1 == matched_providers.len()
+            if lazy_item_supports_fast_headers(items[index], decl_name, providers.providers[p_idx]) {
+                lazy_collect_fast_headers(type_table, ^type_delta, ^ast_names, items, index, decl_name, providers.providers[p_idx], span, ^generated)
+                skip
+            }
+            // Each provider owns its mutable scope. Give the last slow
+            // provider the original reflection tree and handle list.
+            last: match_index == last_slow_index
             info_arg: if last { replace(^target_info, foundation.CtValue.Unit) } else { target_info.copy() }
             handles_arg: if last { replace(^expr_handles, [foundation.ExprNode]{}) } else { expr_handles.copy() }
             expanded: if needs_module_structs {
@@ -1382,7 +1629,7 @@ codec_demand_new: fn() -> CodecDemand {
     CodecDemand{log: Shared{DemandLog{}}, names: names_mod.name_table_sized(16), present: [Int:Bool]{}, order: [CodecWant]{}}
 }
 
-codec_index_methods: fn(graph: ^RegistrationGraph) {
+priv(package) codec_index_methods_build: fn(graph: RegistrationGraph) -> [U32:RegistrationRowRef] {
     ^rows: [U32:RegistrationRowRef]{}
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].impls.len() {
@@ -1392,7 +1639,11 @@ codec_index_methods: fn(graph: ^RegistrationGraph) {
             }
         }
     }
-    graph.codec_method_rows = ^^rows
+    ^^rows
+}
+
+codec_index_methods: fn(graph: ^RegistrationGraph) {
+    graph.codec_method_rows = codec_index_methods_build(graph)
 }
 
 thread_demand_new: fn() -> ThreadDemand {
@@ -1588,11 +1839,17 @@ codec_undo_body: fn(graph: ^RegistrationGraph, module_index: Int, row: Int) {
     if graph.codec_demand[0].present.get(slot) != None { graph.codec_demand[0].present[slot] = false }
 }
 
-derive_index_methods: fn(graph: ^RegistrationGraph) {
+priv(package) DeriveIndexedMethods: struct {
+    rows: [U32:DeriveMethodRow],
+    types: DeriveTypeMethods,
+}
+
+priv(package) derive_index_methods_build: fn(graph: RegistrationGraph) -> DeriveIndexedMethods {
     if graph.core_seal && !graph.every_core_body {
-        graph.derive_method_rows = [U32:DeriveMethodRow]{}
-        graph.derive_type_methods = DeriveTypeMethods{leaves: names_mod.name_table_sized(4), keys: [[String]]{[String]{}}}
-        return
+        return DeriveIndexedMethods{
+            rows: [U32:DeriveMethodRow]{},
+            types: DeriveTypeMethods{leaves: names_mod.name_table_sized(4), keys: [[String]]{[String]{}}},
+        }
     }
     ^rows: [U32:DeriveMethodRow]{}
     ^types: DeriveTypeMethods{leaves: names_mod.name_table_sized(graph.modules.len() * 4 + 64), keys: [[String]]{[String]{}}}
@@ -1613,8 +1870,13 @@ derive_index_methods: fn(graph: ^RegistrationGraph) {
             }
         }
     }
-    graph.derive_method_rows = ^^rows
-    graph.derive_type_methods = ^^types
+    DeriveIndexedMethods{rows: ^^rows, types: ^^types}
+}
+
+derive_index_methods: fn(graph: ^RegistrationGraph) {
+    built: derive_index_methods_build(graph)
+    graph.derive_method_rows = ^^built.rows
+    graph.derive_type_methods = ^^built.types
 }
 
 derive_demand_add: fn(demand: DeriveDemand, keys: [String]) {

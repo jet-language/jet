@@ -119,7 +119,8 @@ owed_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTa
             earlier: if round { " on an earlier loop iteration" } else { "" }
             silent = step
             if taken.how == GIVEN_MOVE {
-                body.reports.push(diagnostic_mod.with_label(diagnostics.diagnostic_from_registry("E0121", Val(shown), "`{name}` was consumed by {taken.by}, so it can't be used here", "After a value moves somewhere else, its old name no longer gives access to it", "Stop using `{name}` after the move, or give {taken.by} a copy with `{name}.copy()` where it moved."), taken.span, "`{name}` moved to {taken.by} here{earlier}"))
+                advice: if program.type_kind[Int{body.node_type[given]}] == KIND_FN { "Stop using `{name}` after the move: a function value has no copy to give, so make another one for {taken.by}." } else { "Stop using `{name}` after the move, or give {taken.by} a copy with `{name}.copy()` where it moved." }
+                body.reports.push(diagnostic_mod.with_label(diagnostics.diagnostic_from_registry("E0121", Val(shown), "`{name}` was consumed by {taken.by}, so it can't be used here", "After a value moves somewhere else, its old name no longer gives access to it", advice), taken.span, "`{name}` moved to {taken.by} here{earlier}"))
                 skip
             }
             plain: plain_value(body, body.node_type[given])
@@ -620,7 +621,7 @@ place_text: fn(body: Body, program: Program, names: names_mod.NameTable, node: I
 }
 
 // Who took a value: an owning position (E0209), a call's parameter (E0209, in
-// its own words), a written `^^name` or a written `.move()` (E0121).
+// its own words), or an explicit ownership transfer with `^^name` (E0121).
 GIVEN_KEEP: U8{0}
 GIVEN_TAKE: U8{1}
 GIVEN_MARK: U8{2}
@@ -657,8 +658,18 @@ given_how: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTabl
                 inside = true
                 at = above
             }
+            .MapLit -> { return Val(Given{how: GIVEN_KEEP, by: "the map literal", span: site}) }
+            .TupleLit -> { return Val(Given{how: GIVEN_KEEP, by: "the tuple literal", span: site}) }
             .ListLit -> { return Val(Given{how: GIVEN_KEEP, by: "the list literal", span: site}) }
-            .StructLit | .TypedLit -> { return Val(Given{how: GIVEN_KEEP, by: "the struct literal", span: site}) }
+            .StructLit | .TypedLit -> {
+                if tables.expr_tag[above] == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[above]}] == .Elements(_) {
+                    return Val(Given{how: GIVEN_KEEP, by: "the list literal", span: site})
+                }
+                if tables.expr_tag[above] == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[above]}] == .Entries(_) {
+                    return Val(Given{how: GIVEN_KEEP, by: "the map literal", span: site})
+                }
+                return Val(Given{how: GIVEN_KEEP, by: "the struct literal", span: site})
+            }
             .EnumLit -> { return Val(Given{how: GIVEN_KEEP, by: "the variant payload", span: site}) }
             .Call -> {
                 call: Int{tables.expr_a[above]}
@@ -687,13 +698,14 @@ given_how: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTabl
             }
             .Place -> {
                 if foundation.ast_dec_place_access(tables.expr_b[above]) != foundation.PlaceAccess.Take { return None }
-                inner: Int{tables.expr_a[above] - tables.expr_base}
-                if inner != at || tables.expr_tag[at] != .Ident { return None }
+                // Walk peels parentheses before recording the moved place.
+                inner: Int{bare(tables, tables.expr_a[above]) - tables.expr_base}
+                if tables.expr_tag[inner] != .Ident { return None }
                 whole: foundation.Span{start: Int{tables.expr_span_start[above]}, end: Int{tables.expr_span_end[above]}}
-                text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})
+                text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[inner]})
                 return Val(Given{how: GIVEN_MOVE, by: "`^^{text}`", span: whole})
             }
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> { return None }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> { return None }
         }
     }
 }
@@ -723,7 +735,17 @@ expr_above: fn(names: names_mod.NameTable, tables: foundation.ASTTables, at: Int
 
 expr_holds: fn(tables: foundation.ASTTables, row: Int, node: U32) -> Bool {
     if tables.expr_tag[row] == {
-        .Paren | .Present | .Ok | .Err -> tables.expr_a[row] == node
+        .Paren | .Place | .Present | .Ok | .Err -> tables.expr_a[row] == node
+        .MapLit -> {
+            loop entry in foundation.ast_expr_map_lit(tables, foundation.ExprNode{id: U32{row} + tables.expr_base}).entries {
+                if entry.key.id == node || entry.value.id == node { return true }
+            }
+            false
+        }
+        .TupleLit -> {
+            loop field in foundation.ast_expr_tuple_lit(tables, foundation.ExprNode{id: U32{row} + tables.expr_base}).fields { if field.value.id == node { return true } }
+            false
+        }
         .ListLit -> {
             loop slot in Int{tables.expr_a[row]}..<Int{tables.expr_a[row] + tables.expr_b[row]} { if tables.list_expr[slot].id == node { return true } }
             false
@@ -745,7 +767,9 @@ expr_holds: fn(tables: foundation.ASTTables, row: Int, node: U32) -> Bool {
         .TypedLit -> {
             if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
                 .Fields(fields) -> { loop field in fields { if field.value.id == node { return true } } }
-                .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) | .Empty -> {}
+                .Elements(elements) -> { loop element in elements { if element.id == node { return true } } }
+                .Entries(entries) -> { loop entry in entries { if entry.key.id == node || entry.value.id == node { return true } } }
+                .Value(_) | .ByteText(_) | .Empty -> {}
             }
             false
         }
@@ -755,7 +779,7 @@ expr_holds: fn(tables: foundation.ASTTables, row: Int, node: U32) -> Bool {
             }
             false
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
     }
 }
 

@@ -1506,14 +1506,14 @@ priv x64_inc_select_or_load: fn(
     turn: Int,
     zone_plot: Int,
     zone_frame: Int,
-    patch: ^shared3.PatchEmitter,
+    selection: ^shared3.IRX64SelectScratch,
     inc: IRX64IncWorkerState,
     scratch: ^IRX64IncKeyScratch,
     pack: ^IRX64IncPack,
 ) -[]> shared3.IRX64FunctionResult {
     if names.len() > 0 && shared3.x64_log_names(m, m.functions[row], names) {
         ^_: inc.misses.add(1)
-        return shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+        return shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
     }
     key: x64_inc_function_key_fast(m, inc.digests, ^scratch, row, poll, trap, turn, zone_plot, zone_frame)
     if x64_inc_find(inc.store, key.hash) == .Val(at) {
@@ -1525,7 +1525,7 @@ priv x64_inc_select_or_load: fn(
         }
     }
     ^_: inc.misses.add(1)
-    compiled: shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    compiled: shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
     if x64_inc_encode(m, fast, compiled, key) == .Val(blob) {
         x64_inc_pack_add(^pack, key.hash, blob)
     }
@@ -1604,7 +1604,7 @@ priv x64_inc_claimed: fn(m: shared3.Module, names: [String], inputs: x64_module.
     est: order_len.div_nonneg(inputs.seats.len() + 1) + 16
     selected.try_reserve(est) !! ()
     heavy_limit: inputs.seats.len() * 4
-    ^patch: shared3.patch_emitter_new()
+    ^selection: shared3.IRX64SelectScratch{}
     ^scratch: x64_inc_scratch_new(m.types.len(), m.data_len.len())
     ^pack: IRX64IncPack{}
     loop {
@@ -1617,7 +1617,7 @@ priv x64_inc_claimed: fn(m: shared3.Module, names: [String], inputs: x64_module.
         loop rank in first..<end {
             row: inputs.order[rank]
             inputs.seats[seat].row.store(row)
-            compiled: x64_inc_select_or_load(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch, inc, ^scratch, ^pack)
+            compiled: x64_inc_select_or_load(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^selection, inc, ^scratch, ^pack)
             selected.push(x64_module.IRX64Selected{row: row, compiled: ^^compiled})
         }
     }
@@ -1699,12 +1699,12 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
     if workers <= 1 {
         fast: shared3.x64_fast_module_new(m, true)
         ^tables: x64_module.x64_tables_start(m)
-        ^patch: shared3.patch_emitter_new()
+        ^selection: shared3.IRX64SelectScratch{}
         ^scratch: x64_inc_scratch_new(m.types.len(), m.data_len.len())
         ^pack: IRX64IncPack{}
         ^rows: [Int]{}
         loop row in 0..<count {
-            ^compiled: x64_inc_select_or_load(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch, inc_state, ^scratch, ^pack)
+            ^compiled: x64_inc_select_or_load(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection, inc_state, ^scratch, ^pack)
             if compiled.uses.kinds.len() > 0 {
                 x64_module.x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
                 if compiled.local_relocs.len() > 0 {

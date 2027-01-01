@@ -1,5 +1,6 @@
 // Piece 4: whole numbers of every size, Float, Char and bit operations. Owner: writer 2.
 use {
+    math: core.math
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
@@ -50,20 +51,38 @@ number_wide: fn(text: String) -> Int {
     3
 }
 
-// A written number, as a row; its own size suffix or a `Float` one is refused.
+// A written number, as a row; sized integer suffixes (`42u32`, `1i64`) resolve directly.
 number_literal: fn(body: ^Body, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
     base: Int{tables.expr_a[row]}
-    if tables.extra[base + 1] != U32{0} { return refuse(^body, 200) }
-    if tables.expr_tag[row] == .Float { return node_add(^body, NODE_VALUE, TYPE_FLOAT, U32{0}, U32{0}, node) }
+    if tables.expr_tag[row] == .Float {
+        if tables.extra[base + 1] != U32{0} { return refuse(^body, 200) }
+        return node_add(^body, NODE_VALUE, TYPE_FLOAT, U32{0}, U32{0}, node)
+    }
+    ^sized_ty: TYPE_NONE
+    if tables.extra[base + 1] != U32{0} {
+        iw: foundation.ast_dec_opt_integer_width(tables.extra[base + 1]) ?? return refuse(^body, 200)
+        step: if iw.bits == {
+            8 -> 0
+            16 -> 2
+            32 -> 4
+            64 -> 6
+            else -> return refuse(^body, 200)
+        }
+        sized_ty = TYPE_SIZED + U32{step} + (if iw.signed { U32{1} } else { U32{0} })
+    }
+    ^wide: 0
     if tables.expr_span_end[row] - tables.expr_span_start[row] >= U32{18} && tables.ints[Int{tables.extra[base]}] == 0 {
         raw: names_mod.Name{id: tables.extra[base + 2]}
         if raw == names_mod.name_empty() { return refuse(^body, 216) }
-        wide: number_wide(names_mod.name_text(names, raw))
+        wide = number_wide(names_mod.name_text(names, raw))
         if wide < 0 { return refuse(^body, 216) }
-        return node_add(^body, NODE_LITERAL, TYPE_INT, tables.extra[base], U32{wide}, node)
     }
-    node_add(^body, NODE_LITERAL, TYPE_INT, tables.extra[base], U32{0}, node)
+    lit: node_add(^body, NODE_LITERAL, TYPE_INT, tables.extra[base], U32{wide}, node)
+    if sized_ty != TYPE_NONE {
+        if !number_fits(^body, tables, lit, sized_ty) { return refuse(^body, 200) }
+    }
+    lit
 }
 
 number_zero: fn(body: Body, tables: foundation.ASTTables, node: Int) -> Bool {
@@ -72,6 +91,12 @@ number_zero: fn(body: Body, tables: foundation.ASTTables, node: Int) -> Bool {
 
 number_can_fit: fn(body: Body, tables: foundation.ASTTables, node: Int, into: U32) -> Bool {
     if body.node_kind[node] != NODE_LITERAL || body.node_type[node] != TYPE_INT || !type_sized(into) { return false }
+    number_literal_fits(body, tables, node, into)
+}
+
+// Explicit conversions may also narrow an already sized literal. Preserve
+// the written source type and prove the magnitude fits the destination.
+number_literal_fits: fn(body: Body, tables: foundation.ASTTables, node: Int, into: U32) -> Bool {
     step: Int{into - TYPE_SIZED}
     wide: body.node_b[node] & NUMBER_WIDE
     if wide != U32{0} {
@@ -82,6 +107,29 @@ number_can_fit: fn(body: Body, tables: foundation.ASTTables, node: Int, into: U3
     magnitude: tables.ints[Int{body.node_a[node]}]
     if body.node_b[node] & NUMBER_MINUS != U32{0} { return magnitude == 0 || ((step & 1) == 1 && magnitude <= 1 << bits) }
     magnitude < 1 << bits
+}
+
+// An immutable, unannotated name for a whole-number literal can take a
+// different width at each use. Keep the binding and every other read intact.
+number_local_fits: fn(body: Body, tables: foundation.ASTTables, value: Int, into: U32) -> Bool {
+    if !type_sized(into) || body.node_type[value] != TYPE_INT || body.node_kind[value] != NODE_LOCAL { return false }
+    ^local: body.node_a[value]
+    if body.local_flags[Int{local}] & LOCAL_NUMBER == U8{0} { return false }
+    // Follow immutable aliases in one backwards pass over earlier bindings.
+    ^step: body.stmt_kind.len()
+    loop step > 0 {
+        step -= 1
+        if body.stmt_kind[step] != STMT_LET || body.stmt_local[step] != local { skip }
+        init: Int{body.stmt_value[step]}
+        if init >= value || body.node_type[init] != TYPE_INT { return false }
+        if body.node_kind[init] == NODE_LITERAL {
+            return body.node_b[init] & NUMBER_WIDE == U32{0} && number_can_fit(body, tables, init, into)
+        }
+        if body.node_kind[init] != NODE_LOCAL { return false }
+        local = body.node_a[init]
+        if body.local_flags[Int{local}] & LOCAL_NUMBER == U8{0} { return false }
+    }
+    false
 }
 
 // Contextual literals take their declared type directly. An operator instead
@@ -166,15 +214,60 @@ number_shift_assign: fn(body: ^Body, tables: foundation.ASTTables, op: Int, ty: 
 }
 
 number_needs_context: fn(body: Body, operand: Int) -> Bool {
-    if body.node_kind[operand] == NODE_CONVERT || body.node_kind[operand] == NODE_CHAR { return false }
+    if type_sized(body.node_type[operand]) || body.node_kind[operand] == NODE_CONVERT || body.node_kind[operand] == NODE_CHAR { return false }
     if body.node_kind[operand] == NODE_LITERAL { return body.node_type[operand] == TYPE_INT }
     number_constant(body, operand)
 }
 
-// Only the declaration pass can prove that a named Int divisor is
-// positive. Other names may stand for zero, even when L0532 is silent.
+// Only the declaration pass can prove that a named divisor is positive.
+// Other names may stand for zero, even when L0532 is silent.
 number_positive_global: fn(body: Body, value: Int) -> Bool {
-    body.node_kind[value] == NODE_CONST && body.node_type[value] == TYPE_INT && body.node_b[value] == U32{1}
+    body.node_kind[value] == NODE_CONST && type_number(body.node_type[value]) && body.node_b[value] == U32{1}
+}
+
+// `U32{8}`, `I64{16}`, etc.: explicit typed conversion of a positive literal is provably non-zero.
+number_positive_convert: fn(body: Body, tables: foundation.ASTTables, value: Int) -> Bool {
+    if body.node_kind[value] != NODE_CONVERT { return false }
+    inner: Int{body.node_a[value]}
+    body.node_kind[inner] == NODE_LITERAL && body.node_b[inner] == U32{0} && tables.ints[Int{body.node_a[inner]}] > 0
+}
+
+// Match expr_float_exact_literal for Float and exactly representable integer literals.
+number_exact_float_lit: fn(body: Body, tables: foundation.ASTTables, node: Int) -> Bool {
+    if body.node_kind[node] == NODE_LITERAL {
+        return body.node_b[node] & NUMBER_WIDE == U32{0} && tables.ints[Int{body.node_a[node]}] <= (1 << 53)
+    }
+    if body.node_type[node] != TYPE_FLOAT || body.node_kind[node] != NODE_VALUE { return false }
+    ^row: Int{body.node_expr[node] - tables.expr_base}
+    loop tables.expr_tag[row] == .Paren { row = Int{tables.expr_a[row] - tables.expr_base} }
+    if tables.expr_tag[row] == .Unary && tables.expr_a[row] == U32{0} {
+        row = Int{tables.expr_b[row] - tables.expr_base}
+        loop tables.expr_tag[row] == .Paren { row = Int{tables.expr_a[row] - tables.expr_base} }
+    }
+    if tables.expr_tag[row] != .Float || tables.extra[Int{tables.expr_a[row]} + 1] != U32{0} { return false }
+    v: tables.floats[Int{tables.extra[Int{tables.expr_a[row]}]}]
+    scaled: v * 1024.0
+    math.abs(v) <= 9007199254740992.0 && scaled - math.trunc(scaled) == 0.0
+}
+
+// Match expr_float_same_place for the deliberate NaN test.
+number_same_float_place: fn(body: Body, lhs: Int, rhs: Int) -> Bool {
+    ^left: lhs
+    ^right: rhs
+    loop body.node_kind[left] == NODE_FIELD && body.node_kind[right] == NODE_FIELD {
+        if body.node_b[left] != body.node_b[right] { return false }
+        left = Int{body.node_a[left]}
+        right = Int{body.node_a[right]}
+    }
+    body.node_kind[left] == NODE_LOCAL && body.node_kind[right] == NODE_LOCAL && body.node_a[left] == body.node_a[right]
+}
+
+// Constants and explicit conversions can hide an exact value that the
+// full checker recovers from its typed tree. Keep those cases there.
+number_runtime_float: fn(body: Body, value: Int) -> Bool {
+    kind: body.node_kind[value]
+    if kind == NODE_LOCAL { return body.local_name[Int{body.node_a[value]}] != U32{0} && !number_constant(body, value) }
+    kind == NODE_FIELD || kind == NODE_INDEX || kind == NODE_CALL || kind == NODE_CALLED || kind == NODE_METHOD || binary_kind(kind)
 }
 
 // `left op right` where one side is a number; `op` is the parser's code.
@@ -190,15 +283,21 @@ number_binary: fn(body: ^Body, program: Program, tables: foundation.ASTTables, n
     // constructor already fixes its width.
     same: body.node_type[left] == body.node_type[right]
     if number_constant(body, right) {
-        if number_constant(body, left) && (!same || op >= 13) { return refuse(^body, 207) }
+        // Integer comparisons produce Bool without evaluating arithmetic
+        // at this site. Keep mixed-width constants on the literal-fit path.
+        if number_constant(body, left) {
+            if op >= 13 && (!type_number(body.node_type[left]) || !type_number(body.node_type[right])) { return refuse(^body, 207) }
+            count: (op == 11 || op == 12) && body.node_kind[right] == NODE_LITERAL
+            if !same && !count && !number_can_fit(body, tables, left, body.node_type[right]) && !number_can_fit(body, tables, right, body.node_type[left]) { return refuse(^body, 207) }
+        }
         if body.node_kind[right] != NODE_LITERAL {
             // One that folds to zero owes a lint (L0532), a Float's never.
-            if op >= 3 && op <= 6 && body.node_type[left] != TYPE_FLOAT && !number_positive_global(body, right) { return refuse(^body, 207) }
-            if body.node_kind[right] != NODE_CONVERT && body.node_kind[right] != NODE_CHAR && !same { return refuse(^body, 207) }
+            if op >= 3 && op <= 6 && body.node_type[left] != TYPE_FLOAT && !number_positive_global(body, right) && !number_positive_convert(body, tables, right) { return refuse(^body, 207) }
+            if body.node_kind[right] != NODE_CONVERT && body.node_kind[right] != NODE_CHAR && !(body.node_kind[right] == NODE_CONST && type_sized(body.node_type[right]) && op != 11 && op != 12) && !same { return refuse(^body, 207) }
         }
     }
     if op >= 3 && op <= 6 && number_zero(body, tables, right) { return refuse(^body, 208) }
-    if op >= 13 && op <= 19 && body.node_kind[left] == NODE_LOCAL && body.node_kind[right] == NODE_LOCAL && body.node_a[left] == body.node_a[right] { return refuse(^body, 209) }
+    if op == 7 && body.node_kind[right] == NODE_LITERAL && body.node_b[right] & NUMBER_MINUS != U32{0} { return refuse(^body, 208) }
     if op == 11 || op == 12 {
         if body.node_kind[right] == NODE_LITERAL && body.node_b[right] != U32{0} { return refuse(^body, 208) }
         if type_sized(body.node_type[left]) && body.node_kind[right] == NODE_LITERAL && tables.ints[Int{body.node_a[right]}] >= 8 << (Int{body.node_type[left] - TYPE_SIZED} >> 1) { return refuse(^body, 208) }
@@ -210,22 +309,39 @@ number_binary: fn(body: ^Body, program: Program, tables: foundation.ASTTables, n
     }
     a: body.node_type[left]
     b: body.node_type[right]
+    comparison: op >= 13 && op <= 18
+    float_op: op <= 3 || comparison
+    cmp_widen: comparison && a != TYPE_SIZED + U32{6} && b != TYPE_SIZED + U32{6} && !(body.node_kind[left] == NODE_LITERAL && a == TYPE_INT) && !(body.node_kind[right] == NODE_LITERAL && b == TYPE_INT)
     ty: if {
         a == b -> a
         number_can_fit(body, tables, right, a) -> a
         number_can_fit(body, tables, left, b) -> b
+        comparison && number_local_fits(body, tables, right, a) -> a
+        comparison && number_local_fits(body, tables, left, b) -> b
+        float_op && a == TYPE_FLOAT && (safe_widen(b, a) || (type_number(b) && number_exact_float_lit(body, tables, right))) -> a
+        float_op && b == TYPE_FLOAT && (safe_widen(a, b) || (type_number(a) && number_exact_float_lit(body, tables, left))) -> b
         // Bare names and out-of-range literals need the contextual rules.
-        number_needs_context(body, left) || number_needs_context(body, right) -> TYPE_NONE
+        !cmp_widen && (number_needs_context(body, left) || number_needs_context(body, right)) -> TYPE_NONE
+        // Power does not widen mixed fixed widths.
+        op == 7 -> TYPE_NONE
         else -> number_join(a, b)
     }
     if ty == TYPE_NONE { return refuse(^body, 203) }
+    if op == 7 && type_sized(ty) && number_constant(body, left) && number_constant(body, right) { return refuse(^body, 207) }
+    if (op == 13 || op == 14) && ty == TYPE_FLOAT && !number_exact_float_lit(body, tables, left) && !number_exact_float_lit(body, tables, right) {
+        if a != b || !number_runtime_float(body, left) || !number_runtime_float(body, right) { return refuse(^body, 204) }
+        if !number_same_float_place(body, left, right) {
+            sign: if op == 13 { "==" } else { "!=" }
+            site: if tables.expr_tag[Int{node - tables.expr_base}] == .CompareChain { body.node_expr[right] } else { node }
+            body.reports.push(lint_new("L0502", row_span(tables, site), "Comparing floats with `{sign}` is unreliable", "Floating-point arithmetic is inexact; two values computed differently may not be bit-identical even when mathematically equal", "Compare within a tolerance scaled to the values: `math.abs(a - b) <= 1e-9 * max(math.abs(a), math.abs(b))`; compare with an exact literal such as `0.0` when that is the intent"))
+        }
+    }
     result: if {
         op <= 2 -> ty
         op == 3 && (type_sized(ty) || ty == TYPE_FLOAT) -> ty
         op == 4 -> ty
-        op == 5 || op == 6 || (op >= 8 && op <= 10) -> if type_number(ty) { ty } else { TYPE_NONE }
-        // `==` on two floats may owe a lint.
-        op == 13 || op == 14 -> if type_number(ty) { TYPE_BOOL } else { TYPE_NONE }
+        op == 5 || op == 6 || op == 7 || (op >= 8 && op <= 10) -> if type_number(ty) { ty } else { TYPE_NONE }
+        op == 13 || op == 14 -> if type_number(ty) || ty == TYPE_FLOAT { TYPE_BOOL } else { TYPE_NONE }
         op >= 15 && op <= 18 -> TYPE_BOOL
         else -> TYPE_NONE
     }
@@ -247,26 +363,24 @@ number_convert: fn(body: ^Body, program: Program, tables: foundation.ASTTables, 
             return given
         }
     }
-    if from == TYPE_FLOAT && ty == TYPE_FLOAT {
-        ^row: Int{body.node_expr[given] - tables.expr_base}
-        loop tables.expr_tag[row] == .Paren { row = Int{tables.expr_a[row] - tables.expr_base} }
-        if tables.expr_tag[row] == .Float { return given }
-    }
+    // A whole value of the requested type is already the constructor result.
+    // Keep its original expression so Machine can still decode the child.
+    if from == ty && (type_number(ty) || ty == TYPE_FLOAT) { return given }
     if !type_number(from) { return refuse(^body, 205) }
+    if body.node_kind[given] == NODE_LITERAL && type_sized(from) && type_sized(ty) && !safe_widen(from, ty) && !number_literal_fits(body, tables, given, ty) { return refuse(^body, 205) }
     if body.node_kind[given] != NODE_LITERAL && number_constant(body, given) {
         // Only a written integer takes the constructor's expected width.
         // A name is a checked conversion of the value of that name.
         named: body.node_kind[given] == NODE_CONST || body.node_kind[given] == NODE_LOCAL
-        if !named && !binary_kind(body.node_kind[given]) {
+        if !named && !binary_kind(body.node_kind[given]) && !safe_widen(from, ty) {
             if body.node_kind[given] != NODE_VALUE || body.node_b[given] != U32{0} || from != TYPE_INT || !type_sized(ty) || (ty & U32{1}) == U32{0} { return refuse(^body, 205) }
             operand: Int{body.node_a[given]}
             if body.node_kind[operand] != NODE_CONST && body.node_kind[operand] != NODE_LOCAL { return refuse(^body, 205) }
         }
     }
-    if from == ty { return refuse(^body, 205) }
     // Jet checks exactness even for an explicit Float constructor.
     if ty == TYPE_FLOAT && body.node_kind[given] == NODE_LITERAL && (body.node_b[given] & NUMBER_WIDE != U32{0} || tables.ints[Int{body.node_a[given]}] > (1 << 53)) { return refuse(^body, 210) }
-    if body.node_kind[given] == NODE_LITERAL && type_sized(ty) {
+    if body.node_kind[given] == NODE_LITERAL && from == TYPE_INT && type_sized(ty) {
         if !number_fits(^body, tables, given, ty) { return refuse(^body, 205) }
         return given
     }
@@ -275,7 +389,10 @@ number_convert: fn(body: ^Body, program: Program, tables: foundation.ASTTables, 
 
 // Check the original divisor before adding any generated conversion.
 number_compound: fn(body: ^Body, tables: foundation.ASTTables, op: Int, ty: U32, value: Int) -> Int {
-    if body.node_type[value] != ty && !number_can_fit(body, tables, value, ty) { return refuse(^body, 206) }
+    from: body.node_type[value]
+    // stmt_compound_widens treats two fixed widths separately.
+    widen: (!type_sized(from) || !type_sized(ty)) && safe_widen(from, ty)
+    if from != ty && !widen && !number_can_fit(body, tables, value, ty) { return refuse(^body, 206) }
     if !number_assign(^body, tables, op, ty, value) { return -1 }
     original: body.node_expr[value]
     number_widen(^body, value, ty, original)
@@ -286,7 +403,7 @@ number_assign: fn(body: ^Body, tables: foundation.ASTTables, op: Int, ty: U32, v
     // `op` is the operator's code plus one: 1 `+=`, 2 `-=`, 3 `*=`, 4 `/=`, 5 `/%=`, 6 `%=`, 7 `%%=`, 9 `&=`, 10 `|=`, 11 `~=`, 12 `<<=`, 13 `>>=`.
     literal: body.node_kind[value] == NODE_LITERAL
     // A number worked out before the run may be 0, and dividing by that owes L0532.
-    unproved: number_constant(body, value) && !number_positive_global(body, value) && (!literal || number_zero(body, tables, value))
+    unproved: number_constant(body, value) && !number_positive_global(body, value) && !number_positive_convert(body, tables, value) && (!literal || number_zero(body, tables, value))
     allowed: if {
         op <= 3 -> type_number(ty) || ty == TYPE_FLOAT
         // `Int / Int` is a Fraction, which no Int place takes.
@@ -331,26 +448,229 @@ number_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         if start < 0 { return -1 }
         end: expr(^body, ^program, file, names, tables, bounds.end.id, TYPE_NONE)
         if end < 0 { return -1 }
-        if !type_number(body.node_type[start]) || !type_number(body.node_type[end]) { return refuse(^body, 212) }
-        if number_constant(body, start) && number_constant(body, end) {
-            if body.node_kind[start] != NODE_LITERAL || body.node_kind[end] != NODE_LITERAL { return refuse(^body, 213) }
-            if (body.node_b[start] | body.node_b[end]) != U32{0} { return refuse(^body, 213) }
-            if tables.ints[Int{body.node_a[start]}] >= tables.ints[Int{body.node_a[end]}] { return refuse(^body, 213) }
+        if body.node_type[start] != TYPE_INT || body.node_type[end] != TYPE_INT { return refuse(^body, 212) }
+        // E0170 compares only written bounds. Parentheses preserve the row
+        // and number_unary folds a written minus into the literal.
+        if body.node_kind[start] == NODE_LITERAL && body.node_kind[end] == NODE_LITERAL {
+            if (body.node_b[start] | body.node_b[end]) & NUMBER_WIDE != U32{0} { return refuse(^body, 213) }
+            magnitude: tables.ints[Int{body.node_a[start]}]
+            lo: if body.node_b[start] & NUMBER_MINUS != U32{0} { -magnitude } else { magnitude }
+            upper: tables.ints[Int{body.node_a[end]}]
+            hi: if body.node_b[end] & NUMBER_MINUS != U32{0} { -upper } else { upper }
+            if lo > hi { return refuse(^body, 213) }
         }
         return node_add(^body, NODE_RANGE, TYPE_RANGE, U32{start}, U32{end}, node)
     }
     if tag == .UnitLit { return number_duration(^body, program, file, names, tables, node) }
-    // Compare chains need shared middle operands.
-    refuse(^body, 299)
+    if tag == .CompareChain { return number_compare_chain(^body, ^program, file, names, tables, node) }
+    refuse(^body, 29901)
+}
+
+// Whether an operand of a compare chain can be evaluated twice without side
+// effects or duplicate allocations.
+chain_pure_operand: fn(tables: foundation.ASTTables, expr_id: U32) -> Bool {
+    ^row: Int{expr_id - tables.expr_base}
+    loop {
+        tag: tables.expr_tag[row]
+        if tag == .Paren || tag == .Field {
+            row = Int{tables.expr_a[row] - tables.expr_base}
+        } else if tag == .Unary {
+            row = Int{tables.expr_b[row] - tables.expr_base}
+        } else if tag == .TypedLit {
+            // Only scalar constructors are safe to repeat between comparisons.
+            head: Int{tables.expr_a[row]}
+            if head == 0 || head > tables.list_type.len() { return false }
+            if tables.list_type[head - 1] == {
+                .Int | .IntN(_, _) | .Float -> {}
+                #CatchAll else -> { return false }
+            }
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) {
+                row = Int{inner.id - tables.expr_base}
+            } else { return false }
+        } else {
+            return tag == .Ident || tag == .Int || tag == .Float || tag == .Char || tag == .Bool
+        }
+    }
+}
+
+// One comparison step inside a compare chain, matching `expr_binary`.
+chain_compare_pair: fn(body: ^Body, program: Program, tables: foundation.ASTTables, span_node: U32, op: Int, left: Int, right: Int) -> Int {
+    ty: if type_number(body.node_type[left]) { body.node_type[right] } else { body.node_type[left] }
+    if type_number(ty) || ty == TYPE_FLOAT { return number_binary(^body, program, tables, span_node, op, left, right, TYPE_NONE) }
+    // Contextual typing below replaces the absence marker on either side.
+    absent: body.node_type[left] == TYPE_ABSENT || body.node_type[right] == TYPE_ABSENT
+    if body.node_type[left] != body.node_type[right] && !fits(program, ^body, tables, right, body.node_type[left]) && !fits(program, ^body, tables, left, body.node_type[right]) { return refuse(^body, 111001) }
+    if (op == 13 || op == 14) && program.type_kind[Int{body.node_type[left]}] == KIND_OPTION {
+        return option_compare(^body, program, span_node, op, left, right, absent)
+    }
+    same: (op == 13 || op == 14) && ty == TYPE_STRING && body.node_kind[left] != body.node_kind[right]
+    core: (op == 13 || op == 14) && body.node_type[left] == body.node_type[right] && (ty == TYPE_DYN || ordering_type(program, ty))
+    if !same && !core {
+        ordered: op >= 15 && op <= 18 && (ty == TYPE_CHAR || ty == TYPE_STRING)
+        ^remaining: 4096
+        if !ordered {
+            if op != 13 && op != 14 { return refuse(^body, 11291) }
+            // Views compare their elements. Keep the view itself as the operand.
+            ^part: body.node_type[left]
+            if view_type(program, part) {
+                row: Int{program.type_row[Int{part}]}
+                if program.core_start[row + 1] - program.core_start[row] != U32{1} { return refuse(^body, 11292) }
+                part = program.core_part[Int{program.core_start[row]}]
+            }
+            if !has_equality(program, part, ^remaining) { return refuse(^body, 11293) }
+        }
+        body.extended_comparison = true
+    }
+    node_add(^body, NODE_BINARY + U8{op}, TYPE_BOOL, U32{left}, U32{right}, span_node)
+}
+
+// Bind a compare-chain operand once into an unnamed read-only local.
+chain_bind_local: fn(body: ^Body, value: Int) -> Int {
+    ty: body.node_type[value]
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || !(plain_value(body, ty) || ty == TYPE_STRING) { return refuse(^body, 29902) }
+    loc: body.local_name.len()
+    body.local_name.push(U32{0})
+    body.local_type.push(ty)
+    body.local_flags.push(LOCAL_READ)
+    body.local_at.push(AT_UNKNOWN)
+    body.local_block.push(body.block)
+    own_add(^body, OWN_LOCAL, 0, U32{loc}, U32{0}, U32{0})
+    own_add(^body, OWN_BIND, 192, U32{value}, U32{loc}, body.block)
+    stmt_add(^body, STMT_LET, value, loc)
+    loc
+}
+
+// `a op0 b op1 c ...`: desugars into chained binary comparisons joined by `&&`.
+// Only the final node receives `node_expr = node` so `FromRows.test_row` finds it.
+number_compare_chain: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    chain: foundation.ast_expr_compare_chain(tables, foundation.ExprNode{id: node})
+    count: chain.ops.len()
+    if count < 1 || chain.operands.len() != count + 1 { return refuse(^body, 29903) }
+    loop hook in chain.hooks { if hook { return refuse(^body, 29904) } }
+    loop op in chain.ops {
+        code: Int{foundation.ast_enc_bin_op(op)}
+        if code < 13 || code > 18 { return refuse(^body, 29905) }
+    }
+    ^all_pure: true
+    loop idx in 1..<count {
+        if !chain_pure_operand(tables, chain.operands[idx].id) { all_pure = false }
+    }
+    if !all_pure {
+        // Bind non-pure first middle operand once at whole-expression position (`a op0 mid op1 c ...`).
+        // Later middle operands must stay pure so short-circuit evaluation never runs them eagerly.
+        if count < 2 || body.whole_expr != node { return refuse(^body, 29906) }
+        loop idx in 2..<count {
+            if !chain_pure_operand(tables, chain.operands[idx].id) { return refuse(^body, 29907) }
+        }
+        body.whole_expr = U32{0}
+        first_id: chain.operands[0].id
+        // The middle operand can change a local or field read by the first.
+        // Only literal reads can be delayed across that evaluation.
+        first_tag: tables.expr_tag[Int{bare(tables, first_id) - tables.expr_base}]
+        ^first_loc: -1
+        if first_tag != .Int && first_tag != .Float && first_tag != .Char && first_tag != .Bool {
+            first_raw: expr(^body, ^program, file, names, tables, first_id, TYPE_NONE)
+            if first_raw < 0 { return -1 }
+            first_loc = chain_bind_local(^body, first_raw)
+            if first_loc < 0 { return -1 }
+        }
+        mid_id: chain.operands[1].id
+        mid_raw: expr(^body, ^program, file, names, tables, mid_id, TYPE_NONE)
+        if mid_raw < 0 { return -1 }
+        mid_loc: chain_bind_local(^body, mid_raw)
+        if mid_loc < 0 { return -1 }
+        mty: body.local_type[mid_loc]
+        first_node: if first_loc >= 0 {
+            node_add(^body, NODE_LOCAL, body.local_type[first_loc], U32{first_loc}, U32{0}, first_id)
+        } else {
+            expr(^body, ^program, file, names, tables, first_id, TYPE_NONE)
+        }
+        if first_node < 0 { return -1 }
+        mid_read1: node_add(^body, NODE_LOCAL, mty, U32{mid_loc}, U32{0}, mid_id)
+        cmp0: chain_compare_pair(^body, program, tables, mid_id, Int{foundation.ast_enc_bin_op(chain.ops[0])}, first_node, mid_read1)
+        if cmp0 < 0 { return -1 }
+        ^acc_chain: cmp0
+        loop i in 1..<count {
+            outer: apart(^body)
+            lhs_i: if i == 1 {
+                node_add(^body, NODE_LOCAL, mty, U32{mid_loc}, U32{0}, mid_id)
+            } else {
+                expr(^body, ^program, file, names, tables, chain.operands[i].id, TYPE_NONE)
+            }
+            if lhs_i < 0 {
+                body.block = outer
+                return -1
+            }
+            lty_i: body.node_type[lhs_i]
+            rhs_id: chain.operands[i + 1].id
+            rhs_hint: if type_number(lty_i) { TYPE_NONE } else { lty_i }
+            rhs_i: expr(^body, ^program, file, names, tables, rhs_id, rhs_hint)
+            body.block = outer
+            if rhs_i < 0 { return -1 }
+            cmp_i: chain_compare_pair(^body, program, tables, rhs_id, Int{foundation.ast_enc_bin_op(chain.ops[i])}, lhs_i, rhs_i)
+            if cmp_i < 0 { return -1 }
+            join_expr: if i + 1 == count { node } else { rhs_id }
+            acc_chain = node_add(^body, NODE_BINARY + U8{20}, TYPE_BOOL, U32{acc_chain}, U32{cmp_i}, join_expr)
+        }
+        return acc_chain
+    }
+    ^acc: -1
+    loop i in 0..<count {
+        op_code: Int{foundation.ast_enc_bin_op(chain.ops[i])}
+        outer: body.block
+        if i > 0 { ^_: apart(^body) }
+        lhs: expr(^body, ^program, file, names, tables, chain.operands[i].id, TYPE_NONE)
+        if lhs < 0 {
+            body.block = outer
+            return -1
+        }
+        lty: body.node_type[lhs]
+        rhs_hint: if type_number(lty) { TYPE_NONE } else { lty }
+        rhs_id: chain.operands[i + 1].id
+        rhs: expr(^body, ^program, file, names, tables, rhs_id, rhs_hint)
+        body.block = outer
+        if rhs < 0 { return -1 }
+        cmp_expr: if count == 1 { node } else { rhs_id }
+        cmp: chain_compare_pair(^body, program, tables, cmp_expr, op_code, lhs, rhs)
+        if cmp < 0 { return -1 }
+        if i == 0 {
+            acc = cmp
+        } else {
+            join_expr: if i + 1 == count { node } else { rhs_id }
+            acc = node_add(^body, NODE_BINARY + U8{20}, TYPE_BOOL, U32{acc}, U32{cmp}, join_expr)
+        }
+    }
+    acc
 }
 
 // `200ms`: a Duration where Core's time units are the only ones in reach.
 number_duration: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     base: Int{tables.expr_a[Int{node - tables.expr_base}]}
-    head: names_mod.name_find(names, "Duration") ?? return refuse(^body, 299)
-    ty: program.core_types.get(head.id) ?? return refuse(^body, 299)
+    head: names_mod.name_find(names, "Duration") ?? return refuse(^body, 29908)
+    // The module member also identifies Duration when the record was
+    // registered under a qualified Core head.
+    ty: program.core_types.get(head.id) ?? {
+        home: names_mod.name_find(names, "core.time") ?? return refuse(^body, 29909)
+        decl: program.members.get((Int{MODULE_CORE | home.id} << 32) | Int{head.id}) ?? return refuse(^body, 29909)
+        if decl & U32{7} != DECL_OPAQUE { return refuse(^body, 29909) }
+        decl >> 3
+    }
     unit: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 3]})
-    if file_decl(program, file, U32{0}) != U32{0} || !(["ns", "us", "ms", "s", "min", "hour"]).contains(unit) { return refuse(^body, 299) }
+    // declare reserves key zero for a local unit family. Injected Core
+    // families do not shadow Time, and peer blocks follow Time in lookup.
+    if file.decl.get(U32{0}) != None { return refuse(^body, 29910) }
+    scale: if unit == {
+        "ns" -> 1
+        "us" -> 1000
+        "ms" -> 1000000
+        "s" -> 1000000000
+        "min" -> 60000000000
+        "hour" -> 3600000000000
+        else -> return refuse(^body, 29911)
+    }
+    // Keep fractional units and E1003 on the full checker path.
+    amount: foundation.ast_dec_opt_int(tables, tables.extra[base + 1]) ?? return refuse(^body, 29911)
+    if tables.extra[base + 2] != U32{0} || amount < 0 || amount > 9223372036854775807 /% scale { return refuse(^body, 29911) }
     node_add(^body, NODE_VALUE, ty, U32{0}, U32{0}, node)
 }
 }

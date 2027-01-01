@@ -1,0 +1,35 @@
+use {
+    args: core.args
+    process: core.process
+}
+
+#CLI
+Tool: struct {
+    #[Doc("workers"), Arg(env: "PROJECTION_JOBS")] jobs: Int{2},
+    #[Doc("details"), Arg(short: "v")] verbose: Bool,
+}
+
+run: fn() [FieldError]! {
+    shape: args.spec().option_int("jobs", "workers", "JOBS").fallback(Val("PROJECTION_JOBS"), Val("2"))
+        .flag_short("verbose", "v", "details")
+    grammar: args.CLISpec.of<Tool>()
+    marker: args.cli_parse_spec(grammar, [String]{args.raw_argv()[0].copy(), "--help"})
+    if args.cli_message(marker) != shape.help() { panic("help differs") }
+    if grammar.complete([String]{}, "") != shape.complete([String]{}, "") { panic("completion differs") }
+    if args.decode<Tool>() == {
+        .Err(errors) -> {
+            if shape.parse(process.args()) == .Err(error) {
+                if errors[0].reason != error.message { panic("refusals differ") }
+                print(error.message)
+            } else {
+                panic("only marker refused")
+            }
+        }
+        .Ok(decoded) -> {
+            parsed: shape.parse(process.args()) !! panic("only builder refused")
+            if parsed.option_int("jobs") != Val(decoded.jobs) || parsed.flag("verbose") != decoded.verbose { panic("values differ") }
+            merged: Tool.merge(decoded, Tool{jobs: 9, verbose: false})!
+            print("jobs={decoded.jobs} verbose={decoded.verbose} merged={merged.jobs}")
+        }
+    }
+}

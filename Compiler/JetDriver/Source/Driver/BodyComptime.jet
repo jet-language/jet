@@ -213,7 +213,7 @@ priv open_body_rows: fn(
 // The body sources at `rows` of `modules` (jet_driver_pending_comptime_body_rows).
 // Each source holds its own expression tables, so many copy on the threads.
 comptime_body_sources_at: fn(modules: [shared3.GraphModuleResult], rows: [BodySourceRow], compiler_threads: threads.CompilerThreads) -> [shared3.ComptimeBodySource] {
-    ways: threads.compiler_threads_admit(compiler_threads, rows.len(), rows.len(), 64, 0, 0)
+    ways: threads.compiler_threads_admit(compiler_threads, rows.len(), rows.len(), 8, 0, 0)
     if ways <= 1 { return comptime_body_sources_range(modules, rows, 0, rows.len()) }
     ^parts: [[shared3.ComptimeBodySource]]{}
     comptime_body_sources_parts(modules, rows, 0, ways, ^parts)
@@ -311,7 +311,7 @@ comptime_body_stage: fn(
 
 // Only this pass can have produced answers to its rule batches. Drain
 // the suffix in evaluation order and remap only the sites it produces.
-priv land_rules: fn(registration: ^shared3.RegistrationGraph, batches: [check_rules.CallRuleBatch], values: ^[shared3.ComptimeItemValue], first: Int) -> Bool {
+priv land_rules: fn(registration: ^shared3.RegistrationGraph, batches: [check_rules.CallRuleBatch], values: ^[shared3.ComptimeItemValue], first: Int, completed_sites: ^[String:Bool]) -> Bool {
     if batches.len() == 0 { return false }
     ^answers: [shared3.ComptimeItemValue]{}
     loop values.len() > first {
@@ -319,6 +319,23 @@ priv land_rules: fn(registration: ^shared3.RegistrationGraph, batches: [check_ru
         answers.push(^^answer)
     }
     answers.reverse()
+    // Record sites belonging to batches whose returned answer list matched
+    // every site in the batch, so accepted (`Absent`) answers from completed
+    // batches are distinguishable from unanswered fallback `Absent` entries.
+    loop answer in answers {
+        if answer.value == .List(list) {
+            loop batch in batches {
+                if batch.key == answer.key {
+                    if list.len() == batch.sites.len() {
+                        loop site in batch.sites {
+                            completed_sites["{names_mod.module_index(site.module_identity)}:{site.key}"] = true
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
     // A batch's answers land at its sites, whichever run they came from.
     reads: loop answer in answers { if answer.reads { break true } } ?? false
     ^td_land: [foundation.InternerDelta]{}
@@ -443,20 +460,7 @@ comptime_body_pass: fn(
         param_defaults.run_default_dedup_add(^td, registration, pending[index], ^known, default_cache, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases)
     }
     before_batches: run_sources.len()
-    ^td_b: [foundation.InternerDelta]{}
-    batches: check_rules.call_rule_batches(^td_b, registration, ^pending, pass, ^run_sources, current_graph.modules)
-    if td_b.pop() == .Val(d) {
-        ^mut_d: d
-        if type_id_ops.delta_has_rows(mut_d) {
-            remap: foundation.interner_merge_delta(^registration.interner, ^mut_d)
-            loop si in before_batches..<run_sources.len() {
-                run_sources[si].expected_type = foundation.type_id_remap(run_sources[si].expected_type, remap)
-                loop pi in 0..<run_sources[si].prepared.len() {
-                    run_sources[si].prepared[pi].ty = foundation.type_id_remap(run_sources[si].prepared[pi].ty, remap)
-                }
-            }
-        }
-    }
+    batches: shared4.prepare_rule_batches(^registration, current_graph.modules, pass, ^pending, ^run_sources, request.compiler_threads)
     if run_sources.len() == 0 && default_aliases.len() > 0 {
         ^trail: shared3.graph_trail_init()
         values.extend(^^ahead.values)
@@ -570,7 +574,8 @@ comptime_body_pass: fn(
     values = ^^run.values
     functions = ^^run.functions
     ^_: param_defaults.run_default_aliases_land(default_aliases, ^values)
-    rejected: land_rules(^registration, batches, ^values, earlier_count)
+    ^unused_completed_sites: [String:Bool]{}
+    rejected: land_rules(^registration, batches, ^values, earlier_count, ^unused_completed_sites)
     // A pass that ran only rules, none of which rejected a call or kept a
     // call's errors waiting, changes no checked body: the graph stands.
     if batches.len() > 0 && run_source_count == batches.len() && default_aliases.len() == 0 && ahead_count == 0 && !held && !rejected && current_graph.complete {
@@ -846,58 +851,37 @@ trace_body_begin: fn(trace_sink: trace_mod.CompilerTraceSink?, name: String, bod
     }
 }
 
-priv DirtyOwners: struct {
-    module_row: Int,
-    keys: [String],
-    accepted: Bool,
-    dirty_keys: names_mod.NameTable,
-}
-
-// Read the original checked bodies on workers. No site can be removed
-// until all of its owner's other sites have been classified.
-priv dirty_scan: fn(bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [DirtyOwners] {
-    ^rows: [DirtyOwners]{}
-    loop at in first..<end {
-        m: ordered[at]
-        ^keys: [String]{}
-        ^dirty_keys: names_mod.name_table_sized(16)
-        ^accepted: false
-        loop source in bodies.modules[m].comptime_body_sources {
-            if !shared3.comptime_key_set_has(landed, source.module_identity, source.key) { skip }
-            if source.rule == None || source.rule_held || shared3.comptime_key_set_has(changed_rules, source.module_identity, source.key) {
-                if names_mod.name_find(dirty_keys, source.function_key) == None {
-                    ^_: names_mod.name_intern(^dirty_keys, source.function_key)
-                    keys.push(source.function_key.copy())
-                }
-                skip
-            }
-            accepted = true
-        }
-        if accepted || keys.len() > 0 {
-            rows.push(DirtyOwners{module_row: m, keys: keys, accepted: accepted, dirty_keys: dirty_keys})
-        }
-    }
-    rows
-}
-
-priv dirty_parts: fn(bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[DirtyOwners]]) Err! {
-    end: first + (ordered.len() - first + ways - 1) /% ways
-    if end >= ordered.len() {
-        parts.push(dirty_scan(bodies, ordered, first, end, landed, changed_rules))
-        return
-    }
-    dirty_group: #Task(.Group) {
-        head: #Task dirty_scan(bodies, ordered, first, end, landed, changed_rules)
-        dirty_parts(bodies, ordered, end, ways - 1, landed, changed_rules, ^parts)!
-        parts.push(threads.compiler_threads_joined(^^head))
-    }
-}
-
 priv ReasonSpliceJob: struct {
     slot: Int,
     module_row: Int,
     checked: shared3.GraphModuleResult,
-    keys: [String],
+    keys: [String]{[String]{}},
+    can_splice: Bool,
+}
+
+// Classify every site before dropping accepted rules. The same worker owns
+// the module through compaction and splicing, including shared-answer sites.
+priv dirty_scan: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], landed: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) {
+    ^dirty_keys: names_mod.name_table_sized(16)
+    ^accepted: false
+    loop source in checked.comptime_body_sources {
+        if !shared3.comptime_key_set_has(landed, source.module_identity, source.key) { skip }
+        if source.rule == None || source.rule_held || shared3.comptime_key_set_has(changed_rules, source.module_identity, source.key) {
+            if names_mod.name_find(dirty_keys, source.function_key) == None {
+                ^_: names_mod.name_intern(^dirty_keys, source.function_key)
+                keys.push(source.function_key.copy())
+            }
+        } else {
+            accepted = true
+        }
+    }
+    if !accepted { return }
+    taken: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^checked.comptime_body_sources)
+    checked.comptime_body_sources.try_reserve(taken.len()) !! ()
+    loop source in ^^taken {
+        if source.rule != None && shared3.comptime_key_set_has(landed, source.module_identity, source.key) && names_mod.name_find(dirty_keys, source.function_key) == None { skip }
+        checked.comptime_body_sources.push(^^source)
+    }
 }
 
 priv reason_splice_chunk: fn(
@@ -912,9 +896,14 @@ priv reason_splice_chunk: fn(
 ) -> [ReasonSpliceJob] {
     ^owned: ^^jobs
     loop i in 0..<owned.len() {
-        local_splice.landed_splice_sites(interner, ^owned[i].checked, ^owned[i].keys, site_values, values, landed, host_sites, allow_value_splice, changed_rules)
+        ^keys: [String]{}
+        dirty_scan(^owned[i].checked, ^keys, landed, changed_rules)
+        if owned[i].can_splice && keys.len() > 0 {
+            local_splice.landed_splice_sites(interner, ^owned[i].checked, ^keys, site_values, values, landed, host_sites, allow_value_splice, changed_rules)
+        }
+        owned[i].keys = ^^keys
     }
-    owned
+    ^^owned
 }
 
 priv reason_splice_parts: fn(
@@ -956,12 +945,21 @@ priv recheck_landed: fn(
     core_cache: ^shared3.CoreBodiesCache,
     dirtied: ^Bool,
 ) -> shared3.RegistrationGraph Err! {
+    shared4.trace_step_begin(request.trace_sink, "comptime.body.splice_sites")
     ^landed: shared3.ComptimeKeySet{}
     ^changed_rules: shared3.ComptimeKeySet{}
     ^host_sites: shared3.ComptimeKeySet{}
     ^declarations: [U32:Bool]{}
+    ^dsl_landed: [{mod_id: U32, site: foundation.Span?}]{}
     ^candidates: [Int:Bool]{}
+    ^host_ty_cache: [U32:Bool]{}
+    empty_delta: [foundation.InternerDelta]{}
     loop vi in earlier_count..<values.len() {
+        if values[vi].kind == shared3.ComptimeItemKind.DSL {
+            site: if values[vi].place == .Val(p) { Val(p.site) } else { foundation.Span?{None} }
+            dsl_landed.push({mod_id: values[vi].module_identity.id, site: site})
+            skip
+        }
         if values[vi].kind != shared3.ComptimeItemKind.BodyExpression {
             declarations[values[vi].module_identity.id] = true
             skip
@@ -973,7 +971,15 @@ priv recheck_landed: fn(
                 loop m in index.owners[pair] { candidates[m] = true }
             }
         }
-        if shared3.compiler_host_value_held(graph.interner, [foundation.InternerDelta]{}, values[vi].ty) != None {
+        ty_id: values[vi].ty.id
+        is_host_ty: if host_ty_cache.get(ty_id) == .Val(cached) {
+            cached
+        } else {
+            held: shared3.compiler_host_value_held(graph.interner, empty_delta, values[vi].ty) != None
+            host_ty_cache[ty_id] = held
+            held
+        }
+        if is_host_ty {
             ^_: shared3.comptime_key_set_add(^host_sites, values[vi].module_identity, values[vi].key)
         }
         if values[vi].value == .Present(_) || values[vi].value == .Struct(_, _) {
@@ -985,87 +991,139 @@ priv recheck_landed: fn(
     ^declaration_modules: [Int]{}
     ^dirty_modules: [Int]{}
     ^owners: [[String]]{}
+    ^all_decls_indexed: true
     loop (id, _) in declarations {
-        if !index.modules.has_key(id) { skip }
+        if !index.modules.has_key(id) {
+            all_decls_indexed = false
+            skip
+        }
         loop m in index.modules[id] { declaration_modules.push(m) }
     }
-    ^ordered: [loop (m, _) in candidates { m }]
-    ordered.sort()
-    ^parts: [[DirtyOwners]]{}
-    tracing: if request.trace_sink == .Val(sink) { sink.functions() } else { false }
-    if ordered.len() > 0 {
-        ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 16, 0, 0)
-        dirty_parts(bodies, ordered, 0, ways, landed, changed_rules, ^parts)!
+    declaration_modules.sort()
+    ^decl_closure: [Int:Bool]{}
+    can_splice_non_decl: declarations.len() == 0 || (all_decls_indexed && bodies.wave_state.schedule.component.len() == bodies.modules.len())
+    if declarations.len() > 0 && can_splice_non_decl {
+        loop m in shared3.module_dirty_closure(bodies.wave_state.schedule, declaration_modules) {
+            decl_closure[m] = true
+        }
     }
-    site_values: if declarations.len() == 0 && !tracing {
-        shared3.landed_site_values(values, earlier_count, landed)
+    ^ordered: [loop (m, _) in candidates if !decl_closure.has_key(m) { m }]
+    ordered.sort()
+    tracing: if request.trace_sink == .Val(sink) { sink.functions() } else { false }
+    site_values: if ordered.len() > 0 && can_splice_non_decl && !tracing {
+        shared3.landed_site_values(values, earlier_count, landed, bodies.carried)
     } else { [Int:Int]{} }
     allow_value_splice: !request.recheck_verify
-    // Collect ordered dirty candidates, compacting accepted rule sites first.
-    ^pending_modules: [Int]{}
-    ^pending_keys: [[String]]{}
-    ^reason_slots: [Int]{}
-    loop {
-        ^part: parts.pop() ?? break
-        part.reverse()
-        loop {
-            ^row: part.pop() ?? break
-            m: row.module_row
-            if row.accepted {
-                // Keep the original sites for owners needing validation.
-                ^taken: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^bodies.modules[m].comptime_body_sources)
-                taken.reverse()
-                loop taken.len() > 0 {
-                    source: taken.pop() ?? break
-                    if source.rule != None && shared3.comptime_key_set_has(landed, source.module_identity, source.key) && names_mod.name_find(row.dirty_keys, source.function_key) == None { skip }
-                    bodies.modules[m].comptime_body_sources.push(source)
-                }
-            }
-            if row.keys.len() > 0 {
-                slot: pending_modules.len()
-                pending_modules.push(m)
-                pending_keys.push(replace(^row.keys, [String]{}))
-                if site_values.len() > 0 && !local_splice.landed_capturing(graph, m) {
-                    reason_slots.push(slot)
-                }
-            }
-        }
-    }
-    if reason_slots.len() > 0 {
-        reason_ways: if reason_slots.len() >= 2 { threads.compiler_threads_admit(request.compiler_threads, reason_slots.len(), reason_slots.len(), 2, 0, 0) } else { 1 }
-        if reason_ways <= 1 {
-            loop slot in reason_slots {
-                m: pending_modules[slot]
+    ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 1, 0, 0)
+    shared4.trace_step_begin(request.trace_sink, "comptime.body.splice_scan")
+    ^pending_keys: [loop _ in ordered { [String]{} }]
+    if ways == 1 {
+        loop (slot, m) in ordered {
+            dirty_scan(^bodies.modules[m], ^pending_keys[slot], landed, changed_rules)
+            if pending_keys[slot].len() > 0 && site_values.len() > 0 && !local_splice.landed_capturing(graph, m) {
                 local_splice.landed_splice_sites(graph.interner, ^bodies.modules[m], ^pending_keys[slot], site_values, values, landed, host_sites, allow_value_splice, changed_rules)
             }
-        } else {
-            ^buckets: [loop _ in 0..<reason_ways { [ReasonSpliceJob]{} }]
-            loop (i, slot) in reason_slots {
-                m: pending_modules[slot]
-                checked_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
-                keys_row: replace(^pending_keys[slot], [String]{})
-                buckets[i % reason_ways].push(ReasonSpliceJob{slot: slot, module_row: m, checked: ^^checked_row, keys: ^^keys_row})
+        }
+    } else {
+        weights: [loop m in ordered { 1 + bodies.modules[m].functions.len() + bodies.modules[m].comptime_body_sources.len() }]
+        ^buckets: [loop _ in 0..<ways { [ReasonSpliceJob]{} }]
+        ^loads: [loop _ in 0..<ways { 0 }]
+        loop slot in threads.compiler_threads_heaviest_first(weights) {
+            ^best: 0
+            loop bi in 1..<ways {
+                if loads[bi] < loads[best] { best = bi }
             }
-            ^done_reasons: [[ReasonSpliceJob]]{}
-            reason_splice_parts(graph.interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^buckets, ^done_reasons)
-            loop {
-                ^chunk: done_reasons.pop() ?? break
-                loop {
-                    job: chunk.pop() ?? break
-                    ^_: replace(^bodies.modules[job.module_row], ^^job.checked)
-                    pending_keys[job.slot] = ^^job.keys
-                }
+            m: ordered[slot]
+            at: buckets[best].len()
+            buckets[best].push(ReasonSpliceJob{slot: slot, module_row: m, checked: shared3.graph_module_result_empty(), can_splice: site_values.len() > 0 && !local_splice.landed_capturing(graph, m)})
+            swap(^buckets[best][at].checked, ^bodies.modules[m])
+            loads[best] += weights[slot]
+        }
+        ^done: [[ReasonSpliceJob]]{}
+        reason_splice_parts(graph.interner, site_values, values, landed, host_sites, allow_value_splice, changed_rules, ^buckets, ^done)
+        loop {
+            ^chunk: done.pop() ?? break
+            loop i in 0..<chunk.len() {
+                m: chunk[i].module_row
+                slot: chunk[i].slot
+                swap(^bodies.modules[m], ^chunk[i].checked)
+                swap(^pending_keys[slot], ^chunk[i].keys)
             }
         }
     }
-    loop slot in 0..<pending_modules.len() {
+    shared4.trace_step_end(request.trace_sink, "comptime.body.splice_scan", ordered.len())
+    loop (slot, m) in ordered {
         if pending_keys[slot].len() > 0 {
-            dirty_modules.push(pending_modules[slot])
+            dirty_modules.push(m)
             owners.push(replace(^pending_keys[slot], [String]{}))
         }
     }
+    if dsl_landed.len() > 0 {
+        ^dsl_owners_by_mod: [Int:[String]]{}
+        ^dsl_full_mod: [Int:Bool]{}
+        loop item in dsl_landed {
+            if !index.modules.has_key(item.mod_id) { skip }
+            loop m in index.modules[item.mod_id] {
+                if decl_closure.has_key(m) || dsl_full_mod.has_key(m) { skip }
+                res: local_splice.dsl_dirty_owners(bodies.modules[m], item.site)
+                if !res.matched { skip }
+                if res.full_module {
+                    dsl_full_mod[m] = true
+                    skip
+                }
+                if !dsl_owners_by_mod.has_key(m) { dsl_owners_by_mod[m] = [String]{} }
+                loop key in res.owners {
+                    if !dsl_owners_by_mod[m].contains(key) { dsl_owners_by_mod[m].push(key.copy()) }
+                }
+            }
+        }
+        if dsl_full_mod.len() > 0 || dsl_owners_by_mod.len() > 0 {
+            ^dirty_pos: [Int:Int]{}
+            loop (di, m) in dirty_modules { dirty_pos[m] = di }
+            ^dsl_mods: [Int]{}
+            loop (m, _) in dsl_full_mod { dsl_mods.push(m) }
+            loop (m, _) in dsl_owners_by_mod {
+                if !dsl_full_mod.has_key(m) { dsl_mods.push(m) }
+            }
+            dsl_mods.sort()
+            ^added_new_mod: false
+            loop m in dsl_mods {
+                if dirty_pos.get(m) == .Val(di) {
+                    if dsl_full_mod.has_key(m) {
+                        owners[di] = [String]{}
+                    } else {
+                        loop key in dsl_owners_by_mod[m] {
+                            if !owners[di].contains(key) { owners[di].push(key.copy()) }
+                        }
+                    }
+                } else {
+                    dirty_modules.push(m)
+                    if dsl_full_mod.has_key(m) {
+                        owners.push([String]{})
+                    } else {
+                        owners.push(dsl_owners_by_mod[m].copy())
+                    }
+                    added_new_mod = true
+                }
+            }
+            if added_new_mod && dirty_modules.len() > 1 {
+                ^pairs: [loop i in 0..<dirty_modules.len() { {m: dirty_modules[i], pos: i} }]
+                pairs.sort_by(fn(a: {m: Int, pos: Int}, b: {m: Int, pos: Int}) { a.m <=> b.m })
+                ^sorted_mods: [Int]{}
+                ^sorted_owners: [[String]]{}
+                sorted_mods.try_reserve(dirty_modules.len()) !! ()
+                sorted_owners.try_reserve(owners.len()) !! ()
+                loop pair in pairs {
+                    sorted_mods.push(pair.m)
+                    sorted_owners.push(replace(^owners[pair.pos], [String]{}))
+                }
+                dirty_modules = ^^sorted_mods
+                owners = ^^sorted_owners
+            }
+        }
+    }
+    shared4.trace_step_end(request.trace_sink, "comptime.body.splice_sites", ordered.len())
     if dirty_modules.len() == 0 && declaration_modules.len() == 0 { return ^^graph }
-    declaration_modules.sort()
     ^td_dirty: [foundation.InternerDelta]{}
     dirtied = true
     local_splice.recheck_landed_owners(^td_dirty, ^^graph, declaration_modules, ^^dirty_modules, ^^owners, host_sites, post_demand, earlier_count, ^values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
@@ -1363,27 +1421,139 @@ priv FromLiteralAlias: struct {
     place: shared3.ComptimeBodyPlace,
 }
 
-priv from_literal_cache_key: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String? {
-    if source.name != "from_literal" || source.rule != None || source.impure || source.local_value || source.local_binding || source.eval_module != None || source.site_owner != None || source.prepared.len() > 0 || source.runtime_locals.len() > 0 || foundation.type_is_none(source.expected_type) {
+priv open_body_has_any: fn(modules: [shared3.GraphModuleResult], closed: shared3.ComptimeKeySet) -> Bool {
+    loop checked in modules {
+        loop source in checked.comptime_body_sources {
+            if !shared3.comptime_key_set_has(closed, source.module_identity, source.key) && !shared3.comptime_generic_site(source) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv from_literal_receiver_leaf: fn(ast_names: names_mod.NameTable, source: shared3.ComptimeBodySource, expr: foundation.ExprNode) -> String? {
+    kind: foundation.ast_expr_kind(source.tables, expr)
+    if kind == .Ident {
+        recv_name: foundation.ast_over_name_text(ast_names, source.tables, foundation.ast_expr_ident(source.tables, expr).name)
+        loop local in source.runtime_locals {
+            if local == recv_name { return None }
+        }
+        loop prep in source.prepared {
+            if prep.name == recv_name { return None }
+        }
+        return Val(foundation.symbol_key_leaf(recv_name))
+    }
+    if kind == .Field {
+        fv: foundation.ast_expr_field(source.tables, expr)
+        if from_literal_receiver_leaf(ast_names, source, fv.base) == None { return None }
+        return Val(foundation.ast_over_name_text(ast_names, source.tables, fv.member))
+    }
+    None
+}
+
+priv from_literal_scalar_arg_key: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, arg_expr: foundation.ExprNode) -> String? {
+    arg_kind: foundation.ast_expr_kind(tables, arg_expr)
+    if arg_kind == .Paren {
+        return from_literal_scalar_arg_key(ast_names, tables, foundation.ast_expr_paren(tables, arg_expr).value)
+    }
+    if arg_kind == .Int {
+        iv: foundation.ast_expr_int(tables, arg_expr)
+        if iv.width != None {
+            raw_txt: foundation.ast_over_name_text(ast_names, tables, iv.raw)
+            if raw_txt == "" { return None }
+            return Val("IW:{raw_txt}")
+        }
+        return Val("I:{iv.value}")
+    }
+    if arg_kind == .Float {
+        fv: foundation.ast_expr_float(tables, arg_expr)
+        raw_txt: foundation.ast_over_name_text(ast_names, tables, fv.raw)
+        prefix: if fv.is_f32 { "F32:" } else { "F:" }
+        return Val("{prefix}{if raw_txt != "" { raw_txt } else { "{fv.value}" }}")
+    }
+    if arg_kind == .Unary {
+        uv: foundation.ast_expr_unary(tables, arg_expr)
+        if uv.op != foundation.UnOp.Neg { return None }
+        inner_kind: foundation.ast_expr_kind(tables, uv.operand)
+        if inner_kind != .Int && inner_kind != .Float { return None }
+        inner_key: from_literal_scalar_arg_key(ast_names, tables, uv.operand) ?? return None
+        return Val("N:{inner_key}")
+    }
+    if arg_kind == .Bool {
+        bv: foundation.ast_expr_bool(tables, arg_expr)
+        return Val(if bv.value { "B:1" } else { "B:0" })
+    }
+    if arg_kind == .Char {
+        cv: foundation.ast_expr_char(tables, arg_expr)
+        return Val("C:{foundation.ast_over_name_text(ast_names, tables, cv.value)}")
+    }
+    if arg_kind == .Str {
+        parts: foundation.ast_view_owned(foundation.ast_expr_str(tables, arg_expr).parts)
+        ^pieces: [String]{}
+        loop part in parts {
+            if part == .Lit(lit_name) {
+                pieces.push(foundation.ast_over_name_text(ast_names, tables, lit_name))
+            } else {
+                return None
+            }
+        }
+        return Val("S:{pieces.join("")}")
+    }
+    None
+}
+
+priv from_literal_pure_arg_key: fn(ast_names: names_mod.NameTable, source: shared3.ComptimeBodySource) -> String? {
+    if foundation.ast_expr_kind(source.tables, source.expression) != .MethodCall { return None }
+    call: foundation.ast_expr_method_call(source.tables, source.expression)
+    if foundation.ast_over_name_text(ast_names, source.tables, call.method) != "from_literal" { return None }
+    args: foundation.ast_view_owned(call.args)
+    if args.len() != 1 || args[0].spread || args[0].label != None { return None }
+    recv_leaf: from_literal_receiver_leaf(ast_names, source, call.receiver) ?? return None
+    arg_key: from_literal_scalar_arg_key(ast_names, source.tables, args[0].expr) ?? return None
+    // `source.expected_type.id` already uniquely pins the target nominal type
+    // and its declaring module across all callers; only distinguish an explicit
+    // `eval_module` override so cross-module literal hooks deduplicate.
+    eval_mod_id: if source.eval_module == .Val(em) { em.id } else { 0 }
+    Val("{eval_mod_id}\t{recv_leaf}\t{arg_key}")
+}
+
+priv from_literal_cache_key_in: fn(ast_names: names_mod.NameTable, source: shared3.ComptimeBodySource) -> String? {
+    if source.name != "from_literal" || source.rule != None || source.impure || source.local_value || source.local_binding || source.site_owner != None || foundation.type_is_none(source.expected_type) || shared3.comptime_generic_site(source) {
         return None
     }
-    mod_idx: shared3.registration_module_index2(graph, source.module_identity) ?? return None
-    literal_text: shared3.stmt_source_text(graph.modules[mod_idx].source_bytes, source.span) ?? return None
-    Val("{source.expected_type.id}\n{literal_text.trim()}")
+    arg_key: from_literal_pure_arg_key(ast_names, source) ?? return None
+    Val("{source.expected_type.id}\n{arg_key}")
+}
+
+priv from_literal_cache_key: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String? {
+    from_literal_cache_key_in(graph.interner.names, source)
 }
 
 priv from_literal_aliases_land: fn(aliases: [FromLiteralAlias], values: ^[shared3.ComptimeItemValue]) -> Int {
     if aliases.len() == 0 { return 0 }
     existing_count: values.len()
-    ^by_key: [String:Int]{}
+    if existing_count == 0 { return 0 }
+    ^needed_mods: [Int:Bool]{}
+    ^needed_keys: [String:Bool]{}
+    loop alias in aliases {
+        needed_mods[names_mod.module_index(alias.primary_module)] = true
+        needed_keys[alias.primary_key.copy()] = true
+    }
+    ^by_key: [Int:[String:Int]]{}
     loop index in 0..<existing_count {
-        k: "{names_mod.module_index(values[index].module_identity)}:{values[index].key}"
-        if !by_key.has_key(k) { by_key[k] = index }
+        mod_idx: names_mod.module_index(values[index].module_identity)
+        if !needed_mods.has_key(mod_idx) || !needed_keys.has_key(values[index].key) { skip }
+        if !by_key.has_key(mod_idx) { by_key[mod_idx] = [String:Int]{} }
+        if !by_key[mod_idx].has_key(values[index].key) {
+            by_key[mod_idx][values[index].key.copy()] = index
+        }
     }
     ^landed: 0
     loop alias in aliases {
-        lookup: "{names_mod.module_index(alias.primary_module)}:{alias.primary_key}"
-        row: by_key.get(lookup) ?? skip
+        mod_idx: names_mod.module_index(alias.primary_module)
+        if !by_key.has_key(mod_idx) { skip }
+        row: by_key[mod_idx].get(alias.primary_key) ?? skip
         values.push(shared3.ComptimeItemValue{
             module_identity: alias.module_identity,
             key: "{alias.key}",
@@ -1399,11 +1569,550 @@ priv from_literal_aliases_land: fn(aliases: [FromLiteralAlias], values: ^[shared
     landed
 }
 
-// Exact payload key for a pure, non-lowering, non-paired `#Rule` check that
+// Statically proven projection of a non-paired `#Rule` marker's `check` body
+// onto the fields of `CompilerCall` it can actually observe before accepting.
+// Rejected calls and calls that read comptime inputs are never cached and are
+// always re-evaluated individually with their exact original `CompilerCall`.
+RuleProjection: enum {
+    Exact,
+    NameOnly,
+    ArgTypesOnly,
+    ArgTypes,
+    LocationFree,
+}
+
+priv RuleScanState: struct {
+    exact: Bool{false},
+    reads_name: Bool{false},
+    reads_callee: Bool{false},
+    reads_arg_count: Bool{false},
+    reads_arg_types: Bool{false},
+    reads_arg_details: Bool{false},
+    reads_type_args: Bool{false},
+    reads_loops: Bool{false},
+}
+
+priv rule_expr_is_ident: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, target: String) -> Bool {
+    foundation.ast_expr_kind(tables, expr) == .Ident && foundation.ast_over_name_text(ast_names, tables, foundation.ast_expr_ident(tables, expr).name) == target
+}
+
+priv rule_expr_is_field_of_ident: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, target: String, member: String) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) != .Field { return false }
+    fv: foundation.ast_expr_field(tables, expr)
+    foundation.ast_over_name_text(ast_names, tables, fv.member) == member && rule_expr_is_ident(ast_names, tables, fv.base, target)
+}
+
+priv rule_scan_stmts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, stmts: [foundation.StmtNode], call_param: String, state: ^RuleScanState) {
+    loop stmt in stmts {
+        if state.exact { return }
+        kind: foundation.ast_stmt_kind(tables, stmt)
+        if kind == .Expr {
+            rule_scan_expr(ast_names, tables, foundation.ast_stmt_expr(tables, stmt).expr, call_param, ^state)
+        } else if kind == .Val {
+            b: foundation.ast_stmt_val(tables, stmt).binding
+            if foundation.ast_over_name_text(ast_names, tables, b.name) == call_param {
+                state.exact = true
+                return
+            }
+            rule_scan_expr(ast_names, tables, b.init, call_param, ^state)
+        } else if kind == .Assign {
+            av: foundation.ast_stmt_assign(tables, stmt)
+            rule_scan_expr(ast_names, tables, av.place, call_param, ^state)
+            rule_scan_expr(ast_names, tables, av.value, call_param, ^state)
+        } else if kind == .Return {
+            rv: foundation.ast_stmt_return(tables, stmt)
+            if rv.value == .Val(val_expr) {
+                rule_scan_expr(ast_names, tables, val_expr, call_param, ^state)
+            }
+        } else {
+            state.exact = true
+            return
+        }
+    }
+}
+
+priv rule_scan_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, call_param: String, state: ^RuleScanState) {
+    if state.exact { return }
+    kind: foundation.ast_expr_kind(tables, expr)
+    if kind == .Int || kind == .Float || kind == .Bool || kind == .Unit || kind == .Char || kind == .Absent || kind == .Todo || kind == .NoElse || kind == .TypeValue || kind == .ComptimeName {
+        return
+    }
+    if kind == .Str {
+        parts: foundation.ast_view_owned(foundation.ast_expr_str(tables, expr).parts)
+        loop part in parts {
+            if part == .Interp(inner, _) {
+                rule_scan_expr(ast_names, tables, inner, call_param, ^state)
+            }
+        }
+        return
+    }
+    if kind == .Ident {
+        if foundation.ast_over_name_text(ast_names, tables, foundation.ast_expr_ident(tables, expr).name) == call_param {
+            state.exact = true
+        }
+        return
+    }
+    if kind == .Paren {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_paren(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Unary {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_unary(tables, expr).operand, call_param, ^state)
+        return
+    }
+    if kind == .Binary {
+        bv: foundation.ast_expr_binary(tables, expr)
+        rule_scan_expr(ast_names, tables, bv.left, call_param, ^state)
+        rule_scan_expr(ast_names, tables, bv.right, call_param, ^state)
+        return
+    }
+    if kind == .CompareChain {
+        cc: foundation.ast_expr_compare_chain(tables, expr)
+        ops: foundation.ast_view_owned(cc.operands)
+        loop op in ops { rule_scan_expr(ast_names, tables, op, call_param, ^state) }
+        return
+    }
+    if kind == .Field {
+        fv: foundation.ast_expr_field(tables, expr)
+        member: foundation.ast_over_name_text(ast_names, tables, fv.member)
+        // `call.name.text`
+        if member == "text" && rule_expr_is_field_of_ident(ast_names, tables, fv.base, call_param, "name") {
+            state.reads_name = true
+            return
+        }
+        // `call.callee`, `call.type_args`, `call.loops`
+        if rule_expr_is_ident(ast_names, tables, fv.base, call_param) {
+            if member == "callee" {
+                state.reads_callee = true
+                return
+            }
+            if member == "type_args" {
+                state.reads_type_args = true
+                return
+            }
+            if member == "loops" {
+                state.reads_loops = true
+                return
+            }
+            state.exact = true
+            return
+        }
+        // `call.args[i].type` / `.label` / `.value` / `.written` / `.expr`
+        if foundation.ast_expr_kind(tables, fv.base) == .Index {
+            ix: foundation.ast_expr_index(tables, fv.base)
+            if rule_expr_is_field_of_ident(ast_names, tables, ix.base, call_param, "args") {
+                if member == "type" {
+                    state.reads_arg_types = true
+                    rule_scan_expr(ast_names, tables, ix.index, call_param, ^state)
+                    return
+                }
+                if member == "label" || member == "value" {
+                    state.reads_arg_details = true
+                    rule_scan_expr(ast_names, tables, ix.index, call_param, ^state)
+                    return
+                }
+                state.exact = true
+                return
+            }
+        }
+        rule_scan_expr(ast_names, tables, fv.base, call_param, ^state)
+        return
+    }
+    if kind == .OptField {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_opt_field(tables, expr).base, call_param, ^state)
+        return
+    }
+    if kind == .Index {
+        ix: foundation.ast_expr_index(tables, expr)
+        rule_scan_expr(ast_names, tables, ix.base, call_param, ^state)
+        rule_scan_expr(ast_names, tables, ix.index, call_param, ^state)
+        return
+    }
+    if kind == .Range {
+        rv: foundation.ast_expr_range(tables, expr)
+        rule_scan_expr(ast_names, tables, rv.start, call_param, ^state)
+        rule_scan_expr(ast_names, tables, rv.end, call_param, ^state)
+        return
+    }
+    if kind == .Call {
+        cv: foundation.ast_expr_call(tables, expr)
+        callee: foundation.ast_over_name_text(ast_names, tables, cv.call.name)
+        if callee == "record" {
+            state.exact = true
+            return
+        }
+        is_reject: callee == "reject"
+        loop arg in cv.call.args {
+            if is_reject && arg.label == .Val(lbl) {
+                lbl_name: foundation.ast_over_name_text(ast_names, tables, lbl.name)
+                if lbl_name == "at" || lbl_name == "also" {
+                    // `reject(..., at: call / call.name / call.args[i])` is only
+                    // evaluated on a rejection; accepted calls never reach it.
+                    if rule_expr_is_ident(ast_names, tables, arg.expr, call_param) || rule_expr_is_field_of_ident(ast_names, tables, arg.expr, call_param, "name") {
+                        skip
+                    }
+                    if foundation.ast_expr_kind(tables, arg.expr) == .Index {
+                        ix: foundation.ast_expr_index(tables, arg.expr)
+                        if rule_expr_is_field_of_ident(ast_names, tables, ix.base, call_param, "args") {
+                            rule_scan_expr(ast_names, tables, ix.index, call_param, ^state)
+                            skip
+                        }
+                    }
+                }
+            }
+            rule_scan_expr(ast_names, tables, arg.expr, call_param, ^state)
+        }
+        return
+    }
+    if kind == .MethodCall {
+        mc: foundation.ast_expr_method_call(tables, expr)
+        method_name: foundation.ast_over_name_text(ast_names, tables, mc.method)
+        args: foundation.ast_view_owned(mc.args)
+        if rule_expr_is_ident(ast_names, tables, mc.receiver, "compiler") {
+            state.exact = true
+            return
+        }
+        // `call.args.len()`
+        if method_name == "len" && args.len() == 0 && rule_expr_is_field_of_ident(ast_names, tables, mc.receiver, call_param, "args") {
+            state.reads_arg_count = true
+            return
+        }
+        rule_scan_expr(ast_names, tables, mc.receiver, call_param, ^state)
+        loop arg in args { rule_scan_expr(ast_names, tables, arg.expr, call_param, ^state) }
+        return
+    }
+    if kind == .OptMethodCall {
+        mc: foundation.ast_expr_opt_method_call(tables, expr)
+        args: foundation.ast_view_owned(mc.args)
+        rule_scan_expr(ast_names, tables, mc.receiver, call_param, ^state)
+        loop arg in args { rule_scan_expr(ast_names, tables, arg.expr, call_param, ^state) }
+        return
+    }
+    if kind == .StructLit {
+        sl: foundation.ast_expr_struct_lit(tables, expr)
+        fields: foundation.ast_view_owned(sl.fields)
+        loop f in fields { rule_scan_expr(ast_names, tables, f.value, call_param, ^state) }
+        return
+    }
+    if kind == .EnumLit {
+        el: foundation.ast_expr_enum_lit(tables, expr)
+        args: foundation.ast_view_owned(el.args)
+        loop a in args {
+            if a == {
+                .Positional(v) -> rule_scan_expr(ast_names, tables, v, call_param, ^state)
+                .Named(_, v) -> rule_scan_expr(ast_names, tables, v, call_param, ^state)
+            }
+        }
+        return
+    }
+    if kind == .Present {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_present(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Ok {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_ok(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Err {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_err(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Try {
+        tv: foundation.ast_expr_try(tables, expr)
+        rule_scan_expr(ast_names, tables, tv.value, call_param, ^state)
+        if tv.context == .Val(ctx) { rule_scan_expr(ast_names, tables, ctx, call_param, ^state) }
+        return
+    }
+    if kind == .Deref {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_deref(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Copy {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_copy(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .Place {
+        rule_scan_expr(ast_names, tables, foundation.ast_expr_place(tables, expr).value, call_param, ^state)
+        return
+    }
+    if kind == .OrFallback {
+        ov: foundation.ast_expr_or_fallback(tables, expr)
+        rule_scan_expr(ast_names, tables, ov.value, call_param, ^state)
+        if ov.fallback == {
+            .Value(v) -> rule_scan_expr(ast_names, tables, v, call_param, ^state)
+            .Block(body, val_opt, _) -> {
+                rule_scan_stmts(ast_names, tables, body, call_param, ^state)
+                if val_opt == .Val(v) { rule_scan_expr(ast_names, tables, v, call_param, ^state) }
+            }
+            .Return(val_opt, _) -> {
+                if val_opt == .Val(v) { rule_scan_expr(ast_names, tables, v, call_param, ^state) }
+            }
+            .Panic(_, args) -> {
+                loop a in args { rule_scan_expr(ast_names, tables, a.expr, call_param, ^state) }
+            }
+            .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        }
+        return
+    }
+    if kind == .PatternTest {
+        pt: foundation.ast_expr_pattern_test(tables, expr)
+        rule_scan_expr(ast_names, tables, pt.subject, call_param, ^state)
+        return
+    }
+    if kind == .ListLit {
+        ll: foundation.ast_expr_list_lit(tables, expr)
+        elems: foundation.ast_view_owned(ll.elements)
+        loop elem in elems { rule_scan_expr(ast_names, tables, elem, call_param, ^state) }
+        return
+    }
+    if kind == .TupleLit {
+        tl: foundation.ast_expr_tuple_lit(tables, expr)
+        fields: foundation.ast_view_owned(tl.fields)
+        loop f in fields { rule_scan_expr(ast_names, tables, f.value, call_param, ^state) }
+        return
+    }
+    if kind == .If {
+        ifv: foundation.ast_expr_if(tables, expr)
+        rule_scan_expr(ast_names, tables, ifv.cond, call_param, ^state)
+        rule_scan_stmts(ast_names, tables, foundation.ast_view_owned(ifv.then_body), call_param, ^state)
+        rule_scan_expr(ast_names, tables, ifv.then_value, call_param, ^state)
+        rule_scan_stmts(ast_names, tables, foundation.ast_view_owned(ifv.else_body), call_param, ^state)
+        rule_scan_expr(ast_names, tables, ifv.else_value, call_param, ^state)
+        return
+    }
+    state.exact = true
+}
+
+priv rule_trait_is_marker: fn(trait_name: String) -> Bool {
+    trait_name == "Marker" || trait_name.ends_with(".Marker")
+}
+
+priv rule_analyze_projection: fn(graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, marker: String) -> RuleProjection {
+    mod_idx: shared3.registration_module_index2(graph, module_identity) ?? return RuleProjection.Exact
+    ^found_decl: [foundation.Func]{}
+    ^found_body: [foundation.StmtNode]{}
+    ^found_span: foundation.Span{start: -1, end: -1}
+    ^matches: 0
+    // 1. Out-of-line `impl MarkerType.Marker { check: ... }` blocks.
+    loop imp in graph.modules[mod_idx].impls {
+        if imp.target_type_name != marker { skip }
+        tname: imp.trait_name ?? skip
+        if !rule_trait_is_marker(tname) { skip }
+        loop method in imp.methods {
+            if shared3.graph_name_text(graph, method.declaration.name) == "check" {
+                if matches > 0 && method.declaration.span == found_span { skip }
+                matches += 1
+                if matches == 1 {
+                    found_span = method.declaration.span
+                    found_decl.push(method.declaration.copy())
+                    found_body = shared3.registration_function_body(graph.modules[mod_idx], method)
+                }
+            }
+        }
+    }
+    // 2. Inline `impl Marker { check: ... }` blocks inside `struct` / `enum`
+    //    definitions (such as `ReadOnlyHandle`, `WriteOnlyHandle`, `EncodeCheck`).
+    loop item in graph.modules[mod_idx].program.items {
+        if item == {
+            .Struct(def) -> {
+                if shared3.graph_name_text(graph, def.name) != marker { skip }
+                loop block in def.trait_impls {
+                    if !rule_trait_is_marker(shared3.graph_name_text(graph, block.trait_name)) { skip }
+                    loop method_decl in block.methods {
+                        if shared3.graph_name_text(graph, method_decl.name) == "check" {
+                            if matches > 0 && method_decl.span == found_span { skip }
+                            matches += 1
+                            if matches == 1 {
+                                found_span = method_decl.span
+                                found_decl.push(method_decl.copy())
+                                found_body = method_decl.body.copy()
+                            }
+                        }
+                    }
+                }
+            }
+            .Enum(def) -> {
+                if shared3.graph_name_text(graph, def.name) != marker { skip }
+                loop block in def.trait_impls {
+                    if !rule_trait_is_marker(shared3.graph_name_text(graph, block.trait_name)) { skip }
+                    loop method_decl in block.methods {
+                        if shared3.graph_name_text(graph, method_decl.name) == "check" {
+                            if matches > 0 && method_decl.span == found_span { skip }
+                            matches += 1
+                            if matches == 1 {
+                                found_span = method_decl.span
+                                found_decl.push(method_decl.copy())
+                                found_body = method_decl.body.copy()
+                            }
+                        }
+                    }
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    if matches != 1 || found_decl.len() != 1 { return RuleProjection.Exact }
+    decl: found_decl[0]
+    if decl.params.len() != 2 || decl.inline_foreign != None || found_body.len() == 0 {
+        return RuleProjection.Exact
+    }
+    call_param: shared3.graph_name_text(graph, decl.params[1].name)
+    ^state: RuleScanState{}
+    rule_scan_stmts(graph.interner.names, graph.modules[mod_idx].program.tables, found_body, call_param, ^state)
+    if state.exact { return RuleProjection.Exact }
+    if !state.reads_callee && !state.reads_arg_count && !state.reads_arg_types && !state.reads_arg_details && !state.reads_type_args && !state.reads_loops {
+        return RuleProjection.NameOnly
+    }
+    if !state.reads_callee && !state.reads_arg_details && !state.reads_type_args && !state.reads_loops {
+        if !state.reads_name {
+            return RuleProjection.ArgTypesOnly
+        }
+        return RuleProjection.ArgTypes
+    }
+    RuleProjection.LocationFree
+}
+
+priv rule_projection_key: fn(module_identity: names_mod.ModuleID, marker: String) -> String {
+    "{module_identity.id}\t{marker}"
+}
+
+// Analyze each previously unseen marker once. Keep the graph borrowed
+// across tasks and publish results in first-site order before probing.
+priv rule_projection_range: fn(graph: shared3.RegistrationGraph, pending: [shared3.ComptimeBodySource], indices: [Int], first: Int, last: Int) -> [RuleProjection] {
+    [loop i in first..<last {
+        if pending[indices[i]].rule == .Val(site) {
+            rule_analyze_projection(graph, site.module_identity, site.marker)
+        } else { RuleProjection.Exact }
+    }]
+}
+
+priv rule_projection_parts: fn(graph: shared3.RegistrationGraph, pending: [shared3.ComptimeBodySource], indices: [Int], first: Int, ways: Int, parts: ^[[RuleProjection]]) {
+    last: first + (indices.len() - first + ways - 1) /% ways
+    if ways <= 1 || last >= indices.len() {
+        parts.push(rule_projection_range(graph, pending, indices, first, indices.len()))
+        return
+    }
+    rule_projection_group: #Task(.Group) {
+        head: #Task rule_projection_range(graph, pending, indices, first, last)
+        rule_projection_parts(graph, pending, indices, last, ways - 1, ^parts)
+        parts.push(threads.compiler_threads_joined(^^head))
+    }
+}
+
+priv rule_site_call_name: fn(site: shared3.ComptimeRuleSite) -> String? {
+    if site.call.words.len() <= 7 { return None }
+    ni: site.call.words[7]
+    if ni < 0 || ni >= site.call.texts.len() { return None }
+    Val(site.call.texts[ni].copy())
+}
+
+priv rule_site_arg_types: fn(site: shared3.ComptimeRuleSite) -> [foundation.TComptimeValue]? {
+    if site.call.words.len() <= shared3.CALL_RULE_COUNT_WORD { return None }
+    count: site.call.words[shared3.CALL_RULE_COUNT_WORD]
+    if count < 0 { return None }
+    ^out: [foundation.TComptimeValue]{}
+    out.try_reserve(count) !! ()
+    loop arg in 0..<count {
+        base: shared3.CALL_RULE_ARGS_WORD + shared3.CALL_RULE_ARG_WORDS * arg
+        if base + 1 >= site.call.words.len() { return None }
+        ti: site.call.words[base + 1]
+        if ti < 0 || ti >= site.call.types.len() { return None }
+        out.push(site.call.types[ti].copy())
+    }
+    Val(^^out)
+}
+
+priv RuleLocFreeNorm: struct {
+    words: [Int],
+    texts: [String],
+}
+
+priv rule_loc_free_intern_text: fn(texts: ^[String], text: String) -> Int {
+    loop (i, existing) in texts {
+        if existing == text { return i }
+    }
+    texts.push(text.copy())
+    texts.len() - 1
+}
+
+priv rule_site_loc_free_norm: fn(site: shared3.ComptimeRuleSite) -> RuleLocFreeNorm? {
+    w: site.call.words
+    if w.len() < shared3.CALL_RULE_ARGS_WORD { return None }
+    if site.call.written.len() > 0 || site.call.exprs.len() > 0 || w[shared3.CALL_RULE_SOURCE_WORD] != 0 {
+        return None
+    }
+    count: w[shared3.CALL_RULE_COUNT_WORD]
+    has_recv: w[shared3.CALL_RULE_HAS_RECEIVER_WORD]
+    loops_n: w[shared3.CALL_RULE_LOOPS_WORD]
+    keys_at: shared3.CALL_RULE_ARGS_WORD + shared3.CALL_RULE_ARG_WORDS * count
+    if keys_at >= w.len() { return None }
+    types_at: keys_at + 1 + w[keys_at]
+    if types_at >= w.len() { return None }
+    loops_at: types_at + 1 + w[types_at]
+    if loops_at + loops_n > w.len() { return None }
+    if w[2] < 0 || w[2] >= site.call.texts.len() || w[7] < 0 || w[7] >= site.call.texts.len() {
+        return None
+    }
+    ^texts: [String]{}
+    callee_i: rule_loc_free_intern_text(^texts, site.call.texts[w[2]])
+    name_i: rule_loc_free_intern_text(^texts, site.call.texts[w[7]])
+    ^norm: [Int]{callee_i, name_i, has_recv, count, loops_n}
+    if has_recv == 1 {
+        rb: shared3.CALL_RULE_RECEIVER_WORD
+        rlbl: if w[rb] > 0 {
+            if w[rb] - 1 >= site.call.texts.len() { return None }
+            rule_loc_free_intern_text(^texts, site.call.texts[w[rb] - 1]) + 1
+        } else { 0 }
+        norm.push(rlbl)
+        norm.push(w[rb + 1])
+        norm.push(w[rb + 2])
+    }
+    loop arg in 0..<count {
+        ab: shared3.CALL_RULE_ARGS_WORD + shared3.CALL_RULE_ARG_WORDS * arg
+        albl: if w[ab] > 0 {
+            if w[ab] - 1 >= site.call.texts.len() { return None }
+            rule_loc_free_intern_text(^texts, site.call.texts[w[ab] - 1]) + 1
+        } else { 0 }
+        norm.push(albl)
+        norm.push(w[ab + 1])
+        norm.push(w[ab + 2])
+    }
+    norm.push(w[types_at])
+    loop k in 0..<w[types_at] { norm.push(w[types_at + 1 + k]) }
+    loop k in 0..<loops_n { norm.push(w[loops_at + k]) }
+    Val(RuleLocFreeNorm{words: ^^norm, texts: ^^texts})
+}
+
+priv rule_site_effective_projection: fn(site: shared3.ComptimeRuleSite, projections: [String:RuleProjection]) -> RuleProjection {
+    proj: projections.get(rule_projection_key(site.module_identity, site.marker)) ?? RuleProjection.Exact
+    if proj == {
+        .NameOnly -> if rule_site_call_name(site) != None { RuleProjection.NameOnly } else { RuleProjection.Exact }
+        .ArgTypesOnly -> if rule_site_arg_types(site) != None { RuleProjection.ArgTypesOnly } else { RuleProjection.Exact }
+        .ArgTypes -> if rule_site_call_name(site) != None && rule_site_arg_types(site) != None { RuleProjection.ArgTypes } else { RuleProjection.Exact }
+        .LocationFree -> if rule_site_loc_free_norm(site) != None { RuleProjection.LocationFree } else { RuleProjection.Exact }
+        .Exact -> RuleProjection.Exact
+    }
+}
+
+priv rule_hash_type_val: fn(h: ^I64, ty_val: foundation.TComptimeValue) {
+    if ty_val == .Struct(tname, fields) {
+        rule_hash_str(^h, tname)
+        loop f in fields {
+            if f.name == "identity" && f.value == .String(id_text) {
+                rule_hash_str(^h, id_text)
+                return
+            }
+        }
+    }
+}
+
+// Payload key for a pure, non-lowering, non-paired `#Rule` check that
 // was already evaluated and accepted (`Absent`, zero comptime input reads).
 AcceptedRuleEntry: struct {
+    projection: RuleProjection{RuleProjection.Exact},
     module_identity: names_mod.ModuleID,
     marker: String,
+    call_name: String{""},
     value: foundation.TComptimeValue,
     words: [Int],
     texts: [String],
@@ -1414,9 +2123,101 @@ AcceptedRuleEntry: struct {
     primary: FromLiteralPrimary,
 }
 
-priv rule_check_bucket_key: fn(site: shared3.ComptimeRuleSite) -> String {
-    callee: if site.call.texts.len() >= 2 { site.call.texts[1].copy() } else { "" }
-    "{site.module_identity.id}\t{site.marker}\t{site.call.words.len()}\t{site.call.texts.len()}\t{callee}"
+priv rule_hash_mix: fn(h: ^I64, v: I64) {
+    a: wrapping((h ~ v) * I64{-7046029254386353131})
+    h = a ~ ((a >> I64{29}) & I64{34359738367})
+}
+
+priv rule_hash_str: fn(h: ^I64, s: String) {
+    bs: s.bytes()
+    rule_hash_mix(^h, I64{bs.len()})
+    ^at: 0
+    loop at + 8 <= bs.len() {
+        w: I64{bs[at]} | (I64{bs[at + 1]} << I64{8}) | (I64{bs[at + 2]} << I64{16}) | (I64{bs[at + 3]} << I64{24}) | (I64{bs[at + 4]} << I64{32}) | (I64{bs[at + 5]} << I64{40}) | (I64{bs[at + 6]} << I64{48}) | (I64{bs[at + 7]} << I64{56})
+        rule_hash_mix(^h, w)
+        at += 8
+    }
+    if at < bs.len() {
+        ^tail: I64{0}
+        ^pos: bs.len()
+        loop pos > at {
+            pos -= 1
+            tail = (tail << I64{8}) | I64{bs[pos]}
+        }
+        rule_hash_mix(^h, tail)
+    }
+}
+
+priv rule_check_bucket_key: fn(site: shared3.ComptimeRuleSite, proj: RuleProjection) -> String {
+    ^h: I64{-3750763034362895579}
+    rule_hash_mix(^h, I64{site.module_identity.id})
+    rule_hash_str(^h, site.marker)
+    if proj == .NameOnly {
+        if rule_site_call_name(site) == .Val(cname) {
+            rule_hash_str(^h, "N")
+            rule_hash_str(^h, cname)
+            return "{site.module_identity.id}\t{site.marker}\tN\t{h}"
+        }
+    } else if proj == .ArgTypesOnly {
+        if rule_site_arg_types(site) == .Val(atys) {
+            rule_hash_str(^h, "T")
+            rule_hash_mix(^h, I64{atys.len()})
+            loop ty_val in atys { rule_hash_type_val(^h, ty_val) }
+            return "{site.module_identity.id}\t{site.marker}\tT\t{h}"
+        }
+    } else if proj == .ArgTypes {
+        if rule_site_call_name(site) == .Val(cname) {
+            if rule_site_arg_types(site) == .Val(atys) {
+                rule_hash_str(^h, "A")
+                rule_hash_str(^h, cname)
+                rule_hash_mix(^h, I64{atys.len()})
+                loop ty_val in atys { rule_hash_type_val(^h, ty_val) }
+                return "{site.module_identity.id}\t{site.marker}\tA\t{h}"
+            }
+        }
+    } else if proj == .LocationFree {
+        if rule_site_loc_free_norm(site) == .Val(norm) {
+            rule_hash_str(^h, "L")
+            rule_hash_mix(^h, I64{norm.words.len()})
+            loop w in norm.words { rule_hash_mix(^h, I64{w & 0x7fffffffffffffff}) }
+            rule_hash_mix(^h, I64{norm.texts.len()})
+            loop t in norm.texts { rule_hash_str(^h, t) }
+            rule_hash_mix(^h, I64{site.call.types.len()})
+            loop ty_val in site.call.types { rule_hash_type_val(^h, ty_val) }
+            rule_hash_mix(^h, I64{site.call.values.len()})
+            return "{site.module_identity.id}\t{site.marker}\tL\t{h}"
+        }
+    }
+    rule_hash_mix(^h, I64{site.call.words.len()})
+    loop w in site.call.words {
+        rule_hash_mix(^h, I64{w & 0x7fffffffffffffff})
+    }
+    rule_hash_mix(^h, I64{site.call.texts.len()})
+    loop t in site.call.texts {
+        rule_hash_str(^h, t)
+    }
+    rule_hash_mix(^h, I64{site.call.types.len()})
+    rule_hash_mix(^h, I64{site.call.values.len()})
+    rule_hash_mix(^h, I64{site.call.written.len()})
+    rule_hash_mix(^h, I64{site.call.exprs.len()})
+    "{site.module_identity.id}\t{site.marker}\t{h}"
+}
+
+priv accepted_rule_entry_empty: fn() -> AcceptedRuleEntry {
+    AcceptedRuleEntry{
+        projection: RuleProjection.Exact,
+        module_identity: names_mod.module_none(),
+        marker: "",
+        call_name: "",
+        value: foundation.TComptimeValue.Unit,
+        words: [Int]{},
+        texts: [String]{},
+        types: [foundation.TComptimeValue]{},
+        values: [foundation.TComptimeValue]{},
+        written: [foundation.TComptimeValue]{},
+        exprs: [foundation.TComptimeValue]{},
+        primary: FromLiteralPrimary{module_identity: names_mod.module_none(), key: ""},
+    }
 }
 
 priv rule_check_cacheable: fn(source: shared3.ComptimeBodySource, site: shared3.ComptimeRuleSite) -> Bool {
@@ -1428,12 +2229,33 @@ priv rule_check_cacheable: fn(source: shared3.ComptimeBodySource, site: shared3.
         site.call.functions.len() == 0
 }
 
-priv rule_check_entry_matches: fn(entry: AcceptedRuleEntry, site: shared3.ComptimeRuleSite) -> Bool {
-    entry.module_identity == site.module_identity &&
-        entry.marker == site.marker &&
-        entry.words == site.call.words &&
+priv rule_check_entry_matches: fn(entry: AcceptedRuleEntry, site: shared3.ComptimeRuleSite, proj: RuleProjection) -> Bool {
+    if entry.projection != proj || entry.module_identity != site.module_identity || entry.marker != site.marker || entry.value != site.value {
+        return false
+    }
+    if proj == .NameOnly {
+        if rule_site_call_name(site) == .Val(cname) { return cname == entry.call_name }
+        return false
+    }
+    if proj == .ArgTypesOnly {
+        if rule_site_arg_types(site) == .Val(atys) { return atys == entry.types }
+        return false
+    }
+    if proj == .ArgTypes {
+        if rule_site_call_name(site) == .Val(cname) && cname == entry.call_name {
+            if rule_site_arg_types(site) == .Val(atys) { return atys == entry.types }
+        }
+        return false
+    }
+    if proj == .LocationFree {
+        norm: rule_site_loc_free_norm(site) ?? return false
+        return entry.words == norm.words &&
+            entry.texts == norm.texts &&
+            entry.types == site.call.types &&
+            entry.values == site.call.values
+    }
+    entry.words == site.call.words &&
         entry.texts == site.call.texts &&
-        entry.value == site.value &&
         entry.types == site.call.types &&
         entry.values == site.call.values &&
         entry.written == site.call.written &&
@@ -1441,8 +2263,10 @@ priv rule_check_entry_matches: fn(entry: AcceptedRuleEntry, site: shared3.Compti
 }
 
 priv rule_check_entries_equal: fn(left: AcceptedRuleEntry, right: AcceptedRuleEntry) -> Bool {
-    left.module_identity == right.module_identity &&
+    left.projection == right.projection &&
+        left.module_identity == right.module_identity &&
         left.marker == right.marker &&
+        left.call_name == right.call_name &&
         left.words == right.words &&
         left.texts == right.texts &&
         left.value == right.value &&
@@ -1452,12 +2276,406 @@ priv rule_check_entries_equal: fn(left: AcceptedRuleEntry, right: AcceptedRuleEn
         left.exprs == right.exprs
 }
 
-priv rule_check_entry_find: fn(cache: [String:[AcceptedRuleEntry]], bucket_key: String, site: shared3.ComptimeRuleSite) -> FromLiteralPrimary? {
-    bucket: cache.get(bucket_key) ?? return None
-    loop entry in bucket {
-        if rule_check_entry_matches(entry, site) { return Val(entry.primary.copy()) }
+priv rule_check_sites_match: fn(left: shared3.ComptimeRuleSite, right: shared3.ComptimeRuleSite, proj: RuleProjection) -> Bool {
+    if left.module_identity != right.module_identity || left.marker != right.marker || left.value != right.value {
+        return false
+    }
+    if proj == .NameOnly {
+        return rule_site_call_name(left) == rule_site_call_name(right)
+    }
+    if proj == .ArgTypesOnly {
+        return rule_site_arg_types(left) == rule_site_arg_types(right)
+    }
+    if proj == .ArgTypes {
+        return rule_site_call_name(left) == rule_site_call_name(right) && rule_site_arg_types(left) == rule_site_arg_types(right)
+    }
+    if proj == .LocationFree {
+        ln: rule_site_loc_free_norm(left) ?? return false
+        rn: rule_site_loc_free_norm(right) ?? return false
+        return ln.words == rn.words &&
+            ln.texts == rn.texts &&
+            left.call.types == right.call.types &&
+            left.call.values == right.call.values
+    }
+    left.call.words == right.call.words &&
+        left.call.texts == right.call.texts &&
+        left.call.types == right.call.types &&
+        left.call.values == right.call.values &&
+        left.call.written == right.call.written &&
+        left.call.exprs == right.call.exprs
+}
+
+priv rule_check_pending_find: fn(pending: [shared3.ComptimeBodySource], buckets: [String:[Int]], bucket_key: String, site: shared3.ComptimeRuleSite, proj: RuleProjection) -> FromLiteralPrimary? {
+    bucket: buckets.get(bucket_key) ?? return None
+    loop prev_pi in bucket {
+        if pending[prev_pi].rule == .Val(prev_site) && rule_check_sites_match(prev_site, site, proj) {
+            return Val(FromLiteralPrimary{
+                module_identity: pending[prev_pi].module_identity,
+                key: "{pending[prev_pi].key}",
+            })
+        }
     }
     None
+}
+
+priv rule_check_pending_match: fn(pending: [shared3.ComptimeBodySource], pi: Int, buckets: [String:[Int]], bucket_key: String, proj: RuleProjection) -> FromLiteralPrimary? {
+    if pending[pi].rule == .Val(site) {
+        return rule_check_pending_find(pending, buckets, bucket_key, site, proj)
+    }
+    None
+}
+
+priv rule_entry_from_pending: fn(source: shared3.ComptimeBodySource, proj: RuleProjection) -> AcceptedRuleEntry {
+    if source.rule == .Val(site) {
+        primary: FromLiteralPrimary{
+            module_identity: source.module_identity,
+            key: "{source.key}",
+        }
+        if proj == .NameOnly {
+            if rule_site_call_name(site) == .Val(cname) {
+                return AcceptedRuleEntry{
+                    projection: RuleProjection.NameOnly,
+                    module_identity: site.module_identity,
+                    marker: site.marker.copy(),
+                    call_name: cname.copy(),
+                    value: site.value.copy(),
+                    words: [Int]{},
+                    texts: [String]{},
+                    types: [foundation.TComptimeValue]{},
+                    values: [foundation.TComptimeValue]{},
+                    written: [foundation.TComptimeValue]{},
+                    exprs: [foundation.TComptimeValue]{},
+                    primary: ^^primary,
+                }
+            }
+        } else if proj == .ArgTypesOnly {
+            if rule_site_arg_types(site) == .Val(atys) {
+                return AcceptedRuleEntry{
+                    projection: RuleProjection.ArgTypesOnly,
+                    module_identity: site.module_identity,
+                    marker: site.marker.copy(),
+                    call_name: "",
+                    value: site.value.copy(),
+                    words: [Int]{},
+                    texts: [String]{},
+                    types: atys.copy(),
+                    values: [foundation.TComptimeValue]{},
+                    written: [foundation.TComptimeValue]{},
+                    exprs: [foundation.TComptimeValue]{},
+                    primary: ^^primary,
+                }
+            }
+        } else if proj == .ArgTypes {
+            if rule_site_call_name(site) == .Val(cname) {
+                if rule_site_arg_types(site) == .Val(atys) {
+                    return AcceptedRuleEntry{
+                        projection: RuleProjection.ArgTypes,
+                        module_identity: site.module_identity,
+                        marker: site.marker.copy(),
+                        call_name: cname.copy(),
+                        value: site.value.copy(),
+                        words: [Int]{},
+                        texts: [String]{},
+                        types: atys.copy(),
+                        values: [foundation.TComptimeValue]{},
+                        written: [foundation.TComptimeValue]{},
+                        exprs: [foundation.TComptimeValue]{},
+                        primary: ^^primary,
+                    }
+                }
+            }
+        } else if proj == .LocationFree {
+            if rule_site_loc_free_norm(site) == .Val(norm) {
+                return AcceptedRuleEntry{
+                    projection: RuleProjection.LocationFree,
+                    module_identity: site.module_identity,
+                    marker: site.marker.copy(),
+                    call_name: "",
+                    value: site.value.copy(),
+                    words: norm.words.copy(),
+                    texts: norm.texts.copy(),
+                    types: site.call.types.copy(),
+                    values: site.call.values.copy(),
+                    written: [foundation.TComptimeValue]{},
+                    exprs: [foundation.TComptimeValue]{},
+                    primary: ^^primary,
+                }
+            }
+        }
+        return AcceptedRuleEntry{
+            projection: RuleProjection.Exact,
+            module_identity: site.module_identity,
+            marker: site.marker.copy(),
+            call_name: "",
+            value: site.value.copy(),
+            words: site.call.words.copy(),
+            texts: site.call.texts.copy(),
+            types: site.call.types.copy(),
+            values: site.call.values.copy(),
+            written: site.call.written.copy(),
+            exprs: site.call.exprs.copy(),
+            primary: ^^primary,
+        }
+    }
+    accepted_rule_entry_empty()
+}
+
+// Keep rule identity and site order fixed before moving payloads to workers.
+// Only the lead publishes local type IDs, in batch order.
+priv RulePack: struct {
+    batch: check_rules.CallRuleBatch,
+    rules: [shared3.ComptimeRuleSite?],
+}
+
+priv RulePacked: struct {
+    batch: check_rules.CallRuleBatch,
+    source: shared3.ComptimeItemSource,
+    delta: [foundation.InternerDelta],
+}
+
+priv pack_rule_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], pass: Int, jobs: ^^[RulePack]) -> [RulePacked] {
+    ^pending: ^^jobs
+    ^done: [RulePacked]{}
+    loop {
+        ^job: pending.pop() ?? break
+        ^columns: check_rules.CallRuleColumns{rules: [foundation.TComptimeValue]{}, words: [U8]{}, names: names_mod.name_column_table(job.rules.len()), types: [foundation.TComptimeValue]{}, values: [foundation.TComptimeValue]{}, functions: [foundation.TComptimeValue]{}, written: [foundation.TComptimeValue]{}, exprs: [foundation.TComptimeValue]{}}
+        loop row in 0..<job.rules.len() {
+            check_rules.call_rule_columns_add(^columns, replace(^job.rules[row], None), modules)
+        }
+        ^delta: [foundation.InternerDelta]{}
+        source: check_rules.call_rule_batch_source(^delta, graph, job.batch, pass, ^^columns)
+        done.push(RulePacked{batch: ^^job.batch, source: ^^source, delta: ^^delta})
+    }
+    done
+}
+
+priv pack_rule_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], pass: Int, jobs: ^[RulePack], bounds: [Int], part: Int, done: ^[[RulePacked]]) {
+    ^chunk: [RulePack]{}
+    loop _ in bounds[part]..<bounds[part + 1] {
+        job: jobs.pop() ?? break
+        chunk.push(^^job)
+    }
+    if part == 0 {
+        done.push(pack_rule_range(graph, modules, pass, ^^chunk))
+        return
+    }
+    pack_rule_group: #Task(.Group) {
+        head: #Task pack_rule_range(graph, modules, pass, ^^chunk)
+        pack_rule_parts(graph, modules, pass, ^jobs, bounds, part - 1, ^done)
+        done.push(threads.compiler_threads_joined(^^head))
+    }
+}
+
+prepare_rule_batches: fn(graph: ^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], pass: Int, pending: ^[shared3.ComptimeBodySource], sources: ^[shared3.ComptimeItemSource], compiler_threads: threads.CompilerThreads) -> [check_rules.CallRuleBatch] {
+    ^groups: [check_rules.CallRuleBatch]{}
+    loop i in 0..<pending.len() {
+        if pending[i].rule == .Val(site) {
+            ^g: 0
+            loop g < groups.len() && (groups[g].module_identity != site.module_identity || groups[g].marker != site.marker || groups[g].lowers != site.lowers) {
+                g += 1
+            }
+            if g == groups.len() {
+                groups.push(check_rules.CallRuleBatch{
+                    module_identity: site.module_identity, marker: site.marker.copy(), span: pending[i].span,
+                    key: "", paired: !site.lowers && site.call.words[check_rules.CALL_RULE_PAIRED_WORD] == 1,
+                    sites: [check_rules.CallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers,
+                })
+            }
+            groups[g].rows.push(i)
+        }
+    }
+    ^jobs: [RulePack]{}
+    ^weights: [Int]{}
+    loop group in groups {
+        rows: group.rows
+        paired: group.paired
+        identity: group.module_identity
+        marker: group.marker
+        lowers: group.lowers
+        member: if lowers { "lower" } else { "check" }
+        key: "{identity.id}.rules.{marker}.{member}.{pass}"
+        // Match call_rule_batches shard boundaries, including unsplit pairs.
+        raw: if !paired && rows.len() >= 16 { (rows.len() + 7) /% 8 } else { 1 }
+        count: if raw > 12 { 12 } else { raw }
+        loop shard in 0..<count {
+            lo: shard * rows.len() /% count
+            hi: (shard + 1) * rows.len() /% count
+            ^batch: check_rules.CallRuleBatch{
+                module_identity: identity, marker: marker.copy(), span: pending[rows[lo]].span,
+                key: if count == 1 { key.copy() } else { "{key}.{shard}" },
+                paired: paired, sites: [check_rules.CallRuleBatchSite]{}, rows: [Int]{},
+                lowers: lowers, shard: if count == 1 { -1 } else { shard },
+            }
+            ^rules: [shared3.ComptimeRuleSite?]{}
+            rules.try_reserve(hi - lo) !! ()
+            batch.rows.try_reserve(hi - lo) !! ()
+            batch.sites.try_reserve(hi - lo) !! ()
+            loop pos in lo..<hi {
+                i: rows[pos]
+                batch.rows.push(i)
+                batch.sites.push(check_rules.CallRuleBatchSite{module_identity: pending[i].module_identity, key: pending[i].key.copy(), destination_key: pending[i].destination_key.copy(), place: shared3.comptime_body_source_place(pending[i])})
+                rules.push(replace(^pending[i].rule, None))
+            }
+            jobs.push(RulePack{batch: ^^batch, rules: ^^rules})
+            weights.push(hi - lo)
+        }
+    }
+    ^batches: [check_rules.CallRuleBatch]{}
+    if jobs.len() == 0 { return batches }
+    ways: threads.compiler_threads_admit(compiler_threads, jobs.len(), jobs.len(), 1, 0, 0)
+    bounds: threads.compiler_threads_partition(weights, ways)
+    ^parts: [[RulePacked]]{}
+    pack_rule_parts(graph, modules, pass, ^jobs, bounds, ways - 1, ^parts)
+    loop part in ^^parts {
+        ^packed: ^^part
+        packed.reverse()
+        loop {
+            ^row: packed.pop() ?? break
+            if row.delta.pop() == .Val(d) {
+                ^delta: d
+                if type_id_ops.delta_has_rows(delta) {
+                    remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+                    row.source.expected_type = foundation.type_id_remap(row.source.expected_type, remap)
+                    loop i in 0..<row.source.prepared.len() {
+                        row.source.prepared[i].ty = foundation.type_id_remap(row.source.prepared[i].ty, remap)
+                    }
+                }
+            }
+            batches.push(^^row.batch)
+            sources.push(^^row.source)
+        }
+    }
+    batches
+}
+
+priv rule_entries_range: fn(pending: [shared3.ComptimeBodySource], indices: [Int], projs: [RuleProjection], first: Int, last: Int) -> [AcceptedRuleEntry] {
+    ^out: [AcceptedRuleEntry]{}
+    out.try_reserve(last - first) !! ()
+    loop i in first..<last {
+        out.push(rule_entry_from_pending(pending[indices[i]], projs[i]))
+    }
+    out
+}
+
+priv rule_entries_parts: fn(pending: [shared3.ComptimeBodySource], indices: [Int], projs: [RuleProjection], first: Int, ways: Int, parts: ^[[AcceptedRuleEntry]]) {
+    last: first + (indices.len() - first + ways - 1) /% ways
+    if ways <= 1 || last >= indices.len() {
+        parts.push(rule_entries_range(pending, indices, projs, first, indices.len()))
+        return
+    }
+    rule_entries_group: #Task(.Group) {
+        head: #Task rule_entries_range(pending, indices, projs, first, last)
+        rule_entries_parts(pending, indices, projs, last, ways - 1, ^parts)
+        parts.push(threads.compiler_threads_joined(^^head))
+    }
+}
+
+priv rule_check_entry_find: fn(cache: [String:[AcceptedRuleEntry]], bucket_key: String, site: shared3.ComptimeRuleSite, proj: RuleProjection) -> FromLiteralPrimary? {
+    bucket: cache.get(bucket_key) ?? return None
+    loop entry in bucket {
+        if rule_check_entry_matches(entry, site, proj) { return Val(entry.primary.copy()) }
+    }
+    None
+}
+
+priv RuleCacheProbe: struct {
+    is_rule: Bool{false},
+    cacheable: Bool{false},
+    projection: RuleProjection{RuleProjection.Exact},
+    bucket_key: String{""},
+    matched_rule: FromLiteralPrimary?{None},
+    from_literal_key: String?{None},
+    default_key: String?{None},
+}
+
+priv rule_cache_probe_range: fn(graph: shared3.RegistrationGraph, pending: [shared3.ComptimeBodySource], accepted: [String:[AcceptedRuleEntry]], projections: [String:RuleProjection], first: Int, last: Int) -> [RuleCacheProbe] {
+    ^out: [RuleCacheProbe]{}
+    out.try_reserve(last - first) !! ()
+    loop pi in first..<last {
+        if pending[pi].rule == .Val(site) {
+            if rule_check_cacheable(pending[pi], site) {
+                proj: rule_site_effective_projection(site, projections)
+                bucket_key: rule_check_bucket_key(site, proj)
+                matched: rule_check_entry_find(accepted, bucket_key, site, proj)
+                out.push(RuleCacheProbe{is_rule: true, cacheable: true, projection: proj, bucket_key: ^^bucket_key, matched_rule: ^^matched})
+            } else {
+                out.push(RuleCacheProbe{is_rule: true})
+            }
+        } else {
+            fl_key: from_literal_cache_key_in(graph.interner.names, pending[pi])
+            // A FunctionInfo default needs recorded calls before hashing.
+            // Leave those to the ordered path.
+            if fl_key == None && pending[pi].name == "default" {
+                needs_calls: loop local in pending[pi].prepared {
+                    if local.function_source != None { break true }
+                } ?? false
+                if !needs_calls {
+                    ^td: [foundation.InternerDelta]{}
+                    key: param_defaults.run_default_cache_key(^td, graph, pending[pi])
+                    out.push(RuleCacheProbe{default_key: ^^key})
+                    skip
+                }
+            }
+            out.push(RuleCacheProbe{from_literal_key: ^^fl_key})
+        }
+    }
+    out
+}
+
+priv rule_cache_probe_parts: fn(graph: shared3.RegistrationGraph, pending: [shared3.ComptimeBodySource], accepted: [String:[AcceptedRuleEntry]], projections: [String:RuleProjection], first: Int, ways: Int, parts: ^[[RuleCacheProbe]]) {
+    last: first + (pending.len() - first + ways - 1) /% ways
+    if ways <= 1 || last >= pending.len() {
+        parts.push(rule_cache_probe_range(graph, pending, accepted, projections, first, pending.len()))
+        return
+    }
+    rule_probe_group: #Task(.Group) {
+        head: #Task rule_cache_probe_range(graph, pending, accepted, projections, first, last)
+        rule_cache_probe_parts(graph, pending, accepted, projections, last, ways - 1, ^parts)
+        parts.push(threads.compiler_threads_joined(^^head))
+    }
+}
+
+// These pending rows are private copies. Only rule rows are read again by
+// call_rule_batches. Transfer non-rule expression tables to the evaluator.
+priv take_pending_expression: fn(source: ^shared3.ComptimeBodySource) -> shared3.ComptimeItemSource {
+    tables: replace(^source.tables, foundation.ASTTables{})
+    prepared: foundation.compiler_take_rows<shared3.ComptimePreparedLocal>(^source.prepared)
+    runtime_locals: foundation.compiler_take_rows<String>(^source.runtime_locals)
+    ^item: shared3.comptime_body_item_source(source)
+    if tables.expr_tag.len() > 0 { item.tables.push(^^tables) }
+    item.prepared = ^^prepared
+    item.runtime_locals = ^^runtime_locals
+    ^^item
+}
+
+// Borrows `graph`, `values`, `pending`, `accepted`, and `projections` as read-only
+// parameters so `#Task` inside `#Task(.Group)` borrows them by address
+// with zero deep copies.
+priv prepare_ahead_and_probes: fn(
+    graph: shared3.RegistrationGraph,
+    values: [shared3.ComptimeItemValue],
+    pending: [shared3.ComptimeBodySource],
+    accepted: [String:[AcceptedRuleEntry]],
+    projections: [String:RuleProjection],
+    probe_ways: Int,
+    rule_probes: ^[RuleCacheProbe],
+) -> local_values.ComptimeLocalValuesAhead {
+    if probe_ways <= 1 {
+        return local_values.comptime_local_values_ahead(graph.interner, [foundation.InternerDelta]{}, values, pending)
+    }
+    ^ahead_box: [local_values.ComptimeLocalValuesAhead]{}
+    ^probe_parts: [[RuleCacheProbe]]{}
+    prepare_probe_group: #Task(.Group) {
+        ahead_task: #Task local_values.comptime_local_values_ahead(graph.interner, [foundation.InternerDelta]{}, values, pending)
+        rule_cache_probe_parts(graph, pending, accepted, projections, 0, probe_ways, ^probe_parts)
+        ahead_box.push(threads.compiler_threads_joined(^^ahead_task))
+    }
+    rule_probes.try_reserve(pending.len()) !! ()
+    loop {
+        ^part: probe_parts.pop() ?? break
+        foundation.compiler_transfer_rows<RuleCacheProbe>(^rule_probes, ^part)
+    }
+    ahead_box.pop() ?? panic("missing ahead local values")
 }
 
 // The same publication frontier spans user bodies, generated bodies and
@@ -1468,6 +2686,7 @@ Landing: struct {
     defaults: param_defaults.RunDefaultCache{param_defaults.RunDefaultCache{}},
     from_literals: [String:FromLiteralPrimary]{[String:FromLiteralPrimary]{}},
     accepted_rules: [String:[AcceptedRuleEntry]]{[String:[AcceptedRuleEntry]]{}},
+    rule_projections: [String:RuleProjection]{[String:RuleProjection]{}},
     accepted_rules_decls: Int{-1},
     staging: [ComptimeStaging]{[ComptimeStaging]{}},
     // Only committed answers survive generated/demand waves. Site and
@@ -1520,6 +2739,7 @@ land_body_comptime: fn(
         body_types += checked.declarations.type_defs.len()
         body_impls += checked.declarations.impls.len()
     }
+    ^any_dirtied: false
     loop landing.passes < 256 {
         pending_rows: open_body_rows(bodies.modules, index, values, ^landing)
         if pending_rows.len() == 0 { break }
@@ -1543,7 +2763,6 @@ land_body_comptime: fn(
         landing.passes += 1
         pass: landing.passes
         trace_step_begin(request.trace_sink, "comptime.body.prepare")
-        ahead: local_values.comptime_local_values_ahead(registration.interner, [foundation.InternerDelta]{}, values, pending)
         ^body_sources: [shared3.ComptimeItemSource]{}
         ^run_sources: [shared3.ComptimeItemSource]{}
         ^known: shared3.ComptimeKeySet{}
@@ -1551,13 +2770,56 @@ land_body_comptime: fn(
         ^default_aliases: [param_defaults.RunDefaultAlias]{}
         ^batch_from_literals: [String:FromLiteralPrimary]{}
         ^from_literal_aliases: [FromLiteralAlias]{}
-        ^batch_rules: [String:[AcceptedRuleEntry]]{}
+        ^batch_rule_buckets: [String:[Int]]{}
         ^batch_rule_aliases: [FromLiteralAlias]{}
-        ^batch_rule_candidates: [{bucket: String, entry: AcceptedRuleEntry}]{}
+        ^batch_rule_cand_buckets: [String]{}
+        ^batch_rule_cand_pis: [Int]{}
+        ^batch_rule_cand_projs: [RuleProjection]{}
         if landing.accepted_rules_decls != registration.decls.rows.len() {
             landing.accepted_rules = [String:[AcceptedRuleEntry]]{}
+            landing.rule_projections = [String:RuleProjection]{}
             landing.accepted_rules_decls = registration.decls.rows.len()
         }
+        trace_step_begin(request.trace_sink, "comptime.prepare.projections")
+        ^projection_indices: [Int]{}
+        ^projection_keys: [String]{}
+        loop (pi, source) in pending {
+            if source.rule == .Val(site) && rule_check_cacheable(source, site) {
+                pk: rule_projection_key(site.module_identity, site.marker)
+                if landing.rule_projections.has_key(pk) { skip }
+                landing.rule_projections[pk.copy()] = RuleProjection.Exact
+                projection_indices.push(pi)
+                projection_keys.push(^^pk)
+            }
+        }
+        if projection_indices.len() > 0 {
+            ways: threads.compiler_threads_admit(request.compiler_threads, projection_indices.len(), projection_indices.len(), 1, 0, 0)
+            ^parts: [[RuleProjection]]{}
+            rule_projection_parts(registration, pending, projection_indices, 0, ways, ^parts)
+            ^at: 0
+            loop parts.len() > 0 {
+                part: parts.pop() ?? break
+                loop projection in part {
+                    landing.rule_projections[projection_keys[at]] = projection
+                    at += 1
+                }
+            }
+        }
+        trace_step_end(request.trace_sink, "comptime.prepare.projections", projection_indices.len())
+        trace_step_begin(request.trace_sink, "comptime.prepare.probes")
+        // Overlap `comptime_local_values_ahead` with parallel pre-probing of
+        // rule bucket keys, cross-pass `accepted_rules` hits, and `from_literal`
+        // keys across `pending` before the ordered dedup/prepare loop.
+        ^rule_probes: [RuleCacheProbe]{}
+        probe_ways: if pending.len() >= 4 {
+            threads.compiler_threads_admit(request.compiler_threads, pending.len(), pending.len(), 2, 0, 0)
+        } else { 1 }
+        ahead: prepare_ahead_and_probes(registration, values, pending, landing.accepted_rules, landing.rule_projections, probe_ways, ^rule_probes)
+        trace_step_end(request.trace_sink, "comptime.prepare.probes", pending.len())
+        trace_step_begin(request.trace_sink, "comptime.prepare.publish")
+        has_rule_probes: rule_probes.len() == pending.len()
+        ^td_prep: [foundation.InternerDelta]{}
+        ^remaining_rule_sites: 0
         // Coalesce all independent `local_value`, `local_binding`, `from_literal`,
         // `default`, and rule sites into one combined evaluation wave, deduplicating
         // pure `from_literal`, `#run` default, and `#Rule` sites both across and
@@ -1566,40 +2828,49 @@ land_body_comptime: fn(
             ^matched_rule: FromLiteralPrimary?{None}
             ^matched_batch_rule: FromLiteralPrimary?{None}
             ^is_rule: false
-            if pending[pi].rule == .Val(site) {
+            if has_rule_probes {
+                if rule_probes[pi].is_rule {
+                    is_rule = true
+                    if rule_probes[pi].cacheable {
+                        if rule_probes[pi].matched_rule != None {
+                            matched_rule = replace(^rule_probes[pi].matched_rule, None)
+                        } else if !shared3.comptime_key_set_has(retry_rule_aliases, pending[pi].module_identity, pending[pi].key) {
+                            bucket_key: replace(^rule_probes[pi].bucket_key, "")
+                            proj: rule_probes[pi].projection
+                            if rule_check_pending_match(pending, pi, batch_rule_buckets, bucket_key, proj) == .Val(batch_primary) {
+                                matched_batch_rule = Val(batch_primary)
+                            } else {
+                                if batch_rule_buckets.has_key(bucket_key) {
+                                    batch_rule_buckets[bucket_key].push(pi)
+                                } else {
+                                    batch_rule_buckets[bucket_key.copy()] = [Int]{pi}
+                                }
+                                batch_rule_cand_buckets.push(^^bucket_key)
+                                batch_rule_cand_pis.push(pi)
+                                batch_rule_cand_projs.push(proj)
+                            }
+                        }
+                    }
+                }
+            } else if pending[pi].rule == .Val(site) {
                 is_rule = true
                 if rule_check_cacheable(pending[pi], site) {
-                    bucket_key: rule_check_bucket_key(site)
-                    if rule_check_entry_find(landing.accepted_rules, bucket_key, site) == .Val(primary) {
+                    proj: rule_site_effective_projection(site, landing.rule_projections)
+                    bucket_key: rule_check_bucket_key(site, proj)
+                    if rule_check_entry_find(landing.accepted_rules, bucket_key, site, proj) == .Val(primary) {
                         matched_rule = Val(primary)
                     } else if !shared3.comptime_key_set_has(retry_rule_aliases, pending[pi].module_identity, pending[pi].key) {
-                        if rule_check_entry_find(batch_rules, bucket_key, site) == .Val(batch_primary) {
+                        if rule_check_pending_find(pending, batch_rule_buckets, bucket_key, site, proj) == .Val(batch_primary) {
                             matched_batch_rule = Val(batch_primary)
                         } else {
-                            entry: AcceptedRuleEntry{
-                                module_identity: site.module_identity,
-                                marker: site.marker.copy(),
-                                value: site.value.copy(),
-                                words: site.call.words.copy(),
-                                texts: site.call.texts.copy(),
-                                types: site.call.types.copy(),
-                                values: site.call.values.copy(),
-                                written: site.call.written.copy(),
-                                exprs: site.call.exprs.copy(),
-                                primary: FromLiteralPrimary{
-                                    module_identity: pending[pi].module_identity,
-                                    key: "{pending[pi].key}",
-                                },
-                            }
-                            if batch_rules.has_key(bucket_key) {
-                                batch_rules[bucket_key].push(entry.copy())
+                            if batch_rule_buckets.has_key(bucket_key) {
+                                batch_rule_buckets[bucket_key].push(pi)
                             } else {
-                                batch_rules[bucket_key.copy()] = [AcceptedRuleEntry]{entry.copy()}
+                                batch_rule_buckets[bucket_key.copy()] = [Int]{pi}
                             }
-                            batch_rule_candidates.push({
-                                bucket: ^^bucket_key,
-                                entry: ^^entry,
-                            })
+                            batch_rule_cand_buckets.push(^^bucket_key)
+                            batch_rule_cand_pis.push(pi)
+                            batch_rule_cand_projs.push(proj)
                         }
                     }
                 }
@@ -1625,17 +2896,24 @@ land_body_comptime: fn(
                         destination_key: "{pending[pi].destination_key}",
                         place: shared3.comptime_body_source_place(pending[pi]),
                     })
+                } else {
+                    remaining_rule_sites += 1
                 }
                 skip
             }
             if pending[pi].local_value || pending[pi].local_binding || ahead.covered[pi] {
                 // Ahead answers need no second copy of their expression tables.
                 if shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) && !ahead.covered[pi] {
-                    run_sources.push(shared3.comptime_body_item_source(pending[pi]))
+                    run_sources.push(take_pending_expression(^pending[pi]))
                 }
                 skip
             }
-            if from_literal_cache_key(registration, pending[pi]) == .Val(fl_key) {
+            fl_opt: if has_rule_probes {
+                replace(^rule_probes[pi].from_literal_key, None)
+            } else {
+                from_literal_cache_key(registration, pending[pi])
+            }
+            if fl_opt == .Val(fl_key) {
                 if !shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) { skip }
                 if landing.from_literals.has_key(fl_key) {
                     primary: landing.from_literals[fl_key]
@@ -1665,28 +2943,74 @@ land_body_comptime: fn(
                     module_identity: pending[pi].module_identity,
                     key: "{pending[pi].key}",
                 }
-                run_sources.push(shared3.comptime_body_item_source(pending[pi]))
+                run_sources.push(take_pending_expression(^pending[pi]))
                 skip
             }
-            ^td_prep: [foundation.InternerDelta]{}
-            param_defaults.run_default_prepare_source(^td_prep, registration, ^pending[pi], bodies.modules)
-            param_defaults.run_default_dedup_add(^td_prep, registration, pending[pi], ^known, landing.defaults, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases)
-        }
-        before_batches: run_sources.len()
-        ^td_b: [foundation.InternerDelta]{}
-        batches: check_rules.call_rule_batches(^td_b, registration, ^pending, pass, ^run_sources, bodies.modules)
-        if td_b.pop() == .Val(d) {
-            ^mut_d: d
-            if type_id_ops.delta_has_rows(mut_d) {
-                remap: foundation.interner_merge_delta(^registration.interner, ^mut_d)
-                loop si in before_batches..<run_sources.len() {
-                    run_sources[si].expected_type = foundation.type_id_remap(run_sources[si].expected_type, remap)
-                    loop pi in 0..<run_sources[si].prepared.len() {
-                        run_sources[si].prepared[pi].ty = foundation.type_id_remap(run_sources[si].prepared[pi].ty, remap)
+            // Publish in source order so first occurrence still wins across
+            // worker boundaries. Transfer the primary's private tables once.
+            if has_rule_probes && rule_probes[pi].default_key == .Val(cache_key) {
+                if !shared3.comptime_key_set_add(^known, pending[pi].module_identity, pending[pi].key) { skip }
+                ^existing: param_defaults.run_default_cache_get(landing.defaults, cache_key)
+                if existing == None { existing = param_defaults.run_default_cache_get(batch_primaries, cache_key) }
+                if existing == None {
+                    eval_mod: pending[pi].eval_module ?? pending[pi].module_identity
+                    ^item: take_pending_expression(^pending[pi])
+                    if eval_mod != pending[pi].module_identity {
+                        item.module_identity = eval_mod
+                        item.key = "{eval_mod.id}.{item.destination_key}"
+                        item.place = None
+                        existing = Val(param_defaults.RunDefaultPrimary{module_identity: eval_mod, key: item.key.copy()})
                     }
+                    param_defaults.run_default_cache_set(^batch_primaries, cache_key, param_defaults.RunDefaultPrimary{
+                        module_identity: eval_mod,
+                        key: item.key.copy(),
+                    })
+                    run_sources.push(^^item)
+                }
+                if existing == .Val(primary) {
+                    default_aliases.push(param_defaults.RunDefaultAlias{
+                        primary_module: primary.module_identity,
+                        primary_key: primary.key.copy(),
+                        module_identity: pending[pi].module_identity,
+                        key: pending[pi].key.copy(),
+                        destination_key: pending[pi].destination_key.copy(),
+                        place: shared3.comptime_body_source_place(pending[pi]),
+                    })
+                }
+                skip
+            }
+            td_prep.clear()
+            param_defaults.run_default_prepare_source(^td_prep, registration, ^pending[pi], bodies.modules)
+            param_defaults.run_default_dedup_add(^td_prep, registration, pending[pi], ^known, landing.defaults, ^batch_primaries, ^body_sources, ^run_sources, ^default_aliases, record_body: false)
+        }
+        trace_step_end(request.trace_sink, "comptime.prepare.publish", run_sources.len())
+        trace_step_begin(request.trace_sink, "comptime.prepare.snapshots")
+        // Snapshot only unique primary rule entries in parallel BEFORE
+        // `prepare_rule_batches` moves `pending[pi].rule` out.
+        ^batch_rule_entries: [AcceptedRuleEntry]{}
+        if batch_rule_cand_pis.len() > 0 {
+            entry_ways: if batch_rule_cand_pis.len() >= 8 {
+                threads.compiler_threads_admit(request.compiler_threads, batch_rule_cand_pis.len(), batch_rule_cand_pis.len(), 4, 0, 0)
+            } else { 1 }
+            if entry_ways <= 1 {
+                batch_rule_entries = rule_entries_range(pending, batch_rule_cand_pis, batch_rule_cand_projs, 0, batch_rule_cand_pis.len())
+            } else {
+                ^entry_parts: [[AcceptedRuleEntry]]{}
+                rule_entries_parts(pending, batch_rule_cand_pis, batch_rule_cand_projs, 0, entry_ways, ^entry_parts)
+                batch_rule_entries.try_reserve(batch_rule_cand_pis.len()) !! ()
+                loop {
+                    ^part: entry_parts.pop() ?? break
+                    foundation.compiler_transfer_rows<AcceptedRuleEntry>(^batch_rule_entries, ^part)
                 }
             }
         }
+        trace_step_end(request.trace_sink, "comptime.prepare.snapshots", batch_rule_entries.len())
+        trace_step_begin(request.trace_sink, "comptime.prepare.batches")
+        ^batches: [check_rules.CallRuleBatch]{}
+        if remaining_rule_sites > 0 {
+            batches = prepare_rule_batches(^registration, bodies.modules, pass, ^pending, ^run_sources, request.compiler_threads)
+        }
+        trace_step_end(request.trace_sink, "comptime.prepare.batches", batches.len())
         trace_step_end(request.trace_sink, "comptime.body.prepare", run_sources.len())
         old_values_len: values.len()
         old_fn_len: functions.len()
@@ -1702,10 +3026,20 @@ land_body_comptime: fn(
                 break
             }
             ^pass_dirtied: false
-            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
+            registration = recheck_landed(^^registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
             values = ^^landed
             if pass_dirtied {
-                if !post_demand && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+                any_dirtied = true
+                if bodies.core_tally.names.rerun == "" && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+                    loop vi in landing.closed_values..<values.len() {
+                        if values[vi].kind != shared3.ComptimeItemKind.BodyExpression { skip }
+                        ^_: shared3.comptime_key_set_add(^landing.closed, values[vi].module_identity, values[vi].key)
+                    }
+                    landing.closed_values = values.len()
+                    if !open_body_has_any(bodies.modules, landing.closed) {
+                        dirtied = true
+                        break
+                    }
                     index = local_splice.index4(bodies.modules)
                     skip
                 }
@@ -1757,7 +3091,7 @@ land_body_comptime: fn(
         }
         run.values.extend(^^ahead.values)
         declarations_changed: loop vi in old_values_len..<run.values.len() {
-            if run.values[vi].kind != shared3.ComptimeItemKind.BodyExpression { break true }
+            if !shared3.comptime_body_publishes(run.values[vi].kind) { break true }
         } ?? false
         trace_step_begin(request.trace_sink, "comptime.body.answers")
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
@@ -1768,29 +3102,30 @@ land_body_comptime: fn(
         ^next_functions: ^^run.functions
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
         ^_: from_literal_aliases_land(from_literal_aliases, ^next_values)
-        ^_: land_rules(^registration, batches, ^next_values, old_values_len)
-        if batch_rule_candidates.len() > 0 || batch_rule_aliases.len() > 0 {
+        ^completed_rule_sites: [String:Bool]{}
+        ^_: land_rules(^registration, batches, ^next_values, old_values_len, ^completed_rule_sites)
+        if batch_rule_entries.len() > 0 || batch_rule_aliases.len() > 0 {
             ^landed_rule_idx: [String:Int]{}
             loop vi in old_values_len..<next_values.len() {
                 v_key: "{names_mod.module_index(next_values[vi].module_identity)}:{next_values[vi].key}"
                 if !landed_rule_idx.has_key(v_key) { landed_rule_idx[v_key] = vi }
             }
-            loop cand in ^^batch_rule_candidates {
-                bucket: ^^cand.bucket
-                entry: ^^cand.entry
-                lookup: "{names_mod.module_index(entry.primary.module_identity)}:{entry.primary.key}"
-                if landed_rule_idx.get(lookup) == .Val(vi) && next_values[vi].value == .Unit && !next_values[vi].reads {
+            loop ci in 0..<batch_rule_entries.len() {
+                bucket: batch_rule_cand_buckets[ci]
+                lookup: "{names_mod.module_index(batch_rule_entries[ci].primary.module_identity)}:{batch_rule_entries[ci].primary.key}"
+                if completed_rule_sites.has_key(lookup) && landed_rule_idx.get(lookup) == .Val(vi) && next_values[vi].value == .Failed(.Clean(_)) && !next_values[vi].reads {
+                    moved_entry: replace(^batch_rule_entries[ci], accepted_rule_entry_empty())
                     if landing.accepted_rules.has_key(bucket) {
                         ^exists: false
                         loop existing in landing.accepted_rules[bucket] {
-                            if rule_check_entries_equal(existing, entry) {
+                            if rule_check_entries_equal(existing, moved_entry) {
                                 exists = true
                                 break
                             }
                         }
-                        if !exists { landing.accepted_rules[bucket].push(^^entry) }
+                        if !exists { landing.accepted_rules[bucket].push(^^moved_entry) }
                     } else {
-                        landing.accepted_rules[bucket] = [AcceptedRuleEntry]{^^entry}
+                        landing.accepted_rules[bucket.copy()] = [AcceptedRuleEntry]{^^moved_entry}
                     }
                 }
             }
@@ -1798,7 +3133,7 @@ land_body_comptime: fn(
                 ^accepted_batch_rule_aliases: [FromLiteralAlias]{}
                 loop alias in ^^batch_rule_aliases {
                     lookup: "{names_mod.module_index(alias.primary_module)}:{alias.primary_key}"
-                    if landed_rule_idx.get(lookup) == .Val(vi) && next_values[vi].value == .Unit && !next_values[vi].reads {
+                    if completed_rule_sites.has_key(lookup) && landed_rule_idx.get(lookup) == .Val(vi) && next_values[vi].value == .Failed(.Clean(_)) && !next_values[vi].reads {
                         accepted_batch_rule_aliases.push(^^alias)
                     } else {
                         // Primary rejected or read comptime inputs; re-run this
@@ -1810,9 +3145,18 @@ land_body_comptime: fn(
             }
         }
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
-        loop (fl_key, fl_primary) in batch_from_literals {
-            if !landing.from_literals.has_key(fl_key) {
-                landing.from_literals[fl_key.copy()] = fl_primary.copy()
+        if batch_from_literals.len() > 0 {
+            ^fl_landed_reads: [String:Bool]{}
+            loop vi in old_values_len..<next_values.len() {
+                if next_values[vi].kind != shared3.ComptimeItemKind.BodyExpression { skip }
+                vk: "{names_mod.module_index(next_values[vi].module_identity)}:{next_values[vi].key}"
+                if !fl_landed_reads.has_key(vk) { fl_landed_reads[vk] = next_values[vi].reads }
+            }
+            loop (fl_key, fl_primary) in batch_from_literals {
+                pk: "{names_mod.module_index(fl_primary.module_identity)}:{fl_primary.key}"
+                if !landing.from_literals.has_key(fl_key) && fl_landed_reads.get(pk) == Val(false) {
+                    landing.from_literals[fl_key.copy()] = fl_primary.copy()
+                }
             }
         }
         comptime_diagnostics_add(^landed_diagnostics, run_diagnostics)
@@ -1822,15 +3166,27 @@ land_body_comptime: fn(
         trace_step_end(request.trace_sink, "comptime.body.answers", next_values.len() - old_values_len)
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
         ^pass_dirtied: false
-        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
+        registration = recheck_landed(^^registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^pass_dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
         values = ^^next_values
         functions = ^^next_functions
         comptime_trace_append(^trace, ^run.trace)
-        // Stay inside the landing loop when no generated codec/derive wave or
-        // post-demand Core rescan is needed, avoiding redundant round-trips.
+        // Stay inside the landing loop across all open body waves until no
+        // open sites remain (avoiding repeated 1-module serial demand/dirty
+        // round-trips); only break early for declaration changes, generated
+        // codec/derive demand, host packages, or sealed Core stand-in reruns.
         if pass_dirtied {
-            if !post_demand && !declarations_changed && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+            any_dirtied = true
+            if bodies.core_tally.names.rerun == "" && !declarations_changed && !request.recheck_verify && registration.comptime_host_packages.len() == 0 && !local_splice.has_pending_generated_demand(^registration) {
+                loop vi in landing.closed_values..<values.len() {
+                    if values[vi].kind != shared3.ComptimeItemKind.BodyExpression { skip }
+                    ^_: shared3.comptime_key_set_add(^landing.closed, values[vi].module_identity, values[vi].key)
+                }
+                landing.closed_values = values.len()
+                if !open_body_has_any(bodies.modules, landing.closed) {
+                    dirtied = true
+                    break
+                }
                 index = local_splice.index4(bodies.modules)
                 skip
             }
@@ -1838,6 +3194,7 @@ land_body_comptime: fn(
             break
         }
     }
+    if any_dirtied { dirtied = true }
     registration
 }
 

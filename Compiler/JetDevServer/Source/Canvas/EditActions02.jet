@@ -22,6 +22,7 @@ use {
     names_2: jet_foundation.names
     names_mod: jet_foundation.names_mod
     source_documents: jet_driver.source_documents
+    source_model: jet_canvas.source_model
     statements: jet_parser.statements
     views: jet_foundation.views
     walk: jet_foundation.walk
@@ -1386,7 +1387,7 @@ StatementLoc: struct {
 
 // Move one statement before or after another of the same block. A preview
 // returns the checked, formatted diff and writes nothing.
-apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, graph_id: String, moved: foundation.Span, anchor: foundation.Span, position: String, preview: Bool) -> String Err! {
+apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, graph_id: String, moved: foundation.Span, anchor: foundation.Span, position: String, preview: Bool, expected: String?) -> String Err! {
     func: checked_func_for_graph(checker, path, src, graph_id)!
     ^locs: [StatementLoc]{}
     ^block: [Int]{}
@@ -1398,13 +1399,6 @@ apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, 
     if !same_block(locs[moved_at].block, locs[anchor_at].block) {
         return Err(edit_error("bad_request", "can't move a step into a different branch yet"))
     }
-    if locs[moved_at].index == locs[anchor_at].index {
-        if preview { return Ok(preview_ok(path, src, src)) }
-        return Ok(edit_ok(false, path))
-    }
-    if moved_full.start <= anchor_full.start && anchor_full.start < moved_full.end {
-        return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
-    }
     ^insert: 0
     if position == {
         "before" -> { insert = anchor_full.start }
@@ -1412,6 +1406,16 @@ apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, 
         else -> {
             return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
         }
+    }
+    if locs[moved_at].index == locs[anchor_at].index {
+        if preview { return Ok(preview_ok(path, src, src)) }
+        if expected == .Val(revision) && revision != source_model.source_revision(src) {
+            return Err(edit_conflict("Canvas reorder differs from the checked preview; preview it again", source_model.source_revision(src)))
+        }
+        return Ok(edit_ok(false, path))
+    }
+    if moved_full.start < anchor_full.end && anchor_full.start < moved_full.end {
+        return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
     }
     // Spans count bytes, so the source is cut and rejoined by byte.
     src_bytes: src.bytes()
@@ -1421,12 +1425,16 @@ apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, 
     chunk: foundation.byte_text(src_bytes, moved_full.start, moved_full.end)
     rest: "{foundation.byte_text(src_bytes, 0, moved_full.start)}{foundation.byte_text(src_bytes, moved_full.end, src_bytes.len())}"
     if insert > moved_full.start { insert -= moved_full.end - moved_full.start }
-    if insert < 0 { insert = 0 }
+    if insert < 0 { return Err(edit_error("bad_request", "Canvas reorder anchor precedes the source")) }
     rest_bytes: rest.bytes()
-    if insert > rest_bytes.len() { insert = rest_bytes.len() }
+    if insert > rest_bytes.len() { return Err(edit_error("bad_request", "Canvas reorder anchor is stale")) }
     candidate: "{foundation.byte_text(rest_bytes, 0, insert)}{chunk}{foundation.byte_text(rest_bytes, insert, rest_bytes.len())}"
-    if preview { return Ok(preview_ok(path, src, checked_formatted(checker, path, candidate)!)) }
-    write_checked_formatted(checker, path, src, candidate)!
+    formatted: checked_formatted(checker, path, candidate)!
+    if preview { return Ok(preview_ok(path, src, formatted)) }
+    if expected == .Val(revision) && revision != source_model.source_revision(formatted) {
+        return Err(edit_conflict("Canvas reorder differs from the checked preview; preview it again", source_model.source_revision(src)))
+    }
+    write_candidate(path, src, formatted)!
 }
 
 same_block: fn(left: [Int], right: [Int]) -> Bool {

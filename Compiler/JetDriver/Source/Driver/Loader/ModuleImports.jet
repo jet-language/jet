@@ -157,20 +157,16 @@ public_inline_child: fn(names: names_mod.NameTable, items: [foundation.Item], ch
 // Keep that view in sync too, without copying any other file's AST.
 replace_scoped_import: fn(items: ^[foundation.Item], resolved: foundation.ImportDecl) -> Bool {
     loop index in 0..<items.len() {
-        if items[index] == .Module(definition) && items_mod.ast_module_is_code(definition) {
+        if items[index].in_place() == .Module(definition) {
+            if !items_mod.ast_module_is_code(definition) { skip }
             if definition.span.start > resolved.span.start || definition.span.end < resolved.span.end { skip }
-            ^updated: definition.copy()
-            loop row in 0..<updated.imports.len() {
-                if updated.imports[row].span != resolved.span { skip }
-                updated.imports[row] = resolved.copy()
-                items[index] = foundation.Item.Module{value: updated}
+            loop row in 0..<definition.imports.len() {
+                if definition.imports[row].span != resolved.span { skip }
+                definition.imports[row] = resolved.copy()
                 return true
             }
-            ^body: updated.body.copy() ?? skip
-            if replace_scoped_import(^body, resolved) {
-                updated.body = Val(^^body)
-                items[index] = foundation.Item.Module{value: updated}
-                return true
+            if definition.body.in_place() == .Val(body) {
+                if replace_scoped_import(^body, resolved) { return true }
             }
         }
     }
@@ -280,9 +276,209 @@ declares_project_module: fn(source: String, name: String) -> Bool {
 shared4: module {
 // The folder of a package-relative path; "" for a file at the root.
 folder_of: fn(path: String) -> String {
-    ^parts: path.split("/").to_list()
-    ^_: parts.pop()
-    parts.join("/")
+    if path.cut_last("/") == .Val(parts) { parts.before } else { "" }
+}
+
+// Per-root O(1) lookup index for `find_module_import_target_indexed` during
+// `load_walk`, eliminating O(imports * source_units) linear scans across
+// cataloged files and repeated dependency-root ranking.
+RootLookupBucket: struct {
+    stem_names: names_mod.NameTable,
+    stem_rows: [[Int]],
+    run_jets: [Int],
+    module_jets: [Int],
+    non_snapshots: [Int],
+    dep_root_unit: Int{-1},
+    dep_root_fast: Bool{false},
+}
+
+ModuleLookupIndex: struct {
+    roots: [RootLookupBucket],
+    pkg_by_root: [Int],
+}
+
+build_module_lookup_index: fn(packages: [PackageInfo], source_units: [SourceUnit]) -> ModuleLookupIndex {
+    ^max_root: packages.len()
+    loop pkg in packages {
+        if pkg.root_index + 1 > max_root { max_root = pkg.root_index + 1 }
+    }
+    loop unit in source_units {
+        if unit.root_index + 1 > max_root { max_root = unit.root_index + 1 }
+    }
+    ^roots: [RootLookupBucket]{}
+    ^pkg_by_root: [Int]{}
+    roots.try_reserve(max_root) !! ()
+    pkg_by_root.try_reserve(max_root) !! ()
+    loop _ in 0..<max_root {
+        roots.push(RootLookupBucket{stem_names: names_mod.name_table_sized(32), stem_rows: [[Int]]{[Int]{}}, run_jets: [Int]{}, module_jets: [Int]{}, non_snapshots: [Int]{}})
+        pkg_by_root.push(-1)
+    }
+    loop (pkg_idx, pkg) in packages {
+        if pkg.root_index >= 0 && pkg.root_index < max_root { pkg_by_root[pkg.root_index] = pkg_idx }
+    }
+    ^members_by_root: [[Int]]{}
+    members_by_root.try_reserve(max_root) !! ()
+    loop _ in 0..<max_root { members_by_root.push([Int]{}) }
+    loop (row, unit) in source_units {
+        if unit.embedded || unit.root_index < 0 || unit.root_index >= max_root { skip }
+        r: unit.root_index
+        if unit.relative_path != "package.jet" { members_by_root[r].push(row) }
+        if unit.source_origin != shared3.SourceOrigin.Snapshot {
+            roots[r].non_snapshots.push(row)
+        } else {
+            sid: names_mod.name_index(names_mod.name_intern(^roots[r].stem_names, unit.module_name))
+            loop roots[r].stem_rows.len() <= sid { roots[r].stem_rows.push([Int]{}) }
+            roots[r].stem_rows[sid].push(row)
+            if unit.relative_path.ends_with("/run.jet") { roots[r].run_jets.push(row) }
+            if unit.relative_path.ends_with("/module.jet") { roots[r].module_jets.push(row) }
+        }
+    }
+    // Precompute each package root's unique dependency target unit once.
+    loop r in 0..<max_root {
+        pkg_idx: pkg_by_root[r]
+        if pkg_idx < 0 { skip }
+        target_package: packages[pkg_idx]
+        if target_package.inline_package {
+            if target_package.manifest_path == .Val(path) {
+                loop pos in members_by_root[r] {
+                    if source_units[pos].path == path {
+                        roots[r].dep_root_unit = pos
+                        roots[r].dep_root_fast = true
+                        break
+                    }
+                }
+            }
+            skip
+        }
+        stem: casing.file_module_name("{target_package.name}.jet")
+        dot_key: String?{Val(if target_package.name.contains(".") { casing.module_path_key(target_package.name, false) ?? "" } else { "" })}
+        ^members: [Int]{}
+        ^named: [Int]{}
+        ^best: 0
+        loop pos in members_by_root[r] {
+            member: source_units[pos]
+            if target_package.manifest_path != None && !unit_is_namespace_member(member) { skip }
+            members.push(pos)
+            rank: if member.source_origin == shared3.SourceOrigin.Snapshot { casing.package_root_rank(member.relative_path, target_package.name, member.module_name, stem, dot_key) } else { casing.package_root_rank(member.relative_path, target_package.name, "", stem, dot_key) }
+            if rank == 0 || rank < best { skip }
+            if rank > best {
+                named = [Int]{}
+                best = rank
+            }
+            named.push(pos)
+        }
+        if named.len() == 1 {
+            roots[r].dep_root_unit = named[0]
+            roots[r].dep_root_fast = true
+        } else if named.len() == 0 {
+            ^chosen: -1
+            loop path in [String]{"run.jet", "module.jet"} {
+                loop pos in members {
+                    if source_units[pos].relative_path == path {
+                        chosen = pos
+                        break
+                    }
+                }
+                if chosen >= 0 { break }
+            }
+            if chosen < 0 && members.len() == 1 { chosen = members[0] }
+            if chosen >= 0 {
+                roots[r].dep_root_unit = chosen
+                roots[r].dep_root_fast = true
+            }
+        }
+    }
+    ModuleLookupIndex{roots: ^^roots, pkg_by_root: ^^pkg_by_root}
+}
+
+priv module_files_indexed: fn(lookup: ModuleLookupIndex, source_units: [SourceUnit], source_unit: SourceUnit, module_name: String, beside: String?{None}) -> [Int] {
+    r: source_unit.root_index
+    if r < 0 || r >= lookup.roots.len() { return module_files(source_units, source_unit, module_name, beside) }
+    segments: module_name.split(".").to_list()
+    stem: casing.file_module_name("{segments[segments.len() - 1]}.jet")
+    bucket: lookup.roots[r]
+    ^found: [Int]{}
+    if names_mod.name_find(bucket.stem_names, stem) == .Val(sid) {
+        loop row in bucket.stem_rows[names_mod.name_index(sid)] {
+            unit: source_units[row]
+            if unit.package_identity != source_unit.package_identity { skip }
+            if unit_answers_module(unit, module_name, segments, stem, beside) { found.push(row) }
+        }
+    }
+    loop row in bucket.run_jets {
+        unit: source_units[row]
+        if unit.package_identity != source_unit.package_identity || unit.module_name == stem { skip }
+        if unit_answers_module(unit, module_name, segments, stem, beside) { found.push(row) }
+    }
+    if beside != None {
+        loop row in bucket.module_jets {
+            unit: source_units[row]
+            if unit.package_identity != source_unit.package_identity || unit.module_name == stem { skip }
+            if unit_answers_module(unit, module_name, segments, stem, beside) { found.push(row) }
+        }
+    }
+    loop row in bucket.non_snapshots {
+        unit: source_units[row]
+        if unit.package_identity != source_unit.package_identity { skip }
+        if unit_answers_module(unit, module_name, segments, stem, beside) { found.push(row) }
+    }
+    if found.len() > 1 { found.sort() }
+    found
+}
+
+find_module_import_target_indexed: fn(
+    lookup: ModuleLookupIndex,
+    ast_names: names_mod.NameTable,
+    source_unit: SourceUnit,
+    module_name: String,
+    inline_version: foundation.InlineVersion?,
+    packages: [PackageInfo],
+    source_units: [SourceUnit],
+    index: SourceIndex,
+    span: foundation.Span,
+    diagnostics: ^[foundation.Diagnostic],
+) -> Int? {
+    if source_unit.root_index < 0 || source_unit.root_index >= lookup.pkg_by_root.len() {
+        return find_module_import_target(ast_names, source_unit, module_name, inline_version, packages, source_units, index, span, ^diagnostics)
+    }
+    source_package_index: lookup.pkg_by_root[source_unit.root_index]
+    if source_package_index < 0 { return None }
+    source_package: packages[source_package_index]
+    if module_name.len() == 0 {
+        return find_module_import_target(ast_names, source_unit, module_name, inline_version, packages, source_units, index, span, ^diagnostics)
+    }
+    if find_dependency(source_package, module_name) == .Val(selected_dependency) {
+        root: selected_dependency.target_root_index
+        if root < 0 || root >= lookup.roots.len() || !lookup.roots[root].dep_root_fast {
+            return find_module_import_target(ast_names, source_unit, module_name, inline_version, packages, source_units, index, span, ^diagnostics)
+        }
+        target_package_index: lookup.pkg_by_root[root]
+        if target_package_index < 0 { return None }
+        target_package: packages[target_package_index]
+        if inline_version == .Val(selected_version) {
+            version_text: names_mod.ast_name_text(ast_names, selected_version.text)
+            matches_version: if selected_dependency.script_version == .Val(version) { inline_deps.pkg_inline_deps_version_matches(version_text, version) } else { version_selector_matches(version_text, target_package.version ?? "") }
+            if !matches_version {
+                diagnostics.push(diagnostic2("E0603", selected_version.span, "the imported package version does not match its declared package root", "inline import versions must agree with the checked direct dependency version", "select a source root with the requested package version"))
+                return None
+            }
+        }
+        if !source_unit.embedded {
+            loop row in module_files_indexed(lookup, source_units, source_unit, module_name) {
+                unit: source_units[row]
+                if unit.relative_path == source_unit.relative_path { skip }
+                diagnostics.push(diagnostic2("L0538", span, "The dependency `{module_name}` silently shadows the local module file `{unit.relative_path}`", "Two names in scope share `{module_name}`: `use {module_name}` always takes the declared dependency, so the local file of that name is never the module a reader may expect.", "Rename `{unit.relative_path}`, or give the dependency another name in `deps:` and import it by that name."))
+                break
+            }
+        }
+        return Val(lookup.roots[root].dep_root_unit)
+    }
+    if inline_version != None || module_name == "." || module_name == ".." || module_name.contains("/") || module_name.contains("\\") {
+        return find_module_import_target(ast_names, source_unit, module_name, inline_version, packages, source_units, index, span, ^diagnostics)
+    }
+    found: module_files_indexed(lookup, source_units, source_unit, module_name)
+    if found.len() == 1 { return Val(found[0]) }
+    find_module_import_target(ast_names, source_unit, module_name, inline_version, packages, source_units, index, span, ^diagnostics)
 }
 
 find_package_by_root: fn(packages: [PackageInfo], root_index: Int) -> Int? {
@@ -401,10 +597,8 @@ find_module_import_target: fn(ast_names: names_mod.NameTable,
 // The walk may encounter importers before their dependencies. Resolve paths
 // only once all body-less module declarations have supplied their file edges.
 resolve_exported_children: fn(names: names_mod.NameTable, modules: ^[LoadedModule], edges: ^[shared3.RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic]) -> Bool {
-    ^packages: [U32:String]{}
     ^positions: [U32:Int]{}
     loop (row, loaded) in modules {
-        packages[loaded.module_identity.id] = loaded.package_identity.copy()
         positions[loaded.module_identity.id] = row
     }
     ^public_edges: [U32:[Int]]{}
@@ -415,58 +609,59 @@ resolve_exported_children: fn(names: names_mod.NameTable, modules: ^[LoadedModul
     }
     ^valid: true
     loop index in 0..<edges.len() {
-        source: packages.get(edges[index].source_module_identity.id) ?? skip
-        if edges[index].target_package_identity == source { skip }
-        declaration: edges[index].declaration
-        if declaration.kind == .Unqualified(alias, span, items, _, _) {
+        if edges[index].declaration.kind == .Unqualified(alias, span, items, _, _) {
+            source_row: positions.get(edges[index].source_module_identity.id) ?? skip
+            if edges[index].target_package_identity == modules[source_row].package_identity { skip }
+            declaration: edges[index].declaration
             // Core and runtime imports already target the full module path,
             // not a dependency root whose exported children we must walk.
             if core_import_module(names, declaration) != None { skip }
-            path: names_mod.ast_name_text(names, alias).split(".").to_list()
-            if path.len() == 0 { skip }
+            alias_text: names_mod.ast_name_text(names, alias)
             ^target: edges[index].target_module_identity
             ^missing: false
-            loop part in 1..<path.len() {
-                child: exported_child(names, edges, public_edges, target, path[part]) ?? {
-                    diagnostics.push(diagnostic2("E0611", span, "`{path[part]}` is not an exported module of `{path[part - 1]}`", "an import path can only descend through public child modules", "export the child module or select a member of the package root"))
-                    missing = true
-                    valid = false
-                    break
+            if alias_text.contains(".") {
+                path: alias_text.split(".").to_list()
+                loop part in 1..<path.len() {
+                    child: exported_child(names, edges, public_edges, target, path[part]) ?? {
+                        diagnostics.push(diagnostic2("E0611", span, "`{path[part]}` is not an exported module of `{path[part - 1]}`", "an import path can only descend through public child modules", "export the child module or select a member of the package root"))
+                        missing = true
+                        valid = false
+                        break
+                    }
+                    target = edges[child].target_module_identity
                 }
-                target = edges[child].target_module_identity
             }
             if missing { skip }
-            ^resolved: declaration.copy()
             if items.len() == 1 {
                 member: items[0]
                 child_name: names_mod.ast_name_text(names, member.original)
                 child: exported_child(names, edges, public_edges, target, child_name)
-                if child == None && positions.get(target.id) == .Val(position) && public_inline_child(names, modules[position].program.items, child_name) {
-                    resolved.inline_child = child_name.copy()
-                }
-                if child != None || resolved.inline_child != "" {
+                inline_child: if child == None && positions.get(target.id) == .Val(position) { public_inline_child(names, modules[position].program.items, child_name) } else { false }
+                if child != None || inline_child || declaration.inline_child != "" {
+                    ^resolved: declaration.copy()
+                    if inline_child { resolved.inline_child = child_name.copy() }
                     if child == .Val(child_index) { target = edges[child_index].target_module_identity }
                     resolved.kind = foundation.ImportKind.Module{name: member.original, span: declaration.span}
                     resolved.alias = if member.alias == names_mod.name_empty() { member.original } else { member.alias }
                     if declaration.local_spans.len() > 0 { resolved.alias_span = declaration.local_spans[0] }
                     // Keep the parsed import view and registration edge in sync.
-                    if positions.get(edges[index].source_module_identity.id) == .Val(row) {
-                        if edges[index].source_scope != "" {
-                            ^_: replace_scoped_import(^modules[row].program.items, resolved)
-                        } else {
-                            loop item in 0..<modules[row].program.imports.len() {
-                                if modules[row].program.imports[item].span == declaration.span {
-                                    modules[row].program.imports[item] = resolved.copy()
-                                    break
-                                }
+                    if edges[index].source_scope != "" {
+                        ^_: replace_scoped_import(^modules[source_row].program.items, resolved)
+                    } else {
+                        loop item in 0..<modules[source_row].program.imports.len() {
+                            if modules[source_row].program.imports[item].span == declaration.span {
+                                modules[source_row].program.imports[item] = resolved.copy()
+                                break
                             }
                         }
                     }
+                    edges[index].declaration = ^^resolved
                 }
             }
-            edges[index].declaration = ^^resolved
             edges[index].target_module_identity = target
-            if packages.get(target.id) == .Val(package_id) { edges[index].target_package_identity = package_id }
+            if positions.get(target.id) == .Val(target_row) && edges[index].target_package_identity != modules[target_row].package_identity {
+                edges[index].target_package_identity = modules[target_row].package_identity.copy()
+            }
         }
     }
     valid

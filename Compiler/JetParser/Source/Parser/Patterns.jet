@@ -90,6 +90,7 @@ take_pattern_text_hole: fn(state: ^shared.State, part: lexer.StringPart) -> foun
         pending_type_gt_span: foundation.Span{start: 0, end: 0},
         statement_start: -1,
         allow_environment_reads: state.allow_environment_reads,
+        ast: [foundation.ASTTables]{},
         bound_size_rows: state.bound_size_rows,
     }
     shared.lend_tables(^state, ^nested)
@@ -227,6 +228,7 @@ take_pattern_binary_hole: fn(state: ^shared.State, part: lexer.StringPart, liter
         pending_type_gt_span: foundation.Span{start: 0, end: 0},
         statement_start: -1,
         allow_environment_reads: state.allow_environment_reads,
+        ast: [foundation.ASTTables]{},
         bound_size_rows: state.bound_size_rows,
     }
     name_token: shared.current2(^nested)
@@ -306,7 +308,7 @@ module_arm_ahead: fn(state: ^shared.State) -> Bool {
 named_pattern_entries_ahead: fn(state: ^shared.State, open: Int, value: Bool) -> Bool {
     first: shared.lookahead(^state, open + 1)
     if first.kind == lexer.TOKEN_DOT_DOT { return true }
-    if first.kind != lexer.TOKEN_IDENT || shared.value2(state, first) == "_" { return false }
+    if first.kind != lexer.TOKEN_IDENT || (shared.decoded_first_byte(state, first) == 95 && shared.name_byte_len(state, first.decoded) == 1) { return false }
     second: shared.kind_at(^state, open + 2)
     if second == lexer.TOKEN_COMMA { return true }
     if second == lexer.TOKEN_COLON { return value || named_pattern_closes_into_body(state, true) }
@@ -320,10 +322,10 @@ named_pattern_entries_ahead: fn(state: ^shared.State, open: Int, value: Bool) ->
 // read as bare names.
 typed_pattern_ahead: fn(state: ^shared.State) -> Bool {
     token: shared.current2(^state)
-    text: token.kind == lexer.TOKEN_IDENT && shared.value2(state, token) == "String"
+    text: token.kind == lexer.TOKEN_IDENT && shared.token_decoded_is_id(token, state.words.id_string)
     ^offset: 1
     if !text {
-        if token.kind != lexer.TOKEN_LBRACKET || shared.kind_at(^state, 1) != lexer.TOKEN_IDENT || shared.value_at(^state, 1) != "U8" {
+        if token.kind != lexer.TOKEN_LBRACKET || shared.kind_at(^state, 1) != lexer.TOKEN_IDENT || !shared.token_decoded_is_id(shared.lookahead(^state, 1), state.words.id_u8) {
             return false
         }
         offset = 2
@@ -395,7 +397,7 @@ parse_pattern_atom: fn(state: ^shared.State, depth: Int, allow_named: Bool) -> s
         }
         start.kind == lexer.TOKEN_IDENT || start.kind == lexer.TOKEN_SELF -> {
             // `Val(x)` is the present-value literal, not a bare variant.
-            if start.kind == lexer.TOKEN_IDENT && shared.value2(state, start) != "Val" && bare_variant_head(^state) {
+            if start.kind == lexer.TOKEN_IDENT && !shared.token_decoded_is_id(start, state.words.id_val) && bare_variant_head(^state) {
                 payload: if shared.kind_at(^state, 1) == lexer.TOKEN_LPAREN { "(…)" } else { "" }
                 report_bare_variant(^state, start, payload)
             }
@@ -472,9 +474,12 @@ case_name2: fn(name: String) -> Bool {
 // `Variant(…)`, or a non-constant `Variant |`, at the cursor.
 bare_variant_head: fn(state: ^shared.State) -> Bool {
     token: shared.current2(^state)
-    if token.kind != lexer.TOKEN_IDENT || !shared.pascal_name(shared.value2(state, token)) { return false }
+    if token.kind != lexer.TOKEN_IDENT { return false }
     next: shared.kind_at(^state, 1)
-    next == lexer.TOKEN_LPAREN || (next == lexer.TOKEN_PIPE && !shared.constant_name2(shared.value2(state, token)))
+    if next != lexer.TOKEN_LPAREN && next != lexer.TOKEN_PIPE { return false }
+    fb: shared.decoded_first_byte(state, token)
+    if fb < 65 || fb > 90 { return false }
+    next == lexer.TOKEN_LPAREN || !shared.constant_name2(shared.value2(state, token))
 }
 
 report_bare_variant: fn(state: ^shared.State, token: lexer.Token, payload: String) {
@@ -499,14 +504,19 @@ parse_pattern_slot: fn(state: ^shared.State, depth: Int) -> foundation.PatSlot {
         return foundation.PatSlot.Range{lo: low, hi: shared.integer(state, high) ?? low}
     }
     if start.kind == lexer.TOKEN_IDENT && bind_slot_end(shared.kind_at(^state, 1)) {
-        name: shared.value2(state, start)
-        if name == "_" {
+        fb: shared.decoded_first_byte(state, start)
+        if fb == 95 && shared.name_byte_len(state, start.decoded) == 1 {
             shared.bump(^state)
             return foundation.PatSlot.Wildcard
         }
+        if fb >= 97 && fb <= 122 {
+            shared.bump(^state)
+            return foundation.PatSlot.Bind{name: start.decoded.copy(), span: start.span.copy()}
+        }
+        name: shared.value2(state, start)
         if !shared.pascal_name(name) && !shared.constant_name2(name) {
             shared.bump(^state)
-            return foundation.PatSlot.Bind{name: shared.intern(^state, name), span: start.span.copy()}
+            return foundation.PatSlot.Bind{name: start.decoded.copy(), span: start.span.copy()}
         }
     }
     if struct_field_nested_pattern_ahead(^state) {
@@ -525,7 +535,7 @@ named_pattern_brace_ahead: fn(state: ^shared.State) -> Bool {
     if shared.current_kind(^state) != lexer.TOKEN_LBRACE { return false }
     first: shared.lookahead(^state, 1)
     if first.kind == lexer.TOKEN_DOT_DOT { return true }
-    if first.kind != lexer.TOKEN_IDENT || shared.value2(state, first) == "_" { return false }
+    if first.kind != lexer.TOKEN_IDENT || (shared.decoded_first_byte(state, first) == 95 && shared.name_byte_len(state, first.decoded) == 1) { return false }
     second: shared.kind_at(^state, 2)
     if second == lexer.TOKEN_COMMA { return true }
     if second == lexer.TOKEN_COLON { return named_pattern_closes_into_body(state, false) }
@@ -906,8 +916,18 @@ parse_take_pattern_literal: fn(state: ^State, depth: Int) -> ParsedExpr {
 // whose `{` opens the body), as for parser_named_struct_pattern_ahead.
 comparison_pattern_rhs_ahead: fn(state: ^State, value: Bool) -> Bool {
     token: current2(^state)
-    if token.kind == lexer.TOKEN_IDENT && value2(state, token) == "Val" {
-        return kind_at(^state, 1) == lexer.TOKEN_LPAREN && kind_at(^state, 2) == lexer.TOKEN_IDENT && kind_at(^state, 3) == lexer.TOKEN_RPAREN && !constant_name2(value_at(^state, 2))
+    // Plain `str == "...{name}..."` compares against an interpolated string
+    // rather than binding a pattern hole; string patterns stay in match-table
+    // arms (`if str == { "...{name}..." -> ... }`).
+    if token.kind == lexer.TOKEN_STRING { return false }
+    if token.kind == lexer.TOKEN_IDENT && token_decoded_is_id(token, state.words.id_val) {
+        if kind_at(^state, 1) != lexer.TOKEN_LPAREN || kind_at(^state, 2) != lexer.TOKEN_IDENT || kind_at(^state, 3) != lexer.TOKEN_RPAREN {
+            return false
+        }
+        arg: lookahead(^state, 2)
+        fb2: decoded_first_byte(state, arg)
+        if fb2 >= 97 && fb2 <= 122 { return true }
+        return !constant_name2(value2(state, arg))
     }
     pattern_rhs_ahead(^state, value)
 }
@@ -920,6 +940,8 @@ pattern_rhs_ahead: fn(state: ^State, value: Bool) -> Bool {
         lexer.TOKEN_DOT -> {
             next: lookahead(^state, 1)
             if next.kind == lexer.TOKEN_IDENT {
+                fb: decoded_first_byte(state, next)
+                if fb >= 65 && fb <= 90 { return true }
                 word: value2(state, next)
                 return case_name2(word) || word.starts_with("#{{") || module_arm_ahead(^state)
             }
@@ -949,8 +971,10 @@ pattern_rhs_ahead: fn(state: ^State, value: Bool) -> Bool {
 named_struct_pattern_ahead: fn(state: ^State, value: Bool) -> Bool {
     token: current2(^state)
     if token.kind != lexer.TOKEN_IDENT || kind_at(^state, 1) != lexer.TOKEN_LBRACE { return false }
+    fb: decoded_first_byte(state, token)
+    if fb < 65 || fb > 90 || token_decoded_is_id(token, state.words.id_string) { return false }
     name: value2(state, token)
-    if !pascal_name(name) || constant_name2(name) || name == "String" || name == "Type" { return false }
+    if constant_name2(name) || name == "Type" { return false }
     named_pattern_entries_ahead(^state, 1, value)
 }
 
@@ -961,11 +985,16 @@ named_struct_pattern_ahead: fn(state: ^State, value: Bool) -> Bool {
 // it stays the value it spells.
 qualified_case_pattern_ahead: fn(state: ^State) -> Bool {
     token: current2(^state)
-    if token.kind != lexer.TOKEN_IDENT || !pascal_name(value2(state, token)) || constant_name2(value2(state, token)) {
+    if token.kind != lexer.TOKEN_IDENT || kind_at(^state, 1) != lexer.TOKEN_DOT { return false }
+    fb0: decoded_first_byte(state, token)
+    if fb0 < 65 || fb0 > 90 || constant_name2(value2(state, token)) {
         return false
     }
     ^open: 1
-    loop kind_at(^state, open) == lexer.TOKEN_DOT && kind_at(^state, open + 1) == lexer.TOKEN_IDENT && pascal_name(value_at(^state, open + 1)) {
+    loop kind_at(^state, open) == lexer.TOKEN_DOT && kind_at(^state, open + 1) == lexer.TOKEN_IDENT {
+        t_seg: lookahead(^state, open + 1)
+        fb_seg: decoded_first_byte(state, t_seg)
+        if fb_seg < 65 || fb_seg > 90 { break }
         open += 2
     }
     if open == 1 { return false }
@@ -985,19 +1014,28 @@ parse_pattern: fn(state: ^State, depth: Int, allow_named: Bool) -> ParsedPattern
         return ParsedPattern{pattern: views.ast_add_pattern_variant(^state.ast[0], names.NAME_UNDERSCORE, [foundation.PatSlot]{}, false, span), span: span}
     }
     first: parse_pattern_atom(^state, depth + 1, allow_named)
+    if current_kind(^state) != lexer.TOKEN_PIPE { return first }
     ^alternatives: [foundation.PatternNode]{first.pattern.copy()}
     ^end: first.span.copy()
     loop current_kind(^state) == lexer.TOKEN_PIPE {
         bump(^state)
-        if !pattern_rhs_ahead(^state, false) && !(current_kind(^state) == lexer.TOKEN_IDENT && pascal_name(value_at(^state, 0)) && !constant_name2(value_at(^state, 0))) {
-            add_error_here(^state, "expected a variant pattern after `|` in an or-pattern", "or-patterns join two variant patterns: `.A(x) | .B(x)`", "write a leading-dot variant after `|`")
-            break
+        alternative: current2(^state)
+        if !pattern_rhs_ahead(^state, false) {
+            alt_fb: decoded_first_byte(state, alternative)
+            if alternative.kind != lexer.TOKEN_IDENT || alt_fb < 65 || alt_fb > 90 || constant_name2(value2(state, alternative)) {
+                add_error_here(^state, "expected a variant pattern after `|` in an or-pattern", "or-patterns join two variant patterns: `.A(x) | .B(x)`", "write a leading-dot variant after `|`")
+                break
+            }
         }
         // Any bare PascalCase alternative lacks its leading dot.
-        alternative: current2(^state)
-        alternative_name: value2(state, alternative)
-        if alternative.kind == lexer.TOKEN_IDENT && pascal_name(alternative_name) && !constant_name2(alternative_name) && kind_at(^state, 1) != lexer.TOKEN_LPAREN && kind_at(^state, 1) != lexer.TOKEN_PIPE && kind_at(^state, 1) != lexer.TOKEN_DOT {
-            report_bare_variant(^state, alternative, "")
+        if alternative.kind == lexer.TOKEN_IDENT {
+            alt_fb: decoded_first_byte(state, alternative)
+            if alt_fb >= 65 && alt_fb <= 90 {
+                alt_next: kind_at(^state, 1)
+                if alt_next != lexer.TOKEN_LPAREN && alt_next != lexer.TOKEN_PIPE && alt_next != lexer.TOKEN_DOT && !constant_name2(value2(state, alternative)) {
+                    report_bare_variant(^state, alternative, "")
+                }
+            }
         }
         next: parse_pattern_atom(^state, depth + 1, allow_named)
         alternatives.push(next.pattern.copy())

@@ -394,12 +394,12 @@ core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> Int {
     }
 }
 
-// The IR signature (ir_core_signature) of a call of non-generic function
-// row `row` passing `slots`: their layouts, then its result's; "" when the
+// The IR signature (ir_core_signature) of a call of function row `row` at
+// `type_args` passing `slots`: their layouts, then its result's; "" when the
 // result has no value type.
-core_call_signature: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, row: Int, slots: [Int], span: foundation.Span) -> String {
+priv core_call_signature_args: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, row: Int, type_args: [foundation.TypeID], slots: [Int], span: foundation.Span) -> String {
     words: [loop slot in slots { shared3.core_layout(shared3.export_layout(m.types[b.f.slot_type[slot]])) }]
-    returned: shared3.call_return(^m, p, b, row, [foundation.TypeID]{}, span)
+    returned: shared3.call_return(^m, p, b, row, type_args, span)
     ^result: "void"
     if !shared3.unit_type(m, p, returned) {
         result_row: shared3.value_type2(^m, p, returned) ?? return ""
@@ -408,6 +408,13 @@ core_call_signature: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Build
         }
     }
     "({words.join(",")})->{result}"
+}
+
+// The IR signature (ir_core_signature) of a call of non-generic function
+// row `row` passing `slots`: their layouts, then its result's; "" when the
+// result has no value type.
+core_call_signature: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, row: Int, slots: [Int], span: foundation.Span) -> String {
+    core_call_signature_args(^m, p, b, row, [foundation.TypeID]{}, slots, span)
 }
 
 #Test("a Core module's package is its name after the Core prefix, up to the first dot or underscore") {
@@ -959,8 +966,10 @@ core_image_index: fn(p: ^Program) {
 }
 
 // Same as `core_image_index`, but accepts exact ELF `.symtab` symbol names
-// from a prior executable (used by opt-in dev in-place patching so unchanged
-// functions bind directly to their existing `.symtab` symbols).
+// from a prior executable (used by opt-in dev in-place patching and comptime
+// resident exports so unchanged functions — including instantiated generic
+// specializations looked up via `core_exports_index_find` — bind directly to
+// their existing symbols).
 core_image_index_exact: fn(p: ^Program) {
     if p.checks.core == None {
         p.core_bound_symbol = [String]{}
@@ -969,6 +978,14 @@ core_image_index_exact: fn(p: ^Program) {
     }
     if p.checks.core == .Val(image) {
         if image.index == .Val(shared_idx) {
+            guard: shared_idx.guard_read()
+            core_image_index_from_table(^p, guard.value, true)
+            return
+        }
+        if image.exports.len() > 0 {
+            built: core_exports_index_build(image.exports.copy())
+            shared_idx: Shared.new(^^built)
+            p.checks.core = Val(CoreImage{exports: image.exports.copy(), index: Val(shared_idx.copy())})
             guard: shared_idx.guard_read()
             core_image_index_from_table(^p, guard.value, true)
             return
@@ -982,49 +999,59 @@ core_image_index_exact: fn(p: ^Program) {
             syms.push("")
             sigs.push("")
         }
-        exports: image.exports
-        ^pos: 0
-        len: exports.len()
-        loop pos < len {
-            ^line_end: pos
-            loop line_end < len && exports[line_end] != (U8{10}) { line_end += 1 }
-            ^tab1: pos
-            loop tab1 < line_end && exports[tab1] != (U8{9}) { tab1 += 1 }
-            if tab1 < line_end {
-                ^tab2: tab1 + 1
-                loop tab2 < line_end && exports[tab2] != (U8{9}) { tab2 += 1 }
-                if tab2 < line_end {
-                    key: String.from_bytes(exports[(tab1 + 1)..<tab2]) !! ""
-                    if key != "" {
-                        if function_row2(p, key) == .Val(row) {
-                            sym: String.from_bytes(exports[pos..<tab1]) !! ""
-                            if sym != "" {
-                                sig: String.from_bytes(exports[(tab2 + 1)..<line_end]) !! ""
-                                if sig != "" {
-                                    syms[row] = sym
-                                    sigs[row] = sig
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            pos = line_end + 1
-        }
         p.core_bound_symbol = ^^syms
         p.core_bound_sig = ^^sigs
     }
 }
 
+priv core_bound_instance_from_table: fn(m: ^Module, p: Program, b: Builder, row: Int, instance: String, type_args: [foundation.TypeID], slots: [Int], span: foundation.Span, idx: CoreExportsIndex) -> String {
+    hit: core_exports_index_find(idx, instance)
+    if hit < 0 || core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) { return "" }
+    sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! return ""
+    if sym == "" { return "" }
+    // Under comptime/invocation, never bind an unfiltered runtime Core symbol
+    // for a generic instantiation; only exact comptime-compiled resident symbols
+    // (already verified safe for comptime) are eligible.
+    if (p.comptime_values || p.invocation) && sym.starts_with(CORE_FUNCTION_PREFIX) { return "" }
+    sig: String.from_bytes(idx.raw[idx.sig_start[hit]..<idx.sig_end[hit]]) !! return ""
+    if sig == "" || sig != core_call_signature_args(^m, p, b, row, type_args, slots, span) {
+        return ""
+    }
+    sym
+}
+
 // The image symbol a direct call of function row `row` at `type_args`,
 // passing `slots`, calls instead of building the function, else "": under
 // IRChecks.core, a non-generic call of a function that the image exports
-// (its key on the row of its ir_core_symbol) at the IR signature the call
-// passes and returns (ir_core_call_signature). A function marked
-// `#Inline(Always)` is never bound: the program builds it, so its optimizer
-// can keep the mark's promise.
+// (its key on the row of its ir_core_symbol) or an instantiated generic call
+// whose exact instantiated key (`key<arg1, arg2>`) matches an entry in the
+// Core exports index at the IR signature the call passes and returns
+// (ir_core_call_signature). A function marked `#Inline(Always)` is never
+// bound: the program builds it, so its optimizer can keep the mark's promise.
 core_bound: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundation.TypeID], slots: [Int], span: foundation.Span) -> String {
-    if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always {
+    if p.checks.core == None || p.functions[row].is_inline_always {
+        return ""
+    }
+    is_generic: type_args.len() > 0 && (p.functions[row].generic_params.len() > 0 || owner_binders(p, p.functions[row]).len() > 0)
+    if is_generic {
+        expected_params: owner_binders(p, p.functions[row]).len() + p.functions[row].generic_params.len()
+        if type_args.len() != expected_params { return "" }
+        spelled: [loop arg in type_args { types.type_instance_identity(tid_syntax(m, p, arg)) }]
+        instance: "{p.functions[row].key}<{spelled.join(", ")}>"
+        if p.checks.core == .Val(image) {
+            if image.index == .Val(shared_idx) {
+                guard: shared_idx.guard_read()
+                return core_bound_instance_from_table(^m, p, b, row, instance, type_args, slots, span, guard.value)
+            }
+            if !p.comptime_values && !p.invocation && image.exports.len() > 0 {
+                symbol: core_symbol(instance)
+                found: core_image_row(image.exports, symbol) ?? return ""
+                if found.key != instance || found.signature != core_call_signature_args(^m, p, b, row, type_args, slots, span) {
+                    return ""
+                }
+                return symbol
+            }
+        }
         return ""
     }
     if p.core_bound_symbol.len() == p.functions.len() {

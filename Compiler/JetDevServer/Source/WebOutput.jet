@@ -183,9 +183,10 @@ output_publish: fn(staging: String, out_dir: String, root: String) -[FS, Env]> I
         return Err(output_denied(staging, "web staging directory escapes the output directory"))
     }
     staging_root: output_root.open_existing_child(staging_name)!
-    // The members every web bundle publishes, then its optional source maps.
-    all_members: [String]{"web.manifest.json", "jet_dom_runtime.js", "app.js", "app.wasm", "index.html", "app.js.map", "app.wasm.map"}
-    required_count_value: 5
+    ^all_members: required_members()
+    required_count_value: all_members.len()
+    all_members.push("app.js.map")
+    all_members.push("app.wasm.map")
     ^names: [Int]{}
     ^staged_names: [Int]{}
     loop index in 0..<required_count_value {
@@ -284,14 +285,15 @@ test_root: fn(label: String) -[FS]> String {
     files.tmpdir("jet-web-output-{label}-") !! panic("scratch directory")
 }
 
-// The members a whole staged test bundle holds.
-test_members: fn() -> [String] {
-    [String]{"web.manifest.json", "jet_dom_runtime.js", "app.js", "app.wasm", "index.html"}
+// Both Wasm modules must move together: app.js binds the application and
+// the runtime partition named by the manifest.
+required_members: fn() -> [String] {
+    [String]{"web.manifest.json", "jet_dom_runtime.js", "app.js", "app.wasm", "rt.wasm", "index.html"}
 }
 
 test_stage: fn(staging: String) -[FS]> {
     files.create_dir_all(staging) !! panic("staging directory")
-    loop name in test_members() {
+    loop name in required_members() {
         files.write(files.join(staging, name), "staged {name}") !! panic("staged member")
     }
 }
@@ -304,7 +306,7 @@ test_stage: fn(staging: String) -[FS]> {
     files.write(files.join(output, "web.manifest.json"), "previous") !! panic("previous manifest")
     files.write(files.join(output, "app.js.map"), "previous map") !! panic("previous map")
     output_publish(staging, output, root) !! panic("publication: {err}")
-    loop name in test_members() {
+    loop name in required_members() {
         assert_eq(files.read(files.join(output, name)) !! panic("published {name}"), "staged {name}")
         assert(!files.exists(files.join(staging, name)), "a published member leaves the staging directory")
     }
@@ -312,6 +314,18 @@ test_stage: fn(staging: String) -[FS]> {
     loop entry in files.list_dir(output) !! panic("list output") {
         assert(!entry.name.starts_with(".jet-web-publication"), "publication removes its backup directory")
     }
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("a missing runtime partition leaves the previous bundle intact") {
+    root: test_root("runtime")
+    output: files.join(root, "build")
+    staging: files.join(output, ".staging")
+    test_stage(staging)
+    files.remove(files.join(staging, "rt.wasm")) !! panic("remove runtime")
+    files.write(files.join(output, "app.wasm"), "previous") !! panic("previous app")
+    assert(output_publish(staging, output, root) == .Err(_))
+    assert_eq(files.read(files.join(output, "app.wasm")) !! panic("published app"), "previous")
     files.remove_all(root) !! panic("cleanup")
 }
 

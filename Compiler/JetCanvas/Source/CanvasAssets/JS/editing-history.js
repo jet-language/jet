@@ -87,11 +87,9 @@
       const source = String(doc && doc.source_text || "");
       const undoMatches = undoStack.length > 0 && undoStack[undoStack.length - 1].after === source;
       const redoMatches = redoStack.length > 0 && redoStack[redoStack.length - 1].before === source;
-      if ((undoStack.length || redoStack.length) && !undoMatches && !redoMatches) {
-        undoStack = [];
-        redoStack = [];
-        localStorage.removeItem(historyKey(doc));
-      }
+      if (!undoMatches) undoStack = [];
+      if (!redoMatches) redoStack = [];
+      if (!undoMatches && !redoMatches) localStorage.removeItem(historyKey(doc));
     } catch (_) {
       undoStack = [];
       redoStack = [];
@@ -1108,7 +1106,10 @@
     runHud.textContent = item.available ? runState.last : (item.denied_reason || "command unavailable");
     runHud.classList.remove("is-running");
     window.__jetCanvasRunLoop = { graph_id: selectedGraphId, state: "authority_required", action_id: item.action_id, command: item.command || [] };
-    details.innerHTML = `<h2>Command</h2><div class="signature-source"><code>${escapeHtml(command)}</code><span>${escapeHtml(item.writes || "none")} · ${item.requires_confirmation ? "confirmation required" : "read-only"}</span><button id="execute-command-authority"${item.available ? "" : " disabled"}>${item.available ? "Run" : "Unavailable"}</button></div><div class="inline-row dev-only"><b>Permissions</b><code>${escapeHtml((item.authority || []).join("\n"))}</code></div>`;
+    const expert = [["Command", command], ["Permissions", (item.authority || []).join("\n")],
+      ["Files", (item.touched_files || []).join("\n")], ["Outputs", item.writes || "none"]]
+      .map(([label, value]) => `<div class="inline-row"><b>${label}</b><code>${escapeHtml(value)}</code></div>`).join("");
+    details.innerHTML = `<h2>${escapeHtml(item.title)}</h2><div class="signature-source"><span>${item.requires_confirmation ? "Confirmation required" : "No output files"}</span><button id="execute-command-authority"${item.available ? "" : " disabled"}>${item.available ? "Run" : "Unavailable"}</button></div><details id="command-expert"><summary>Expert</summary>${expert}</details>`;
     setDrawer("details");
     const execute = document.getElementById("execute-command-authority");
     if (execute) execute.addEventListener("click", () => executeCommandAuthority(item));

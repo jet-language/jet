@@ -43,6 +43,9 @@ web_host_route: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path
     if request.method != "GET" && request.method != "POST" {
         return Ok(web_host04.web_host_text(405, "method not allowed"))
     }
+    // The bootstrap HTML itself contains a session secret. Reject a
+    // rebound Host before serving it, not just on subsequent tool calls.
+    if !web_host_local_request(state, request) { return Ok(web_host_rejected()) }
     if path == {
         "/__jet_dev_version" -> {
             if request.method != "GET" { return Ok(web_host04.web_host_text(405, "method not allowed")) }
@@ -70,6 +73,11 @@ web_host_status: fn(state: Shared<web_host.HostState>, request: HTTPRequest, pat
     if web_host_authorized(state, request, path, query) {
         if live_host.host_query(query, "client") == .Val(client) {
             web_host_queue_client(state, client, false)
+        }
+    } else if live_host.host_query(query, "session") == .Val(token) {
+        permit: state.guard_read()
+        if !live_host.same_secret(token, permit.value.secret) {
+            return web_host04.web_host_text(409, "preview session changed")
         }
     }
     web_host04.web_host_json(200, web_host_status_json(state))
@@ -182,12 +190,14 @@ web_host_devtools: fn(state: Shared<web_host.HostState>, request: HTTPRequest, p
 web_host_ingest: fn(state: Shared<web_host.HostState>, request: HTTPRequest) -> HTTPResponse {
     payload: request.text(request_mod.MAX_REQUEST_BODY_BYTES) !! return web_host04.web_host_text(400, "devtools envelope is unreadable: {err}")
     decoded: decode.devtools_envelope(payload) !! return web_host04.web_host_text(400, "{err}")
-    if decoded.session_id() != web_host_session_id(state) {
-        return web_host04.web_host_text(400, "jet.devtools.v1 envelope session identity mismatch")
+    ^permit: state.guard_edit()
+    if permit.value.session.check_devtools_identity(decoded) == .Err(error) {
+        return web_host04.web_host_text(400, "{error}")
     }
-    if !web_host_queue_envelope(state, decoded) {
+    if permit.value.envelopes.len() >= web_host.MAX_QUEUED {
         return web_host04.web_host_text(503, "devtools inbox is full; retry")
     }
+    permit.value.envelopes.push(decoded)
     web_host04.web_host_text(202, "accepted")
 }
 
@@ -287,7 +297,7 @@ web_host_release_token: fn(request: HTTPRequest, policy: release_devtools.JetRel
 // own Host, its Origin (or none on a bootstrap page or a same-origin fetch),
 // and the session secret as a Bearer token and/or one `session` query value,
 // each compared in constant time.
-web_host_authorized: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path: String, query: String) -> Bool {
+web_host_local_request: fn(state: Shared<web_host.HostState>, request: HTTPRequest) -> Bool {
     method: request.method
     if method != "GET" && method != "POST" { return false }
     if request.header("transfer-encoding") != None { return false }
@@ -297,18 +307,24 @@ web_host_authorized: fn(state: Shared<web_host.HostState>, request: HTTPRequest,
     if !live_host.single_security_headers(request) { return false }
     host_header: request.header("host") ?? return false
     permit: state.guard_read()
-    secret: permit.value.secret.copy()
     port: permit.value.facts.port
-    if secret == "" || !live_host.host_allowed(host_header, web_host.BIND, port) { return false }
+    if !live_host.host_allowed(host_header, web_host.BIND, port) { return false }
+    if request.header("origin") == .Val(origin) {
+        return live_host.origin_allowed(origin, web_host.BIND, port)
+    }
+    true
+}
+
+// After the listener check, require a same-origin fetch or bootstrap
+// navigation and a matching secret in every token the page supplied.
+web_host_authorized: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path: String, query: String) -> Bool {
+    permit: state.guard_read()
+    secret: permit.value.secret.copy()
+    if secret == "" { return false }
     same_origin: (request.header("sec-fetch-site") ?? "").to_ascii_lower() == "same-origin"
-    if request.header("origin") == {
-        .Val(origin) -> {
-            if !live_host.origin_allowed(origin, web_host.BIND, port) { return false }
-        }
-        .None -> {
-            bootstrap: path == "/__jet_devtools" || path == "/__jet_devtools/workbench"
-            if !bootstrap && !same_origin { return false }
-        }
+    if request.header("origin") == None {
+        bootstrap: request.method == "GET" && (path == "/__jet_devtools" || path == "/__jet_devtools/workbench")
+        if !bootstrap && !same_origin { return false }
     }
     if live_host.session_count(query) > 1 { return false }
     from_query: live_host.host_query(query, "session")
@@ -419,7 +435,7 @@ web_host_queue_envelope: fn(state: Shared<web_host.HostState>, envelope: ^^share
 // The verbose request log; the dev clock stamps and prints it.
 web_host_note_request: fn(state: Shared<web_host.HostState>, method: String, path: String, status: Int) {
     ^permit: state.guard_edit()
-    if !permit.value.verbose || permit.value.requests.len() >= web_host.MAX_QUEUED {
+    if (!permit.value.verbose && !permit.value.terminal.dashboard) || permit.value.requests.len() >= web_host.MAX_QUEUED {
         return
     }
     permit.value.requests.push("{method}  {terminal.pad_end(path, 20)} {status}")

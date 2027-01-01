@@ -48,24 +48,30 @@ statement_is_keyword: fn(state: ^shared.State) -> Bool {
 // declarations (`#`) and a split `>>` type close. Such a line keeps the
 // speculation, so the result is the same as speculating every line.
 tail_speculation_needed: fn(state: shared.State) -> Bool {
-    if shared.value_tail_ahead(state) { return true }
+    count: state.tokens.len()
     ^depth: 0
     ^index: state.position
-    loop index < state.tokens.len() {
-        kind: state.tokens[index].kind
-        if kind == lexer.TOKEN_HASH || kind == lexer.TOKEN_SHR { return true }
-        if kind == lexer.TOKEN_EOF { return true }
-        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
-        if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET) && depth > 0 { depth -= 1 }
-        if kind == lexer.TOKEN_RBRACE {
-            if depth == 0 { return true }
-            depth -= 1
+    if index < 0 { return true }
+    #Raw("0 <= index < count == state.tokens.len()") {
+        #Unchecked(bounds) {
+            loop index < count {
+                kind: state.tokens[index].kind
+                if kind == lexer.TOKEN_HASH || kind == lexer.TOKEN_SHR || kind == lexer.TOKEN_EOF { return true }
+                if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+                if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET) && depth > 0 { depth -= 1 }
+                if kind == lexer.TOKEN_RBRACE {
+                    if depth == 0 { return true }
+                    depth -= 1
+                }
+                if kind == lexer.TOKEN_SEMI && depth == 0 {
+                    following: shared.lookahead_kind_forward(state, index + 1, 0)
+                    if following != lexer.TOKEN_KW_ELSE {
+                        return following == lexer.TOKEN_RBRACE || following == lexer.TOKEN_EOF
+                    }
+                }
+                index += 1
+            }
         }
-        if kind == lexer.TOKEN_SEMI && depth == 0 {
-            following: shared.lookahead_kind_forward(state, index + 1, 0)
-            if following != lexer.TOKEN_KW_ELSE { return false }
-        }
-        index += 1
     }
     true
 }
@@ -209,8 +215,10 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
     // top-level declaration, so that declaration and its own errors still
     // parse and report instead of being swallowed into this body.
     ^cut_short: false
-    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
-        if rotated_declaration_head(^state) && brace_never_closed(state, open_index) {
+    loop {
+        kind: shared.current_kind(^state)
+        if kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_EOF { break }
+        if (kind == lexer.TOKEN_KW_FN || kind == lexer.TOKEN_KW_STRUCT || kind == lexer.TOKEN_KW_ENUM || kind == lexer.TOKEN_KW_TRAIT || kind == lexer.TOKEN_KW_MODULE) && rotated_declaration_head(^state) && brace_never_closed(state, open_index) {
             cut_short = true
             break
         }
@@ -222,13 +230,12 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
         }
         // A `#X: value` line directly in a function's body is one of the
         // function's markers, not a statement.
-        if state.block_depth == state.inbody_marker_depth && shared.inbody_marker_ahead(^state) {
+        if kind == lexer.TOKEN_HASH && state.block_depth == state.inbody_marker_depth && shared.inbody_marker_ahead(^state) {
             if shared.parse_inbody_marker(^state) == .Val(line) { state.inbody_markers.push(line) }
             shared.skip_semicolons(^state)
             skip
         }
         before: state.position
-        kind: shared.current_kind(^state)
         statement: if {
             value_tail && kind == lexer.TOKEN_KW_LOOP -> parse_tail_loop(^state)
             value_tail && kind == lexer.TOKEN_KW_IF -> parse_tail_if(^state)
@@ -673,76 +680,81 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
     ^allow_col_head: true
     ^saw_col_head: false
     ^saw_lt: false
-    loop index < len {
-        kind: state.tokens[index].kind
-        if shared.is_trivia(kind) {
-            index += 1
-            skip
-        }
-        if depth == 0 {
-            if kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_LE || kind == lexer.TOKEN_GE {
-                ^next: index + 1
-                loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
-                return next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE
-            }
-            if kind == lexer.TOKEN_LT || kind == lexer.TOKEN_GT {
-                ^next: index + 1
-                loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
-                if next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE { return true }
-                if kind == lexer.TOKEN_LT { saw_lt = true }
-                prev_kind = kind
-                prev_upper = false
-                allow_col_head = false
-                index += 1
-                skip
-            }
-            if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET {
-                if kind == lexer.TOKEN_LBRACKET && allow_col_head { saw_col_head = true }
-                depth += 1
-                prev_kind = kind
-                prev_upper = false
-                allow_col_head = false
-                index += 1
-                skip
-            }
-            if kind == lexer.TOKEN_LBRACE {
-                if prev_upper || prev_kind == lexer.TOKEN_GT || prev_kind == lexer.TOKEN_SHR || prev_kind == lexer.TOKEN_QUESTION || (prev_kind == lexer.TOKEN_RBRACKET && saw_col_head) {
-                    return true
+    if index < 0 { return false }
+    #Raw("0 <= index < len == state.tokens.len(), and next < len is checked before state.tokens[next]") {
+        #Unchecked(bounds) {
+            loop index < len {
+                kind: state.tokens[index].kind
+                if shared.is_trivia(kind) {
+                    index += 1
+                    skip
                 }
-                return false
-            }
-            if kind == lexer.TOKEN_KW_IF || kind == lexer.TOKEN_KW_LOOP || kind == lexer.TOKEN_KW_FN {
-                return true
-            }
-            if kind == lexer.TOKEN_AND_AND || kind == lexer.TOKEN_OR_OR || kind == lexer.TOKEN_QUESTION_QUESTION || kind == lexer.TOKEN_COMPARE || kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_EOF {
-                return false
-            }
-            if !saw_lt && (kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT) {
-                return false
-            }
-            prev_upper = if kind == lexer.TOKEN_IDENT {
-                fb: shared.decoded_first_byte(state, state.tokens[index])
-                fb >= 65 && fb <= 90
-            } else {
-                false
-            }
-            prev_kind = kind
-            allow_col_head = kind == lexer.TOKEN_BANG
-        } else {
-            if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE {
-                depth += 1
-            } else if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
-                depth -= 1
                 if depth == 0 {
+                    if kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_LE || kind == lexer.TOKEN_GE {
+                        ^next: index + 1
+                        loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
+                        return next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE
+                    }
+                    if kind == lexer.TOKEN_LT || kind == lexer.TOKEN_GT {
+                        ^next: index + 1
+                        loop next < len && shared.is_trivia(state.tokens[next].kind) { next += 1 }
+                        if next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE { return true }
+                        if kind == lexer.TOKEN_LT { saw_lt = true }
+                        prev_kind = kind
+                        prev_upper = false
+                        allow_col_head = false
+                        index += 1
+                        skip
+                    }
+                    if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET {
+                        if kind == lexer.TOKEN_LBRACKET && allow_col_head { saw_col_head = true }
+                        depth += 1
+                        prev_kind = kind
+                        prev_upper = false
+                        allow_col_head = false
+                        index += 1
+                        skip
+                    }
+                    if kind == lexer.TOKEN_LBRACE {
+                        if prev_upper || prev_kind == lexer.TOKEN_GT || prev_kind == lexer.TOKEN_SHR || prev_kind == lexer.TOKEN_QUESTION || (prev_kind == lexer.TOKEN_RBRACKET && saw_col_head) {
+                            return true
+                        }
+                        return false
+                    }
+                    if kind == lexer.TOKEN_KW_IF || kind == lexer.TOKEN_KW_LOOP || kind == lexer.TOKEN_KW_FN {
+                        return true
+                    }
+                    if kind == lexer.TOKEN_AND_AND || kind == lexer.TOKEN_OR_OR || kind == lexer.TOKEN_QUESTION_QUESTION || kind == lexer.TOKEN_COMPARE || kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_EOF {
+                        return false
+                    }
+                    if !saw_lt && (kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT) {
+                        return false
+                    }
+                    prev_upper = if kind == lexer.TOKEN_IDENT {
+                        fb: shared.decoded_first_byte(state, state.tokens[index])
+                        fb >= 65 && fb <= 90
+                    } else {
+                        false
+                    }
                     prev_kind = kind
-                    prev_upper = false
-                    allow_col_head = false
+                    allow_col_head = kind == lexer.TOKEN_BANG
+                } else {
+                    if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE {
+                        depth += 1
+                    } else if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE {
+                        depth -= 1
+                        if depth == 0 {
+                            prev_kind = kind
+                            prev_upper = false
+                            allow_col_head = false
+                        }
+                    } else if kind == lexer.TOKEN_EOF {
+                        return false
+                    }
                 }
-            } else if kind == lexer.TOKEN_EOF {
-                return false
+                index += 1
             }
         }
-        index += 1
     }
     false
 }
@@ -1130,19 +1142,25 @@ if_body_is_arms: fn(state: ^shared.State) -> Bool {
 // Pure token scan: does the line at the cursor hold an arrow (`->`) outside
 // its groups before the line ends?
 line_arrow_ahead: fn(state: shared.State) -> Bool {
+    count: state.tokens.len()
     ^depth: 0
     ^index: state.position
-    loop index < state.tokens.len() {
-        kind: state.tokens[index].kind
-        if kind == lexer.TOKEN_EOF { return false }
-        if depth == 0 && (kind == lexer.TOKEN_UNIFIED_ARROW) { return true }
-        if depth == 0 && kind == lexer.TOKEN_SEMI { return false }
-        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
-        if shared.is_closer(kind) {
-            if depth == 0 { return false }
-            depth -= 1
+    if index < 0 { return false }
+    #Raw("0 <= index < count == state.tokens.len()") {
+        #Unchecked(bounds) {
+            loop index < count {
+                kind: state.tokens[index].kind
+                if kind == lexer.TOKEN_EOF { return false }
+                if depth == 0 && kind == lexer.TOKEN_UNIFIED_ARROW { return true }
+                if depth == 0 && kind == lexer.TOKEN_SEMI { return false }
+                if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+                if shared.is_closer(kind) {
+                    if depth == 0 { return false }
+                    depth -= 1
+                }
+                index += 1
+            }
         }
-        index += 1
     }
     false
 }
@@ -1260,7 +1278,7 @@ at_arm_through: fn(state: ^shared.State) -> Bool {
         return false
     }
     tok: shared.lookahead(^state, 1)
-    shared.value2(state, tok) == "Through"
+    shared.token_decoded_is_id(tok, state.words.id_through)
 }
 
 // C25: a `lo..hi` range arm head; None when the cursor is not a range head.
@@ -1714,7 +1732,7 @@ loop_pattern_head_end: fn(state: shared.State, index: Int) -> Int {
 // bound name makes that name changeable (`{^lo, hi}: bounds`).
 parse_pattern_binding_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     pattern: shared.parse_bind_pattern(^state)
-    sigil: shared.expect(^state, lexer.TOKEN_COLON, "after a destructuring pattern")
+    sigil: shared.expect(^state, lexer.TOKEN_COLON, "after a destructuring pattern (e.g. `{{ a, b }}: value` or `{{ field: local }}: value`)")
     value: shared.parse_expression(^state, 1, 0)
     ^all_marked: false
     loop name in bind_pattern_names(pattern) {
@@ -1967,16 +1985,18 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         expr_expr: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id)
         return views.ast_add_stmt_expr(^state.ast[0], expr_expr)
     }
-    if start.kind == lexer.TOKEN_IDENT && word_follows(^state) {
-        shared.report_unknown_word(^state, false)
-        unit_id_2: shared.node_id(^state)
-        expr_expr_2: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id_2)
-        return views.ast_add_stmt_expr(^state.ast[0], expr_expr_2)
-    }
-    if shared.report_pass_habit(^state) {
-        unit_id_3: shared.node_id(^state)
-        expr_expr_3: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id_3)
-        return views.ast_add_stmt_expr(^state.ast[0], expr_expr_3)
+    if start.kind == lexer.TOKEN_IDENT {
+        if word_follows(^state) {
+            shared.report_unknown_word(^state, false)
+            unit_id_2: shared.node_id(^state)
+            expr_expr_2: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id_2)
+            return views.ast_add_stmt_expr(^state.ast[0], expr_expr_2)
+        }
+        if state.words.id_pass >= 0 && shared.report_pass_habit(^state) {
+            unit_id_3: shared.node_id(^state)
+            expr_expr_3: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id_3)
+            return views.ast_add_stmt_expr(^state.ast[0], expr_expr_3)
+        }
     }
     // A `#Task value` or `#Task { … }` line spawns or joins, so it is a
     // statement as a named line is.
@@ -2025,10 +2045,14 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         assign_value: shared.assignment_value(^state, op_token, right)
         return views.ast_add_stmt_assign(^state.ast[0], place, shared.assignment_binop(operator), op_token.span, assign_value)
     }
-    if shared.report_step_habit(^state) { return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr) }
+    if (operator == lexer.TOKEN_PLUS_PLUS || operator == lexer.TOKEN_MINUS_MINUS) && shared.report_step_habit(^state) {
+        return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
+    }
     // In an arm of a one-line `if` that a joining `;` ends, that `;` is the
     // report (E0448), not the value the arm computes.
-    if named && shared.report_loop_word_habit(^state, left.expr) { return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr) }
+    if named && foundation.ast_expr_kind(state.ast[0], left.expr) == .Ident && shared.report_loop_word_habit(^state, left.expr) {
+        return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
+    }
     if named && !named_line_does_work(^state, left.expr) && !arm_before_joining_semicolon(^state) {
         shared.add_error(^state, foundation.ast_expr_span(state.ast[0], left.expr), "this line computes a value but doesn't do anything with it", "only calls, bindings, assignments, and `return` are allowed here", "use the value, e.g. `x: ...` or `print(...)`")
         return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
@@ -2745,6 +2769,30 @@ context_fields2: fn(state: ^shared.State, marker: foundation.Marker, args: [foun
     fields
 }
 
+starts_expression_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(128) !! ()
+    loop k in 0..<128 {
+        ok: k == lexer.TOKEN_IDENT || k == lexer.TOKEN_INT || k == lexer.TOKEN_FLOAT || k == lexer.TOKEN_UNIT_NUMBER || k == lexer.TOKEN_RAW_STRING || k == lexer.TOKEN_STRING || k == lexer.TOKEN_CHAR || k == lexer.TOKEN_TRUE || k == lexer.TOKEN_FALSE || k == lexer.TOKEN_NULL || k == lexer.TOKEN_SELF || k == lexer.TOKEN_KW_LOOP || k == lexer.TOKEN_KW_IF || k == lexer.TOKEN_LPAREN || k == lexer.TOKEN_LBRACE || k == lexer.TOKEN_LBRACKET || k == lexer.TOKEN_HASH || k == lexer.TOKEN_DOLLAR || k == lexer.TOKEN_DOT || k == lexer.TOKEN_LT_GT || k == lexer.TOKEN_MINUS || k == lexer.TOKEN_BANG || k == lexer.TOKEN_TILDE || k == lexer.TOKEN_STAR || k == lexer.TOKEN_CARET || k == lexer.TOKEN_CARET_CARET
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+STARTS_EXPR_TABLE: #run starts_expression_table()
+
+assignment_operator_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(128) !! ()
+    loop k in 0..<128 {
+        ok: k == lexer.TOKEN_EQ || k == lexer.TOKEN_PLUS_EQ || k == lexer.TOKEN_MINUS_EQ || k == lexer.TOKEN_STAR_EQ || k == lexer.TOKEN_SLASH_EQ || k == lexer.TOKEN_SLASH_PERCENT_EQ || k == lexer.TOKEN_PERCENT_EQ || k == lexer.TOKEN_PERCENT_PERCENT_EQ || k == lexer.TOKEN_SHL_EQ || k == lexer.TOKEN_SHR_EQ || k == lexer.TOKEN_AMP_EQ || k == lexer.TOKEN_PIPE_EQ || k == lexer.TOKEN_TILDE_EQ || k == lexer.TOKEN_AMP_TILDE_EQ
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+ASSIGN_OP_TABLE: #run assignment_operator_table()
+
 shared: module {
 // Can the line at the cursor be a value block's tail? An expression never spans
 // a `;` outside its groups, so only a line that runs to the closing `}` (or to
@@ -2752,24 +2800,30 @@ shared: module {
 // continue an `if` value, so the scan reads on past it. Value blocks parse
 // every other line straight as a statement, without parsing it twice.
 value_tail_ahead: fn(state: State) -> Bool {
+    count: state.tokens.len()
     ^depth: 0
     ^index: state.position
-    loop index < state.tokens.len() {
-        kind: state.tokens[index].kind
-        if kind == lexer.TOKEN_EOF { return true }
-        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
-        if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET) && depth > 0 { depth -= 1 }
-        if kind == lexer.TOKEN_RBRACE {
-            if depth == 0 { return true }
-            depth -= 1
-        }
-        if kind == lexer.TOKEN_SEMI && depth == 0 {
-            following: lookahead_kind_forward(state, index + 1, 0)
-            if following != lexer.TOKEN_KW_ELSE {
-                return following == lexer.TOKEN_RBRACE || following == lexer.TOKEN_EOF
+    if index < 0 { return true }
+    #Raw("0 <= index < count == state.tokens.len()") {
+        #Unchecked(bounds) {
+            loop index < count {
+                kind: state.tokens[index].kind
+                if kind == lexer.TOKEN_EOF { return true }
+                if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+                if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET) && depth > 0 { depth -= 1 }
+                if kind == lexer.TOKEN_RBRACE {
+                    if depth == 0 { return true }
+                    depth -= 1
+                }
+                if kind == lexer.TOKEN_SEMI && depth == 0 {
+                    following: lookahead_kind_forward(state, index + 1, 0)
+                    if following != lexer.TOKEN_KW_ELSE {
+                        return following == lexer.TOKEN_RBRACE || following == lexer.TOKEN_EOF
+                    }
+                }
+                index += 1
             }
         }
-        index += 1
     }
     true
 }
@@ -2915,18 +2969,20 @@ parse_statement: fn(state: ^State) -> foundation.StmtNode {
     skip_semicolons(^state)
     token: current2(^state)
     state.statement_start = token.span.start
-    if report_hash_comment(^state) {
-        unit_id: node_id(^state)
-        expr_expr: views.ast_add_expr_unit(^state.ast[0], token.span, unit_id)
-        return views.ast_add_stmt_expr(^state.ast[0], expr_expr)
-    }
-    if scope_member_ahead(^state) { return parse_scope_member(^state) }
     if token.kind == {
         lexer.TOKEN_KW_IF -> parse_if_statement(^state)
         lexer.TOKEN_KW_LOOP -> parse_loop_statement(^state)
         lexer.TOKEN_RETURN -> parse_return_statement(^state)
         lexer.TOKEN_BREAK -> parse_break_statement(^state)
+        lexer.TOKEN_DOT -> {
+            if scope_member_ahead(^state) { parse_scope_member(^state) } else { parse_assignment_or_expression(^state) }
+        }
         lexer.TOKEN_HASH -> {
+            if report_hash_comment(^state) {
+                unit_id: node_id(^state)
+                expr_expr: views.ast_add_expr_unit(^state.ast[0], token.span, unit_id)
+                return views.ast_add_stmt_expr(^state.ast[0], expr_expr)
+            }
             if marked_statement_ahead(^state) { parse_marked_statement(^state) } else { parse_assignment_or_expression(^state) }
         }
         lexer.TOKEN_PREP -> {
@@ -2941,39 +2997,50 @@ parse_statement: fn(state: ^State) -> foundation.StmtNode {
         }
         lexer.TOKEN_IDENT -> {
             if skip_statement_ahead(^state) { return parse_skip_statement(^state) }
-            word: value2(state, token)
-            // `g: #Task(.Group) { … }` names the group handle `g`.
-            if kind_at(^state, 1) == lexer.TOKEN_COLON && marker_lowering_ahead(^state, 2) == .TaskGroup {
-                name_token: bump(^state)
-                bump(^state)
-                return parse_task_marker_group(^state, word, name_token.span, name_token.span)
-            }
-
-            if kind_at(^state, 1) == lexer.TOKEN_COLON && kind_at(^state, 2) == lexer.TOKEN_KW_LOOP && !named_loop_is_value(^state) {
-                return parse_labeled_loop(^state)
-            }
             binding_kind: kind_at(^state, 1)
-            if {
-                binding_kind == lexer.TOKEN_COLON -> parse_binding_statement(^state)
-                (binding_kind == lexer.TOKEN_LBRACE || binding_kind == lexer.TOKEN_DOT) && pattern_binding_ahead(^state) -> parse_pattern_binding_statement(^state)
-                else -> parse_assignment_or_expression(^state)
+            if binding_kind == lexer.TOKEN_COLON {
+                after_colon: kind_at(^state, 2)
+                // `g: #Task(.Group) { … }` names the group handle `g`.
+                if after_colon == lexer.TOKEN_HASH && marker_lowering_ahead(^state, 2) == .TaskGroup {
+                    word: value2(state, token)
+                    name_token: bump(^state)
+                    bump(^state)
+                    return parse_task_marker_group(^state, word, name_token.span, name_token.span)
+                }
+                if after_colon == lexer.TOKEN_KW_LOOP && !named_loop_is_value(^state) {
+                    return parse_labeled_loop(^state)
+                }
+                return parse_binding_statement(^state)
             }
+            if (binding_kind == lexer.TOKEN_LBRACE || binding_kind == lexer.TOKEN_DOT) && pattern_binding_ahead(^state) {
+                return parse_pattern_binding_statement(^state)
+            }
+            parse_assignment_or_expression(^state)
         }
-        else -> {
+        lexer.TOKEN_CARET -> {
             // `^count: 0` declares a changeable name.
             if changeable_name_ahead(^state, 0) {
                 return parse_binding_statement(^state)
             }
-            if token.kind == lexer.TOKEN_LBRACKET && pattern_binding_ahead(^state) {
+            parse_assignment_or_expression(^state)
+        }
+        lexer.TOKEN_LBRACKET -> {
+            if pattern_binding_ahead(^state) {
                 return parse_pattern_binding_statement(^state)
             }
+            parse_assignment_or_expression(^state)
+        }
+        lexer.TOKEN_LBRACE -> {
             // `{min, max}: record` destructures a record by member name, and
             // `{ member: local, … }: record` renames its members; `{^lo, hi}`
             // makes one of them changeable.
             opens_names: kind_at(^state, 1) == lexer.TOKEN_IDENT || (kind_at(^state, 1) == lexer.TOKEN_CARET && kind_at(^state, 2) == lexer.TOKEN_IDENT)
-            if token.kind == lexer.TOKEN_LBRACE && opens_names && pattern_binding_ahead(^state) {
+            if opens_names && pattern_binding_ahead(^state) {
                 return parse_pattern_binding_statement(^state)
             }
+            parse_assignment_or_expression(^state)
+        }
+        else -> {
             parse_assignment_or_expression(^state)
         }
     }
@@ -3119,7 +3186,7 @@ parse_subjectless_arm_head: fn(state: ^State) -> foundation.ExprNode {
         tuple_lit_id: node_id(^state)
         return views.ast_add_expr_tuple_lit(^state.ast[0], tuple_lit_fields, tuple_lit_span, None, tuple_lit_id)
     }
-    if token.kind == lexer.TOKEN_IDENT && value2(state, token) == "after" {
+    if token.kind == lexer.TOKEN_IDENT && token_decoded_is_id(token, state.words.id_after) {
         bump(^state)
         duration: parse_expression_no_struct_lit(^state, 1)
         tuple_lit_span_2: foundation.Span{start: token.span.start, end: foundation.ast_expr_span(state.ast[0], duration.expr).end}
@@ -3198,7 +3265,7 @@ at_arm_catch_all: fn(state: ^State) -> Bool {
         return false
     }
     tok: lookahead(^state, 1)
-    value2(state, tok) == "CatchAll"
+    token_decoded_is_id(tok, state.words.id_catch_all)
 }
 
 // One bare arm head bound to the subject.
@@ -3407,34 +3474,37 @@ parse_binding_statement: fn(state: ^State) -> foundation.StmtNode {
     if sigil.kind == lexer.TOKEN_COLON { bump(^state) } else {
         add_error(^state, sigil.span, "expected `:` in a binding", "a binding names its value with `:`, and a `^` before the name makes it changeable", "write `name: value`, or `^name: value` for a name you will change")
     }
+    val_kind: current_kind(^state)
     // `name: #run value` is the prepared-value
     // binding. A block holding only its final expression lowers to the one
     // compile-time binding path; any other block keeps E0391.
-    if !mutable && prep_verb_ahead(^state, 0, lexer.TOKEN_LBRACE) {
-        head: bump(^state)
-        block: parse_value_block(^state, 0, true)
-        span: cover(head.span, block.span)
-        if block.statements.len() == 0 && block.tail == .Val(tail) {
-            ^prepared: statements_mod.ast_binding(name.decoded, name.span, false, tail, Val(sigil.span))
+    if val_kind == lexer.TOKEN_PREP && !mutable {
+        if prep_verb_ahead(^state, 0, lexer.TOKEN_LBRACE) {
+            head: bump(^state)
+            block: parse_value_block(^state, 0, true)
+            span: cover(head.span, block.span)
+            if block.statements.len() == 0 && block.tail == .Val(tail) {
+                ^prepared: statements_mod.ast_binding(name.decoded, name.span, false, tail, Val(sigil.span))
+                prepared.is_comptime = true
+                finish_statement(^state)
+                return views.ast_add_stmt_val(^state.ast[0], prepared)
+            }
+            add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a value, which this compiler does not support yet", "Jet makes the block's final expression its value; only a block holding a single final expression is folded today", "write `name: #run value` with one final expression, or a `#run {{ … }}` statement")
+            finish_statement(^state)
+            run_unit_id: node_id(^state)
+            run_unit: views.ast_add_expr_unit(^state.ast[0], span, run_unit_id)
+            return views.ast_add_stmt_val(^state.ast[0], statements_mod.ast_binding(name.decoded, name.span, false, run_unit, Val(sigil.span)))
+        }
+        if prep_operand_ahead(^state, 0) {
+            operand: parse_prep_operand(^state)
+            ^prepared: statements_mod.ast_binding(name.decoded, name.span, false, operand.expr, Val(sigil.span))
             prepared.is_comptime = true
             finish_statement(^state)
             return views.ast_add_stmt_val(^state.ast[0], prepared)
         }
-        add_error_code(^state, "E0391", span, "`#run {{ … }}` is used as a value, which this compiler does not support yet", "Jet makes the block's final expression its value; only a block holding a single final expression is folded today", "write `name: #run value` with one final expression, or a `#run {{ … }}` statement")
-        finish_statement(^state)
-        run_unit_id: node_id(^state)
-        run_unit: views.ast_add_expr_unit(^state.ast[0], span, run_unit_id)
-        return views.ast_add_stmt_val(^state.ast[0], statements_mod.ast_binding(name.decoded, name.span, false, run_unit, Val(sigil.span)))
-    }
-    if !mutable && prep_operand_ahead(^state, 0) {
-        operand: parse_prep_operand(^state)
-        ^prepared: statements_mod.ast_binding(name.decoded, name.span, false, operand.expr, Val(sigil.span))
-        prepared.is_comptime = true
-        finish_statement(^state)
-        return views.ast_add_stmt_val(^state.ast[0], prepared)
     }
     // Bare `^name: uninit` — an explicit type must precede the literal body.
-    if current_kind(^state) == lexer.TOKEN_IDENT && value_at(^state, 0) == "uninit" {
+    if val_kind == lexer.TOKEN_IDENT && token_decoded_is_id(current2(^state), state.words.id_uninit) {
         after: kind_at(^state, 1)
         if after == lexer.TOKEN_SEMI || after == lexer.TOKEN_RBRACE || after == lexer.TOKEN_EOF {
             uninit_token: current2(^state)
@@ -3522,20 +3592,11 @@ report_unknown_word: fn(state: ^State, top_level: Bool) {
 
 // The tokens that can open an expression line.
 starts_expression: fn(kind: Int) -> Bool {
-    if kind == lexer.TOKEN_IDENT || kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT || kind == lexer.TOKEN_UNIT_NUMBER || kind == lexer.TOKEN_RAW_STRING || kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_CHAR {
-        return true
-    }
-    if kind == lexer.TOKEN_TRUE || kind == lexer.TOKEN_FALSE || kind == lexer.TOKEN_NULL || kind == lexer.TOKEN_SELF || kind == lexer.TOKEN_KW_LOOP || kind == lexer.TOKEN_KW_IF {
-        return true
-    }
-    if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_HASH || kind == lexer.TOKEN_DOLLAR || kind == lexer.TOKEN_DOT || kind == lexer.TOKEN_LT_GT {
-        return true
-    }
-    kind == lexer.TOKEN_MINUS || kind == lexer.TOKEN_BANG || kind == lexer.TOKEN_TILDE || kind == lexer.TOKEN_STAR || kind == lexer.TOKEN_CARET || kind == lexer.TOKEN_CARET_CARET
+    kind >= 0 && kind < 128 && STARTS_EXPR_TABLE[kind] != (U8{0})
 }
 
 is_assignment_operator: fn(kind: Int) -> Bool {
-    kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_PLUS_EQ || kind == lexer.TOKEN_MINUS_EQ || kind == lexer.TOKEN_STAR_EQ || kind == lexer.TOKEN_SLASH_EQ || kind == lexer.TOKEN_SLASH_PERCENT_EQ || kind == lexer.TOKEN_PERCENT_EQ || kind == lexer.TOKEN_PERCENT_PERCENT_EQ || kind == lexer.TOKEN_SHL_EQ || kind == lexer.TOKEN_SHR_EQ || kind == lexer.TOKEN_AMP_EQ || kind == lexer.TOKEN_PIPE_EQ || kind == lexer.TOKEN_TILDE_EQ || kind == lexer.TOKEN_AMP_TILDE_EQ
+    kind >= 0 && kind < 128 && ASSIGN_OP_TABLE[kind] != (U8{0})
 }
 
 // The value an update assigns through its operator: `x &~= m` is `x &= ~m`,

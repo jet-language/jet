@@ -1,0 +1,162 @@
+// A first-order, import-free WIT world. The caller supplies the checked
+// signatures; the pin is a contract, not a source of unchecked lift types.
+use {
+    bytes_mod: bytes
+    module_mod: "Module.jet"
+    text_mod: text
+}
+
+WitExport: struct {
+    symbol: String,
+    names: [String],
+    params: [String],
+    result: String,
+
+    name: fn(self) -> String { self.symbol.replace("_", "-") }
+
+    declaration: fn(self) -> String {
+        args: [loop (k, ty) in self.params { "{self.names[k]}: {ty}" }]
+        "export {self.name()}: func({args.join(", ")}) -> {self.result};"
+    }
+}
+
+// Keep token boundaries (in particular, never turn `s 64` into `s64`).
+tokens: fn(text: String) -> [String] {
+    ^out: [String]{}
+    loop line in text.split("\n").to_list() {
+        if line == "" { skip }
+        ^part: line.split("//").to_list()[0].copy()
+        loop mark in [String]{":", "@", ";", "{{", "}}", "(", ")", ",", "->"} {
+            part = part.replace(mark, " {mark} ")
+        }
+        loop word in part.replace("\t", " ").replace("\r", " ").split(" ").to_list() {
+            if word != "" { out.push(word.copy()) }
+        }
+    }
+    ^^out
+}
+
+identifier: fn(name: String) -> Bool {
+    if name == "" { return false }
+    reserved: [String]{"package", "world", "import", "export", "include", "use", "interface", "func", "flags", "record", "resource", "variant", "enum", "type", "bool", "list", "option", "result", "tuple", "string", "char", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64", "f32", "f64", "as", "with", "constructor", "static", "borrow", "own", "future", "stream", "async", "error-context"}
+    if reserved.contains(name) { return false }
+    loop word in name.split("-").to_list() {
+        if word == "" { return false }
+        loop (i, byte) in word.bytes() {
+            if byte >= 97 && byte <= 122 { skip }
+            if i == 0 || byte < 48 || byte > 57 { return false }
+        }
+    }
+    true
+}
+
+version: fn(text: String) -> Bool {
+    parts: text.split(".").to_list()
+    if parts.len() != 3 { return false }
+    loop part in parts {
+        if part == "" || (part.len() > 1 && part.starts_with("0")) { return false }
+        loop byte in part.bytes() { if byte < 48 || byte > 57 { return false } }
+    }
+    true
+}
+
+// Check the package version and the whole world, independent of declaration
+// order. Each export consumes exactly one declaration including all labels.
+problem: fn(text: String, exports: [WitExport]) -> String? {
+    toks: tokens(text)
+    if toks.len() < 11 || toks[0] != "package" || !identifier(toks[1]) || toks[2] != ":" || !identifier(toks[3]) || toks[4] != "@" || !version(toks[5]) || toks[6] != ";" || toks[7] != "world" || !identifier(toks[8]) || toks[9] != "{{" || toks[toks.len() - 1] != "}}" {
+        return Val("the WIT file must pin one package version and one world")
+    }
+    ^seen: [String]{}
+    ^at: 10
+    loop at < toks.len() - 1 {
+        if toks[at] != "export" || at + 1 >= toks.len() - 1 { return Val("the pinned world must contain only function exports") }
+        name: toks[at + 1]
+        if seen.contains(name) { return Val("the pinned world repeats `{name}`") }
+        ^found: false
+        loop row in exports {
+            if row.name() != name { skip }
+            if !identifier(name) { return Val("`{name}` is not a WIT export name") }
+            loop label in row.names {
+                if !identifier(label) { return Val("`{label}` is not a WIT parameter name") }
+            }
+            loop token in tokens(row.declaration()) {
+                if at >= toks.len() - 1 || token != toks[at] {
+                    return Val("the pinned world must declare `{row.declaration()}`")
+                }
+                at += 1
+            }
+            seen.push(name.copy())
+            found = true
+            break
+        }
+        if !found { return Val("the pinned world exports `{name}` without a matching Jet function") }
+    }
+    loop row in exports {
+        if !seen.contains(row.name()) { return Val("the pinned world is missing `{row.declaration()}`") }
+    }
+    None
+}
+
+// JetWeb carries a Bool in an i64 slot. Canonical ABI uses i32 instead.
+// Adapt only the scalar boundary; the function bodies and all internal calls
+// remain the Web backend's compiled core module.
+wit_core_type: fn(ty: String, canonical: Bool) -> String {
+    if ty == "f64" { return "f64" }
+    if canonical && ty == "bool" { return "i32" }
+    "i64"
+}
+
+component: fn(compiled: [U8], receipt: String, exports: [WitExport], stack_bytes: Int) -> [U8] bytes_mod.Error! {
+    ^pages: 0
+    ^slots: 0
+    ^signatures: [String:String]{}
+    loop line in receipt.split("\n").to_list() {
+        parts: line.split("\t").to_list()
+        if parts.len() < 3 { skip }
+        if parts[0] == "layout" {
+            end: Int.parse(parts[1]) !! return Err(bytes_mod.Error.new("missing web data extent", -1))
+            slots = Int.parse(parts[2]) !! return Err(bytes_mod.Error.new("missing web table size", -1))
+            pages = (end + stack_bytes + module_mod.PAGE - 1) /% module_mod.PAGE
+        }
+        if parts[0] == "import" { return Err(bytes_mod.Error.new("unresolved core import {parts[1]}.{parts[2]}", -1)) }
+        if parts[0] == "export" { signatures[parts[1].copy()] = parts[2].copy() }
+    }
+    if pages <= 0 || pages > 65536 { return Err(bytes_mod.Error.new("invalid component memory size", -1)) }
+    ^imports: [String]{}
+    ^adapters: [String]{}
+    ^lifts: [String]{}
+    ^published: [String]{}
+    loop (index, row) in exports {
+        ^sig: ""
+        ^params: ""
+        ^core: ""
+        ^flat: ""
+        ^args: ""
+        loop (k, ty) in row.params {
+            sig = "{sig}{if ty == "f64" { "d" } else { "l" }}"
+            params = "{params} (param \"{row.names[k]}\" {ty})"
+            core = "{core} (param {wit_core_type(ty, false)})"
+            flat = "{flat} (param {wit_core_type(ty, true)})"
+            args = "{args} local.get {k}"
+            if ty == "bool" { args = "{args} i64.extend_i32_u" }
+        }
+        sig = "{sig}:{if row.result == "f64" { "d" } else { "l" }}"
+        if (signatures.get(row.symbol) ?? "") != sig { return Err(bytes_mod.Error.new("wrong core signature for {row.symbol}", -1)) }
+        imports.push("(import \"guest\" \"{row.symbol}\" (func{core} (result {wit_core_type(row.result, false)})))")
+        convert: if row.result == "bool" { " i32.wrap_i64" } else { "" }
+        adapters.push("(func (export \"{row.symbol}\"){flat} (result {wit_core_type(row.result, true)}){args} call {index}{convert})")
+        lifts.push("(func{params} (result {row.result}) (canon lift (core func 2 \"{row.symbol}\")))")
+        // A component export adds another index. Finish lifting before
+        // exporting so each row's lift still has its original index.
+        published.push("(export \"{row.name()}\" (func {index}))")
+    }
+    // Module 0 is the library. Its environment and the scalar ABI adapter
+    // are private to each instance; there are no ambient host functions.
+    env: "(core module (memory (export \"memory\") {pages}) (table (export \"table\") {slots} funcref) (global (export \"sp\") (mut i64) (i64.const {pages * module_mod.PAGE})) (global (export \"tls\") (mut i64) (i64.const 0)) (global (export \"edx\") (mut i32) (i32.const 0)))"
+    guest: "(core instance (instantiate 1)) (core instance (instantiate 0 (with \"env\" (instance 0))))"
+    adapter: "(core module {imports.join(" ")} {adapters.join(" ")}) (core instance (instantiate 2 (with \"guest\" (instance 1))))"
+    tree: text_mod.wat_parse("(component {env} {guest} {adapter} {lifts.join(" ")} {published.join(" ")})")!
+    root: tree.kids(0)[0]
+    text_mod.wat_encode_component(tree, root, compiled)!
+}

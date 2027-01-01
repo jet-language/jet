@@ -49,7 +49,19 @@ program_empty: fn() -> Program {
 }
 
 program_new: fn(names: ^names_mod.NameTable) -> Program {
-    methods: method_table(^names)
+    ^methods: method_table(^names)
+    // Task.join consumes its handle and adds a separate wait failure rail.
+    task: owner_named(^names, "Task")
+    payload: shape_param(^methods, 0)
+    failure: shape_named(^methods, ^names, "TaskFailure", [U32]{})
+    joined: shape_make(^methods, SHAPE_RESULT, U32{0}, [U32]{payload, failure})
+    waits: [foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "Time.Wait", span: foundation.Span{start: 0, end: 0}}}
+    row_end(^methods, task, names_mod.name_intern(^names, "join").id, 0, ACCESS_TAKE, joined, false, Val(waits), false)
+    // ProcessChild projects compiler-owned handles even without a written
+    // reference to their types in the importing file.
+    loop stream in ([String]{"ProcessStdin", "ProcessStdoutStream", "ProcessStderrStream"}) {
+        ^_: names_mod.name_intern(^names, stream)
+    }
     heads: Heads{rows: names_mod.name_intern(^names, core_head_text("core.collections", "Rows")).id, row: names_mod.name_intern(^names, core_head_text("core.collections", "Row")).id, atomic: names_mod.name_intern(^names, "Atomic").id, sender: names_mod.name_intern(^names, "Sender").id, io_error: names_mod.name_intern(^names, "IOError").id, guard_read: names_mod.name_intern(^names, "guard_read").id, guard_edit: names_mod.name_intern(^names, "guard_edit").id, value: names_mod.name_intern(^names, "value").id, receiver: names_mod.name_intern(^names, "Receiver").id, task: names_mod.name_intern(^names, "Task").id, map: names_mod.name_intern(^names, "Map").id, ordering: names_mod.name_intern(^names, "Ordering").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
     ^program: Program{heads: heads, methods: methods, root_names: [U32:Bool]{}, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, fn_known: [String:U32]{}, fn_start: [U32]{U32{0}}, fn_param: [U32]{}, fn_result: [U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, record_start: [U32]{U32{0}}, record_name: [U32]{}, record_part: [U32]{}, record_type: [U32]{}, record_core: [Bool]{}, core_types: [U32:U32]{}, core_home: [U32:U32]{}, records_live: false, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, func_pattern: [U32:U32]{}, type_params: [U32:U32]{}, param_types: [U32]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, own_methods: [Int:U32]{}, method_loose: [U32:Bool]{}, method_first: U32{0}, method_name: [U32]{}, method_home: [U32]{}, func_marks: [U32]{}, fails: [U32:Bool]{}, plain: [U32:Bool]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, inside: [U32:U32]{}, copy_words: [String:Bool]{}, external_close: false, memory_linked: false, written_equality: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, private_type: [U32:Bool]{}, members: [Int:U32]{}, owed_types: false}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
@@ -70,33 +82,73 @@ ordinary_layout: fn(names: names_mod.NameTable, markers: [foundation.Marker]) ->
     marker.negated && marker.args.len() == 0 && marker.required.len() == 0 && !marker.inside && names_mod.name_text(names, marker.name) == "Equatable"
 }
 
-// `impl Display {…}` inside a type is what `impl T.Display {…}` is beside it:
-// it changes neither how a value is made or read, nor who owns or compares it.
+// `impl Display {…}` and plain user-trait blocks inside a type change
+// neither how a value is made or read, nor who owns or compares it.
 harmless_impls: fn(names: names_mod.NameTable, impls: [foundation.TraitImplBlock]) -> Bool {
     loop block in impls {
         // Registration adds the blocks its derives make; the source has none.
         if block.compiler_generated { skip }
+        if block.operator_marker != None || block.delegation_field != names_mod.name_empty() || block.markers.len() > 0 || block.os_target != names_mod.name_empty() || block.assoc_type_impls.len() > 0 || block.constants.len() > 0 { return false }
         text: names_mod.name_text(names, block.trait_name)
-        if !owned_traits.owned_trait_conversion(text) && text != "Display" && text != "Debug" { return false }
+        leaf: if text.cut_last(".") == .Val(cut) { cut.after.copy() } else { text.copy() }
+        if owned_traits.owned_trait_conversion(leaf) { skip }
+        if block.operator_rhs != None { return false }
+        if leaf == "Display" || leaf == "Debug" { skip }
+        if foundation.owned_trait(text) != None || foundation.owned_trait(leaf) != None { return false }
     }
     true
+}
+
+priv data_derive_name: fn(text: String) -> Bool {
+    if text == "Error" || text == "Copy" { return true }
+    owned: foundation.owned_trait(text) ?? return false
+    owned_traits.owned_trait_declares(owned, "equal") || owned_traits.owned_trait_declares(owned, "display") || owned_traits.owned_trait_declares(owned, "debug")
 }
 
 // Only the data representation is available here. Trait use, throwing a
 // value and handling a failure still need the full checker.
 data_derive: fn(names: names_mod.NameTable, derives: [foundation.NamedSpan]) -> Bool {
-    if derives.len() != 1 { return false }
-    text: names_mod.name_text(names, derives[0].name)
-    text == "Equatable" || text == "Error"
+    if derives.len() == 0 { return false }
+    loop derive in derives {
+        text: names_mod.name_text(names, derive.name)
+        if !data_derive_name(text) { return false }
+    }
+    true
+}
+
+// A unit enum orders by its discriminant. Payloads still need the full
+// Comparable bound check, including diagnostics for unorderable fields.
+comparable_unit_enum: fn(names: names_mod.NameTable, def: foundation.EnumDef) -> Bool {
+    if def.variants.len() == 0 || def.type_markers.len() + def.derives.len() != 1 { return false }
+    if def.derives.len() == 1 {
+        if names_mod.name_text(names, def.derives[0].name) != "Comparable" { return false }
+    } else {
+        marker: def.type_markers[0]
+        if marker.negated || marker.inside || marker.required.len() != 0 || marker.args.len() != 0 || names_mod.name_text(names, marker.name) != "Comparable" { return false }
+    }
+    loop variant in def.variants { if variant.payload != .Unit { return false } }
+    true
+}
+
+denied_equatable: fn(names: names_mod.NameTable, markers: [foundation.Marker]) -> Bool {
+    loop marker in markers {
+        if marker.negated && !marker.inside && marker.args.len() == 0 && marker.required.len() == 0 && names_mod.name_text(names, marker.name) == "Equatable" { return true }
+    }
+    false
 }
 
 data_layout: fn(names: names_mod.NameTable, markers: [foundation.Marker]) -> Bool {
     if ordinary_layout(names, markers) { return true }
     loop marker in markers {
-        if marker.inside || marker.negated || marker.required.len() != 0 { return false }
+        if marker.inside || marker.required.len() != 0 { return false }
         text: names_mod.name_text(names, marker.name)
+        if marker.negated {
+            if text != "Equatable" || marker.args.len() != 0 { return false }
+            skip
+        }
+        if text == "Allow" { skip }
         if text == "Layout" && marker.args.len() == 1 { skip }
-        if (text != "Equatable" && text != "Specified" && text != "Error") || marker.args.len() != 0 { return false }
+        if (text != "Specified" && !data_derive_name(text)) || marker.args.len() != 0 { return false }
     }
     true
 }
@@ -206,16 +258,22 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 program.type_error[Int{ty}] = error_rank(names, def.type_markers, def.fields, shown)
                 marked: plain && (derived || !ordinary_layout(names, def.type_markers))
                 program.marked_type[Int{ty}] = marked
-                if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
+                if plain && denied_equatable(names, def.type_markers) { program.denied_equality[ty] = true }
                 generic: def.type_params.len() == 1 && def.type_params[0].bounds.len() == 0 && def.type_params[0].prep == None && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 && !def.is_linear && !def.is_must_use
+                // Only a plain generic record can compare by its stored parts.
+                if generic {
+                    if !def.auto_derive_default || def.type_markers.len() != 0 || def.serde_markers.len() != 0 || def.derives.len() != 0 || !harmless_impls(names, def.trait_impls) || def.layout != None { program.denied_equality[ty] = true }
+                    loop field in def.fields { if field_hidden(field) { program.denied_equality[ty] = true } }
+                }
                 // A list of columnar records has few of a list's operations (E1108).
                 listed(^program, ^own, owner, def.name.id, if def.layout == .Val(.Columnar) { DECL_OTHER } else if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && !owes && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 { ty * U32{8} + DECL_OPAQUE } else if generic { ty * U32{8} + DECL_GENERIC } else { DECL_OTHER }, def.is_pub, def.is_package_pub)
             }
             .Enum(def) -> {
-                derived: data_derive(names, def.derives)
+                comparable: comparable_unit_enum(names, def)
+                derived: comparable || data_derive(names, def.derives)
                 owes: def.is_linear || def.is_must_use
                 if owes { program.owed_types = true }
-                plain: def.type_params.len() == 0 && data_layout(names, def.type_markers) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && harmless_impls(names, def.trait_impls) && def.state == None && !def.is_linear && !def.is_must_use && def.groups.len() == 0 && def.fields.len() == 0 && def.effect_impl == None && def.c_tag == None && def.cap == None
+                plain: def.type_params.len() == 0 && (comparable || data_layout(names, def.type_markers)) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && harmless_impls(names, def.trait_impls) && def.state == None && !def.is_linear && !def.is_must_use && def.groups.len() == 0 && def.fields.len() == 0 && def.effect_impl == None && def.c_tag == None && def.cap == None
                 row: U32{program.payload_type.len()}
                 program.payload_type.push(U32{0})
                 ty: type_made(^program, if plain { KIND_ENUM } else { KIND_OPAQUE }, row)
@@ -232,7 +290,7 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                     }
                     if has_layout { program.layout_marked[ty] = true }
                 }
-                if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
+                if plain && denied_equatable(names, def.type_markers) { program.denied_equality[ty] = true }
                 listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && !owes && def.state == None && def.effect_impl == None && def.cap == None { ty * U32{8} + DECL_OPAQUE } else { DECL_OTHER }, def.is_pub, def.is_package_pub)
             }
             .Const(def) -> {
@@ -256,14 +314,11 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 listed(^program, ^own, owner, def.name.id, ty * U32{8} + DECL_OPAQUE, def.is_pub, def.is_package_pub)
             }
             .Module(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true, true)
-            .Impl(def) -> {
-                name: names_mod.name_text(names, def.trait_name)
-                leaf: if name.cut_last(".") == .Val(cut) { cut.after.copy() } else { name.copy() }
-                if leaf == "Close" { program.external_close = true }
-                if owned_traits.owned_trait_structural(leaf) || leaf == "KeyBy" { program.written_equality = true }
-            }
+            .Impl(_) -> {}
             // Its units stand before Core's: `5ms` may be another's (number_duration).
-            .UnitFamily(_) -> {
+            .UnitFamily(family) -> {
+                // Injected Prelude families are Core itself, never a local override.
+                if family.resolved_owner == Val("core.units") { skip }
                 own[U32{0}] = DECL_OTHER
                 program.members[Int{owner} << 32] = DECL_OTHER
                 program.members[Int{owner | MODULE_NEAR} << 32] = DECL_OTHER
@@ -348,16 +403,17 @@ link: fn(program: Program, names: names_mod.NameTable, file: ^File, source: Sour
 // Include the gap after the previous function. A diagnostic on another
 // declaration in that gap conservatively sends this body back too.
 parsed_cleanly: fn(source: Source, func: foundation.Func, first: Int) -> Bool {
-    if func.span.start < first { return false }
+    if func.span.start > func.span.end { return false }
     if source.parsed.diagnostics.len() == 0 { return true }
+    lo: if func.span.start < first { func.span.start } else { first }
     loop diagnostic in source.parsed.diagnostics {
         span: diagnostic.span ?? return false
         // L0507 proposes a branch spelling. It never recovers syntax.
         // The full row is retained in the file named by diagnostic_sources.
         if diagnostic.severity == 2 && diagnostic.code == "L0507" && span.start >= 0 && span.end > span.start { skip }
         if span.start == span.end {
-            if span.start >= first && span.start <= func.span.end { return false }
-        } else if span.end > first && span.start < func.span.end { return false }
+            if span.start >= lo && span.start <= func.span.end { return false }
+        } else if span.end > lo && span.start < func.span.end { return false }
     }
     true
 }
@@ -408,7 +464,7 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
             }
             .Struct(def) -> {
                 loop field in def.fields {
-                    ty: type_written(^program, file, names, field.ty)
+                    ty: literal_component_type(^program, file, names, field.ty)
                     program.field_name.push(field.name.id)
                     // A supplied default changes construction, never a field
                     // read. The literal path requires every field explicitly.
@@ -422,13 +478,13 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
                     if variant.payload == {
                         .Unit -> {}
                         .Single(ty, _) -> {
-                            number: type_written(^program, file, names, ty)
+                            number: literal_component_type(^program, file, names, ty)
                             program.payload_name.push(U32{0})
                             columns.payload_type.push(number)
                         }
                         .Named(fields) -> {
                             loop field in fields {
-                                number: type_written(^program, file, names, field.ty)
+                                number: literal_component_type(^program, file, names, field.ty)
                                 program.payload_name.push(field.name.id)
                                 columns.payload_type.push(number)
                             }
@@ -441,7 +497,7 @@ fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, sourc
             .Const(def) -> {
                 ty: if def.ty == .Val(written) { type_written(^program, file, names, written) } else { const_type(^program, file, names, source.parsed.program.tables, def.value.id) }
                 program.const_type[columns.constants] = if def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist { ty } else { U32{0} }
-                proven: program.const_type[columns.constants] == TYPE_INT && !def.is_comptime && def.ct == None && def.resolved_output == None && positive_literal(source.parsed.program.tables, def.value.id)
+                proven: !def.is_comptime && def.ct == None && def.resolved_output == None && ((program.const_type[columns.constants] == TYPE_INT && positive_literal(source.parsed.program.tables, def.value.id)) || (type_number(program.const_type[columns.constants]) && positive_typed_literal(source.parsed.program.tables, def.value.id)))
                 if program.const_type[columns.constants] == TYPE_STRING && !def.is_comptime && def.ct == None && def.resolved_output == None {
                     tables: source.parsed.program.tables
                     row: Int{def.value.id - tables.expr_base}
@@ -477,22 +533,37 @@ late_open: fn(program: Program, ty: U32) -> Bool {
 
 // Whether a default is a value its syntax alone settles: written out, of
 // exactly the type `ty` of its field or parameter, with no call in it. A literal that leaves the
+// Whether an integer literal row fits in `ty` without suffix or wide overflow.
+default_int_fits: fn(tables: foundation.ASTTables, row: Int, ty: U32, negative: Bool) -> Bool {
+    at: Int{tables.expr_a[row]}
+    if tables.extra[at + 1] != U32{0} { return false }
+    magnitude: tables.ints[Int{tables.extra[at]}]
+    if tables.expr_span_end[row] - tables.expr_span_start[row] >= U32{18} && magnitude == 0 { return false }
+    if ty == TYPE_INT { return true }
+    if !type_sized(ty) { return false }
+    step: Int{ty - TYPE_SIZED}
+    bits: (8 << (step >> 1)) - (step & 1)
+    if negative { return magnitude == 0 || ((step & 1) == 1 && magnitude <= 1 << bits) }
+    magnitude < 1 << bits
+}
+
 // field out may then use it without checking it again.
 default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32) -> Bool {
     if ty == TYPE_NONE { return false }
     row: Int{node - tables.expr_base}
     tag: tables.expr_tag[row]
+    if tag == .Paren { return default_settled(^program, file, names, tables, ty, tables.expr_a[row]) }
     kind: program.type_kind[Int{ty}]
     if tag == .Bool { return ty == TYPE_BOOL }
-    if tag == .Int {
-        at: Int{tables.expr_a[row]}
-        if tables.extra[at + 1] != U32{0} { return false }
-        // Any size holds up to 127. A longer spelling may stand for more than its slot says.
-        short: tables.expr_span_end[row] - tables.expr_span_start[row] < U32{4} && tables.ints[Int{tables.extra[at]}] < 128
-        return ty == TYPE_INT || (type_sized(ty) && short)
+    if tag == .Int { return default_int_fits(tables, row, ty, false) }
+    // `-1`, `-1.0`, or a signed fixed-width negative literal.
+    if tag == .Unary {
+        if tables.expr_a[row] != U32{0} { return false }
+        inner: Int{tables.expr_b[row] - tables.expr_base}
+        if tables.expr_tag[inner] == .Int { return default_int_fits(tables, inner, ty, true) }
+        if tables.expr_tag[inner] == .Float { return ty == TYPE_FLOAT && tables.extra[Int{tables.expr_a[inner]} + 1] == U32{0} }
+        return false
     }
-    // `-1`; a minus before anything else is worked out by the full checker.
-    if tag == .Unary { return ty == TYPE_INT && tables.expr_a[row] == U32{0} && positive_literal(tables, tables.expr_b[row]) }
     if tag == .Str {
         first: Int{tables.expr_a[row]}
         loop at in first..<(first + Int{tables.expr_b[row]}) {
@@ -501,12 +572,69 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
         return ty == TYPE_STRING
     }
     if tag == .Absent { return kind == KIND_OPTION }
+    if tag == .Present { return kind == KIND_OPTION && default_settled(^program, file, names, tables, program.type_row[Int{ty}], tables.expr_a[row]) }
     if tag == .Char { return ty == TYPE_CHAR }
     if tag == .Float { return ty == TYPE_FLOAT && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} }
+    if tag == .ListLit {
+        if kind != KIND_LIST { return false }
+        first: Int{tables.expr_a[row]}
+        elem: program.type_row[Int{ty}]
+        loop idx in 0..<Int{tables.expr_b[row]} {
+            if !default_settled(^program, file, names, tables, elem, tables.list_expr[first + idx].id) { return false }
+        }
+        return true
+    }
+    if tag == .MapLit {
+        if kind != KIND_CORE { return false }
+        crow: Int{program.type_row[Int{ty}]}
+        if program.core_head[crow] != program.heads.map { return false }
+        cstart: Int{program.core_start[crow]}
+        if Int{program.core_start[crow + 1]} != cstart + 2 { return false }
+        kty: program.core_part[cstart]
+        vty: program.core_part[cstart + 1]
+        first: Int{tables.expr_a[row]}
+        loop idx in 0..<Int{tables.expr_b[row]} {
+            if !default_settled(^program, file, names, tables, kty, tables.list_expr_pair[first + idx].key.id) || !default_settled(^program, file, names, tables, vty, tables.list_expr_pair[first + idx].value.id) { return false }
+        }
+        return true
+    }
+    if tag == .Call && kind == KIND_OPTION {
+        cat: Int{tables.expr_a[row]}
+        return tables.calls[cat].type_args.len() == 0 && tables.calls[cat].args.len() == 1 && tables.calls[cat].args[0].mark == None && tables.calls[cat].args[0].label == None && !tables.calls[cat].args[0].spread && tables.calls[cat].args[0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") && default_settled(^program, file, names, tables, program.type_row[Int{ty}], tables.calls[cat].args[0].expr.id)
+    }
+    if tag == .TupleLit && kind == KIND_STRUCT && program.core_home.get(ty) == None {
+        at_t: Int{tables.expr_a[row]}
+        first_t: Int{tables.extra[at_t]}
+        count_t: Int{tables.extra[at_t + 1]}
+        if count_t == 0 || tables.extra[at_t + 2] != U32{0} { return false }
+        srow_t: Int{program.type_row[Int{ty}]}
+        if srow_t + 1 >= program.struct_start.len() { return false }
+        sfirst_t: Int{program.struct_start[srow_t]}
+        scount_t: Int{program.struct_start[srow_t + 1]} - sfirst_t
+        if scount_t != count_t || sfirst_t + count_t > program.field_type.len() { return false }
+        loop idx in 0..<count_t {
+            tf: tables.list_tuple_field[first_t + idx]
+            if tf.name.id != U32{0} && tf.name.id != program.field_name[sfirst_t + idx] { return false }
+            if !default_settled(^program, file, names, tables, program.field_type[sfirst_t + idx], tf.value.id) { return false }
+        }
+        return true
+    }
     if tag == .EnumLit {
         at: Int{tables.expr_a[row]}
-        if tables.extra[at + 5] != U32{0} { return false }
         text: names_mod.name_text(names, names_mod.Name{id: tables.extra[at + 1]})
+        if kind == KIND_OPTION && tables.extra[at + 5] == U32{1} && text == "Val" {
+            if tables.extra[at] == U32{0} || names_mod.name_text(names, names_mod.Name{id: tables.extra[at]}) == "Option" {
+                if tables.list_enum_lit_arg[Int{tables.extra[at + 4]}] == .Positional(inner_v) {
+                    return default_settled(^program, file, names, tables, program.type_row[Int{ty}], inner_v.id)
+                }
+            }
+            return false
+        }
+        if tables.extra[at + 5] != U32{0} { return false }
+        if ordering_type(program, ty) {
+            if tables.extra[at] != U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[at]}) != "Ordering" { return false }
+            return text == "Less" || text == "Equal" || text == "Greater"
+        }
         if tables.extra[at] == U32{0} && tables.extra[at + 6] == U32{0} { return kind == KIND_OPTION && text == "None" }
         if tables.extra[at] != U32{0} {
             decl: decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: tables.extra[at]}))
@@ -519,29 +647,46 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
         if decl & U32{7} == DECL_CONST { return default_const(program, decl, ty) }
         return kind == KIND_OPTION && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "None" && !name_declared(program, file, names, "None")
     }
-    // `Shape.Empty`, `module.LIMIT` and `module.Shape.Empty`.
+    // `Shape.Empty`, `Ordering.Equal`, `module.LIMIT` and `module.Shape.Empty`.
     if tag == .Field {
         base: Int{tables.expr_a[row] - tables.expr_base}
         name: tables.expr_b[row]
         ^owner: U32{0}
         if tables.expr_tag[base] == .Ident {
-            decl: decl_member(program, file, tables.expr_a[base], name)
+            decl: constant_member(program, file, tables.expr_a[base], name)
             if decl & U32{7} == DECL_CONST { return default_const(program, decl, ty) }
             owner = file_decl(program, file, tables.expr_a[base])
+            if owner == U32{0} && ordering_type(program, ty) && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[base]}) == "Ordering" && !name_declared(program, file, names, "Ordering") {
+                vtext: names_mod.name_text(names, names_mod.Name{id: name})
+                return vtext == "Less" || vtext == "Equal" || vtext == "Greater"
+            }
         } else if tables.expr_tag[base] == .Field {
             outer: Int{tables.expr_a[base] - tables.expr_base}
-            if tables.expr_tag[outer] == .Ident { owner = decl_member(program, file, tables.expr_a[outer], tables.expr_b[base]) }
+            if tables.expr_tag[outer] == .Ident { owner = constant_member(program, file, tables.expr_a[outer], tables.expr_b[base]) }
         }
         return owner & U32{7} == DECL_TYPE && owner >> 3 == ty && default_case(program, ty, name)
     }
     // `[T]{}`, `[K:V]{}` and `T?{None}`, whose written head is the type.
     if tag != .TypedLit || tables.expr_a[row] == U32{0} { return false }
-    if type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return false }
+    if literal_component_type(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return false }
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty { return kind == KIND_LIST || kind == KIND_CORE }
-    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return (kind == KIND_OPTION && default_settled(^program, file, names, tables, ty, inner.id)) || (kind == KIND_LIST && default_settled(^program, file, names, tables, program.type_row[Int{ty}], inner.id)) }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return (kind == KIND_OPTION && default_settled(^program, file, names, tables, ty, inner.id)) || (kind == KIND_LIST && default_settled(^program, file, names, tables, program.type_row[Int{ty}], inner.id)) || (type_number(ty) && default_settled(^program, file, names, tables, ty, inner.id)) || (ty == TYPE_FLOAT && default_settled(^program, file, names, tables, ty, inner.id)) }
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Elements(items) {
         if kind != KIND_LIST { return false }
         loop item in items { if !default_settled(^program, file, names, tables, program.type_row[Int{ty}], item.id) { return false } }
+        return true
+    }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Entries(entries) {
+        if kind != KIND_CORE { return false }
+        crow: Int{program.type_row[Int{ty}]}
+        if program.core_head[crow] != program.heads.map { return false }
+        cstart: Int{program.core_start[crow]}
+        if Int{program.core_start[crow + 1]} != cstart + 2 { return false }
+        kty: program.core_part[cstart]
+        vty: program.core_part[cstart + 1]
+        loop pair in entries {
+            if !default_settled(^program, file, names, tables, kty, pair.key.id) || !default_settled(^program, file, names, tables, vty, pair.value.id) { return false }
+        }
         return true
     }
     false
@@ -572,16 +717,184 @@ default_empty: fn(program: Program, file: File, names: names_mod.NameTable, tabl
 default_made: fn(program: ^Program, columns: Columns, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32, budget: Int) -> U8 {
     if budget == 0 || ty == TYPE_NONE { return U8{0} }
     if default_settled(^program, file, names, tables, ty, node) { return U8{1} }
-    if simple_constant(program, file, names, tables, node, true, 4) == ty { return U8{2} }
     row: Int{node - tables.expr_base}
-    if tables.expr_tag[row] != .TypedLit || tables.expr_a[row] == U32{0} { return U8{0} }
-    if type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return U8{0} }
+    tag: tables.expr_tag[row]
+    if tag == .Paren { return default_made(^program, columns, file, names, tables, ty, tables.expr_a[row], budget - 1) }
     kind: program.type_kind[Int{ty}]
+    // A call nested in a record or collection default has the same effect
+    // as a call at the root. Propagate it through the enclosing defaults.
+    if (tag == .Call || tag == .MethodCall) && simple_constant(program, file, names, tables, node, true, budget) == ty { return U8{2} }
+    if tag == .StructLit && kind == KIND_STRUCT {
+        at: Int{tables.expr_a[row]}
+        first_f: Int{tables.extra[at + 5]}
+        count_f: Int{tables.extra[at + 6]}
+        // Nested defaults may spell the record name, including its import.
+        // Check that name before using the expected record's field positions.
+        head: tables.extra[at]
+        namespace_id: tables.extra[at + 3]
+        if tables.extra[at + 2] == U32{0} && tables.extra[at + 4] == U32{0} {
+            if head != U32{0} || namespace_id != U32{0} {
+                if head == U32{0} { return U8{0} }
+                decl: if namespace_id != U32{0} { constant_member(program, file, namespace_id, head) } else { decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: head})) }
+                if decl & U32{7} != DECL_TYPE || decl >> 3 != ty { return U8{0} }
+            }
+            owner: Int{program.type_row[Int{ty}]}
+            first: Int{program.struct_start[owner]}
+            ^most: U8{1}
+            ^written: [U32]{}
+            ^ok_s: true
+            loop idx in 0..<count_f {
+                fname_id: tables.list_expr_field[first_f + idx].name.id
+                ^fat: first
+                loop fat < Int{program.struct_start[owner + 1]} && program.field_name[fat] != fname_id { fat += 1 }
+                if fat == Int{program.struct_start[owner + 1]} || written.contains(fname_id) {
+                    ok_s = false
+                    break
+                }
+                written.push(fname_id)
+                made: default_made(^program, columns, file, names, tables, columns.field_type[fat], tables.list_expr_field[first_f + idx].value.id, budget - 1)
+                if made == U8{0} {
+                    ok_s = false
+                    break
+                }
+                if made > most { most = made }
+            }
+            if ok_s && default_rest(program, written, ty, ^most) { return most }
+        }
+    }
+    if tag == .TupleLit && kind == KIND_STRUCT && program.core_home.get(ty) == None {
+        at_t: Int{tables.expr_a[row]}
+        first_t: Int{tables.extra[at_t]}
+        count_t: Int{tables.extra[at_t + 1]}
+        if count_t > 0 && tables.extra[at_t + 2] == U32{0} {
+            srow_t: Int{program.type_row[Int{ty}]}
+            sfirst_t: Int{program.struct_start[srow_t]}
+            scount_t: Int{program.struct_start[srow_t + 1]} - sfirst_t
+            if scount_t == count_t {
+                ^most_t: U8{1}
+                ^ok_t: true
+                loop idx in 0..<count_t {
+                    tf: tables.list_tuple_field[first_t + idx]
+                    if tf.name.id != U32{0} && tf.name.id != program.field_name[sfirst_t + idx] {
+                        ok_t = false
+                        break
+                    }
+                    made_t: default_made(^program, columns, file, names, tables, columns.field_type[sfirst_t + idx], tf.value.id, budget - 1)
+                    if made_t == U8{0} {
+                        ok_t = false
+                        break
+                    }
+                    if made_t > most_t { most_t = made_t }
+                }
+                if ok_t { return most_t }
+            }
+        }
+    }
+    if tag == .EnumLit && kind == KIND_OPTION {
+        at_o: Int{tables.expr_a[row]}
+        if tables.extra[at_o + 5] == U32{1} && names_mod.name_text(names, names_mod.Name{id: tables.extra[at_o + 1]}) == "Val" {
+            if tables.extra[at_o] == U32{0} || names_mod.name_text(names, names_mod.Name{id: tables.extra[at_o]}) == "Option" {
+                if tables.list_enum_lit_arg[Int{tables.extra[at_o + 4]}] == .Positional(inner_v) {
+                    return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], inner_v.id, budget - 1)
+                }
+            }
+        }
+    }
+    if tag == .EnumLit && kind == KIND_ENUM {
+        at: Int{tables.expr_a[row]}
+        ^owner_ok: true
+        if tables.extra[at] != U32{0} {
+            decl: decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: tables.extra[at]}))
+            if decl & U32{7} != DECL_TYPE || decl >> 3 != ty { owner_ok = false }
+        }
+        variant: if owner_ok { variant_row(program, ty, tables.extra[at + 1]) } else { -1 }
+        if variant >= 0 {
+            pfirst: Int{program.payload_start[variant]}
+            pcount: Int{program.payload_start[variant + 1]} - pfirst
+            count: Int{tables.extra[at + 5]}
+            if count == pcount {
+                afirst: Int{tables.extra[at + 4]}
+                ^most: U8{1}
+                ^ok_e: true
+                loop idx in 0..<count {
+                    val_id: if tables.list_enum_lit_arg[afirst + idx] == {
+                        .Positional(v) -> { if program.payload_name[pfirst + idx] != U32{0} { U32{0} } else { v.id } }
+                        .Named(label, v) -> { if program.payload_name[pfirst + idx] != label.id { U32{0} } else { v.id } }
+                    }
+                    if val_id == U32{0} {
+                        ok_e = false
+                        break
+                    }
+                    made: default_made(^program, columns, file, names, tables, columns.payload_type[pfirst + idx], val_id, budget - 1)
+                    if made == U8{0} {
+                        ok_e = false
+                        break
+                    }
+                    if made > most { most = made }
+                }
+                if ok_e { return most }
+            }
+        }
+    }
+    if simple_constant(program, file, names, tables, node, true, 4) == ty { return U8{2} }
+    if tag == .Present {
+        if kind != KIND_OPTION { return U8{0} }
+        return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], tables.expr_a[row], budget - 1)
+    }
+    if tag == .Call && kind == KIND_OPTION {
+        cat: Int{tables.expr_a[row]}
+        if tables.calls[cat].type_args.len() == 0 && tables.calls[cat].args.len() == 1 && tables.calls[cat].args[0].mark == None && tables.calls[cat].args[0].label == None && !tables.calls[cat].args[0].spread && tables.calls[cat].args[0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") {
+            return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], tables.calls[cat].args[0].expr.id, budget - 1)
+        }
+        return U8{0}
+    }
+    if tag == .ListLit {
+        if kind != KIND_LIST { return U8{0} }
+        first: Int{tables.expr_a[row]}
+        ^most: U8{1}
+        loop idx in 0..<Int{tables.expr_b[row]} {
+            made: default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], tables.list_expr[first + idx].id, budget - 1)
+            if made == U8{0} { return U8{0} }
+            if made > most { most = made }
+        }
+        return most
+    }
+    if tag != .TypedLit || tables.expr_a[row] == U32{0} { return U8{0} }
+    lit_head: tables.list_type[Int{tables.expr_a[row]} - 1]
+    if kind == KIND_ENUM {
+        if lit_head == .Named(head_text) {
+            ^owner_ty: TYPE_NONE
+            variant: named_variant(program, file, names, head_text, ^owner_ty)
+            if variant >= 0 && owner_ty == ty {
+                pfirst: Int{program.payload_start[variant]}
+                pcount: Int{program.payload_start[variant + 1]} - pfirst
+                if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty {
+                    return if pcount == 0 { U8{1} } else { U8{0} }
+                }
+                if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Fields(fields) && fields.len() == pcount && pcount > 0 {
+                    ^most_e: U8{1}
+                    ^written_e: [U32]{}
+                    loop field in fields {
+                        ^at_e: pfirst
+                        loop at_e < pfirst + pcount && program.payload_name[at_e] != field.name.id { at_e += 1 }
+                        if at_e == pfirst + pcount || written_e.contains(field.name.id) { return U8{0} }
+                        written_e.push(field.name.id)
+                        made_e: default_made(^program, columns, file, names, tables, columns.payload_type[at_e], field.value.id, budget - 1)
+                        if made_e == U8{0} { return U8{0} }
+                        if made_e > most_e { most_e = made_e }
+                    }
+                    return most_e
+                }
+            }
+        }
+    }
+    if literal_component_type(^program, file, names, lit_head) != ty { return U8{0} }
     ^most: U8{1}
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
         .Empty -> { if kind != KIND_STRUCT || !default_rest(program, [U32]{}, ty, ^most) { return U8{0} } }
         .Value(inner) -> {
-            if type_number(ty) { return if default_settled(^program, file, names, tables, ty, inner.id) { U8{1} } else { U8{0} } }
+            if type_number(ty) || ty == TYPE_FLOAT { return if default_settled(^program, file, names, tables, ty, inner.id) { U8{1} } else { U8{0} } }
+            if kind == KIND_OPTION || kind == KIND_STRUCT || kind == KIND_ENUM { return default_made(^program, columns, file, names, tables, ty, inner.id, budget - 1) }
             if kind != KIND_LIST { return U8{0} }
             return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], inner.id, budget - 1)
         }
@@ -609,7 +922,23 @@ default_made: fn(program: ^Program, columns: Columns, file: File, names: names_m
             }
             if !default_rest(program, written, ty, ^most) { return U8{0} }
         }
-        .Entries(_) | .ByteText(_) -> { return U8{0} }
+        .Entries(entries) -> {
+            if kind != KIND_CORE { return U8{0} }
+            crow: Int{program.type_row[Int{ty}]}
+            if program.core_head[crow] != program.heads.map { return U8{0} }
+            cstart: Int{program.core_start[crow]}
+            if Int{program.core_start[crow + 1]} != cstart + 2 { return U8{0} }
+            kty: program.core_part[cstart]
+            vty: program.core_part[cstart + 1]
+            loop pair in entries {
+                km: default_made(^program, columns, file, names, tables, kty, pair.key.id, budget - 1)
+                vm: default_made(^program, columns, file, names, tables, vty, pair.value.id, budget - 1)
+                if km == U8{0} || vm == U8{0} { return U8{0} }
+                if km > most { most = km }
+                if vm > most { most = vm }
+            }
+        }
+        .ByteText(_) -> { return U8{0} }
     }
     most
 }
@@ -619,16 +948,16 @@ default_rest: fn(program: Program, written: [U32], ty: U32, most: ^U8) -> Bool {
     owner: Int{program.type_row[Int{ty}]}
     loop at in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
         if written.contains(program.field_name[at]) { skip }
-        if program.field_default[at] == U8{0} { return false }
-        if program.field_default[at] > most { most = program.field_default[at] }
+        if program.field_default[at] == U8{0} || program.field_default[at] == DEFAULT_SHARED_RECORD || program.field_default[at] == DEFAULT_ATOMIC_INT { return false }
+        if program.field_default[at] == U8{2} { most = U8{2} }
     }
     true
 }
 
 default_const: fn(program: Program, decl: U32, ty: U32) -> Bool {
     row: Int{decl >> 3}
-    // A text or a list would have to be copied out of the constant.
-    type_plain(ty) && program.const_type[row] == ty && !program.const_late[row]
+    kind: program.type_kind[Int{ty}]
+    (type_plain(ty) || ty == TYPE_STRING || (!program.external_close && (kind == KIND_STRUCT || kind == KIND_ENUM))) && program.const_type[row] == ty && !program.const_late[row]
 }
 
 default_case: fn(program: Program, ty: U32, name: U32) -> Bool {
@@ -667,8 +996,12 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
         paths[key] = if unique { source.module_number } else { U32{0} }
     }
     program.resolving = true
-    ^function: 0
     loop (at, source) in sources {
+        // Graph imports record Core's unqualified words separately from
+        // declarations. Preserve the import proof used by type_written.
+        loop text in ([String]{"Rows", "Row"}) {
+            if names_mod.name_find(names, text) == .Val(word) && files[at].core_words.get(word.id) != None { files[at].brought[word.id] = true }
+        }
         // Never promote a block-local import to a file-wide alias.
         loop name in SHARED_BLOCKS {
             if names_mod.name_find(names, name) == .Val(hit) { files[at].file_types[hit.id] = U32{0} }
@@ -691,6 +1024,59 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                 if unique { files[at].alias[row.alias.id] = target | MODULE_NEAR }
             }
         }
+    }
+    loop (at, source) in sources {
+        if source.package == "" { skip }
+        alias_keys: [loop k in files[at].alias.keys() { k }]
+        loop aid in alias_keys {
+            target_mod: files[at].alias.get(aid) ?? U32{0}
+            if (target_mod & (MODULE_CORE | MODULE_NEAR)) == U32{0} && target_mod >= U32{1} && Int{target_mod} <= sources.len() && sources[Int{target_mod} - 1].package == source.package {
+                files[at].alias[aid] = target_mod | MODULE_NEAR
+            }
+        }
+    }
+    // Condition is a built-in handle. Its methods live in core.tasks,
+    // but a field can name the type without importing that module.
+    if names_mod.name_find(names, "Condition") == .Val(condition) && names_mod.name_find(names, PRELUDE) == .Val(prelude) {
+        key: (Int{MODULE_CORE | prelude.id} << 32) | Int{condition.id}
+        if program.members.get(key) == None {
+            handle: type_core(^program, condition.id, [U32]{})
+            program.core_types[condition.id] = handle
+            program.core_home[handle] = condition.id
+            program.members[key] = handle * U32{8} + DECL_OPAQUE
+        }
+    }
+    if names_mod.name_find(names, "ProcessChild") == .Val(child) && program.core_types.get(child.id) != None {
+        loop stream in ([String]{"ProcessStdin", "ProcessStdoutStream", "ProcessStderrStream"}) {
+            head: names_mod.name_find(names, stream) ?? skip
+            if program.core_types.get(head.id) != None { skip }
+            handle: type_core(^program, head.id, [U32]{})
+            program.core_types[head.id] = handle
+            program.core_home[handle] = head.id
+        }
+    }
+    resolve_type_aliases(^program, names, ^files, sources)
+    // Resolve top-level `impl T.Equatable`/`Comparable`/`KeyBy` per target type
+    // instead of poisoning every struct/enum in the program; only fall back to
+    // global `written_equality` when the target is generic or unresolved.
+    loop (at, source) in sources {
+        loop item in source.items {
+            if item == .Impl(def) {
+                tname: names_mod.name_text(names, def.trait_name)
+                leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+                if owned_traits.owned_trait_structural(leaf) || leaf == "KeyBy" {
+                    decl: decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
+                    if def.type_params.len() == 0 && (decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE) {
+                        program.denied_equality[decl >> 3] = true
+                    } else {
+                        program.written_equality = true
+                    }
+                }
+            }
+        }
+    }
+    ^function: 0
+    loop (at, source) in sources {
         loop (item_index, item) in source.items {
             if item == .Func(func) {
                 if declared_twice(program, source, files[at], item_index, func) {
@@ -700,14 +1086,23 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                 if program.func_extended[function] {
                     ^changed: func.declared_return_view_provenance != None || program.marked_type[Int{program.func_result[function]}]
                     if program.func_result[function] == TYPE_NONE && func.return_type == .Val(ty) {
-                        program.func_result[function] = result_written(^program, files[at], names, ty, func.is_pub)
+                        if ty == .Result(ok, err) && ok == .Tuple(parts) && parts.len() == 0 && !name_declared(program, files[at], names, "Unit") {
+                            program.func_result[function] = result_written(^program, files[at], names, foundation.Type.Result{ok: foundation.Type.Named{name: "Unit"}, err: err.copy()}, func.is_pub)
+                        } else {
+                            program.func_result[function] = result_written(^program, files[at], names, ty, func.is_pub)
+                            if program.func_result[function] == TYPE_NONE {
+                                // The inline resolver has no Result branch. Error
+                                // visibility stays with result_written.
+                                program.func_result[function] = inline_component_type(^program, files[at], names, ty)
+                            }
+                        }
                         changed = changed || program.func_result[function] != TYPE_NONE
                     }
                     first: Int{program.func_start[function]}
                     loop (index, param) in func.params {
                         if program.marked_type[Int{program.param_type[first + index] & PARAM_TYPE}] { changed = true }
                         if program.param_type[first + index] != TYPE_NONE || param.variadic || param.public_label != None || param.declared_view_from_names != None || param.script_variable || param.default_run { skip }
-                        resolved: if param.ty == .Fn(_, _, _, _, _, _) { fn_type(^program, files[at], names, param) } else { type_written(^program, files[at], names, param.ty) }
+                        resolved: if param.ty == .Fn(_, _, _, _, _, _) { fn_type(^program, files[at], names, param) } else if param.ty == .Result(_, _) { result_written(^program, files[at], names, param.ty, func.is_pub) } else { literal_component_type(^program, files[at], names, param.ty) }
                         if resolved == TYPE_NONE { skip }
                         base: if param.zone == .LabelOnly { resolved | PARAM_NAMED } else { resolved }
                         program.param_type[first + index] = if param.convention == {
@@ -735,12 +1130,22 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
         loop (at, source) in sources {
             loop item in source.items {
                 if item == .Const(def) {
+                    // Resolve annotated constants before record_rows installs
+                    // the field ranges of any new anonymous record types.
+                    if program.const_type[constant] == TYPE_NONE && def.ty == .Val(written) && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist {
+                        declared: literal_component_type(^program, files[at], names, written)
+                        if declared != TYPE_NONE && declared != TYPE_UNIT && program.type_kind[Int{declared}] != KIND_RESULT {
+                            program.const_type[constant] = declared
+                            program.const_late[constant] = true
+                            changed = true
+                        }
+                    }
                     if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
                         tables: source.parsed.program.tables
                         row: Int{def.value.id - tables.expr_base}
                         // `#run f(x)!` stops the build when the call fails.
                         given: if tables.expr_tag[row] == .Try && def.is_comptime { constant_type(program, files[at], names, tables, tables.extra[Int{tables.expr_a[row]}], true, 16) } else { TYPE_NONE }
-                        inferred: if program.type_kind[Int{given}] == KIND_RESULT { program.type_row[Int{given}] } else if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} { type_written(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) } else { simple_constant(program, files[at], names, tables, def.value.id, def.is_comptime, 16) }
+                        inferred: if program.type_kind[Int{given}] == KIND_RESULT { program.type_row[Int{given}] } else if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} { literal_component_type(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) } else { simple_constant(program, files[at], names, tables, def.value.id, def.is_comptime, 16) }
                         if inferred != TYPE_NONE {
                             program.const_type[constant] = inferred
                             program.const_late[constant] = true
@@ -866,7 +1271,7 @@ inside_type: fn(program: ^Program, file: File, names: names_mod.NameTable, def: 
     if def.type_params.len() == 1 {
         if program.param_types.len() == 0 { program.param_types.push(type_made(^program, KIND_PARAM, U32{0})) }
         program.type_params = [U32:U32]{def.type_params[0].name.id: program.param_types[0]}
-        held: type_written(^program, file, names, ty)
+        held: literal_component_type(^program, file, names, ty)
         program.type_params = [U32:U32]{}
         return held
     }
@@ -883,7 +1288,7 @@ inside_type: fn(program: ^Program, file: File, names: names_mod.NameTable, def: 
         if args.len() != 1 || (text != "Atomic" && text != "Sender" && text != "Receiver" && text != "Row" && text != "Rows") || name_declared(program, file, names, text) { return TYPE_NONE }
         return type_written(^program, file, names, args[0])
     }
-    TYPE_NONE
+    type_written(^program, file, names, ty)
 }
 
 // Visibility and an early unresolved name restrict field reads. Neither
@@ -897,6 +1302,31 @@ copy_component: fn(program: ^Program, file: File, names: names_mod.NameTable, ty
         program.copy_field.push(k)
         return copy_component(^program, file, names, item)
     }
+    if ty == .Result(ok, err) {
+        // Unit and Err are resolved in result position, not as field names.
+        result: type_written(^program, file, names, ty)
+        if result != TYPE_NONE { return result }
+        o: copy_component(^program, file, names, ok)
+        program.copy_field.push(o)
+        return copy_component(^program, file, names, err)
+    }
+    if ty == .Tuple(fields) {
+        loop field in fields { program.copy_field.push(copy_component(^program, file, names, field.ty)) }
+        return TYPE_UNIT
+    }
+    if ty == .Union(members) {
+        loop member in members { program.copy_field.push(copy_component(^program, file, names, member)) }
+        return TYPE_UNIT
+    }
+    if ty == .FixedList(elem, _) { return copy_component(^program, file, names, elem) }
+    if ty == .InlineRange(base, _, _) { return copy_component(^program, file, names, base) }
+    if ty == .Tagged(_, inner) { return copy_component(^program, file, names, inner) }
+    if ty == .Quantity(base, _) { return copy_component(^program, file, names, base) }
+    if ty == .Float32 { return TYPE_FLOAT }
+    if ty == .Measure(_) || ty == .Never { return TYPE_UNIT }
+    if ty == .Fn(_, _, _, _, call_meta, rv) {
+        return if call_meta == None && rv == None { TYPE_UNIT } else { TYPE_NONE }
+    }
     // A shared handle clones the reference, never the stored object.
     if ty == .Shared(_) { return TYPE_UNIT }
     if ty == .Apply(text, args) {
@@ -904,8 +1334,13 @@ copy_component: fn(program: ^Program, file: File, names: names_mod.NameTable, ty
             name: names_mod.name_find(names, text) ?? return TYPE_NONE
             if file_decl(program, file, name.id) == U32{0} && file_alias(file, name.id) == U32{0} { return TYPE_UNIT }
         }
-        // A copied table copies its rows; a generic record, its parts.
-        if args.len() == 1 && (text == "Row" || text == "Rows" || text == "Sender" || text == "Receiver") && !name_declared(program, file, names, text) { return copy_component(^program, file, names, args[0]) }
+        // A copied table or collection copies its parts; a generic record, its parts.
+        if args.len() == 1 && (text == "Row" || text == "Rows" || text == "Sender" || text == "Receiver" || text == "Set") && !name_declared(program, file, names, text) { return copy_component(^program, file, names, args[0]) }
+        if args.len() == 2 && text == "Map" && !name_declared(program, file, names, text) {
+            k: copy_component(^program, file, names, args[0])
+            program.copy_field.push(k)
+            return copy_component(^program, file, names, args[1])
+        }
         if decl_written(program, file, names, text) & U32{7} == DECL_GENERIC { return type_written(^program, file, names, ty) }
         return TYPE_NONE
     }
@@ -913,13 +1348,32 @@ copy_component: fn(program: ^Program, file: File, names: names_mod.NameTable, ty
         name: names_mod.name_find(names, text) ?? return TYPE_NONE
         if file_decl(program, file, name.id) == U32{0} && file_alias(file, name.id) == U32{0} { return TYPE_UNIT }
     }
-    type_written(^program, file, names, ty)
+    literal_component_type(^program, file, names, ty)
 }
 
 // The first sweep assigns stable type numbers. Complete the open payload
 // slots only after package-wide modules and exact file imports are linked.
 finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
     program.resolving = true
+    // Resolve top-level `impl T.Close` per target type instead of poisoning
+    // every struct/enum in the program; only fall back to global external_close
+    // when a target type cannot be resolved or is generic.
+    loop (at, source) in sources {
+        loop item in source.items {
+            if item == .Impl(def) {
+                tname: names_mod.name_text(names, def.trait_name)
+                leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+                if leaf == "Close" {
+                    decl: decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
+                    if def.type_params.len() == 0 && (decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE) {
+                        program.type_kind[Int{decl >> 3}] = KIND_OPAQUE
+                    } else {
+                        program.external_close = true
+                    }
+                }
+            }
+        }
+    }
     ^slot: 0
     ^field_index: 0
     // Defaults that need those of other types: field, file and row.
@@ -934,7 +1388,7 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     prior: columns.field_type[field_index]
                     program.late_field.push(false)
                     if prior == TYPE_NONE && !field_hidden(field) {
-                        late: type_written(^program, files[at], names, field.ty)
+                        late: literal_component_type(^program, files[at], names, field.ty)
                         columns.field_type[field_index] = late
                         program.late_field[field_index] = late != TYPE_NONE && late_open(program, late)
                     }
@@ -943,12 +1397,18 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     // Empty whatever its type holds; the declaration checks that.
                     if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] == TYPE_NONE && !field_hidden(field) && default_empty(program, files[at], names, source.parsed.program.tables, field.ty, value.id) { settled = U8{1} }
                     // A call with plain arguments: whoever writes the literal makes it.
-                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && simple_constant(program, files[at], names, source.parsed.program.tables, value.id, true, 4) == columns.field_type[field_index] { settled = U8{2} }
+                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE {
+                        stag: source.parsed.program.tables.expr_tag[Int{value.id - source.parsed.program.tables.expr_base}]
+                        if stag != .StructLit && stag != .EnumLit && simple_constant(program, files[at], names, source.parsed.program.tables, value.id, true, 4) == columns.field_type[field_index] { settled = U8{2} }
+                    }
                     program.field_default.push(settled)
-                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && source.parsed.program.tables.expr_tag[Int{value.id - source.parsed.program.tables.expr_base}] == .TypedLit {
-                        open_field.push(field_index)
-                        open_file.push(at)
-                        open_node.push(value.id)
+                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE {
+                        dtag: source.parsed.program.tables.expr_tag[Int{value.id - source.parsed.program.tables.expr_base}]
+                        if dtag == .TypedLit || dtag == .Paren || dtag == .ListLit || dtag == .Present || dtag == .Call || dtag == .StructLit || dtag == .EnumLit || dtag == .MethodCall || dtag == .TupleLit {
+                            open_field.push(field_index)
+                            open_file.push(at)
+                            open_node.push(value.id)
+                        }
                     }
                     ^resolved: if prior != TYPE_NONE { prior } else { copy_component(^program, files[at], names, field.ty) }
                     if columns.field_type[field_index] == TYPE_NONE {
@@ -968,14 +1428,14 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                         .Unit -> {}
                         .Single(ty, _) -> {
                             if columns.payload_type[slot] == TYPE_NONE {
-                                columns.payload_type[slot] = type_written(^program, files[at], names, ty)
+                                columns.payload_type[slot] = literal_component_type(^program, files[at], names, ty)
                             }
                             slot += 1
                         }
                         .Named(fields) -> {
                             loop field in fields {
                                 if columns.payload_type[slot] == TYPE_NONE {
-                                    columns.payload_type[slot] = type_written(^program, files[at], names, field.ty)
+                                    columns.payload_type[slot] = literal_component_type(^program, files[at], names, field.ty)
                                 }
                                 slot += 1
                             }
@@ -986,12 +1446,18 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
         }
     }
     // Once for each literal around another whose fields are left out.
-    loop _ in 0..<3 {
+    loop _ in 0..<6 {
+        ^progressed: false
         loop (index, field) in open_field {
             if program.field_default[field] != U8{0} { skip }
             at: open_file[index]
-            program.field_default[field] = default_made(^program, columns, files[at], names, sources[at].parsed.program.tables, columns.field_type[field], open_node[index], 4)
+            made: default_made(^program, columns, files[at], names, sources[at].parsed.program.tables, columns.field_type[field], open_node[index], 8)
+            if made != U8{0} {
+                program.field_default[field] = made
+                progressed = true
+            }
         }
+        if !progressed { break }
     }
     // Records without a name follow the last declared one; from here on a
     // body that writes a new one adds its rows at once.
@@ -1002,6 +1468,7 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
     settle_errors(^program, columns.field_type)
     finish_constants(^program, columns, names, files, sources)
     late_defaults(^program, columns, names, files, sources)
+    failing_run(^program, columns.field_type, names, files, sources)
     if !map_keys_hold(program, columns.field_type) { program.late_collision = true }
     program.records_live = true
     program.resolving = false
@@ -1010,11 +1477,154 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
 // Set in `param_default` where making the default calls something.
 DEFAULT_CALLS: U32{0x80000000}
 
-// Parameters' defaults that need the fields of records or a call.
+// Sparse field metadata in Program.inside uses ordinary field rows for
+// unresolved types. Distinct tags store the callee and an optional
+// nonnegative Int argument by value, independent of source tables.
+FIELD_ARGUMENT: U32{0x40000000}
+FIELD_CALLEE: U32{0x80000000}
+
+// Resolve in the declaring file. No caller-local expression id or name lookup
+// can stand for an argument written in a different module.
+default_callee: fn(program: Program, file: File, tables: foundation.ASTTables, node: U32, ty: U32, literal: ^U32?) -> U32? {
+    row: Int{node - tables.expr_base}
+    at: Int{tables.expr_a[row]}
+    ^argument: foundation.CallArg?{None}
+    ^decl: U32{0}
+    if tables.expr_tag[row] == .Call {
+        if tables.calls[at].type_args.len() != 0 || tables.calls[at].args.len() > 1 { return None }
+        if tables.calls[at].args.len() == 1 { argument = Val(tables.calls[at].args[0].copy()) }
+        decl = file_decl(program, file, tables.calls[at].name.id)
+    } else if tables.expr_tag[row] == .MethodCall {
+        base: Int{tables.extra[at] - tables.expr_base}
+        if tables.expr_tag[base] != .Ident || tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} || tables.extra[at + 7] > U32{1} { return None }
+        if tables.extra[at + 7] == U32{1} { argument = Val(tables.list_call_arg[Int{tables.extra[at + 6]}].copy()) }
+        decl = constant_member(program, file, tables.expr_a[base], tables.extra[at + 1])
+    }
+    if decl & U32{7} != DECL_FUNC { return None }
+    target: Int{decl >> 3}
+    if program.func_marks[target] & ~(MARK_ROW | MARK_INLINE) != MARK_KNOWN || program.func_result[target] != ty || program.func_pattern.get(U32{target}) != None { return None }
+    first: Int{program.func_start[target]}
+    end: Int{program.func_start[target + 1]}
+    if argument == .Val(arg) {
+        if end != first + 1 || program.param_type[first] != TYPE_INT || arg.label != None || arg.mark != None || arg.spread || arg.convention != .Read { return None }
+        inner: Int{arg.expr.id - tables.expr_base}
+        if tables.expr_tag[inner] != .Int || !default_int_fits(tables, inner, TYPE_INT, false) { return None }
+        magnitude: tables.ints[Int{tables.extra[Int{tables.expr_a[inner]}]}]
+        if magnitude < 0 || magnitude > 0xffffffff { return None }
+        literal = Val(U32{magnitude})
+        return Val(U32{target})
+    }
+    loop param in first..<end {
+        if program.param_default[param] == U32{0} || program.param_type[param] & PARAM_WRITE != U32{0} { return None }
+    }
+    Val(U32{target})
+}
+
+// The hidden list of an empty Rows literal is materialized at the use site.
+DEFAULT_EMPTY_ROWS: U8{3}
+
+// Rebuild Shared{T{}} at each use. Only accept a resolved, empty record
+// literal with leaf defaults, so expansion cannot recurse through Shared.
+DEFAULT_SHARED_RECORD: U8{4}
+
+// The same scalar child as a supplied Atomic<Int> field. Keep only the
+// magnitude across files, never an index in the declaration's literal pool.
+DEFAULT_ATOMIC_INT: U8{5}
+
+atomic_int_default: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32) -> U32? {
+    if !atomic_type(program, ty) || name_declared(program, file, names, "Atomic") { return None }
+    cr: Int{program.type_row[Int{ty}]}
+    if program.core_start[cr + 1] != program.core_start[cr] + U32{1} || program.core_part[Int{program.core_start[cr]}] != TYPE_INT { return None }
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .MethodCall { return None }
+    at: Int{tables.expr_a[row]}
+    base: Int{tables.extra[at] - tables.expr_base}
+    if tables.expr_tag[base] != .Ident || tables.expr_a[base] != program.heads.atomic || names_mod.name_text(names, names_mod.Name{id: tables.extra[at + 1]}) != "new" { return None }
+    if tables.extra[at + 3] != U32{1} || tables.list_type[Int{tables.extra[at + 2]}] != .Int || tables.extra[at + 5] != U32{0} || tables.extra[at + 7] != U32{1} { return None }
+    arg: tables.list_call_arg[Int{tables.extra[at + 6]}]
+    if !argument_plain(arg) { return None }
+    inner: Int{arg.expr.id - tables.expr_base}
+    if tables.expr_tag[inner] != .Int || !default_int_fits(tables, inner, TYPE_INT, false) { return None }
+    magnitude: tables.ints[Int{tables.extra[Int{tables.expr_a[inner]}]}]
+    if magnitude < 0 || magnitude > 0xffffffff { return None }
+    Val(U32{magnitude})
+}
+
+shared_record_default: fn(program: ^Program, columns: Columns, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32) -> Bool {
+    if program.type_kind[Int{ty}] != KIND_CORE { return false }
+    core: Int{program.type_row[Int{ty}]}
+    if program.core_head[core] != program.heads.shared || program.core_start[core + 1] != program.core_start[core] + U32{1} { return false }
+    row: Int{node - tables.expr_base}
+    if name_declared(program, file, names, "Shared") { return false }
+    // The parser rewrites Shared{value} to Shared.new with a flagged
+    // operand. Ordinary calls, including explicit moves, stay calls.
+    inner_id: if tables.expr_tag[row] == .MethodCall {
+        base: Int{tables.expr_a[row]}
+        receiver: Int{tables.extra[base] - tables.expr_base}
+        if tables.expr_tag[receiver] != .Ident || names_mod.name_text(names, names_mod.Name{id: tables.expr_a[receiver]}) != "Shared" || names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) != "new" { return false }
+        if tables.extra[base + 3] != U32{0} || tables.extra[base + 5] != U32{0} || tables.extra[base + 7] != U32{1} { return false }
+        arg: tables.list_call_arg[Int{tables.extra[base + 6]}]
+        if !arg.flags.shared_operand || arg.spread || arg.label != None { return false }
+        arg.expr.id
+    } else if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} && tables.list_type[Int{tables.expr_a[row]} - 1] == .Named("Shared") && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) {
+        inner.id
+    } else { return false }
+    child: Int{inner_id - tables.expr_base}
+    held: program.core_part[Int{program.core_start[core]}]
+    if program.type_kind[Int{held}] != KIND_STRUCT || program.core_home.get(held) != None { return false }
+    if tables.expr_tag[child] == .TypedLit {
+        if tables.expr_a[child] == U32{0} || !(tables.typed_lit_bodies[Int{tables.expr_b[child]}] == .Empty) { return false }
+        if literal_component_type(^program, file, names, tables.list_type[Int{tables.expr_a[child]} - 1]) != held { return false }
+    } else if tables.expr_tag[child] == .StructLit {
+        at: Int{tables.expr_a[child]}
+        if tables.extra[at] == U32{0} || tables.extra[at + 6] != U32{0} || default_made(^program, columns, file, names, tables, held, inner_id, 2) != U8{1} { return false }
+    } else { return false }
+    owner: Int{program.type_row[Int{held}]}
+    loop field in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
+        if columns.field_type[field] == TYPE_NONE || program.field_default[field] != U8{1} { return false }
+    }
+    return true
+}
+
+// Finish defaults after declared and synthetic record rows have been linked.
 late_defaults: fn(program: ^Program, columns: Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
     ^function: 0
+    ^field_index: 0
     loop (at, source) in sources {
         loop item in source.items {
+            if item == .Struct(def) {
+                loop field in def.fields {
+                    ty: columns.field_type[field_index]
+                    // A nested default can depend on a later record, or on a
+                    // constant whose type only settled after the first pass.
+                    if ty != TYPE_NONE && program.field_default[field_index] == U8{0} && field.default == .Val(value) {
+                        program.field_default[field_index] = default_made(^program, columns, files[at], names, source.parsed.program.tables, ty, value.id, 12)
+                    }
+                    if (program.field_default[field_index] == U8{0} || program.field_default[field_index] == U8{2}) && field.default == .Val(value) && shared_record_default(^program, columns, files[at], names, source.parsed.program.tables, ty, value.id) {
+                        program.field_default[field_index] = DEFAULT_SHARED_RECORD
+                    }
+                    if program.field_default.len() < Int{FIELD_ARGUMENT} && field.default == .Val(value) && atomic_int_default(program, files[at], names, source.parsed.program.tables, ty, value.id) == .Val(initial) {
+                        program.field_default[field_index] = DEFAULT_ATOMIC_INT
+                        program.inside[FIELD_ARGUMENT | U32{field_index}] = initial
+                    }
+                    if table_type(program, ty) && field.default == .Val(value) {
+                        tables: source.parsed.program.tables
+                        row: Int{value.id - tables.expr_base}
+                        if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty && type_written(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) == ty {
+                            program.field_default[field_index] = DEFAULT_EMPTY_ROWS
+                        }
+                    }
+                    if (program.field_default[field_index] == U8{2} || program.field_default[field_index] == U8{0}) && ty != TYPE_NONE && program.field_default.len() < Int{FIELD_ARGUMENT} && field.default == .Val(value) {
+                        ^literal: U32?{None}
+                        if default_callee(program, files[at], source.parsed.program.tables, value.id, ty, ^literal) == .Val(target) {
+                            program.field_default[field_index] = U8{2}
+                            if literal == .Val(magnitude) { program.inside[FIELD_ARGUMENT | U32{field_index}] = magnitude }
+                            program.inside[FIELD_CALLEE | U32{field_index}] = target
+                        }
+                    }
+                    field_index += 1
+                }
+            }
             if item == .Func(func) {
                 first: Int{program.func_start[function]}
                 loop (index, param) in func.params {
@@ -1030,6 +1640,198 @@ late_defaults: fn(program: ^Program, columns: Columns, names: names_mod.NameTabl
     }
 }
 
+// Resolves non-generic transparent `TypeAlias` declarations (`A: Target`) once
+// all nominals, generics, and module aliases are linked.
+item_decl_name: fn(item: foundation.Item) -> U32 {
+    if item == {
+        .Func(def) -> def.name.id
+        .Struct(def) -> def.name.id
+        .Enum(def) -> def.name.id
+        .Const(def) -> def.name.id
+        .Distinct(def) -> def.name.id
+        .TypeAlias(def) -> def.name.id
+        .Trait(def) -> def.name.id
+        .Module(def) -> def.name.id
+        .Impl(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> U32{0}
+    }
+}
+
+// Byte length of an inline-module type prefix (`M6Common`, `_M4Priv3Mod`) in
+// `text`, or 0 when `text` does not have that form. Matches `inline_type_prefix`.
+lifted_prefix_len: fn(text: String) -> Int {
+    bytes: text.bytes()
+    len: bytes.len()
+    ^pos: 0
+    if pos < len && bytes[pos] == U8{95} { pos += 1 }
+    if pos >= len || bytes[pos] != U8{77} { return 0 }
+    pos += 1
+    ^segments: 0
+    loop pos < len && bytes[pos] >= U8{48} && bytes[pos] <= U8{57} {
+        ^count: 0
+        loop pos < len && bytes[pos] >= U8{48} && bytes[pos] <= U8{57} {
+            count = count * 10 + Int{bytes[pos] - U8{48}}
+            pos += 1
+            if count > len { return 0 }
+        }
+        if count <= 0 { return 0 }
+        loop _ in 0..<count {
+            if pos >= len { return 0 }
+            pos += 1
+            loop pos < len && (bytes[pos] & U8{0xc0}) == U8{0x80} { pos += 1 }
+        }
+        segments += 1
+    }
+    if segments == 0 || pos >= len { return 0 }
+    pos
+}
+
+// Updates verified inline child module rows (`jet_foundation.common`, `jet_sema.shared3`, ...)
+// for a resolved type alias lifted under either `prefix.Leaf` or `M<len><Seg>...<Leaf>`.
+alias_child_update: fn(program: ^Program, names: names_mod.NameTable, files: [File], sources: [Source], child_mods: [U32], at: Int, def_name: names_mod.Name, decl: U32) {
+    full_text: names_mod.name_text(names, def_name)
+    ^prefix: ""
+    ^leaf_text: ""
+    ^dot_mode: false
+    if full_text.cut_last(".") == .Val(cut) {
+        prefix = cut.before.copy()
+        leaf_text = cut.after.copy()
+        dot_mode = true
+    } else {
+        plen: lifted_prefix_len(full_text)
+        if plen <= 0 { return }
+        bytes: full_text.bytes()
+        prefix = String.from_bytes(bytes[0..<plen]) !! return
+        leaf_text = String.from_bytes(bytes[plen..<bytes.len()]) !! return
+    }
+    leaf_name: names_mod.name_find(names, leaf_text) ?? return
+    plen_val: prefix.bytes().len()
+    ^witness_leaf: U32{0}
+    ^witness_decl: U32{0}
+    loop oidx in 0..<sources[at].items.len() {
+        onid: item_decl_name(sources[at].items[oidx])
+        if onid == U32{0} || onid == def_name.id { skip }
+        odecl: files[at].decl.get(onid) ?? U32{0}
+        if odecl == U32{0} || odecl == DECL_OTHER { skip }
+        oowner: sources[at].owners[oidx]
+        if (program.members.get((Int{oowner} << 32) | Int{onid}) ?? U32{0}) != odecl { skip }
+        otext: names_mod.name_text(names, names_mod.Name{id: onid})
+        if dot_mode {
+            if otext.cut_last(".") == .Val(ocut) && ocut.before == prefix {
+                if names_mod.name_find(names, ocut.after) == .Val(wname) {
+                    witness_leaf = wname.id
+                    witness_decl = odecl
+                    break
+                }
+            }
+        } else if otext.starts_with(prefix) && lifted_prefix_len(otext) == plen_val {
+            obytes: otext.bytes()
+            oleaf: String.from_bytes(obytes[plen_val..<obytes.len()]) !! skip
+            if names_mod.name_find(names, oleaf) == .Val(wname) {
+                witness_leaf = wname.id
+                witness_decl = odecl
+                break
+            }
+        }
+    }
+    if witness_leaf == U32{0} {
+        loop sidx in 0..<sources.len() {
+            if sidx == at || sources[sidx].package != sources[at].package { skip }
+            loop oidx in 0..<sources[sidx].items.len() {
+                onid: item_decl_name(sources[sidx].items[oidx])
+                if onid == U32{0} { skip }
+                odecl: files[sidx].decl.get(onid) ?? U32{0}
+                if odecl == U32{0} || odecl == DECL_OTHER { skip }
+                oowner: sources[sidx].owners[oidx]
+                if (program.members.get((Int{oowner} << 32) | Int{onid}) ?? U32{0}) != odecl { skip }
+                otext: names_mod.name_text(names, names_mod.Name{id: onid})
+                if dot_mode {
+                    if otext.cut_last(".") == .Val(ocut) && ocut.before == prefix {
+                        if names_mod.name_find(names, ocut.after) == .Val(wname) {
+                            witness_leaf = wname.id
+                            witness_decl = odecl
+                            break
+                        }
+                    }
+                } else if otext.starts_with(prefix) && lifted_prefix_len(otext) == plen_val {
+                    obytes: otext.bytes()
+                    oleaf: String.from_bytes(obytes[plen_val..<obytes.len()]) !! skip
+                    if names_mod.name_find(names, oleaf) == .Val(wname) {
+                        witness_leaf = wname.id
+                        witness_decl = odecl
+                        break
+                    }
+                }
+            }
+            if witness_leaf != U32{0} { break }
+        }
+    }
+    if witness_leaf != U32{0} {
+        loop cm in child_mods {
+            if (program.members.get((Int{cm} << 32) | Int{witness_leaf}) ?? U32{0}) == witness_decl && (program.members.get((Int{cm} << 32) | Int{leaf_name.id}) ?? U32{0}) == DECL_OTHER {
+                program.members[(Int{cm} << 32) | Int{leaf_name.id}] = decl
+            }
+        }
+    }
+}
+
+resolve_type_aliases: fn(program: ^Program, names: names_mod.NameTable, files: ^[File], sources: [Source]) {
+    ^alias_file: [Int]{}
+    ^alias_item: [Int]{}
+    ^seen_owner_name: [Int:Int]{}
+    loop (at, source) in sources {
+        loop (idx, item) in source.items {
+            nid: item_decl_name(item)
+            if nid == U32{0} { skip }
+            okey: (Int{source.owners[idx]} << 32) | Int{nid}
+            seen_owner_name[okey] = (seen_owner_name.get(okey) ?? 0) + 1
+            if item == .TypeAlias(def) && def.type_params.len() == 0 && def.choices.len() == 0 && def.markers.len() == 0 {
+                alias_file.push(at)
+                alias_item.push(idx)
+            }
+        }
+    }
+    if alias_file.len() == 0 { return }
+    ^child_mods: [U32]{}
+    ^child_seen: [U32:Bool]{}
+    base_limit: U32{sources.len()}
+    loop fi in 0..<files.len() {
+        loop mod_num in files[fi].alias.values() {
+            if mod_num > base_limit && (mod_num & (MODULE_CORE | MODULE_NEAR)) == U32{0} && mod_num != U32{0xffffff} && child_seen.get(mod_num) == None {
+                child_seen[mod_num] = true
+                child_mods.push(mod_num)
+            }
+        }
+    }
+    loop _ in 0..<4 {
+        ^progressed: false
+        loop ai in 0..<alias_file.len() {
+            at: alias_file[ai]
+            idx: alias_item[ai]
+            if sources[at].items[idx] == .TypeAlias(def) {
+                if files[at].decl.get(def.name.id) != Val(DECL_OTHER) { skip }
+                owner: sources[at].owners[idx]
+                if (seen_owner_name.get((Int{owner} << 32) | Int{def.name.id}) ?? 0) != 1 { skip }
+                target: literal_component_type(^program, files[at], names, def.target)
+                if target == TYPE_NONE { skip }
+                tk: program.type_kind[Int{target}]
+                decl: target * U32{8} + (if tk == KIND_STRUCT || tk == KIND_ENUM { DECL_TYPE } else { DECL_OPAQUE })
+                files[at].decl[def.name.id] = decl
+                if def.is_pub { program.members[(Int{owner} << 32) | Int{def.name.id}] = decl }
+                if def.is_pub || def.is_package_pub { program.members[(Int{owner | MODULE_NEAR} << 32) | Int{def.name.id}] = decl }
+                loop blk in files[at].blocks {
+                    if (blk & MODULE_CORE) == U32{0} && program.members.get((Int{blk} << 32) | Int{def.name.id}) == Val(DECL_OTHER) {
+                        program.members[(Int{blk} << 32) | Int{def.name.id}] = decl
+                    }
+                }
+                // If lifted from an inline module (`prefix.Leaf` or `M<len><Seg>...<Leaf>`), update verified child module rows.
+                if def.is_pub { alias_child_update(^program, names, files, sources, child_mods, at, def.name, decl) }
+                progressed = true
+            }
+        }
+        if !progressed { break }
+    }
+}
+
 // Constants whose type needs the fields of records: what finish_signatures
 // left open, again up to a fixed point.
 finish_constants: fn(program: ^Program, columns: Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
@@ -1039,8 +1841,12 @@ finish_constants: fn(program: ^Program, columns: Columns, names: names_mod.NameT
         loop (at, source) in sources {
             loop item in source.items {
                 if item == .Const(def) {
-                    if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
-                        inferred: prepared_type(^program, columns, files[at], names, source.parsed.program.tables, def.value.id, def.is_comptime, 16)
+                    if program.const_type[constant] == TYPE_NONE && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist {
+                        inferred: if def.ty == .Val(written) {
+                            type_written(^program, files[at], names, written)
+                        } else if def.ct == None && def.resolved_output == None {
+                            prepared_type(^program, columns, files[at], names, source.parsed.program.tables, def.value.id, def.is_comptime, 16)
+                        } else { TYPE_NONE }
                         if inferred != TYPE_NONE && inferred != TYPE_UNIT && program.type_kind[Int{inferred}] != KIND_RESULT {
                             program.const_type[constant] = inferred
                             program.const_late[constant] = true
@@ -1064,15 +1870,38 @@ prepared_type: fn(program: ^Program, columns: Columns, file: File, names: names_
     row: Int{node - tables.expr_base}
     tag: tables.expr_tag[row]
     if tag == .Paren { return prepared_type(^program, columns, file, names, tables, tables.expr_a[row], prepared, budget - 1) }
+    if tag == .TypedLit && tables.expr_a[row] != U32{0} {
+        ltype: tables.list_type[Int{tables.expr_a[row]} - 1]
+        if ltype == .Named("Shared") && !name_declared(program, file, names, "Shared") {
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) {
+                inner_ty: prepared_type(^program, columns, file, names, tables, inner.id, prepared, budget - 1)
+                if inner_ty != TYPE_NONE {
+                    shead: program.heads.shared
+                    return type_core(^program, shead, [U32]{inner_ty})
+                }
+            }
+        }
+        return type_written(^program, file, names, ltype)
+    }
     if tag == .ListLit {
         first: Int{tables.expr_a[row]}
         ^element: TYPE_NONE
         loop index in 0..<Int{tables.expr_b[row]} {
-            ty: constant_type(program, file, names, tables, tables.list_expr[first + index].id, prepared, budget - 1)
-            if (ty != TYPE_STRING && ty != TYPE_INT && ty != TYPE_BOOL) || (index > 0 && ty != element) { return TYPE_NONE }
+            ty: prepared_type(^program, columns, file, names, tables, tables.list_expr[first + index].id, prepared, budget - 1)
+            if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || program.type_kind[Int{ty}] == KIND_RESULT || (index > 0 && ty != element) { return TYPE_NONE }
             element = ty
         }
         return type_list(^program, element)
+    }
+    if tag == .Binary {
+        at: Int{tables.expr_a[row]}
+        op: tables.extra[at]
+        if op <= U32{2} || (op >= U32{8} && op <= U32{12}) {
+            lty: prepared_type(^program, columns, file, names, tables, tables.extra[at + 1], prepared, budget - 1)
+            rty: prepared_type(^program, columns, file, names, tables, tables.extra[at + 2], prepared, budget - 1)
+            if (op == U32{11} || op == U32{12}) && type_number(lty) && type_number(rty) { return lty }
+            if lty != TYPE_NONE && lty == rty && (type_number(lty) || (lty == TYPE_FLOAT && op <= U32{2})) { return lty }
+        }
     }
     if !prepared { return TYPE_NONE }
     called: called_result(program, file, names, tables, row)
@@ -1102,7 +1931,6 @@ prepared_type: fn(program: ^Program, columns: Columns, file: File, names: names_
         if count == 1 && method == "concat" && listed { return ty }
         return TYPE_NONE
     }
-    if tag == .TypedLit && tables.expr_a[row] != U32{0} { return type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) }
     if tag == .Index {
         at: Int{tables.expr_a[row]}
         ty: prepared_type(^program, columns, file, names, tables, tables.extra[at], prepared, budget - 1)
@@ -1152,6 +1980,16 @@ positive_literal: fn(tables: foundation.ASTTables, node: U32) -> Bool {
     tables.extra[base + 1] == U32{0} && tables.ints[Int{tables.extra[base]}] > 0
 }
 
+// `U32{8}`, `I64{32}`, `Int{256}`: a typed literal of a positive integer literal.
+positive_typed_literal: fn(tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .TypedLit || tables.expr_a[row] == U32{0} { return false }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) {
+        return positive_literal(tables, inner.id)
+    }
+    false
+}
+
 // Only syntax with a settled type. An alias never inherits the
 // positive-literal evidence of the declaration it names.
 simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, prepared: Bool, budget: Int) -> U32 {
@@ -1175,7 +2013,22 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] == .Paren { return constant_type(program, file, names, tables, tables.expr_a[row], prepared, budget) }
     if tables.expr_tag[row] == .Int && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_INT }
+    if tables.expr_tag[row] == .Float && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_FLOAT }
+    if tables.expr_tag[row] == .Char { return TYPE_CHAR }
     if tables.expr_tag[row] == .Bool { return TYPE_BOOL }
+    if tables.expr_tag[row] == .StructLit {
+        sdecl: file_decl(program, file, tables.extra[Int{tables.expr_a[row]}])
+        if sdecl & U32{7} == DECL_TYPE { return sdecl >> 3 }
+        return TYPE_NONE
+    }
+    if tables.expr_tag[row] == .EnumLit {
+        ebase: Int{tables.expr_a[row]}
+        if tables.extra[ebase] != U32{0} {
+            edecl: decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: tables.extra[ebase]}))
+            if edecl & U32{7} == DECL_TYPE { return edecl >> 3 }
+        }
+        return TYPE_NONE
+    }
     if tables.expr_tag[row] == .Str {
         first: Int{tables.expr_a[row]}
         loop at in first..<(first + Int{tables.expr_b[row]}) {
@@ -1196,6 +2049,7 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
     if tables.expr_tag[row] == .Unary && tables.expr_a[row] == U32{0} {
         value: Int{tables.expr_b[row] - tables.expr_base}
         if tables.expr_tag[value] == .Int && tables.extra[Int{tables.expr_a[value]} + 1] == U32{0} { return TYPE_INT }
+        if tables.expr_tag[value] == .Float && tables.extra[Int{tables.expr_a[value]} + 1] == U32{0} { return TYPE_FLOAT }
     }
     ^decl: U32{0}
     if tables.expr_tag[row] == .Ident {
@@ -1204,6 +2058,16 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
         base: Int{tables.expr_a[row] - tables.expr_base}
         if tables.expr_tag[base] == .Ident {
             decl = constant_member(program, file, tables.expr_a[base], tables.expr_b[row])
+            if decl == U32{0} {
+                fowner: file_decl(program, file, tables.expr_a[base])
+                if fowner & U32{7} == DECL_TYPE && variant_row(program, fowner >> 3, tables.expr_b[row]) >= 0 { return fowner >> 3 }
+            }
+        } else if tables.expr_tag[base] == .Field {
+            outer: Int{tables.expr_a[base] - tables.expr_base}
+            if tables.expr_tag[outer] == .Ident {
+                fowner: constant_member(program, file, tables.expr_a[outer], tables.expr_b[base])
+                if fowner & U32{7} == DECL_TYPE && variant_row(program, fowner >> 3, tables.expr_b[row]) >= 0 { return fowner >> 3 }
+            }
         }
     }
     if decl & U32{7} == DECL_CONST { return program.const_type[Int{decl >> 3}] }
@@ -1226,11 +2090,17 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
         base: Int{tables.extra[at] - tables.expr_base}
         if tables.expr_tag[base] != .Ident || tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} { return TYPE_NONE }
         decl = constant_member(program, file, tables.expr_a[base], tables.extra[at + 1])
+        if decl == U32{0} {
+            owner: file_decl(program, file, tables.expr_a[base])
+            if owner & U32{7} == DECL_TYPE || owner & U32{7} == DECL_OPAQUE {
+                if type_function_row(program, file, owner >> 3, tables.extra[at + 1]) == .Val(fn_row) { decl = fn_row * U32{8} + DECL_FUNC }
+            }
+        }
         count = Int{tables.extra[at + 7]}
     } else { return TYPE_NONE }
     if decl & U32{7} != DECL_FUNC { return TYPE_NONE }
     target: Int{decl >> 3}
-    if program.func_marks[target] != MARK_KNOWN { return TYPE_NONE }
+    if program.func_marks[target] & MARK_KNOWN == U32{0} || program.func_marks[target] & (MARK_REFUSED | MARK_RAW | MARK_CONTRACT) != U32{0} { return TYPE_NONE }
     result: program.func_result[target]
     if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER { return TYPE_NONE }
     first: Int{program.func_start[target]}
@@ -1282,8 +2152,26 @@ const_type: fn(program: ^Program, file: File, names: names_mod.NameTable, tables
     row: Int{node - tables.expr_base}
     kind: tables.expr_tag[row]
     if kind == .Int && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_INT }
+    if kind == .Float && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_FLOAT }
+    if kind == .Char { return TYPE_CHAR }
     if kind == .Bool { return TYPE_BOOL }
+    if kind == .Unary && tables.expr_a[row] == U32{0} {
+        inner: Int{tables.expr_b[row] - tables.expr_base}
+        if tables.expr_tag[inner] == .Int && tables.extra[Int{tables.expr_a[inner]} + 1] == U32{0} { return TYPE_INT }
+        if tables.expr_tag[inner] == .Float && tables.extra[Int{tables.expr_a[inner]} + 1] == U32{0} { return TYPE_FLOAT }
+    }
     if kind == .Str && tables.expr_b[row] == U32{1} && tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(_) { return TYPE_STRING }
+    if kind == .StructLit {
+        sdecl: file_decl(program, file, tables.extra[Int{tables.expr_a[row]}])
+        if sdecl & U32{7} == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{sdecl >> 3}]) { return sdecl >> 3 }
+    }
+    if kind == .EnumLit {
+        ebase: Int{tables.expr_a[row]}
+        if tables.extra[ebase] != U32{0} {
+            edecl: decl_written(program, file, names, names_mod.name_text(names, names_mod.Name{id: tables.extra[ebase]}))
+            if edecl & U32{7} == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{edecl >> 3}]) { return edecl >> 3 }
+        }
+    }
     if kind == .TypedLit && tables.expr_a[row] != U32{0} {
         return type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1])
     }
@@ -1337,7 +2225,15 @@ check_one: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         // away, but `^^` alone doesn't let the body change it.
         flags: if ty & PARAM_WRITE != U32{0} { LOCAL_BORROWED | LOCAL_CHANGEABLE } else if ty & PARAM_TAKE != U32{0} { U8{0} } else { LOCAL_BORROWED }
         if program.type_kind[Int{ty & PARAM_TYPE}] == KIND_FN { body.fn_names = true }
-        if !local_add(^body, program, file, param.name.id, ty & PARAM_TYPE, flags, U32{0}) { return false }
+        if param.name.id == U32{0} {
+            body.local_name.push(U32{0})
+            body.local_type.push(ty & PARAM_TYPE)
+            body.local_flags.push(flags | LOCAL_READ)
+            body.local_at.push(AT_UNKNOWN)
+            body.name_at = AT_UNKNOWN
+            body.local_block.push(body.block)
+            own_add(^body, OWN_LOCAL, 0, U32{body.local_name.len() - 1}, U32{0}, U32{1})
+        } else if !local_add(^body, program, file, param.name.id, ty & PARAM_TYPE, flags, U32{0}) { return false }
     }
     if func.pre.len() + func.post.len() > 0 && !marker_contracts(^body, ^program, file, names, tables, func, returns) { return false }
     if !check(^body, ^program, file, names, tables, func.body, returns) { return false }

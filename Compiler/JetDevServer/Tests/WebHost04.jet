@@ -1,6 +1,10 @@
 use {
+    files: core.files
     terminal: jetpack_foundation.terminal
+    session02: jet_devserver.session02
+    watch_service: jet_devserver.watch_service
     web_host: jet_devserver.web_host
+    web_output: jet_devserver.web_output
 }
 use {
     web_host02: jet_devserver.web_host02
@@ -69,7 +73,8 @@ use {
 
 #Test("injects_before_closing_body_tag") {
     html: "<html><body><p>hi</p></BODY></html>"
-    out: web_host04.inject_live_reload_with_script(html, web_host04.live_reload_script("nonce", "secret"))
+    out: web_host04.inject_live_reload_with_script(html, web_host04.live_reload_script("nonce", "secret", Val(3), 1))
+    assert(out.contains("jetDevVersion = 3, jetDevReload = 1"))
     before: out.partition("</BODY>").head
     assert(before.contains("<script>"), out)
     assert(out.contains("__jetPerfRecord"), "a live relay nonce adds the perf beacon")
@@ -77,7 +82,7 @@ use {
 
 #Test("appends_when_no_body_tag") {
     html: "<html><p>hi</p></html>"
-    out: web_host04.inject_live_reload_with_script(html, web_host04.live_reload_script("", "secret"))
+    out: web_host04.inject_live_reload_with_script(html, web_host04.live_reload_script("", "secret", None, 0))
     assert(out.starts_with(html), out)
     assert(out.contains("<script>"), out)
     assert(!out.contains("__jetPerfRecord"), "no relay, no perf beacon")
@@ -100,6 +105,13 @@ use {
     assert(web_host04.static_relative_path("/assets//site.css") == None)
     assert(web_host04.static_relative_path("/assets\\site.css") == None)
     assert(web_host04.static_relative_path("/C:/secret") == None)
+    assert(web_host04.static_relative_path("/assets/c:/secret") == None)
+    assert(web_host04.static_relative_path("/assets/C:secret") == None)
+    assert(web_host04.static_relative_path("/index.html:stream") == None)
+    assert(web_host04.static_relative_path("//server/share") == None)
+    assert(web_host04.static_relative_path("/assets/.. /secret") == None)
+    assert(web_host04.static_relative_path("/.jet-web-publication-1/index.html") == None)
+    assert(web_host04.static_relative_path("/assets/\nsite.css") == None)
     assert(web_host04.static_relative_path("app.js") == None)
 }
 
@@ -116,13 +128,18 @@ use {
 
 #Test("failed_edit_revision_facts_agree") {
     ^facts: web_host.host_facts("app.jet", 8123)
+    assert_eq(facts.state, "building")
+    facts.failed("E0003", "invalid initial build")
+    assert(facts.accepted() == None)
+    assert_eq(facts.diagnostic_revision() ?? 0, 1)
     facts.building()
     assert(facts.accepted() == None)
     assert_eq(facts.candidate ?? 0, 1)
     assert(facts.diagnostic_revision() == None)
-    facts.ready(10, false)
+    facts.ready(10)
+    assert_eq(facts.accepted() ?? 0, 1)
     facts.building()
-    facts.ready(10, true)
+    facts.ready(10)
     assert_eq(facts.version, 2)
     facts.building()
     facts.failed("E0003", "Error: Jet.InvalidStatement: bad")
@@ -138,7 +155,7 @@ use {
     assert_eq(facts.candidate ?? 0, 3)
     assert_eq(facts.diagnostic_revision() ?? 0, 3)
     facts.building()
-    facts.ready(10, true)
+    facts.ready(10)
     recovered: facts.json()
     assert(recovered.contains("\"version\":3,"), recovered)
     assert(recovered.contains("\"candidate\":null,"), recovered)
@@ -148,7 +165,7 @@ use {
 
 #Test("reconnect_overrides_ready_building_and_error_without_losing_snapshot") {
     ^facts: web_host.host_facts("app.jet", 8123)
-    facts.ready(425, false)
+    facts.ready(425)
     facts.reconnecting = true
     ready: facts.json()
     assert(ready.contains("\"state\":\"reconnecting\""), ready)
@@ -173,8 +190,80 @@ use {
 #Test("status_words_count_the_leased_pages") {
     ^facts: web_host.host_facts("app.jet", 8123)
     facts.clients = 1
-    facts.ready(1500, false)
+    facts.ready(1500)
     words: facts.words()
     assert_eq(words.word, "ready")
     assert_eq(words.rest, "localhost:8123 · 1 client · built 1.5s")
+}
+
+#Test("dev_dashboard_focus_tty_no_color_and_narrow") {
+    ^term: web_host.Terminal.new(true, false, false, false)
+    ^facts: web_host.host_facts("app.jet", 8080)
+    facts.ready(420)
+    assert_eq(term.lines(facts, 80).len(), 1)
+    assert(!term.lines(facts, 80)[0].contains(terminal.esc2()))
+    assert_eq(term.lines(facts, 20)[0], "web ready :8080")
+    assert(!term.handle_key(U8{27}))
+    assert(!term.handle_key(U8{118}))
+    assert(term.handle_key(U8{29}))
+    assert_eq(term.transition(), "{terminal.esc2()}[?1049h{terminal.esc2()}[H")
+    assert_eq(term.transition(), "")
+    assert(!term.handle_key(U8{114}))
+    assert_eq(term.lines(facts, 80).len(), 2)
+    facts.failed("E0003", "bad edit")
+    assert(term.lines(facts, 80).len() > 2)
+    assert(term.handle_key(U8{27}))
+    assert_eq(term.transition(), "{terminal.esc2()}[?1049l")
+    assert_eq(term.lines(facts, 80).len(), 1)
+}
+
+#Test("dev_dashboard_focus_pipe_json_and_app_owned_terminal") {
+    facts: web_host.host_facts("app.jet", 8080)
+    ^pipe: web_host.Terminal.new(false, false, false, true)
+    ^json: web_host.Terminal.new(true, true, false, true)
+    ^tui: web_host.Terminal.new(true, false, true, true)
+    assert(!pipe.handle_key(U8{29}))
+    assert(!json.handle_key(U8{29}))
+    assert(!tui.handle_key(U8{29}))
+    assert(!pipe.lines(facts, 0)[0].contains(terminal.esc2()))
+    assert_eq(json.lines(facts, 0)[0], facts.json())
+    assert_eq(tui.lines(facts, 0).len(), 0)
+}
+
+#Test("json_control_chars_round_trip_watch_and_web_host") {
+    text: String.from_bytes([U8]{U8{10}, U8{9}, U8{1}}) !! panic("ASCII controls")
+    entry: watch_service.DevWatchEntry{path: text.copy(), change_kind: "modified", game_kind: "source", old_digest: None, new_digest: None}
+    receipt: watch_service.InvalidationReceipt{generation: 1, changed: [String]{text.copy()}, closure: [String]{}, kinds: [String]{}, change_kinds: [String]{}, content_digests: [String?]{}, dev_entries: [watch_service.DevWatchEntry]{entry}, edit_to_visible_ms: None}
+    ^facts: web_host.host_facts("app.jet", 8080)
+    facts.failed("E0003", text)
+    assert_eq(session02.session_json_string_any(receipt.render(), "path") ?? "", text)
+    assert_eq(session02.session_json_string_any(facts.json(), "diagnostic") ?? "", text)
+}
+
+#Test("web publication rejects stale builds and keeps the last good panel identity") {
+    root: web_output.test_root("identity")
+    output: files.join(root, "build")
+    staging: files.join(output, ".staging")
+    web_output.test_stage(staging)
+    manifest: `{"binding":{"artifactIdentity":"sha256:app","runtimeIdentity":"sha256:rt"}}`
+    files.write(files.join(staging, "web.manifest.json"), manifest) !! panic("staged binding")
+    state: web_host02.web_host_new("app.jet", output, false, false, true, web_host.development_policy()) !! panic("host: {err.message}")
+    web_host02.web_host_mark_building(state, "old")
+    web_host02.web_host_mark_building(state, "current")
+    assert(web_host02.web_host_publish(state, staging, output, root, "old", 10) == .Err(_))
+    assert(!files.exists(files.join(output, "app.wasm")))
+    web_host02.web_host_mark_error(state, "old", "E0003", "stale failure")
+    web_host02.web_host_publish(state, staging, output, root, "current", 12) !! panic("publish: {err.message}")
+    web_host02.web_host_mark_building(state, "invalid")
+    web_host02.web_host_mark_error(state, "invalid", "E0003", "invalid edit")
+    permit: state.guard_read()
+    view: permit.value.session.devtools_events_since(None)
+    assert_eq(view.source_id ?? "", "app.jet")
+    assert_eq(view.build_id ?? "", "sha256:app/sha256:rt")
+    assert_eq(view.revision, "current")
+    assert_eq(view.session_id, permit.value.session_id)
+    assert_eq(permit.value.session.diagnostic_revision, "invalid")
+    assert_eq(permit.value.facts.state, "error")
+    assert_eq(permit.value.facts.accepted() ?? 0, 1)
+    files.remove_all(root) !! panic("cleanup")
 }

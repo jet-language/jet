@@ -722,25 +722,36 @@ local2: fn(tokens: ^[lexer.Token], tables: lexer.TokenTables) -> ColonLocal {
     ^never_closed: [Int]?{None}
     count: tokens.len()
     loop index < count {
+        current: tokens[index].kind
         // A `name: fn` / `struct` / `enum` / `trait` / `module` head inside
         // delimiters that are all never closed is the next file-scope
         // declaration: the unclosed ones end before it, so it and every
         // declaration after it read as they would in a well-formed file.
-        if tokens[index].kind == lexer.TOKEN_IDENT && saved.len() > 0 && colon_unclosed_head_at(tokens, index) {
-            if never_closed == None { never_closed = Val(colon_never_closed(tokens)) }
-            if colon_all_never_closed(saved, never_closed ?? [Int]{}) {
-                loop saved.len() > 0 { ^_: saved.pop() }
-                frame = COLON_FRAME_MODULE
-                marker_body = false
-                head_kind = -1
-                head_marker = COLON_MARKER_NONE
-                opened = false
-                angles = 0
-                at_start = true
-                closed = -1
+        if current == lexer.TOKEN_IDENT && saved.len() > 0 && index + 2 < count {
+            k1: tokens[index + 1].kind
+            maybe_unclosed: if k1 == lexer.TOKEN_COLON {
+                k2: tokens[index + 2].kind
+                colon_head_keyword(k2) || (colon_is_trivia(k2) && colon_unclosed_head_at(tokens, index))
+            } else if colon_is_trivia(k1) {
+                colon_unclosed_head_at(tokens, index)
+            } else {
+                false
+            }
+            if maybe_unclosed {
+                if never_closed == None { never_closed = Val(colon_never_closed(tokens)) }
+                if colon_all_never_closed(saved, never_closed ?? [Int]{}) {
+                    loop saved.len() > 0 { ^_: saved.pop() }
+                    frame = COLON_FRAME_MODULE
+                    marker_body = false
+                    head_kind = -1
+                    head_marker = COLON_MARKER_NONE
+                    opened = false
+                    angles = 0
+                    at_start = true
+                    closed = -1
+                }
             }
         }
-        current: tokens[index].kind
         if colon_is_trivia(current) {
             index += 1
             skip

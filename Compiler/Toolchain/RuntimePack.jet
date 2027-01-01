@@ -32,9 +32,6 @@
 // its producer's sources: the IR builder, optimizer and selector, the x86-64
 // encoder, object writer and linker, and the WebAssembly selector and
 // encoder of the web partition. Their files make up the pack's identity.
-// JET also checks that the committed O0 stencil set (X64_STENCIL_DATA, in
-// the JetIR/Source tree) is the one its encoder renders, on a task beside
-// the runtime build, and the pack fails when it is not.
 //
 // The pack carries no C, libc or compiler runtime archive, and the step runs
 // no C compiler or archiver. A program's C closure takes libc from jet's C
@@ -94,11 +91,6 @@ RUNTIME_LIFECYCLE: "Compiler/JetRuntime/lifecycle.list"
 // runtime production renders it from the runtime source, and the pack fails
 // when this copy disagrees.
 RUNTIME_INTERFACE: "Compiler/JetFoundation/Source/Registry/RuntimeInterface.jet"
-
-// The committed O0 stencil set, which Toolchain/X64Stencils/Main.jet writes
-// (JetBackend X64/Stencils.jet): JET checks it against the set its own
-// encoder renders (JetCLI Request.jet jet_cli_x64_stencils_stale).
-X64_STENCIL_DATA: "Compiler/JetIR/Source/X64StencilData.jet"
 
 RUNTIME_FRAGMENTS: "Compiler/JetRuntime/Tests/Fragments.fixture"
 
@@ -822,8 +814,8 @@ stops_receipt_quiet_violation: fn(stops: String) -> Int {
 // Cryptographic key for a full RuntimePack cache entry: hashes the compiler
 // version and binary digest, every runtime source and package manifest, every
 // `--tree` backend/IR/wasm source, lifecycle.list, RuntimeInterface.jet,
-// X64StencilData.jet, `--source-key`, and `--core-from` carrier digest.
-incremental_pack_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String, x64_stencils: String, source_key: String, core_from: String) -> String {
+// `--source-key`, and `--core-from` carrier digest.
+incremental_pack_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String, source_key: String, core_from: String) -> String {
     sha256_json(
         Dyn.Object(
             [String:Dyn]{
@@ -834,7 +826,6 @@ incremental_pack_key: fn(version: String, compiler: String, source: String, back
                 "backend": Dyn.Text("{backend}"),
                 "lifecycle": Dyn.Text("{lifecycle}"),
                 "runtimeInterface": Dyn.Text("{runtime_interface}"),
-                "x64Stencils": Dyn.Text("{x64_stencils}"),
                 "sourceKey": Dyn.Text("{source_key}"),
                 "coreFrom": Dyn.Text("{core_from}"),
             },
@@ -844,8 +835,8 @@ incremental_pack_key: fn(version: String, compiler: String, source: String, back
 
 // Cryptographic key for the runtime-only cache layer (independent of
 // `--source-key` and `--core-from`, invalidated on any jet-bare, runtime
-// source, backend tree, lifecycle, RuntimeInterface.jet, or stencil change).
-incremental_runtime_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String, x64_stencils: String) -> String {
+// source, backend tree, lifecycle, or RuntimeInterface.jet change).
+incremental_runtime_key: fn(version: String, compiler: String, source: String, backend: String, lifecycle: String, runtime_interface: String) -> String {
     sha256_json(
         Dyn.Object(
             [String:Dyn]{
@@ -856,7 +847,6 @@ incremental_runtime_key: fn(version: String, compiler: String, source: String, b
                 "backend": Dyn.Text("{backend}"),
                 "lifecycle": Dyn.Text("{lifecycle}"),
                 "runtimeInterface": Dyn.Text("{runtime_interface}"),
-                "x64Stencils": Dyn.Text("{x64_stencils}"),
             },
         ),
     )
@@ -1026,8 +1016,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     // before lowering, then built as IR; under the seam `jet doc` builds no
     // index or pages. The jet reads its own embedded Core, and the Core
     // library is built from it, or with `--core-from` written from the Core
-    // parts the carrier carries when they were built from this tree. It
-    // checks the O0 stencil set beside the runtime build in both cases.
+    // parts the carrier carries when they were built from this tree.
     ^handoff_lines: [String]{
         "front.library_object_output={prefix}",
         "front.library_lifecycle={at(tool.root, RUNTIME_LIFECYCLE)}",
@@ -1035,7 +1024,6 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         "front.runtime_image_output={image}",
         "front.runtime_web_output={web}",
         "front.core_object_output={core}",
-        "front.x64_stencils_data={at(tool.root, X64_STENCIL_DATA)}",
         // Every program runs this one object, whatever its own level: the
         // runtime takes the most the compiler has.
         "front.library_optimize=O2",
@@ -1052,22 +1040,19 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     ^compiler_cache_key: ""
     if tool.incremental == .Val(cache_dir) {
         ^pre_iface: ""
-        ^pre_stencils: ""
         ^pre_carrier: ""
         pre_hash: #Task(.Group) {
             t_inv: #Task pack_inventories(tool.root, flags)!
             t_iface: #Task file_digest(at(tool.root, RUNTIME_INTERFACE))
-            t_stencils: #Task file_digest(at(tool.root, X64_STENCIL_DATA))
             t_carrier: #Task {
                 if tool.core_from == .Val(carrier) { file_digest(carrier) } else { FileDigest{sha256: "", problem: ""} }
             }
             pre_inventories.push(t_inv.join() !! fail("the pack's input inventories stopped"))
             pre_iface = digest_of(t_iface.join() !! FileDigest{sha256: "", problem: "hashing `{RUNTIME_INTERFACE}` stopped"})
-            pre_stencils = digest_of(t_stencils.join() !! FileDigest{sha256: "", problem: "hashing `{X64_STENCIL_DATA}` stopped"})
             pre_carrier = digest_of(t_carrier.join() !! FileDigest{sha256: "", problem: "hashing carrier stopped"})
         }
-        full_cache_key = incremental_pack_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface, pre_stencils, tool.source_key, pre_carrier)
-        runtime_cache_key = incremental_runtime_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface, pre_stencils)
+        full_cache_key = incremental_pack_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface, tool.source_key, pre_carrier)
+        runtime_cache_key = incremental_runtime_key(tool.version, compiler_sha256, pre_inventories[0].source.sha256, pre_inventories[0].backend.sha256, pre_inventories[0].lifecycle.sha256, pre_iface)
         compiler_cache_key = incremental_compiler_key(tool.version, compiler_sha256)
         // Layer 1: full published pack cache (skips jet-bare doc completely).
         pack_entry: files.join(files.join(cache_dir, "packs"), full_cache_key)
@@ -1784,22 +1769,21 @@ elf_with_symbols: fn(names: [String]) -> [U8] {
     assert(inc.values.get("incremental") == Val("/cache/dir"))
 }
 
-#Test("incremental cache keys invalidate on jet-bare, source, backend, lifecycle, interface, stencil, source-key, or carrier changes") {
-    base: incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1")
-    assert_eq(base, incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.48", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l2", "i1", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i2", "x1", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x2", "k1", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k2", "f1"))
-    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1", "k1", "f2"))
-    rt_base: incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "x1")
-    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1", "x1"))
-    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1", "x1"))
-    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1", "x1"))
+#Test("incremental cache keys invalidate on jet-bare, source, backend, lifecycle, interface, source-key, or carrier changes") {
+    base: incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "k1", "f1")
+    assert_eq(base, incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.48", "c1", "s1", "b1", "l1", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l2", "i1", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i2", "k1", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "k2", "f1"))
+    assert(base != incremental_pack_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1", "k1", "f2"))
+    rt_base: incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b1", "l1", "i1")
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c2", "s1", "b1", "l1", "i1"))
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s2", "b1", "l1", "i1"))
+    assert(rt_base != incremental_runtime_key("jet@a0.0.47", "c1", "s1", "b2", "l1", "i1"))
     assert(incremental_compiler_key("jet@a0.0.47", "c1") != incremental_compiler_key("jet@a0.0.47", "c2"))
 }
 

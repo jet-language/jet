@@ -46,21 +46,262 @@ use {
 ComptimeFoldRows: struct {
     counted: Int{0},
     by_symbol: [U32:Int]{[U32:Int]{}},
+    step_limit_modules: Int{-1},
+    has_low_step_limit: Bool{false},
+    decl_cache_rows: Int{-1},
+    decl_by_key: [String:Int]{[String:Int]{}},
 }
 
 priv comptime_fold_publish: fn(rows: ^ComptimeFoldRows, symbols: types.SymbolTable, values: [shared3.ComptimeItemValue]) {
     loop index in rows.counted..<values.len() {
         if values[index].kind != shared3.ComptimeItemKind.Constant || values[index].key == "" { skip }
-        symbol: types.symbol_find(symbols, values[index].key) ?? skip
-        if !rows.by_symbol.has_key(symbol.id) { rows.by_symbol[symbol.id] = index }
+        if types.symbol_find(symbols, values[index].key) == .Val(symbol) {
+            if !rows.by_symbol.has_key(symbol.id) { rows.by_symbol[symbol.id] = index }
+        }
+        if values[index].destination_key != "" && values[index].destination_key != values[index].key {
+            if types.symbol_find(symbols, values[index].destination_key) == .Val(dest_sym) {
+                if !rows.by_symbol.has_key(dest_sym.id) { rows.by_symbol[dest_sym.id] = index }
+            }
+        }
     }
     rows.counted = values.len()
+}
+
+comptime_fold_ensure_published: fn(rows: ^ComptimeFoldRows, symbols: types.SymbolTable, values: [shared3.ComptimeItemValue]) {
+    comptime_fold_publish(^rows, symbols, values)
+}
+
+comptime_fold_landed_published: fn(rows: ComptimeFoldRows, program: shared3.ProgramTables, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue]) -> foundation.TComptimeValue? {
+    graph: program.registration_graph
+    comptime_fold_at(graph.interner, tree, expression, values, graph.symbols, [foundation.InternerDelta]{}, rows)
 }
 
 comptime_fold_landed_in: fn(rows: ^ComptimeFoldRows, program: shared3.ProgramTables, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue]) -> foundation.TComptimeValue? {
     graph: program.registration_graph
     comptime_fold_publish(^rows, graph.symbols, values)
     comptime_fold_at(graph.interner, tree, expression, values, graph.symbols, [foundation.InternerDelta]{}, rows)
+}
+
+comptime_fold_landed_with_interner: fn(rows: ^ComptimeFoldRows, interner: foundation.Interner, symbols: types.SymbolTable, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue]) -> foundation.TComptimeValue? {
+    comptime_fold_publish(^rows, symbols, values)
+    comptime_fold_at(interner, tree, expression, values, symbols, [foundation.InternerDelta]{}, rows)
+}
+
+priv comptime_fold_is_small_scalar: fn(value: foundation.TComptimeValue) -> Bool {
+    if value == {
+        .Int(_) | .BigInt(_) | .Float(_, _) | .Bool(_) | .Char(_) | .Unit -> true
+        .String(text) -> text.count_bytes() <= 65536
+        .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Function(_) -> false
+    }
+}
+
+priv comptime_fold_scalar_matches_ty: fn(interner: foundation.Interner, delta: [foundation.InternerDelta], value: foundation.TComptimeValue, expr_ty: foundation.TypeID) -> Bool {
+    if value == {
+        .String(_) -> expr_ty == foundation.TYPE_ID_STRING
+        .Bool(_) -> expr_ty == foundation.TYPE_ID_BOOL
+        .Char(_) -> expr_ty == foundation.TYPE_ID_CHAR
+        .Unit -> expr_ty == foundation.TYPE_ID_UNIT
+        .Float(_, bits) -> (bits == 64 && expr_ty == foundation.TYPE_ID_FLOAT) || (bits == 32 && foundation.types_view(interner, delta, expr_ty) == .Float32)
+        .Int(n) -> {
+            if expr_ty == foundation.TYPE_ID_INT { return true }
+            if foundation.types_view(interner, delta, expr_ty) == .IntN(signed, bits) {
+                return bits >= 8 && bits <= 64 && shared3.expr_integer_fits(n, signed, bits)
+            }
+            false
+        }
+        .BigInt(_) -> expr_ty == foundation.TYPE_ID_INT
+        .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Function(_) -> false
+    }
+}
+
+// Replaces any zero-copy constant-rooted `.Field`, `.Index`, or nullary
+// `.len()` / `.is_empty()` / `.count_bytes()` projection (e.g.
+// `CORE_BUNDLE.manifest`, `CORE_BUNDLE.assets.len()`) whose value is a small
+// scalar/string with a direct `.CtLit` in a cloned tree, so both helper-VM
+// folds and native IR lowering never pack or copy a multi-MB enclosing
+// constant struct just to read one small scalar/string or length.
+// Returns None (with zero allocation) when no eligible projection exists.
+comptime_fold_prefold_const_fields: fn(rows: ^ComptimeFoldRows, interner: foundation.Interner, symbols: types.SymbolTable, tree: foundation.Tree, values: [shared3.ComptimeItemValue]) -> foundation.Tree? {
+    if values.len() == 0 || tree.wide_nodes.len() == 0 { return None }
+    ^has_candidate: false
+    loop wide in tree.wide_nodes {
+        if wide == .Field(_, _) || wide == .Index(_, _, _, _, _, _) || wide == .BuiltinMethod(_, _, _) {
+            has_candidate = true
+            break
+        }
+    }
+    if !has_candidate { return None }
+    comptime_fold_publish(^rows, symbols, values)
+    if rows.by_symbol.len() == 0 { return None }
+    delta: [foundation.InternerDelta]{}
+    ^slots: [Int]{}
+    ^vals: [foundation.TComptimeValue]{}
+    loop node_row in 0..<tree.nodes.len() {
+        if tree.nodes[node_row].kind == .Wide(slot) {
+            expr_id: tree.nodes[node_row].id
+            expr_ty: body.type_id(tree, expr_id)
+            if foundation.type_is_none(expr_ty) { skip }
+            wide: tree.wide_nodes[slot]
+            if wide == .Field(receiver, field) {
+                if comptime_fold_const_path(interner, delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                    if comptime_fold_borrow_path(interner, delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.ReadField{name: field.name.copy()}) == .Val(folded) {
+                        if comptime_fold_is_small_scalar(folded) && comptime_fold_scalar_matches_ty(interner, delta, folded, expr_ty) {
+                            slots.push(slot)
+                            vals.push(^^folded)
+                        }
+                    }
+                }
+            } else if wide == .BuiltinMethod(receiver, op, args) {
+                if args.len() != 0 { skip }
+                is_count_bytes: if op == .StringMethod(sym) { sym == "jet_string_count_bytes" } else { false }
+                if op != .LenList && op != .IsEmpty && op != .LenString && !is_count_bytes { skip }
+                input_ty: body.type_id(tree, receiver)
+                if foundation.type_is_none(input_ty) { skip }
+                ^borrow_op: ComptimeBorrowOp?{None}
+                if input_ty == foundation.TYPE_ID_STRING {
+                    if op == .LenString || op == .IsEmpty || is_count_bytes {
+                        borrow_op = Val(ComptimeBorrowOp.StrNullary{op: op.copy(), expr_ty: expr_ty})
+                    }
+                } else if op == .LenList || op == .IsEmpty {
+                    in_view: foundation.types_view(interner, delta, input_ty)
+                    if in_view == .List(_) || in_view == .FixedList(_, _) {
+                        borrow_op = Val(ComptimeBorrowOp.SeqNullary{op: op.copy(), expr_ty: expr_ty})
+                    }
+                }
+                if ^^borrow_op == .Val(bop) {
+                    if comptime_fold_const_path(interner, delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                        if comptime_fold_borrow_path(interner, delta, values[path.row].value, path.steps, 0, bop) == .Val(folded) {
+                            if comptime_fold_is_small_scalar(folded) && comptime_fold_scalar_matches_ty(interner, delta, folded, expr_ty) {
+                                slots.push(slot)
+                                vals.push(^^folded)
+                            }
+                        }
+                    }
+                }
+            } else if wide == .Index(base, index_node, access_kind, access, checked_call, _) {
+                if access != .Read || checked_call != None { skip }
+                if access_kind != .List && access_kind != .FixedListProof { skip }
+                base_ty: body.type_id(tree, base)
+                if foundation.type_is_none(base_ty) { skip }
+                bview: foundation.types_view(interner, delta, base_ty)
+                elem_ty: if bview == .List(et) { et } else if bview == .FixedList(et, _) { et } else { skip }
+                if elem_ty != expr_ty { skip }
+                if comptime_fold_const_path(interner, delta, tree, base, values, symbols, rows) == .Val(path) {
+                    sub: comptime_fold_at(interner, tree, index_node, values, symbols, delta, rows) ?? skip
+                    if sub == .Int(pos) && pos >= 0 {
+                        if comptime_fold_borrow_path(interner, delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.ReadElement{pos: pos, ty: expr_ty}) == .Val(folded) {
+                            if comptime_fold_is_small_scalar(folded) && comptime_fold_scalar_matches_ty(interner, delta, folded, expr_ty) {
+                                slots.push(slot)
+                                vals.push(^^folded)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if slots.len() == 0 { return None }
+    ^rewritten: tree.copy()
+    slots.reverse()
+    vals.reverse()
+    loop slots.len() > 0 {
+        slot: slots.pop() ?? break
+        val: vals.pop() ?? break
+        rewritten.wide_nodes[slot] = foundation.NodeKind.CtLit{value: ^^val}
+    }
+    Val(^^rewritten)
+}
+
+priv comptime_fold_value_weight_exceeds: fn(value: foundation.TComptimeValue, budget: ^Int) -> Bool {
+    if budget < 0 { return true }
+    if value == {
+        .Int(_) | .BigInt(_) | .Float(_, _) | .Bool(_) | .Char(_) | .Unit | .Function(_) -> {
+            budget -= 1
+            budget < 0
+        }
+        .String(text) -> {
+            budget -= 1 + text.count_bytes() /% 64
+            budget < 0
+        }
+        .Bytes(bs) -> {
+            if bs.len() > 256 { return true }
+            budget -= 1 + bs.len() /% 4
+            budget < 0
+        }
+        .List(items) -> {
+            if items.len() > 64 { return true }
+            budget -= 1 + items.len()
+            if budget < 0 { return true }
+            loop item in items {
+                if comptime_fold_value_weight_exceeds(item, ^budget) { return true }
+            }
+            false
+        }
+        .Map(entries) -> {
+            if entries.len() > 64 { return true }
+            budget -= 1 + entries.len() * 2
+            if budget < 0 { return true }
+            loop entry in entries {
+                if comptime_fold_value_weight_exceeds(entry.value, ^budget) { return true }
+            }
+            false
+        }
+        .Struct(_, fields) -> {
+            budget -= 1 + fields.len()
+            if budget < 0 { return true }
+            loop field in fields {
+                if comptime_fold_value_weight_exceeds(field.value, ^budget) { return true }
+            }
+            false
+        }
+        .Enum(_, _, args) -> {
+            budget -= 1 + args.len()
+            if budget < 0 { return true }
+            loop arg in args {
+                if comptime_fold_value_weight_exceeds(arg.value, ^budget) { return true }
+            }
+            false
+        }
+        .Present(inner) -> {
+            budget -= 1
+            comptime_fold_value_weight_exceeds(inner, ^budget)
+        }
+        .Failed(_) -> {
+            budget -= 1
+            budget < 0
+        }
+    }
+}
+
+priv comptime_fold_value_heavy: fn(value: foundation.TComptimeValue) -> Bool {
+    ^budget: 96
+    comptime_fold_value_weight_exceeds(value, ^budget)
+}
+
+// Whether `tree` directly reads a large landed aggregate constant (list/map
+// > 64 elements or bytes > 256 bytes, or a struct containing one) via
+// `.ConstRef`. Calling the AST helper-fold VM on such a tree clones the entire
+// aggregate per lookup and typically hits the op cap; running natively avoids
+// wasted VM burn.
+comptime_fold_tree_reads_heavy_const: fn(rows: ComptimeFoldRows, symbols: types.SymbolTable, tree: foundation.Tree, values: [shared3.ComptimeItemValue]) -> Bool {
+    if values.len() == 0 || rows.by_symbol.len() == 0 { return false }
+    loop node in tree.nodes {
+        if node.kind == .ConstRef(symbol) {
+            global: if types.symbol_is_local(symbol) { types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? skip } else { symbol }
+            if rows.by_symbol.get(global.id) == .Val(row) && row >= 0 && row < values.len() {
+                if comptime_fold_value_heavy(values[row].value) { return true }
+            }
+        }
+    }
+    loop wide in tree.wide_nodes {
+        if wide == .ConstRef(symbol) {
+            global: if types.symbol_is_local(symbol) { types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? skip } else { symbol }
+            if rows.by_symbol.get(global.id) == .Val(row) && row >= 0 && row < values.len() {
+                if comptime_fold_value_heavy(values[row].value) { return true }
+            }
+        }
+    }
+    false
 }
 
 comptime_fold: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> foundation.TComptimeValue? {
@@ -70,10 +311,13 @@ comptime_fold: fn(interner: foundation.Interner, tree: foundation.Tree, expressi
 }
 
 priv comptime_fold_at: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
-    // Passed straight through: a local binding of a row would copy it.
     tid: body.type_id(tree, expression)
     if foundation.type_is_none(tid) { return None }
-    comptime_fold_node(interner, tree, expression, body.kind_at(tree, body.node_index(tree, expression)), tid, values, symbols, type_delta, rows)
+    row: body.node_index(tree, expression)
+    if tree.nodes[row].kind == .Wide(slot) {
+        return comptime_fold_node(interner, tree, expression, tree.wide_nodes[slot], tid, values, symbols, type_delta, rows)
+    }
+    comptime_fold_compact(interner, tree, expression, tree.nodes[row].kind, tid, values, symbols, type_delta, rows)
 }
 
 // The payload node of a module `Shared{X}` holder: `expression` is the
@@ -81,7 +325,8 @@ priv comptime_fold_at: fn(interner: foundation.Interner, tree: foundation.Tree, 
 // folds the payload; the program allocates the cell on its first read
 // (JetIR ir_shared_holder_read).
 comptime_shared_payload: fn(tree: foundation.Tree, expression: Int) -> Int? {
-    if body.kind_at(tree, body.node_index(tree, expression)) == .StaticCall(owner, _, method, _, args) {
+    row: body.node_index(tree, expression)
+    if tree.nodes[row].kind == .Wide(slot) && tree.wide_nodes[slot] == .StaticCall(owner, _, method, _, args) {
         if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && shared3.call_builtin_static_is_prelude_ctor("jet_std.JetShared", 1, method.name) && args.len() == 1 {
             return Val(args[0].value)
         }
@@ -106,11 +351,13 @@ comptime_module_point: fn(type_delta: ^[foundation.InternerDelta], program: shar
     point_ty: foundation.types_syntax(program.registration_graph.interner, type_delta, body.type_id(tree, expression))
     interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, point_ty)
     if !comptime_point_type(program.registration_graph.interner, type_delta, interned_ty) { return None }
-    ^kind: body.kind_at(tree, body.node_index(tree, expression))
     ^call: expression
-    if kind == .TryWithContext(inner, _, _, _, _, _) { call = inner }
-    if call != expression { kind = body.kind_at(tree, body.node_index(tree, call)) }
-    if kind == .Call(callee, _, args) {
+    first_row: body.node_index(tree, expression)
+    if tree.nodes[first_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .TryWithContext(inner, _, _, _, _, _) {
+        call = inner
+    }
+    call_row: body.node_index(tree, call)
+    if tree.nodes[call_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .Call(callee, _, args) {
         if args.len() > 1 { return None }
         graph: program.registration_graph
         if types.decl_id_index(callee) >= graph.callables.len() { return None }
@@ -159,6 +406,315 @@ comptime_point_type: fn(type_table: foundation.Interner, type_delta: [foundation
 // `comptime_fold_data(limit)` enforces `comptime_array_limit`.
 COMPTIME_FOLD_LIST_CAP: 1000000
 
+priv comptime_fold_ordering: fn(ord: Ordering) -> foundation.TComptimeValue {
+    variant: if ord == {
+        .Less -> "Less"
+        .Equal -> "Equal"
+        .Greater -> "Greater"
+    }
+    foundation.TComptimeValue.Enum{type_name: "Ordering", variant: variant, args: [comptime_mod.TComptimeEnumArg]{}}
+}
+
+priv comptime_fold_value_equal: fn(left: foundation.TComptimeValue, right: foundation.TComptimeValue) -> Bool? {
+    if left == {
+        .Int(a) -> {
+            if foundation.checked_integer_number(right) == .Val(b) { return Val(a == b) }
+            return None
+        }
+        .BigInt(_) -> {
+            if foundation.checked_integer_number(left) == .Val(na) && foundation.checked_integer_number(right) == .Val(nb) {
+                return Val(na == nb)
+            }
+            return None
+        }
+        .Float(a, bits_a) -> {
+            if right == .Float(b, bits_b) && bits_a == bits_b { return Val(a == b) }
+            return None
+        }
+        .Bool(a) -> if right == .Bool(b) { return Val(a == b) } else { return None }
+        .Char(a) -> if right == .Char(b) { return Val(a == b) } else { return None }
+        .String(a) -> if right == .String(b) { return Val(a == b) } else { return None }
+        .Unit -> if right == .Unit { return Val(true) } else { return None }
+        .Bytes(a) -> {
+            if right == .Bytes(b) {
+                if a.len() != b.len() { return Val(false) }
+                loop i in 0..<a.len() { if a[i] != b[i] { return Val(false) } }
+                return Val(true)
+            }
+            return None
+        }
+        .List(a) -> {
+            if right == .List(b) {
+                if a.len() != b.len() { return Val(false) }
+                loop i in 0..<a.len() {
+                    eq: comptime_fold_value_equal(a[i], b[i]) ?? return None
+                    if !eq { return Val(false) }
+                }
+                return Val(true)
+            }
+            return None
+        }
+        .Struct(na, fa) -> {
+            if right == .Struct(nb, fb) && na == nb && fa.len() == fb.len() {
+                loop i in 0..<fa.len() {
+                    if fa[i].name != fb[i].name { return Val(false) }
+                    eq: comptime_fold_value_equal(fa[i].value, fb[i].value) ?? return None
+                    if !eq { return Val(false) }
+                }
+                return Val(true)
+            }
+            return None
+        }
+        .Enum(na, va, aa) -> {
+            if right == .Enum(nb, vb, ab) && na == nb {
+                if va != vb || aa.len() != ab.len() { return Val(false) }
+                loop i in 0..<aa.len() {
+                    if aa[i].name != ab[i].name { return Val(false) }
+                    eq: comptime_fold_value_equal(aa[i].value, ab[i].value) ?? return None
+                    if !eq { return Val(false) }
+                }
+                return Val(true)
+            }
+            return None
+        }
+        .Present(a) -> {
+            if right == .Present(b) { return comptime_fold_value_equal(a, b) }
+            if right == .Failed(_) { return Val(false) }
+            return None
+        }
+        .Failed(ra) -> {
+            if right == .Present(_) { return Val(false) }
+            if right == .Failed(rb) {
+                if ra == .Clean(_) && rb == .Clean(_) { return Val(true) }
+                if ra == .Told(ta) && rb == .Told(tb) { return comptime_fold_value_equal(ta, tb) }
+                return Val(false)
+            }
+            return None
+        }
+        .Map(_) | .Function(_) -> None
+    }
+}
+
+priv comptime_fold_key_to_value: fn(key: comptime_mod.TComptimeKey) -> foundation.TComptimeValue? {
+    if key == {
+        .Int(v) -> Val(foundation.TComptimeValue.Int{value: v})
+        .BigInt(d) -> Val(foundation.TComptimeValue.BigInt{decimal: d.copy()})
+        .String(s) -> Val(foundation.TComptimeValue.String{value: s.copy()})
+        .Bool(b) -> Val(foundation.TComptimeValue.Bool{value: b})
+        .Char(c) -> Val(foundation.TComptimeValue.Char{value: c})
+        .Enum(tn, v) -> Val(foundation.TComptimeValue.Enum{type_name: tn.copy(), variant: v.copy(), args: [comptime_mod.TComptimeEnumArg]{}})
+        .Struct(tn, fields) -> {
+            ^out: [comptime_mod.TComptimeField]{}
+            loop f in fields {
+                fv: comptime_fold_key_to_value(f.key) ?? return None
+                out.push(comptime_mod.TComptimeField{name: f.name.copy(), value: ^^fv})
+            }
+            Val(foundation.TComptimeValue.Struct{type_name: tn.copy(), fields: ^^out})
+        }
+        .Tuple(_) -> None
+    }
+}
+
+priv comptime_fold_opt_field: fn(interner: foundation.Interner, tree: foundation.Tree, base: Int, member: String, flatten: Bool, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    inner_ty: if foundation.types_view(interner, type_delta, expression_ty) == .Option(it) { it } else { return None }
+    bv: comptime_fold_at(interner, tree, base, values, symbols, type_delta, rows) ?? return None
+    if bv == .Failed(_) { return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}}) }
+    if bv == .Present(payload) {
+        fv: comptime_fold_member(payload, member) ?? return None
+        if flatten { return Val(^^fv) }
+        return Val(foundation.TComptimeValue.Present{value: ^^fv})
+    }
+    None
+}
+
+priv comptime_fold_unary: fn(interner: foundation.Interner, tree: foundation.Tree, op: foundation.TUnaryOp, operand: Int, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    folded: comptime_fold_at(interner, tree, operand, values, symbols, type_delta, rows) ?? return None
+    if op == foundation.TUnaryOp.Neg {
+        if folded == .Int(number) {
+            return shared3.comptime_fold_int(interner, type_delta, 0 - number, expression_ty)
+        }
+        // `-170141…728` checks as the negation of a BigInt literal.
+        if folded == .BigInt(decimal) {
+            return shared3.comptime_fold_int(interner, type_delta, 0 - (Int.parse(decimal) !! return None), expression_ty)
+        }
+        if folded == .Float(number, bits) {
+            if bits == 64 && expression_ty == foundation.TYPE_ID_FLOAT {
+                return Val(foundation.TComptimeValue.Float{value: number * -1.0, bits: 64})
+            }
+        }
+    }
+    if op == foundation.TUnaryOp.Not {
+        if expression_ty == foundation.TYPE_ID_BOOL {
+            if folded == .Bool(flag) { return Val(foundation.TComptimeValue.Bool{value: !flag}) }
+        } else if body.type_id(tree, operand) == expression_ty {
+            if expression_ty == foundation.TYPE_ID_INT {
+                number: foundation.checked_integer_number(folded) ?? return None
+                return shared3.comptime_fold_int(interner, type_delta, 0 - number - 1, expression_ty)
+            }
+            if foundation.types_view(interner, type_delta, expression_ty) == .IntN(signed, bits) {
+                if bits < 8 || bits > 64 { return None }
+                number: foundation.checked_integer_number(folded) ?? return None
+                if !shared3.expr_integer_fits(number, signed, bits) { return None }
+                flipped: if signed { 0 - number - 1 } else { ((2).pow(bits) - 1) - number }
+                return shared3.comptime_fold_int(interner, type_delta, flipped, expression_ty)
+            }
+        }
+    }
+    None
+}
+
+priv comptime_fold_str_parts: fn(interner: foundation.Interner, tree: foundation.Tree, parts: [body.StrPart2], expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    if expression_ty != foundation.TYPE_ID_STRING { return None }
+    if parts.len() == 0 { return Val(foundation.TComptimeValue.String{value: ""}) }
+    if parts.len() == 1 {
+        if parts[0] == .Literal(text) { return Val(foundation.TComptimeValue.String{value: text.copy()}) }
+    }
+    ^pieces: [String]{}
+    loop part in parts {
+        if part == .Literal(text) {
+            pieces.push(text.copy())
+        } else if part == .Interpolation(value, debug_mode) {
+            if debug_mode { return None }
+            piece: comptime_fold_interp_piece(interner, tree, value, values, symbols, type_delta, rows) ?? return None
+            pieces.push(^^piece)
+        } else {
+            return None
+        }
+    }
+    Val(foundation.TComptimeValue.String{value: pieces.join("")})
+}
+
+priv comptime_fold_const_ref: fn(interner: foundation.Interner, tree: foundation.Tree, symbol: foundation.SymbolID, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    if !types.symbol_is_local(symbol) && rows.by_symbol.get(symbol.id) == .Val(row) {
+        return comptime_fold_landed(interner, type_delta, values[row], expression_ty)
+    }
+    // A named function read as a value (`f: double`) is the function
+    // itself: the program makes its value where it reads it.
+    if foundation.types_view(interner, type_delta, expression_ty) == .Fn(_, _, _, _, _, _) {
+        key: types.symbol_key(symbols, tree.symbols, symbol)
+        if key.starts_with("{types.symbol_kind_name(types.SymbolKind.Function)}:") {
+            return Val(foundation.TComptimeValue.Function{key: key})
+        }
+    }
+    // A tree-local id cannot address a registration row directly.
+    if types.symbol_is_local(symbol) && rows.by_symbol.len() > 0 {
+        global: types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? return None
+        row: rows.by_symbol.get(global.id) ?? return None
+        return comptime_fold_landed(interner, type_delta, values[row], expression_ty)
+    }
+    None
+}
+
+// Zero-copy dispatch over compact `NodeKind2` rows: borrows `parts`, `fields`,
+// `values`, `entries`, and `body` straight from `tree.nodes[row].kind`.
+priv comptime_fold_compact: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, kind: body.NodeKind2, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    if kind == {
+        .IntLit(value, _) -> return shared3.comptime_fold_int(interner, type_delta, value, expression_ty)
+        .FloatLit(value) -> {
+            if expression_ty == foundation.TYPE_ID_FLOAT {
+                return Val(foundation.TComptimeValue.Float{value: value, bits: 64})
+            }
+        }
+        .BoolLit(value) -> {
+            if expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: value}) }
+        }
+        .CharLit(value) -> {
+            if expression_ty == foundation.TYPE_ID_CHAR { return Val(foundation.TComptimeValue.Char{value: value}) }
+        }
+        .StrLit(parts) -> return comptime_fold_str_parts(interner, tree, parts, expression_ty, values, symbols, type_delta, rows)
+        .Unit -> {
+            if expression_ty == foundation.TYPE_ID_UNIT { return Val(foundation.TComptimeValue.Unit) }
+        }
+        .InlineBlock(stmts) -> return comptime_fold_inline_block(interner, tree, stmts, expression_ty, values, symbols, type_delta, rows, 0)
+        .ConstRef(symbol) -> return comptime_fold_const_ref(interner, tree, symbol, expression_ty, values, symbols, type_delta, rows)
+        .Clone(value, _) | .ExplicitCopy(value) | .Move(value) | .MaterializeView(value) | .DistinctCtor(value) | .DistinctRaw(value) -> {
+            return comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows)
+        }
+        .StructLit(fields) -> {
+            type_name: comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
+            ^folded: [comptime_mod.TComptimeField]{}
+            folded.try_reserve(fields.len()) !! ()
+            loop field in fields {
+                folded.push(comptime_mod.TComptimeField{name: field.field.name.copy(), value: comptime_fold_at(interner, tree, field.value, values, symbols, type_delta, rows) ?? return None})
+            }
+            return Val(foundation.TComptimeValue.Struct{type_name: type_name, fields: ^^folded})
+        }
+        .Present(value) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Option(_) {
+                return Val(foundation.TComptimeValue.Present{value: comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows) ?? return None})
+            }
+        }
+        .Absent -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) {
+                return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+            }
+        }
+        .Ok(value) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Result(ok_ty, _) && body.type_id(tree, value) == ok_ty {
+                return Val(foundation.TComptimeValue.Present{value: comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows) ?? return None})
+            }
+        }
+        .Err(value) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Result(_, err_ty) && body.type_id(tree, value) == err_ty {
+                return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows) ?? return None}})
+            }
+        }
+        .OptField(base, member, flatten) -> return comptime_fold_opt_field(interner, tree, base, member, flatten, expression_ty, values, symbols, type_delta, rows)
+        .Unary(op, operand) -> return comptime_fold_unary(interner, tree, op, operand, expression_ty, values, symbols, type_delta, rows)
+        .Binary(op, _, _, lhs, rhs) -> {
+            left: comptime_fold_at(interner, tree, lhs, values, symbols, type_delta, rows) ?? return None
+            if expression_ty == foundation.TYPE_ID_BOOL && left == .Bool(flag) {
+                if (op == .And && !flag) || (op == .Or && flag) { return Val(foundation.TComptimeValue.Bool{value: flag}) }
+            }
+            right: comptime_fold_at(interner, tree, rhs, values, symbols, type_delta, rows) ?? return None
+            return comptime_fold_binary(interner, type_delta, op, expression_ty, left, right)
+        }
+        .Tuple(elements) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Tuple(fields) {
+                if elements.len() != fields.len() || elements.len() == 0 { return None }
+                ^members: [comptime_mod.TComptimeField]{}
+                loop (index, element) in elements {
+                    if body.type_id(tree, element) != fields[index].ty { return None }
+                    member: comptime_fold_at(interner, tree, element, values, symbols, type_delta, rows) ?? return None
+                    members.push(comptime_mod.TComptimeField{name: fields[index].name.copy(), value: ^^member})
+                }
+                return Val(foundation.TComptimeValue.Struct{type_name: foundation.type_name(foundation.types_syntax(interner, type_delta, expression_ty)), fields: ^^members})
+            }
+        }
+        .List(elements, coercion) -> {
+            if foundation.type_is_none(coercion) {
+                return comptime_fold_list(interner, tree, elements, expression_ty, values, symbols, type_delta, rows)
+            }
+        }
+        .ListLit(elements) -> return comptime_fold_list(interner, tree, elements, expression_ty, values, symbols, type_delta, rows)
+        .ListSpread(parts) -> return comptime_fold_list_spread(interner, tree, parts, expression_ty, values, symbols, type_delta, rows)
+        .Range(start, end, exclusive) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Named(name) && foundation.symbol_key_leaf(name) == "Range" {
+                if body.type_id(tree, start) != foundation.TYPE_ID_INT || body.type_id(tree, end) != foundation.TYPE_ID_INT { return None }
+                start_val: comptime_fold_at(interner, tree, start, values, symbols, type_delta, rows) ?? return None
+                end_val: comptime_fold_at(interner, tree, end, values, symbols, type_delta, rows) ?? return None
+                if foundation.checked_integer_number(start_val) == None || foundation.checked_integer_number(end_val) == None { return None }
+                return Val(foundation.TComptimeValue.Struct{
+                    type_name: "Range",
+                    fields: [comptime_mod.TComptimeField]{
+                        comptime_mod.TComptimeField{name: "start", value: ^^start_val},
+                        comptime_mod.TComptimeField{name: "end", value: ^^end_val},
+                        comptime_mod.TComptimeField{name: "exclusive", value: foundation.TComptimeValue.Bool{value: exclusive}},
+                    },
+                })
+            }
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Map(_, _, _) {
+                return comptime_fold_map(interner, tree, entries, values, symbols, type_delta, rows)
+            }
+        }
+        .Wide(slot) -> return comptime_fold_node(interner, tree, expression, tree.wide_nodes[slot], expression_ty, values, symbols, type_delta, rows)
+        .Uninit | .NumberParam(_) | .CopyPhase(_, _, _, _) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+    }
+    None
+}
+
 comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, kind: foundation.NodeKind, expression_ty: ^^foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
     if kind == {
         .IntLit(value, _) -> return shared3.comptime_fold_int(interner, type_delta, value, expression_ty)
@@ -173,26 +729,10 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
         .CharLit(value) -> {
             if expression_ty == foundation.TYPE_ID_CHAR { return Val(foundation.TComptimeValue.Char{value: value}) }
         }
-        .StrLit(parts) -> {
-            if expression_ty != foundation.TYPE_ID_STRING { return None }
-            if parts.len() == 0 { return Val(foundation.TComptimeValue.String{value: ""}) }
-            if parts.len() == 1 {
-                if parts[0] == .Literal(text) { return Val(foundation.TComptimeValue.String{value: text.copy()}) }
-            }
-            ^pieces: [String]{}
-            loop part in parts {
-                if part == .Literal(text) {
-                    pieces.push(text.copy())
-                } else if part == .Interpolation(value, debug_mode) {
-                    if debug_mode { return None }
-                    piece: comptime_fold_interp_piece(interner, tree, value, values, symbols, type_delta, rows) ?? return None
-                    pieces.push(^^piece)
-                } else {
-                    return None
-                }
-            }
-            return Val(foundation.TComptimeValue.String{value: pieces.join("")})
+        .Unit -> {
+            if expression_ty == foundation.TYPE_ID_UNIT { return Val(foundation.TComptimeValue.Unit) }
         }
+        .StrLit(parts) -> return comptime_fold_str_parts(interner, tree, parts, expression_ty, values, symbols, type_delta, rows)
         // A checked literal that already carries its value (an
         // integer outside the i64 range is a BigInt constant; a `$` fact read
         // is its reflection record).
@@ -200,45 +740,35 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
             if comptime_fold_data(value) { return Val(value.copy()) }
         }
         .Field(receiver, field) -> {
-            if comptime_fold_projection(interner, type_delta, tree, receiver, symbols, rows, values) == .Val(row) {
-                return comptime_fold_member(values[row].value, field.name)
+            if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.ReadField{name: field.name.copy()})
             }
             folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
             return comptime_fold_member(folded, field.name)
         }
         .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
-            if then_body.len() != 0 || else_body.len() != 0 { return None }
             selected: comptime_fold_condition(interner, tree, cond, values, symbols, type_delta, rows) ?? return None
-            return comptime_fold_at(interner, tree, if selected { then_value } else { else_value }, values, symbols, type_delta, rows)
+            if selected {
+                if then_body.len() != 0 { return None }
+                return comptime_fold_at(interner, tree, then_value, values, symbols, type_delta, rows)
+            }
+            if else_body.len() != 0 { return None }
+            return comptime_fold_at(interner, tree, else_value, values, symbols, type_delta, rows)
         }
-        .ConstRef(symbol) -> {
-            if !types.symbol_is_local(symbol) && rows.by_symbol.get(symbol.id) == .Val(row) {
-                return comptime_fold_landed(interner, type_delta, values[row], expression_ty)
-            }
-            // A named function read as a value (`f: double`) is the function
-            // itself: the program makes its value where it reads it.
-            if foundation.types_view(interner, type_delta, expression_ty) == .Fn(_, _, _, _, _, _) {
-                key: types.symbol_key(symbols, tree.symbols, symbol)
-                if key.starts_with("{types.symbol_kind_name(types.SymbolKind.Function)}:") {
-                    return Val(foundation.TComptimeValue.Function{key: key})
-                }
-            }
-            // A tree-local id cannot address a registration row directly.
-            if types.symbol_is_local(symbol) && rows.by_symbol.len() > 0 {
-                global: types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? return None
-                row: rows.by_symbol.get(global.id) ?? return None
-                return comptime_fold_landed(interner, type_delta, values[row], expression_ty)
-            }
+        .InlineBlock(stmts) -> {
+            return comptime_fold_inline_block(interner, tree, stmts, expression_ty, values, symbols, type_delta, rows, 0)
         }
-        // Copying a constant's value is that value.
-        .Clone(value, _) | .ExplicitCopy(value) -> return comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows)
+        .ConstRef(symbol) -> return comptime_fold_const_ref(interner, tree, symbol, expression_ty, values, symbols, type_delta, rows)
+        // Copying or moving a constant's value is that value.
+        .Clone(value, _) | .ExplicitCopy(value) | .Move(value) | .MaterializeView(value) -> return comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows)
         .StructLit(fields) -> {
             type_name: comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
             ^folded: [comptime_mod.TComptimeField]{}
+            folded.try_reserve(fields.len()) !! ()
             loop field in fields {
                 folded.push(comptime_mod.TComptimeField{name: field.field.name.copy(), value: comptime_fold_at(interner, tree, field.value, values, symbols, type_delta, rows) ?? return None})
             }
-            return Val(foundation.TComptimeValue.Struct{type_name: type_name, fields: folded})
+            return Val(foundation.TComptimeValue.Struct{type_name: type_name, fields: ^^folded})
         }
         .EnumCtor(owner, variant, payload) -> {
             type_name: comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
@@ -268,56 +798,73 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
                 return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows) ?? return None}})
             }
         }
+        .OptField(base, member, flatten) -> return comptime_fold_opt_field(interner, tree, base, member, flatten, expression_ty, values, symbols, type_delta, rows)
         // Distinct types share the exact native layout and comptime value
         // representation of their underlying base type (JetIR BuildTypes.jet).
         .DistinctCtor(argument) | .DistinctRaw(argument) -> {
             return comptime_fold_at(interner, tree, argument, values, symbols, type_delta, rows)
         }
+        .DistinctConvert(_, argument, operation, range, fallible) -> {
+            return comptime_fold_distinct_convert(interner, tree, argument, operation, range, fallible, expression_ty, values, symbols, type_delta, rows)
+        }
+        .UnitConvert(argument, scale, offset, rounding, fallible, _, _, _) -> {
+            return comptime_fold_unit_convert(interner, tree, argument, scale, offset, rounding, fallible, values, symbols, type_delta, rows)
+        }
+        .MathBuiltin(type_name, function, args) -> {
+            return comptime_fold_math_builtin(interner, tree, type_name, function, args, expression_ty, values, symbols, type_delta, rows)
+        }
         // `x ?? fallback`: a present value is itself, an absent one takes a
         // folded value fallback. `String.from_bytes([U8]{…})` is the
         // generators' spelling of a string holding a control character (no
         // escape spells NUL): present when the folded bytes are UTF-8.
-        .OrFallback(value, fallback, _) -> {
+        .OrFallback(value, fallback, ambient_err) -> {
             subject: comptime_fold_at(interner, tree, value, values, symbols, type_delta, rows) ?? comptime_fold_from_bytes(interner, tree, value, values, symbols, type_delta, rows) ?? return None
             if subject == .Present(inner) { return Val(inner) }
-            if subject == .Failed(_) {
+            if subject == .Failed(_) && ambient_err == None {
                 if fallback == .Value(otherwise) {
                     return comptime_fold_at(interner, tree, otherwise, values, symbols, type_delta, rows)
                 }
             }
         }
-        .Unary(op, operand) -> {
-            folded: comptime_fold_at(interner, tree, operand, values, symbols, type_delta, rows) ?? return None
-            if op == foundation.TUnaryOp.Neg {
-                if folded == .Int(number) {
-                    return shared3.comptime_fold_int(interner, type_delta, 0 - number, expression_ty)
+        .Try(inner, _, _) | .TryWithContext(inner, _, _, _, _, _) -> {
+            subject: comptime_fold_at(interner, tree, inner, values, symbols, type_delta, rows) ?? return None
+            if subject == .Present(v) { return Val(v) }
+        }
+        .Unary(op, operand) -> return comptime_fold_unary(interner, tree, op, operand, expression_ty, values, symbols, type_delta, rows)
+        // Integer conversions and pure numeric methods.
+        .NumericMethod(receiver, operation) -> {
+            return comptime_fold_numeric_method(interner, tree, receiver, operation, expression_ty, values, symbols, type_delta, rows)
+        }
+        .NumericBinaryMethod(receiver, operation, arg_node) -> {
+            rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+            av: comptime_fold_at(interner, tree, arg_node, values, symbols, type_delta, rows) ?? return None
+            if foundation.checked_integer_number(rv) == .Val(a) && foundation.checked_integer_number(av) == .Val(b) && b != 0 {
+                if operation == .EuclideanDiv { return shared3.comptime_fold_int(interner, type_delta, a /% b, expression_ty) }
+                if operation == .EuclideanRem { return shared3.comptime_fold_int(interner, type_delta, a % b, expression_ty) }
+            }
+        }
+        .HostCall(call) -> {
+            if call == .TupleIndex(base, idx) {
+                bv: comptime_fold_at(interner, tree, base, values, symbols, type_delta, rows) ?? return None
+                if bv == .Struct(_, fields) && idx >= 0 && idx < fields.len() {
+                    return Val(fields[idx].value.copy())
                 }
-                // `-170141…728` checks as the negation of a BigInt literal.
-                if folded == .BigInt(decimal) {
-                    return shared3.comptime_fold_int(interner, type_delta, 0 - (Int.parse(decimal) !! return None), expression_ty)
-                }
-                if folded == .Float(number, bits) {
-                    if bits == 64 && expression_ty == foundation.TYPE_ID_FLOAT {
-                        return Val(foundation.TComptimeValue.Float{value: number * -1.0, bits: 64})
+            }
+            if call == .NumericBounds(bound_ty, member) {
+                if foundation.types_view(interner, type_delta, bound_ty) == .IntN(signed, bits) && bits >= 8 && bits <= 64 {
+                    if member == "MIN" || member == "min" {
+                        lo: if signed { 0 - (1 << (bits - 1)) } else { 0 }
+                        return shared3.comptime_fold_int(interner, type_delta, lo, expression_ty)
+                    }
+                    if member == "MAX" || member == "max" {
+                        hi: if signed { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }
+                        return shared3.comptime_fold_int(interner, type_delta, hi, expression_ty)
                     }
                 }
             }
-            if op == foundation.TUnaryOp.Not && expression_ty == foundation.TYPE_ID_BOOL {
-                if folded == .Bool(flag) { return Val(foundation.TComptimeValue.Bool{value: !flag}) }
-            }
-        }
-        // Integer conversions agree across cast policies only when the
-        // exact value fits. Do not fold a failed narrowing or a float cast.
-        .NumericMethod(receiver, operation) -> {
-            if operation == .CheckedIntToFixed(_, _) || operation == .FixedNarrow(.Stop, _) || operation == .CastAs(_) {
-                input: body.type_id(tree, receiver)
-                if foundation.type_is_none(input) { return None }
-                if input != foundation.TYPE_ID_INT && !(foundation.types_view(interner, type_delta, input) == .IntN(_, _)) { return None }
-                folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
-                if folded == .Int(number) { return shared3.comptime_fold_int(interner, type_delta, number, expression_ty) }
-                if folded == .BigInt(decimal) {
-                    return shared3.comptime_fold_int(interner, type_delta, Int.parse(decimal) !! return None, expression_ty)
-                }
+            if call == .OptionProbe(inner, probe_kind) && probe_kind == .Unwrap {
+                iv: comptime_fold_at(interner, tree, inner, values, symbols, type_delta, rows) ?? return None
+                if iv == .Present(v) { return Val(v) }
             }
         }
         .Binary(op, _, _, lhs, rhs) -> {
@@ -345,20 +892,56 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
         .BuiltinMethod(receiver, operation, args) -> {
             return comptime_fold_builtin_method(interner, tree, receiver, operation, args, expression_ty, values, symbols, type_delta, rows)
         }
+        .MethodCall(receiver, method, type_args, args) -> {
+            if type_args.len() != 0 || method.trait_owner != None { return None }
+            recv_ty: body.type_id(tree, receiver)
+            if foundation.type_is_none(recv_ty) { return None }
+            recv_view: foundation.types_view(interner, type_delta, recv_ty)
+            if recv_view == .Map(_, _, _) {
+                return comptime_fold_map_method(interner, tree, receiver, method.name, args, expression_ty, values, symbols, type_delta, rows)
+            }
+            if recv_view == .Option(_) || recv_view == .Result(_, _) {
+                rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                if args.len() == 0 && expression_ty == foundation.TYPE_ID_BOOL {
+                    if method.name == "is_some" || method.name == "is_ok" || method.name == "is_present" {
+                        return Val(foundation.TComptimeValue.Bool{value: rv == .Present(_)})
+                    }
+                    if method.name == "is_none" || method.name == "is_err" || method.name == "is_absent" {
+                        return Val(foundation.TComptimeValue.Bool{value: rv == .Failed(_)})
+                    }
+                }
+                if args.len() == 1 && method.name == "unwrap_or" {
+                    if rv == .Present(inner) { return Val(inner) }
+                    if rv == .Failed(_) { return comptime_fold_at(interner, tree, args[0].value, values, symbols, type_delta, rows) }
+                }
+            }
+        }
+        .StaticCall(owner, _, method, type_args, args) -> {
+            if type_args.len() == 0 && method.trait_owner == None && args.len() == 1 && (method.name == "from_utf8" || method.name == "from_bytes" || method.name == "from_bytes_lossy") {
+                is_str_owner: if owner == .User(n) { n == "String" } else if owner == .Prelude(_, p, _) { p == "String" || p.ends_with(".String") } else { false }
+                if is_str_owner {
+                    av: comptime_fold_at(interner, tree, args[0].value, values, symbols, type_delta, rows) ?? return None
+                    return comptime_fold_decode_bytes(interner, type_delta, av, method.name == "from_bytes_lossy", expression_ty)
+                }
+            }
+        }
         .Index(base, index, access_kind, access, checked_call, _) -> {
             if access != .Read || checked_call != None { return None }
             base_ty: body.type_id(tree, base)
             if foundation.type_is_none(base_ty) { return None }
             view: foundation.types_view(interner, type_delta, base_ty)
             if access_kind == .Map && view == .Map(key_ty, _, value_ty) {
-                // Only a hit in already published data. No missing-key
-                // behavior, custom equality, default or user call to run.
+                // Only a hit in folded data. No missing-key behavior, custom equality,
+                // default or user call to run.
                 if value_ty != expression_ty || body.type_id(tree, index) != key_ty { return None }
                 if key_ty != foundation.TYPE_ID_INT && key_ty != foundation.TYPE_ID_STRING && key_ty != foundation.TYPE_ID_CHAR && key_ty != foundation.TYPE_ID_BOOL { return None }
-                row: comptime_fold_projection(interner, type_delta, tree, base, symbols, rows, values) ?? return None
                 needle: comptime_fold_at(interner, tree, index, values, symbols, type_delta, rows) ?? return None
                 key: comptime_fold_key(needle) ?? return None
-                return comptime_fold_lookup(values[row].value, key)
+                if comptime_fold_const_path(interner, type_delta, tree, base, values, symbols, rows) == .Val(path) {
+                    return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.ReadMapLookup{key: key})
+                }
+                map_val: comptime_fold_at(interner, tree, base, values, symbols, type_delta, rows) ?? return None
+                return comptime_fold_lookup(map_val, key)
             }
             if access_kind != .List && access_kind != .FixedListProof { return None }
             if view == .List(element) {
@@ -368,8 +951,8 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
             } else { return None }
             subscript: comptime_fold_at(interner, tree, index, values, symbols, type_delta, rows) ?? return None
             if subscript == .Int(position) && position >= 0 {
-                if comptime_fold_projection(interner, type_delta, tree, base, symbols, rows, values) == .Val(row) {
-                    return comptime_fold_element(values[row].value, position, expression_ty)
+                if comptime_fold_const_path(interner, type_delta, tree, base, values, symbols, rows) == .Val(path) {
+                    return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.ReadElement{pos: position, ty: expression_ty})
                 }
                 collection: comptime_fold_at(interner, tree, base, values, symbols, type_delta, rows) ?? return None
                 return comptime_fold_element(collection, position, expression_ty)
@@ -384,7 +967,7 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
                     member: comptime_fold_at(interner, tree, element, values, symbols, type_delta, rows) ?? return None
                     members.push(comptime_mod.TComptimeField{name: fields[index].name.copy(), value: ^^member})
                 }
-                return Val(foundation.TComptimeValue.Struct{type_name: foundation.type_name(foundation.types_syntax(interner, type_delta, expression_ty)), fields: members})
+                return Val(foundation.TComptimeValue.Struct{type_name: foundation.type_name(foundation.types_syntax(interner, type_delta, expression_ty)), fields: ^^members})
             }
         }
         .List(elements, coercion) -> {
@@ -426,7 +1009,391 @@ comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, exp
                 if folded == .String(text) { return comptime_fold_decimal(text) }
             }
         }
-        .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        .Local(_) | .Uninit | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+    None
+}
+
+priv comptime_fold_numeric_method: fn(interner: foundation.Interner, tree: foundation.Tree, receiver: Int, operation: foundation.TNumericOp, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    input: body.type_id(tree, receiver)
+    if foundation.type_is_none(input) { return None }
+    if operation == .CheckedIntToFixed(_, _) || operation == .FixedNarrow(.Stop, _) || operation == .CastAs(_) {
+        if input != foundation.TYPE_ID_INT && !(foundation.types_view(interner, type_delta, input) == .IntN(_, _)) { return None }
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        if folded == .Int(number) { return shared3.comptime_fold_int(interner, type_delta, number, expression_ty) }
+        if folded == .BigInt(decimal) {
+            return shared3.comptime_fold_int(interner, type_delta, Int.parse(decimal) !! return None, expression_ty)
+        }
+        return None
+    }
+    if operation == .FixedNarrow(outcome, _) {
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        n: foundation.checked_integer_number(folded) ?? return None
+        if outcome == .Absent {
+            if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) {
+                if shared3.comptime_fold_int(interner, type_delta, n, inner) == .Val(ok_v) {
+                    return Val(foundation.TComptimeValue.Present{value: ok_v})
+                }
+                return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+            }
+            return None
+        }
+        if foundation.types_view(interner, type_delta, expression_ty) == .IntN(signed, bits) && bits >= 8 && bits <= 64 {
+            if outcome == .Saturate {
+                lo: if signed { 0 - (1 << (bits - 1)) } else { 0 }
+                hi: if signed { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }
+                clamped: if n < lo { lo } else if n > hi { hi } else { n }
+                return shared3.comptime_fold_int(interner, type_delta, clamped, expression_ty)
+            }
+            if outcome == .Wrap {
+                modulus: 1 << bits
+                ^w: n % modulus
+                if w < 0 { w += modulus }
+                if signed && w >= (1 << (bits - 1)) { w -= modulus }
+                return shared3.comptime_fold_int(interner, type_delta, w, expression_ty)
+            }
+        }
+        return None
+    }
+    if operation == .CheckedIntToFloat(_, target_f32, _) {
+        if target_f32 || expression_ty != foundation.TYPE_ID_FLOAT { return None }
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        n: foundation.checked_integer_number(folded) ?? return None
+        if foundation.integer_fits_i64(n) { return Val(foundation.TComptimeValue.Float{value: Float.from_int(n), bits: 64}) }
+        return None
+    }
+    if operation == .CharFromScalar {
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        code: foundation.checked_integer_number(folded) ?? return None
+        if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) {
+            if code >= 0 && code <= 1114111 && !(code >= 55296 && code <= 57343) {
+                return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Char{value: code}})
+            }
+            return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+        }
+        return None
+    }
+    if operation == .ToShow && expression_ty == foundation.TYPE_ID_STRING {
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        if foundation.checked_integer_number(folded) == .Val(n) {
+            return Val(foundation.TComptimeValue.String{value: "{n}"})
+        }
+        return None
+    }
+    if operation == .BitCount(method, width) && expression_ty == foundation.TYPE_ID_INT && width >= 8 && width <= 64 {
+        folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        n: foundation.checked_integer_number(folded) ?? return None
+        modulus: 1 << width
+        ^u: n % modulus
+        if u < 0 { u += modulus }
+        if method == "count_ones" {
+            ^cnt: 0
+            ^x: u
+            loop _ in 0..<width {
+                if (x & 1) != 0 { cnt += 1 }
+                x = x >> 1
+            }
+            return Val(foundation.TComptimeValue.Int{value: cnt})
+        }
+        if method == "count_zeros" {
+            ^cnt: 0
+            ^x: u
+            loop _ in 0..<width {
+                if (x & 1) == 0 { cnt += 1 }
+                x = x >> 1
+            }
+            return Val(foundation.TComptimeValue.Int{value: cnt})
+        }
+        if method == "leading_zeros" {
+            ^cnt: 0
+            ^bit: width - 1
+            loop bit >= 0 {
+                if ((u >> bit) & 1) != 0 { break }
+                cnt += 1
+                bit -= 1
+            }
+            return Val(foundation.TComptimeValue.Int{value: cnt})
+        }
+        if method == "trailing_zeros" {
+            if u == 0 { return Val(foundation.TComptimeValue.Int{value: width}) }
+            ^cnt: 0
+            ^x: u
+            loop x & 1 == 0 {
+                cnt += 1
+                x = x >> 1
+            }
+            return Val(foundation.TComptimeValue.Int{value: cnt})
+        }
+    }
+    None
+}
+
+priv comptime_fold_decode_bytes: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], rv: foundation.TComptimeValue, lossy: Bool, expression_ty: foundation.TypeID) -> foundation.TComptimeValue? {
+    ^bytes: [U8]{}
+    if rv == .Bytes(bs) {
+        bytes = bs.copy()
+    } else if rv == .List(items) {
+        loop item in items {
+            n: foundation.checked_integer_number(item) ?? return None
+            bytes.push(checked(U8{n}) ?? return None)
+        }
+    } else { return None }
+    if lossy && expression_ty == foundation.TYPE_ID_STRING {
+        return Val(foundation.TComptimeValue.String{value: String.from_bytes_lossy(bytes)})
+    }
+    if !lossy {
+        if foundation.types_view(interner, type_delta, expression_ty) == .Result(ok_ty, _) && ok_ty == foundation.TYPE_ID_STRING {
+            decoded: String.from_bytes(bytes) !! return None
+            return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.String{value: decoded}})
+        }
+        if foundation.types_view(interner, type_delta, expression_ty) == .Option(ok_ty) && ok_ty == foundation.TYPE_ID_STRING {
+            decoded: String.from_bytes(bytes) !! return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: ok_ty}})
+            return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.String{value: decoded}})
+        }
+    }
+    None
+}
+
+priv comptime_fold_map_keys_or_values: fn(mv: foundation.TComptimeValue, want_keys: Bool) -> foundation.TComptimeValue? {
+    if mv == .Map(entries) {
+        if entries.len() > COMPTIME_FOLD_LIST_CAP { return None }
+        ^out: [foundation.TComptimeValue]{}
+        if want_keys {
+            loop e in entries {
+                kv: comptime_fold_key_to_value(e.key) ?? return None
+                out.push(^^kv)
+            }
+        } else {
+            loop e in entries { out.push(e.value.copy()) }
+        }
+        return Val(foundation.TComptimeValue.List{values: ^^out})
+    }
+    None
+}
+
+priv comptime_fold_map_method: fn(interner: foundation.Interner, tree: foundation.Tree, receiver: Int, method_name: String, args: [foundation.CallArg2], expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    ^op: ComptimeBorrowOp?{None}
+    if method_name == "len" && args.len() == 0 && expression_ty == foundation.TYPE_ID_INT {
+        op = Val(ComptimeBorrowOp.MapLen)
+    } else if method_name == "is_empty" && args.len() == 0 && expression_ty == foundation.TYPE_ID_BOOL {
+        op = Val(ComptimeBorrowOp.MapIsEmpty)
+    } else if method_name == "has_key" && args.len() == 1 && expression_ty == foundation.TYPE_ID_BOOL {
+        kv: comptime_fold_at(interner, tree, args[0].value, values, symbols, type_delta, rows) ?? return None
+        k: comptime_fold_key(kv) ?? return None
+        op = Val(ComptimeBorrowOp.MapHasKey{key: k})
+    } else if method_name == "get" && args.len() == 1 {
+        inner_ty: if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) { inner } else { return None }
+        kv: comptime_fold_at(interner, tree, args[0].value, values, symbols, type_delta, rows) ?? return None
+        k: comptime_fold_key(kv) ?? return None
+        op = Val(ComptimeBorrowOp.MapGet{key: k, inner_ty: inner_ty})
+    } else if method_name == "keys" && args.len() == 0 {
+        op = Val(ComptimeBorrowOp.MapKeys)
+    } else if method_name == "values" && args.len() == 0 {
+        op = Val(ComptimeBorrowOp.MapValues)
+    } else {
+        return None
+    }
+    borrow_op: ^^op ?? return None
+    if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+        return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, borrow_op)
+    }
+    owned_recv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+    comptime_fold_borrow_leaf(interner, type_delta, owned_recv, borrow_op)
+}
+
+priv comptime_fold_inline_block: fn(interner: foundation.Interner, tree: foundation.Tree, stmts: [Int], expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows, depth: Int) -> foundation.TComptimeValue? {
+    if depth > 8 { return None }
+    if stmts.len() == 0 {
+        if expression_ty == foundation.TYPE_ID_UNIT { return Val(foundation.TComptimeValue.Unit) }
+        return None
+    }
+    if stmts.len() != 1 { return None }
+    if tree.stmts[stmts[0]] == .ExprStmt(tail, _) {
+        if body.type_id(tree, tail) == expression_ty {
+            return comptime_fold_at(interner, tree, tail, values, symbols, type_delta, rows)
+        }
+        return None
+    }
+    if tree.stmts[stmts[0]] == .BreakValue(label, tail, _) && label == None {
+        if body.type_id(tree, tail) == expression_ty {
+            return comptime_fold_at(interner, tree, tail, values, symbols, type_delta, rows)
+        }
+        return None
+    }
+    if tree.stmts[stmts[0]] == .Inline(inner, _) {
+        return comptime_fold_inline_block(interner, tree, inner, expression_ty, values, symbols, type_delta, rows, depth + 1)
+    }
+    None
+}
+
+priv comptime_fold_int_width_from_rust: fn(dst_rust: String) -> {signed: Bool, bits: Int}? {
+    if dst_rust == {
+        "i8" -> Val({signed: true, bits: 8})
+        "i16" -> Val({signed: true, bits: 16})
+        "i32" -> Val({signed: true, bits: 32})
+        "i64" -> Val({signed: true, bits: 64})
+        "u8" -> Val({signed: false, bits: 8})
+        "u16" -> Val({signed: false, bits: 16})
+        "u32" -> Val({signed: false, bits: 32})
+        "u64" -> Val({signed: false, bits: 64})
+        else -> None
+    }
+}
+
+priv comptime_fold_int_width_from_host_kind: fn(host_kind: Int) -> {signed: Bool, bits: Int}? {
+    if host_kind == {
+        0 -> Val({signed: true, bits: 8})
+        1 -> Val({signed: true, bits: 16})
+        2 -> Val({signed: true, bits: 32})
+        3 -> Val({signed: true, bits: 64})
+        4 -> Val({signed: false, bits: 8})
+        5 -> Val({signed: false, bits: 16})
+        6 -> Val({signed: false, bits: 32})
+        7 -> Val({signed: false, bits: 64})
+        else -> None
+    }
+}
+
+priv comptime_fold_distinct_convert: fn(interner: foundation.Interner, tree: foundation.Tree, argument: Int, operation: foundation.TNumericOp, range: foundation.TIntegerBounds?, fallible: Bool, expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    folded: comptime_fold_at(interner, tree, argument, values, symbols, type_delta, rows) ?? return None
+    if operation == .CastAs(dst_rust) {
+        if comptime_fold_int_width_from_rust(dst_rust) == .Val(width) {
+            number: foundation.checked_integer_number(folded) ?? return None
+            if !shared3.expr_integer_fits(number, width.signed, width.bits) { return None }
+            if range == .Val(bounds) {
+                if number < bounds.lo || number > bounds.hi { return None }
+            }
+            val: foundation.checked_integer_value(number)
+            if fallible {
+                if foundation.types_view(interner, type_delta, expression_ty) == .Result(_, _) {
+                    return Val(foundation.TComptimeValue.Present{value: ^^val})
+                }
+                return None
+            }
+            return Val(^^val)
+        }
+        if dst_rust == "f64" && range == None && folded == .Float(f, 64) {
+            if fallible {
+                if foundation.types_view(interner, type_delta, expression_ty) == .Result(_, _) {
+                    return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Float{value: f, bits: 64}})
+                }
+                return None
+            }
+            return Val(foundation.TComptimeValue.Float{value: f, bits: 64})
+        }
+        return None
+    }
+    if !fallible && operation == .CheckedIntToFixed(host_kind, _) {
+        width: comptime_fold_int_width_from_host_kind(host_kind) ?? return None
+        number: foundation.checked_integer_number(folded) ?? return None
+        if !shared3.expr_integer_fits(number, width.signed, width.bits) { return None }
+        if range == .Val(bounds) {
+            if number < bounds.lo || number > bounds.hi { return None }
+        }
+        return Val(foundation.checked_integer_value(number))
+    }
+    None
+}
+
+priv comptime_fold_unit_ratio_part: fn(text: String) -> Float? {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return None }
+    ^index: 0
+    ^negative: false
+    if Int{bytes[0]} == 45 {
+        negative = true
+        index = 1
+    }
+    if index >= bytes.len() { return None }
+    ^total: Float{0.0}
+    loop index < bytes.len() {
+        code: Int{bytes[index]}
+        if code < 48 || code > 57 { return None }
+        total = total * Float{10.0} + Float.from_int(code - 48)
+        index += 1
+    }
+    Val(if negative { -total } else { total })
+}
+
+// Mirrors JetIR `BuildUnits.unit_convert` for infallible unrounded unit conversions.
+priv comptime_fold_unit_convert: fn(interner: foundation.Interner, tree: foundation.Tree, argument: Int, scale: String, offset: String, rounding: body.UnitRounding?, fallible: Bool, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    if fallible || rounding != None { return None }
+    folded: comptime_fold_at(interner, tree, argument, values, symbols, type_delta, rows) ?? return None
+    if scale == "1/1" && offset == "0/1" { return Val(folded) }
+    if folded == .Float(mag, 64) {
+        parts: scale.split("/").to_list()
+        if parts.len() != 2 { return None }
+        numerator: comptime_fold_unit_ratio_part(parts[0]) ?? return None
+        denominator: comptime_fold_unit_ratio_part(parts[1]) ?? return None
+        if denominator == Float{0.0} { return None }
+        ^scaled: mag
+        one: Float{1.0}
+        if numerator != one { scaled = scaled * numerator }
+        if denominator != one { scaled = scaled / denominator }
+        if offset != "0/1" {
+            shift: offset.split("/").to_list()
+            if shift.len() != 2 { return None }
+            shift_num: comptime_fold_unit_ratio_part(shift[0]) ?? return None
+            shift_den: comptime_fold_unit_ratio_part(shift[1]) ?? return None
+            if shift_den == Float{0.0} { return None }
+            scaled = scaled + shift_num / shift_den
+        }
+        return Val(foundation.TComptimeValue.Float{value: scaled, bits: 64})
+    }
+    None
+}
+
+priv comptime_fold_math_builtin: fn(interner: foundation.Interner, tree: foundation.Tree, type_name: String, function: String, args: [Int], expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
+    is_int: expression_ty == foundation.TYPE_ID_INT || foundation.types_view(interner, type_delta, expression_ty) == .IntN(_, _)
+    is_f64: expression_ty == foundation.TYPE_ID_FLOAT && (type_name == "Float" || type_name == "")
+    if function == "abs" && args.len() == 1 {
+        v0: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+        if is_int {
+            n: foundation.checked_integer_number(v0) ?? return None
+            mag: if n < 0 { 0 - n } else { n }
+            return shared3.comptime_fold_int(interner, type_delta, mag, expression_ty)
+        }
+        if is_f64 && v0 == .Float(f, 64) {
+            if f != f { return None }
+            mag: if f == 0.0 { 0.0 } else if f < 0.0 { -f } else { f }
+            return Val(foundation.TComptimeValue.Float{value: mag, bits: 64})
+        }
+        return None
+    }
+    if (function == "min" || function == "max") && args.len() == 2 {
+        v0: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+        v1: comptime_fold_at(interner, tree, args[1], values, symbols, type_delta, rows) ?? return None
+        if is_int {
+            a: foundation.checked_integer_number(v0) ?? return None
+            b: foundation.checked_integer_number(v1) ?? return None
+            chosen: if function == "min" { if a < b { a } else { b } } else { if a > b { a } else { b } }
+            return shared3.comptime_fold_int(interner, type_delta, chosen, expression_ty)
+        }
+        if is_f64 && v0 == .Float(a, 64) && v1 == .Float(b, 64) {
+            if a != a || b != b || (a == 0.0 && b == 0.0) { return None }
+            chosen: if function == "min" { if a < b { a } else { b } } else { if a > b { a } else { b } }
+            return Val(foundation.TComptimeValue.Float{value: chosen, bits: 64})
+        }
+        return None
+    }
+    if function == "clamp" && args.len() == 3 {
+        v0: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+        v1: comptime_fold_at(interner, tree, args[1], values, symbols, type_delta, rows) ?? return None
+        v2: comptime_fold_at(interner, tree, args[2], values, symbols, type_delta, rows) ?? return None
+        if is_int {
+            vn: foundation.checked_integer_number(v0) ?? return None
+            lo: foundation.checked_integer_number(v1) ?? return None
+            hi: foundation.checked_integer_number(v2) ?? return None
+            if lo > hi { return None }
+            clamped: if vn < lo { lo } else if vn > hi { hi } else { vn }
+            return shared3.comptime_fold_int(interner, type_delta, clamped, expression_ty)
+        }
+        if is_f64 && v0 == .Float(vn, 64) && v1 == .Float(lo, 64) && v2 == .Float(hi, 64) {
+            if vn != vn || lo != lo || hi != hi || lo > hi || vn == 0.0 || lo == 0.0 || hi == 0.0 { return None }
+            clamped: if vn < lo { lo } else if vn > hi { hi } else { vn }
+            return Val(foundation.TComptimeValue.Float{value: clamped, bits: 64})
+        }
+        return None
     }
     None
 }
@@ -647,8 +1614,8 @@ priv comptime_fold_slice: fn(interner: foundation.Interner, tree: foundation.Tre
         return None
     }
     bounds: comptime_fold_slice_range(interner, tree, start, end, range, values, symbols, type_delta, rows) ?? return None
-    if comptime_fold_projection(interner, type_delta, tree, base, symbols, rows, values) == .Val(row) {
-        return comptime_fold_slice_values(values[row].value, elem_ty, bounds.lo, bounds.hi, bounds.exclusive)
+    if comptime_fold_const_path(interner, type_delta, tree, base, values, symbols, rows) == .Val(path) {
+        return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqSlice{elem_ty: elem_ty, lo: bounds.lo, hi: bounds.hi, exclusive: bounds.exclusive})
     }
     collection: comptime_fold_at(interner, tree, base, values, symbols, type_delta, rows) ?? return None
     comptime_fold_slice_values(collection, elem_ty, bounds.lo, bounds.hi, bounds.exclusive)
@@ -675,13 +1642,90 @@ priv comptime_fold_string_list_value: fn(parts: [String]) -> foundation.TComptim
     Val(foundation.TComptimeValue.List{values: ^^out})
 }
 
+priv comptime_fold_seq_nullary: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TComptimeValue, operation: foundation.TBuiltinOp, expression_ty: foundation.TypeID) -> foundation.TComptimeValue? {
+    if operation == .LenList && expression_ty == foundation.TYPE_ID_INT {
+        length: if value == .List(items) { items.len() } else if value == .Bytes(bytes) { bytes.len() } else { return None }
+        return Val(foundation.TComptimeValue.Int{value: length})
+    }
+    if operation == .IsEmpty && expression_ty == foundation.TYPE_ID_BOOL {
+        length: if value == .List(items) { items.len() } else if value == .Bytes(bytes) { bytes.len() } else { return None }
+        return Val(foundation.TComptimeValue.Bool{value: length == 0})
+    }
+    if operation == .First || operation == .Last {
+        inner_ty: if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) { inner } else { return None }
+        if value == .List(items) {
+            if items.len() == 0 { return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}}) }
+            idx: if operation == .First { 0 } else { items.len() - 1 }
+            return Val(foundation.TComptimeValue.Present{value: items[idx].copy()})
+        }
+        if value == .Bytes(bs) {
+            if bs.len() == 0 { return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}}) }
+            idx: if operation == .First { 0 } else { bs.len() - 1 }
+            return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: Int{bs[idx]}}})
+        }
+    }
+    None
+}
+
+priv comptime_fold_seq_get: fn(rv: foundation.TComptimeValue, idx: Int, inner_ty: foundation.TypeID) -> foundation.TComptimeValue? {
+    if rv == .List(items) {
+        if idx < 0 || idx >= items.len() { return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}}) }
+        return Val(foundation.TComptimeValue.Present{value: items[idx].copy()})
+    }
+    if rv == .Bytes(bs) {
+        if idx < 0 || idx >= bs.len() { return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}}) }
+        return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: Int{bs[idx]}}})
+    }
+    None
+}
+
+priv comptime_fold_seq_contains: fn(rv: foundation.TComptimeValue, av: foundation.TComptimeValue) -> foundation.TComptimeValue? {
+    if rv == .List(items) {
+        loop item in items {
+            eq: comptime_fold_value_equal(item, av) ?? return None
+            if eq { return Val(foundation.TComptimeValue.Bool{value: true}) }
+        }
+        return Val(foundation.TComptimeValue.Bool{value: false})
+    }
+    if rv == .Bytes(bs) {
+        n: foundation.checked_integer_number(av) ?? return None
+        target_b: checked(U8{n}) ?? return Val(foundation.TComptimeValue.Bool{value: false})
+        loop b in bs {
+            if b == target_b { return Val(foundation.TComptimeValue.Bool{value: true}) }
+        }
+        return Val(foundation.TComptimeValue.Bool{value: false})
+    }
+    None
+}
+
+priv comptime_fold_seq_index_of: fn(rv: foundation.TComptimeValue, av: foundation.TComptimeValue, inner: foundation.TypeID) -> foundation.TComptimeValue? {
+    if rv == .List(items) {
+        loop (i, item) in items {
+            eq: comptime_fold_value_equal(item, av) ?? return None
+            if eq { return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: i}}) }
+        }
+        return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+    }
+    if rv == .Bytes(bs) {
+        n: foundation.checked_integer_number(av) ?? return None
+        if checked(U8{n}) == .Val(target_b) {
+            loop (i, b) in bs {
+                if b == target_b { return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: i}}) }
+            }
+        }
+        return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+    }
+    None
+}
+
 priv comptime_fold_builtin_method: fn(interner: foundation.Interner, tree: foundation.Tree, receiver: Int, operation: foundation.TBuiltinOp, args: [Int], expression_ty: foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
     input: body.type_id(tree, receiver)
     if foundation.type_is_none(input) { return None }
     // `str.split(sep).to_list()` / `.collect()` / `.join(sep)` over folded strings.
     if (operation == .IterToList || operation == .IterCollect) && args.len() == 0 {
         if foundation.types_view(interner, type_delta, expression_ty) == .List(elem) && elem == foundation.TYPE_ID_STRING {
-            if body.kind_at(tree, body.node_index(tree, receiver)) == .BuiltinMethod(str_node, inner_op, split_args) {
+            recv_row: body.node_index(tree, receiver)
+            if tree.nodes[recv_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .BuiltinMethod(str_node, inner_op, split_args) {
                 if inner_op == .Split && split_args.len() == 1 {
                     parts: comptime_fold_split_strings(interner, tree, str_node, split_args[0], values, symbols, type_delta, rows) ?? return None
                     return comptime_fold_string_list_value(parts)
@@ -695,9 +1739,13 @@ priv comptime_fold_builtin_method: fn(interner: foundation.Interner, tree: found
         sep_val: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
         sep: if sep_val == .String(text) { text } else { return None }
         if comptime_fold_seq_elem(foundation.types_view(interner, type_delta, input)) == Val(foundation.TYPE_ID_STRING) {
+            if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.StrJoinSep{sep: ^^sep})
+            }
             list_val: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
             if list_val == .List(items) {
                 ^strings: [String]{}
+                strings.try_reserve(items.len()) !! ()
                 loop item in items {
                     if item == .String(s) { strings.push(s.copy()) } else { return None }
                 }
@@ -705,7 +1753,8 @@ priv comptime_fold_builtin_method: fn(interner: foundation.Interner, tree: found
             }
             return None
         }
-        if body.kind_at(tree, body.node_index(tree, receiver)) == .BuiltinMethod(str_node, inner_op, split_args) {
+        recv_row: body.node_index(tree, receiver)
+        if tree.nodes[recv_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .BuiltinMethod(str_node, inner_op, split_args) {
             if inner_op == .Split && split_args.len() == 1 {
                 parts: comptime_fold_split_strings(interner, tree, str_node, split_args[0], values, symbols, type_delta, rows) ?? return None
                 return Val(foundation.TComptimeValue.String{value: parts.join(sep)})
@@ -713,10 +1762,29 @@ priv comptime_fold_builtin_method: fn(interner: foundation.Interner, tree: found
         }
         return None
     }
+    if (operation == .StringFromBytes || operation == .StringFromBytesLossy) && args.len() == 0 {
+        rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        return comptime_fold_decode_bytes(interner, type_delta, rv, operation == .StringFromBytesLossy, expression_ty)
+    }
+    if operation == .OrderingThen || operation == .OrderingReverse {
+        rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        if rv == .Enum(tn, variant, _) && tn == "Ordering" {
+            if operation == .OrderingReverse && args.len() == 0 {
+                flipped: if variant == "Less" { "Greater" } else if variant == "Greater" { "Less" } else { "Equal" }
+                return Val(foundation.TComptimeValue.Enum{type_name: "Ordering", variant: flipped, args: [comptime_mod.TComptimeEnumArg]{}})
+            }
+            if operation == .OrderingThen && args.len() == 1 {
+                if variant != "Equal" { return Val(rv) }
+                return comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows)
+            }
+        }
+        return None
+    }
     if input == foundation.TYPE_ID_STRING {
         if args.len() == 0 {
-            if !(operation == .Bytes(_)) && operation != .LenString && operation != .IsEmpty && operation != .Trim && operation != .TrimView && operation != .TrimStart && operation != .TrimEnd && operation != .ToUpper && operation != .ToLower && operation != .ToASCIIUpper && operation != .ToASCIILower && operation != .Lines {
-                return None
+            is_str_count_bytes: if operation == .StringMethod(sym) { sym == "jet_string_count_bytes" } else { false }
+            if (operation == .LenString || operation == .IsEmpty || is_str_count_bytes) && comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.StrNullary{op: operation.copy(), expr_ty: expression_ty})
             }
             value: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
             text: if value == .String(raw) { raw } else { return None }
@@ -732,80 +1800,207 @@ priv comptime_fold_builtin_method: fn(interner: foundation.Interner, tree: found
             if operation == .ToLower && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.to_lower()}) }
             if operation == .ToASCIIUpper && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.to_ascii_upper()}) }
             if operation == .ToASCIILower && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.to_ascii_lower()}) }
+            if operation == .StringToTitle && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.to_title()}) }
+            if operation == .ToString && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text}) }
+            if operation == .StringIsAlphabetic && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.is_alphabetic()}) }
+            if operation == .StringIsNumeric && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.is_numeric()}) }
+            if operation == .StringIsWhitespace && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.is_whitespace()}) }
+            if operation == .StringIsASCII && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.is_ascii()}) }
+            if operation == .Chars && foundation.types_view(interner, type_delta, expression_ty) == .List(elem) && elem == foundation.TYPE_ID_CHAR {
+                chars: text.chars()
+                if chars.len() > COMPTIME_FOLD_LIST_CAP { return None }
+                ^out: [foundation.TComptimeValue]{}
+                loop c in chars {
+                    code: shared3.const_char("{c}") ?? return None
+                    out.push(foundation.TComptimeValue.Char{value: code})
+                }
+                return Val(foundation.TComptimeValue.List{values: ^^out})
+            }
             if operation == .Lines && foundation.types_view(interner, type_delta, expression_ty) == .List(elem) && elem == foundation.TYPE_ID_STRING {
                 return comptime_fold_string_list_value(text.lines())
             }
+            if operation == .StringMethod(symbol) {
+                if symbol == "jet_string_count_bytes" && expression_ty == foundation.TYPE_ID_INT {
+                    return Val(foundation.TComptimeValue.Int{value: text.count_bytes()})
+                }
+                if symbol == "jet_text_reverse_into" && expression_ty == foundation.TYPE_ID_STRING {
+                    return Val(foundation.TComptimeValue.String{value: text.reverse()})
+                }
+            }
             return None
         }
-        if args.len() == 1 && body.type_id(tree, args[0]) == foundation.TYPE_ID_STRING {
-            if operation != .StartsWith && operation != .EndsWith && operation != .Contains && operation != .After && operation != .AfterView && operation != .Before && operation != .BeforeView && operation != .Split {
-                return None
-            }
+        if args.len() == 1 {
             value: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+            text: if value == .String(raw) { raw } else { return None }
             arg_val: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
-            if value == .String(text) && arg_val == .String(arg) {
+            if arg_val == .String(arg) {
                 if operation == .StartsWith && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.starts_with(arg)}) }
                 if operation == .EndsWith && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.ends_with(arg)}) }
                 if operation == .Contains && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.contains(arg)}) }
                 if (operation == .After || operation == .AfterView) && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.after(arg)}) }
                 if (operation == .Before || operation == .BeforeView) && expression_ty == foundation.TYPE_ID_STRING { return Val(foundation.TComptimeValue.String{value: text.before(arg)}) }
+                if operation == .StringCount && expression_ty == foundation.TYPE_ID_INT { return Val(foundation.TComptimeValue.Int{value: text.count(arg)}) }
+                if operation == .StringIndexOf && foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) && inner == foundation.TYPE_ID_INT {
+                    if text.index_of(arg) == .Val(pos) {
+                        return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: pos}})
+                    }
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+                }
                 if operation == .Split && foundation.types_view(interner, type_delta, expression_ty) == .List(elem) && elem == foundation.TYPE_ID_STRING {
                     return comptime_fold_string_list_value(text.split(arg).to_list())
                 }
+                if (operation == .StringSplitOnce || operation == .StringCutLast) && foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) {
+                    cut: if operation == .StringSplitOnce { text.split_once(arg) } else { text.cut_last(arg) }
+                    if cut == .Val(parts) {
+                        return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Struct{
+                            type_name: foundation.type_name(foundation.types_syntax(interner, type_delta, inner)),
+                            fields: [comptime_mod.TComptimeField]{
+                                comptime_mod.TComptimeField{name: "before", value: foundation.TComptimeValue.String{value: parts.before.copy()}},
+                                comptime_mod.TComptimeField{name: "after", value: foundation.TComptimeValue.String{value: parts.after.copy()}},
+                            },
+                        }})
+                    }
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
+                }
+                if operation == .StringMethod(symbol) && expression_ty == foundation.TYPE_ID_STRING {
+                    if symbol == "jet_text_remove_prefix_into" { return Val(foundation.TComptimeValue.String{value: text.remove_prefix(arg)}) }
+                    if symbol == "jet_text_remove_suffix_into" { return Val(foundation.TComptimeValue.String{value: text.remove_suffix(arg)}) }
+                }
+            }
+            if operation == .Repeat && expression_ty == foundation.TYPE_ID_STRING {
+                n: foundation.checked_integer_number(arg_val) ?? return None
+                if n < 0 || n * text.count_bytes() > 1048576 { return None }
+                return Val(foundation.TComptimeValue.String{value: text.repeat(n)})
             }
             return None
+        }
+        if args.len() == 2 {
+            value: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+            text: if value == .String(raw) { raw } else { return None }
+            a0: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+            a1: comptime_fold_at(interner, tree, args[1], values, symbols, type_delta, rows) ?? return None
+            is_replace: operation == .Replace || (if operation == .StringMethod(sym) { sym == "jet_string_replace_into" } else { false })
+            if is_replace && expression_ty == foundation.TYPE_ID_STRING {
+                if a0 == .String(old_s) && a1 == .String(new_s) {
+                    out_s: text.replace(old_s, new_s)
+                    if out_s.count_bytes() > 1048576 { return None }
+                    return Val(foundation.TComptimeValue.String{value: ^^out_s})
+                }
+            }
+            if (operation == .PadStart || operation == .PadEnd) && expression_ty == foundation.TYPE_ID_STRING {
+                if foundation.checked_integer_number(a0) == .Val(w) && a1 == .String(pad) && w >= 0 && w <= 1048576 {
+                    out_s: if operation == .PadStart { text.pad_start(w, pad) } else { text.pad_end(w, pad) }
+                    if out_s.count_bytes() > 1048576 { return None }
+                    return Val(foundation.TComptimeValue.String{value: ^^out_s})
+                }
+            }
         }
         return None
     }
+    if operation == .ToString && args.len() == 0 && expression_ty == foundation.TYPE_ID_STRING {
+        rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+        if rv == .Bool(b) { return Val(foundation.TComptimeValue.String{value: if b { "true" } else { "false" }}) }
+        if rv == .Char(c) {
+            ct: comptime_fold_char_text(c) ?? return None
+            return Val(foundation.TComptimeValue.String{value: ^^ct})
+        }
+    }
     input_view: foundation.types_view(interner, type_delta, input)
     if input_view == .List(_) || input_view == .FixedList(_, _) {
-        if args.len() == 0 && (operation == .LenList || operation == .IsEmpty) {
-            value: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
-            length: if value == .List(items) { items.len() } else if value == .Bytes(bytes) { bytes.len() } else { return None }
-            if operation == .LenList && expression_ty == foundation.TYPE_ID_INT { return Val(foundation.TComptimeValue.Int{value: length}) }
-            if operation == .IsEmpty && expression_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: length == 0}) }
-            return None
-        }
-        if args.len() == 1 && operation == .ConcatList {
-            out_view: foundation.types_view(interner, type_delta, expression_ty)
-            out_elem: comptime_fold_seq_elem(out_view) ?? return None
-            in_elem: comptime_fold_seq_elem(input_view) ?? return None
-            arg_ty: body.type_id(tree, args[0])
-            if foundation.type_is_none(arg_ty) { return None }
-            arg_elem: comptime_fold_seq_elem(foundation.types_view(interner, type_delta, arg_ty)) ?? return None
-            if in_elem != out_elem || arg_elem != out_elem { return None }
-            left_val: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
-            right_val: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
-            if out_view == .List(_) && out_elem == foundation.TYPE_ID_U8 {
-                ^bytes: [U8]{}
-                if left_val == .Bytes(lb) {
-                    loop b in lb { bytes.push(b) }
-                } else if left_val == .List(li) {
-                    loop item in li {
-                        if item == .Int(n) { bytes.push(checked(U8{n}) ?? return None) } else { return None }
-                    }
-                } else { return None }
-                if right_val == .Bytes(rb) {
-                    loop b in rb { bytes.push(b) }
-                } else if right_val == .List(ri) {
-                    loop item in ri {
-                        if item == .Int(n) { bytes.push(checked(U8{n}) ?? return None) } else { return None }
-                    }
-                } else { return None }
-                return Val(foundation.TComptimeValue.Bytes{value: ^^bytes})
+        if args.len() == 0 && (operation == .LenList || operation == .IsEmpty || operation == .First || operation == .Last) {
+            if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqNullary{op: operation.copy(), expr_ty: expression_ty})
             }
-            if ^^left_val == .List(lhs_items) {
-                if ^^right_val == .List(rhs_items) {
-                    total: lhs_items.len() + rhs_items.len()
-                    if total > COMPTIME_FOLD_LIST_CAP { return None }
-                    if out_view == .FixedList(_, length) {
-                        if (foundation.measure_literal_value(length) ?? -1) != total { return None }
+            value: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+            return comptime_fold_seq_nullary(interner, type_delta, value, operation, expression_ty)
+        }
+        if args.len() == 1 {
+            if operation == .GetList {
+                inner_ty: if foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) { inner } else { return None }
+                av: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+                idx: foundation.checked_integer_number(av) ?? return None
+                if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                    return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqGet{idx: idx, inner_ty: inner_ty})
+                }
+                rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                return comptime_fold_seq_get(rv, idx, inner_ty)
+            }
+            if operation == .Contains && expression_ty == foundation.TYPE_ID_BOOL {
+                av: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+                if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                    return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqContains{needle: ^^av})
+                }
+                rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                return comptime_fold_seq_contains(rv, av)
+            }
+            if operation == .IndexOf && foundation.types_view(interner, type_delta, expression_ty) == .Option(inner) && inner == foundation.TYPE_ID_INT {
+                av: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+                if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                    return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqIndexOf{needle: ^^av, inner_ty: inner})
+                }
+                rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                return comptime_fold_seq_index_of(rv, av, inner)
+            }
+            if operation == .ListEqual && expression_ty == foundation.TYPE_ID_BOOL {
+                left_val: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                right_val: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+                eq: comptime_fold_value_equal(left_val, right_val) ?? return None
+                return Val(foundation.TComptimeValue.Bool{value: eq})
+            }
+            if operation == .ConcatList {
+                out_view: foundation.types_view(interner, type_delta, expression_ty)
+                out_elem: comptime_fold_seq_elem(out_view) ?? return None
+                in_elem: comptime_fold_seq_elem(input_view) ?? return None
+                arg_ty: body.type_id(tree, args[0])
+                if foundation.type_is_none(arg_ty) { return None }
+                arg_elem: comptime_fold_seq_elem(foundation.types_view(interner, type_delta, arg_ty)) ?? return None
+                if in_elem != out_elem || arg_elem != out_elem { return None }
+                left_val: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+                right_val: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+                if out_view == .List(_) && out_elem == foundation.TYPE_ID_U8 {
+                    ^bytes: [U8]{}
+                    if left_val == .Bytes(lb) {
+                        loop b in lb { bytes.push(b) }
+                    } else if left_val == .List(li) {
+                        loop item in li {
+                            if item == .Int(n) { bytes.push(checked(U8{n}) ?? return None) } else { return None }
+                        }
+                    } else { return None }
+                    if right_val == .Bytes(rb) {
+                        loop b in rb { bytes.push(b) }
+                    } else if right_val == .List(ri) {
+                        loop item in ri {
+                            if item == .Int(n) { bytes.push(checked(U8{n}) ?? return None) } else { return None }
+                        }
+                    } else { return None }
+                    return Val(foundation.TComptimeValue.Bytes{value: ^^bytes})
+                }
+                if ^^left_val == .List(lhs_items) {
+                    if ^^right_val == .List(rhs_items) {
+                        total: lhs_items.len() + rhs_items.len()
+                        if total > COMPTIME_FOLD_LIST_CAP { return None }
+                        if out_view == .FixedList(_, length) {
+                            if (foundation.measure_literal_value(length) ?? -1) != total { return None }
+                        }
+                        ^merged: ^^lhs_items
+                        loop item in rhs_items { merged.push(item.copy()) }
+                        return Val(foundation.TComptimeValue.List{values: ^^merged})
                     }
-                    ^merged: ^^lhs_items
-                    loop item in rhs_items { merged.push(item.copy()) }
-                    return Val(foundation.TComptimeValue.List{values: ^^merged})
                 }
             }
+            return None
+        }
+        if args.len() == 2 && operation == .ListSlice {
+            a0: comptime_fold_at(interner, tree, args[0], values, symbols, type_delta, rows) ?? return None
+            a1: comptime_fold_at(interner, tree, args[1], values, symbols, type_delta, rows) ?? return None
+            lo: foundation.checked_integer_number(a0) ?? return None
+            hi: foundation.checked_integer_number(a1) ?? return None
+            out_elem: comptime_fold_seq_elem(foundation.types_view(interner, type_delta, expression_ty)) ?? return None
+            if comptime_fold_const_path(interner, type_delta, tree, receiver, values, symbols, rows) == .Val(path) {
+                return comptime_fold_borrow_path(interner, type_delta, values[path.row].value, path.steps, 0, ComptimeBorrowOp.SeqSlice{elem_ty: out_elem, lo: lo, hi: hi, exclusive: true})
+            }
+            rv: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
+            return comptime_fold_slice_values(rv, out_elem, lo, hi, true)
         }
     }
     None
@@ -934,7 +2129,8 @@ comptime_fold_condition: fn(interner: foundation.Interner, tree: foundation.Tree
 // `String.from_bytes(<folded [U8]>)` as its Result: the decoded text, or a
 // clean failure when the bytes are not UTF-8.
 comptime_fold_from_bytes: fn(interner: foundation.Interner, tree: foundation.Tree, value: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta], rows: ComptimeFoldRows) -> foundation.TComptimeValue? {
-    if body.kind_at(tree, body.node_index(tree, value)) == .BuiltinMethod(receiver, operation, args) {
+    val_row: body.node_index(tree, value)
+    if tree.nodes[val_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .BuiltinMethod(receiver, operation, args) {
         if operation != foundation.TBuiltinOp.StringFromBytes || args.len() != 0 { return None }
         folded: comptime_fold_at(interner, tree, receiver, values, symbols, type_delta, rows) ?? return None
         ^bytes: [U8]{}
@@ -965,6 +2161,7 @@ comptime_fold_list: fn(interner: foundation.Interner, tree: foundation.Tree, ele
     } else if view == .List(item_ty) {
         if item_ty == foundation.TYPE_ID_U8 {
             ^bytes: [U8]{}
+            bytes.try_reserve(elements.len()) !! ()
             loop element in elements {
                 item: comptime_fold_at(interner, tree, element, values, symbols, type_delta, rows) ?? return None
                 if item == .Int(number) { bytes.push(checked(U8{number}) ?? return None) } else { return None }
@@ -973,6 +2170,7 @@ comptime_fold_list: fn(interner: foundation.Interner, tree: foundation.Tree, ele
         }
     } else { return None }
     ^folded: [foundation.TComptimeValue]{}
+    folded.try_reserve(elements.len()) !! ()
     loop element in elements {
         folded.push(comptime_fold_at(interner, tree, element, values, symbols, type_delta, rows) ?? return None)
     }
@@ -1031,18 +2229,18 @@ comptime_fold_key_text: fn(key: comptime_mod.TComptimeKey) -> String {
     if key == {
         .Int(value) -> "i{value};"
         .BigInt(decimal) -> "i{decimal};"
-        .String(value) -> "s{value.bytes().len()}:{value}"
+        .String(value) -> "s{value.count_bytes()}:{value}"
         .Bool(value) -> "b{value};"
         .Char(value) -> "c{value};"
         .Tuple(fields) -> "t{comptime_fold_key_fields(fields)}"
-        .Struct(type_name, fields) -> "r{type_name.bytes().len()}:{type_name}{comptime_fold_key_fields(fields)}"
-        .Enum(type_name, variant) -> "e{type_name.bytes().len()}:{type_name}{variant.bytes().len()}:{variant}"
+        .Struct(type_name, fields) -> "r{type_name.count_bytes()}:{type_name}{comptime_fold_key_fields(fields)}"
+        .Enum(type_name, variant) -> "e{type_name.count_bytes()}:{type_name}{variant.count_bytes()}:{variant}"
     }
 }
 
 // The field part of a tuple or struct key's text.
 comptime_fold_key_fields: fn(fields: [comptime_mod.TComptimeKeyField]) -> String {
-    parts: [loop field in fields { "{field.name.bytes().len()}:{field.name}{comptime_fold_key_text(field.key)}" }]
+    parts: [loop field in fields { "{field.name.count_bytes()}:{field.name}{comptime_fold_key_text(field.key)}" }]
     "{fields.len()}({parts.join("")})"
 }
 
@@ -1084,21 +2282,219 @@ priv comptime_fold_landed: fn(type_table: foundation.Interner, type_delta: [foun
 }
 
 priv comptime_fold_readable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.ComptimeItemValue, expected: foundation.TypeID) -> Bool {
-    value.ty == expected && !value.shared_holder && !comptime_point_type(type_table, type_delta, value.ty)
+    ty_ok: value.ty == expected || (type_delta.len() == 0 && foundation.type_id_identity_equal(type_table, value.ty, expected))
+    ty_ok && !value.shared_holder && !comptime_point_type(type_table, type_delta, value.ty)
 }
 
-// Resolve a checked constant without materializing the aggregate. The
-// selected member alone leaves the run's append-only value table.
-priv comptime_fold_projection: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, base: Int, symbols: types.SymbolTable, rows: ComptimeFoldRows, values: [shared3.ComptimeItemValue]) -> Int? {
+// Cross-module constant paths (`CORE_BUNDLE.manifest` read from a peer module)
+// match by exact unique `SymbolID`; their nominal `TypeID` may differ only in
+// module qualification (`CoreBundle` vs `<pkg>/cli.core_sources.CoreBundle`).
+priv comptime_fold_path_readable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.ComptimeItemValue, expected: foundation.TypeID) -> Bool {
+    if value.shared_holder || comptime_point_type(type_table, type_delta, value.ty) { return false }
+    if value.ty == expected || (type_delta.len() == 0 && foundation.type_id_identity_equal(type_table, value.ty, expected)) { return true }
+    val_view: foundation.types_view(type_table, type_delta, value.ty)
+    exp_view: foundation.types_view(type_table, type_delta, expected)
+    if val_view == .Named(vn) && exp_view == .Named(en) {
+        return foundation.symbol_key_leaf(vn) == foundation.symbol_key_leaf(en)
+    }
+    if val_view == .Apply(vn, va) && exp_view == .Apply(en, ea) {
+        return va.len() == ea.len() && foundation.symbol_key_leaf(vn) == foundation.symbol_key_leaf(en)
+    }
+    false
+}
+
+priv ComptimePathStep: enum {
+    Field(name: String),
+    Index(pos: Int),
+}
+
+priv ComptimeConstPath: struct {
+    row: Int,
+    steps: [ComptimePathStep],
+}
+
+priv ComptimeBorrowOp: enum {
+    ReadField(name: String),
+    ReadElement(pos: Int, ty: foundation.TypeID),
+    ReadMapLookup(key: comptime_mod.TComptimeKey),
+    SeqNullary(op: foundation.TBuiltinOp, expr_ty: foundation.TypeID),
+    SeqGet(idx: Int, inner_ty: foundation.TypeID),
+    SeqContains(needle: foundation.TComptimeValue),
+    SeqIndexOf(needle: foundation.TComptimeValue, inner_ty: foundation.TypeID),
+    SeqSlice(elem_ty: foundation.TypeID, lo: Int, hi: Int, exclusive: Bool),
+    MapLen,
+    MapIsEmpty,
+    MapHasKey(key: comptime_mod.TComptimeKey),
+    MapGet(key: comptime_mod.TComptimeKey, inner_ty: foundation.TypeID),
+    MapKeys,
+    MapValues,
+    StrNullary(op: foundation.TBuiltinOp, expr_ty: foundation.TypeID),
+    StrJoinSep(sep: String),
+}
+
+// Resolve a checked constant path (`C`, `C.a.b`, `C.a[0].b`, through transparent
+// clone/move/view/distinct wrappers) without materializing any intermediate
+// aggregate from the run's append-only value table.
+priv comptime_fold_const_path: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, start: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, rows: ComptimeFoldRows) -> ComptimeConstPath? {
     if rows.by_symbol.len() == 0 { return None }
-    expected: body.type_id(tree, base)
-    if foundation.type_is_none(expected) { return None }
-    if tree.nodes[body.node_index(tree, base)].kind == .ConstRef(symbol) {
-        global: if types.symbol_is_local(symbol) { types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? return None } else { symbol }
-        row: rows.by_symbol.get(global.id) ?? return None
-        if comptime_fold_readable(interner, type_delta, values[row], expected) { return Val(row) }
+    ^cur: start
+    ^steps: [ComptimePathStep]{}
+    ^depth: 0
+    loop depth < 16 {
+        depth += 1
+        cur_ty: body.type_id(tree, cur)
+        if foundation.type_is_none(cur_ty) { return None }
+        node_idx: body.node_index(tree, cur)
+        if tree.nodes[node_idx].kind == .ConstRef(symbol) {
+            global: if types.symbol_is_local(symbol) { types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? return None } else { symbol }
+            row: rows.by_symbol.get(global.id) ?? return None
+            if !comptime_fold_path_readable(interner, type_delta, values[row], cur_ty) { return None }
+            steps.reverse()
+            return Val(ComptimeConstPath{row: row, steps: ^^steps})
+        } else if tree.nodes[node_idx].kind == .Clone(inner, _) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .ExplicitCopy(inner) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .Move(inner) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .MaterializeView(inner) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .DistinctCtor(inner) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .DistinctRaw(inner) {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .Borrow(inner, access) && access == .Read {
+            cur = inner
+        } else if tree.nodes[node_idx].kind == .Wide(slot) {
+            if tree.wide_nodes[slot] == .ConstRef(symbol) {
+                global: if types.symbol_is_local(symbol) { types.symbol_find(symbols, types.symbol_key(symbols, tree.symbols, symbol)) ?? return None } else { symbol }
+                row: rows.by_symbol.get(global.id) ?? return None
+                if !comptime_fold_path_readable(interner, type_delta, values[row], cur_ty) { return None }
+                steps.reverse()
+                return Val(ComptimeConstPath{row: row, steps: ^^steps})
+            } else if tree.wide_nodes[slot] == .Clone(inner, _) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .ExplicitCopy(inner) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .Move(inner) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .MaterializeView(inner) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .DistinctCtor(inner) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .DistinctRaw(inner) {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .Borrow(inner, access) && access == .Read {
+                cur = inner
+            } else if tree.wide_nodes[slot] == .Field(receiver, field) {
+                steps.push(ComptimePathStep.Field{name: field.name.copy()})
+                cur = receiver
+            } else if tree.wide_nodes[slot] == .Index(base, index_node, access_kind, access, checked_call, _) {
+                if access != .Read || checked_call != None { return None }
+                if access_kind != .List && access_kind != .FixedListProof { return None }
+                base_ty: body.type_id(tree, base)
+                if foundation.type_is_none(base_ty) { return None }
+                bview: foundation.types_view(interner, type_delta, base_ty)
+                elem_ty: if bview == .List(et) { et } else if bview == .FixedList(et, _) { et } else { return None }
+                if elem_ty != cur_ty { return None }
+                sub: comptime_fold_at(interner, tree, index_node, values, symbols, type_delta, rows) ?? return None
+                if sub == .Int(pos) && pos >= 0 {
+                    steps.push(ComptimePathStep.Index{pos: pos})
+                    cur = base
+                } else {
+                    return None
+                }
+            } else {
+                return None
+            }
+        } else {
+            return None
+        }
     }
     None
+}
+
+priv comptime_fold_borrow_leaf: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TComptimeValue, op: ComptimeBorrowOp) -> foundation.TComptimeValue? {
+    if op == {
+        .ReadField(name) -> comptime_fold_member(value, name)
+        .ReadElement(pos, ty) -> comptime_fold_element(value, pos, ty)
+        .ReadMapLookup(key) -> comptime_fold_lookup(value, key)
+        .SeqNullary(seq_op, expr_ty) -> comptime_fold_seq_nullary(interner, type_delta, value, seq_op, expr_ty)
+        .SeqGet(idx, inner_ty) -> comptime_fold_seq_get(value, idx, inner_ty)
+        .SeqContains(needle) -> comptime_fold_seq_contains(value, needle)
+        .SeqIndexOf(needle, inner_ty) -> comptime_fold_seq_index_of(value, needle, inner_ty)
+        .SeqSlice(elem_ty, lo, hi, exclusive) -> comptime_fold_slice_values(value, elem_ty, lo, hi, exclusive)
+        .MapLen -> {
+            if value == .Map(entries) { return Val(foundation.TComptimeValue.Int{value: entries.len()}) }
+            None
+        }
+        .MapIsEmpty -> {
+            if value == .Map(entries) { return Val(foundation.TComptimeValue.Bool{value: entries.len() == 0}) }
+            None
+        }
+        .MapHasKey(key) -> {
+            if value == .Map(_) { return Val(foundation.TComptimeValue.Bool{value: comptime_fold_lookup(value, key) != None}) }
+            None
+        }
+        .MapGet(key, inner_ty) -> {
+            if value == .Map(_) {
+                if comptime_fold_lookup(value, key) == .Val(v) { return Val(foundation.TComptimeValue.Present{value: ^^v}) }
+                return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner_ty}})
+            }
+            None
+        }
+        .MapKeys -> comptime_fold_map_keys_or_values(value, true)
+        .MapValues -> comptime_fold_map_keys_or_values(value, false)
+        .StrNullary(str_op, expr_ty) -> {
+            if value == .String(text) {
+                if str_op == .LenString && expr_ty == foundation.TYPE_ID_INT { return Val(foundation.TComptimeValue.Int{value: text.len()}) }
+                if str_op == .IsEmpty && expr_ty == foundation.TYPE_ID_BOOL { return Val(foundation.TComptimeValue.Bool{value: text.len() == 0}) }
+                if str_op == .StringMethod(sym) && sym == "jet_string_count_bytes" && expr_ty == foundation.TYPE_ID_INT {
+                    return Val(foundation.TComptimeValue.Int{value: text.count_bytes()})
+                }
+            }
+            None
+        }
+        .StrJoinSep(sep) -> {
+            if value == .List(items) {
+                ^strings: [String]{}
+                strings.try_reserve(items.len()) !! ()
+                loop item in items {
+                    if item == .String(s) { strings.push(s.copy()) } else { return None }
+                }
+                return Val(foundation.TComptimeValue.String{value: strings.join(sep)})
+            }
+            None
+        }
+    }
+}
+
+priv comptime_fold_borrow_path: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TComptimeValue, steps: [ComptimePathStep], at: Int, op: ComptimeBorrowOp) -> foundation.TComptimeValue? {
+    if at >= steps.len() {
+        return comptime_fold_borrow_leaf(interner, type_delta, value, op)
+    }
+    if steps[at] == {
+        .Field(name) -> {
+            if (name == "layout" || name == "fields") && shared3.fact_type_info_stores(value) { return None }
+            if value == .Struct(_, fields) {
+                loop member in fields {
+                    if member.name == name {
+                        return comptime_fold_borrow_path(interner, type_delta, member.value, steps, at + 1, op)
+                    }
+                }
+            }
+            None
+        }
+        .Index(pos) -> {
+            if value == .List(items) && pos >= 0 && pos < items.len() {
+                return comptime_fold_borrow_path(interner, type_delta, items[pos], steps, at + 1, op)
+            }
+            if value == .Bytes(bs) && pos >= 0 && pos < bs.len() && at + 1 == steps.len() {
+                return comptime_fold_borrow_leaf(interner, type_delta, foundation.TComptimeValue.Int{value: Int{bs[pos]}}, op)
+            }
+            None
+        }
+    }
 }
 
 priv comptime_fold_member: fn(value: foundation.TComptimeValue, name: String) -> foundation.TComptimeValue? {
@@ -1169,10 +2565,35 @@ comptime_fold_binary: fn(type_table: foundation.Interner, type_delta: [foundatio
                     return shared3.comptime_fold_int(type_table, type_delta, a /% (1 << b), ty)
                 }
                 .FloorDiv | .Mod -> {
-                    if a < 0 || b <= 0 { return None }
+                    if b == 0 { return None }
+                    if b == -1 && foundation.types_view(type_table, type_delta, ty) == .IntN(true, bits) && !shared3.expr_integer_fits(0 - a, true, bits) {
+                        return None
+                    }
                     return shared3.comptime_fold_int(type_table, type_delta, if op == .FloorDiv { a /% b } else { a % b }, ty)
                 }
-                .Div | .Rem | .Pow | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return None
+                .Div | .Rem -> {
+                    if b == 0 { return None }
+                    if b == -1 && foundation.types_view(type_table, type_delta, ty) == .IntN(true, bits) && !shared3.expr_integer_fits(0 - a, true, bits) {
+                        return None
+                    }
+                    abs_a: if a < 0 { 0 - a } else { a }
+                    abs_b: if b < 0 { 0 - b } else { b }
+                    q_mag: abs_a /% abs_b
+                    quotient: if (a < 0) != (b < 0) { 0 - q_mag } else { q_mag }
+                    result: if op == .Div { quotient } else { a - quotient * b }
+                    return shared3.comptime_fold_int(type_table, type_delta, result, ty)
+                }
+                .Pow -> {
+                    if b < 0 { return None }
+                    if a == 0 { return shared3.comptime_fold_int(type_table, type_delta, if b == 0 { 1 } else { 0 }, ty) }
+                    if a == 1 { return shared3.comptime_fold_int(type_table, type_delta, 1, ty) }
+                    if a == -1 { return shared3.comptime_fold_int(type_table, type_delta, if b % 2 == 0 { 1 } else { -1 }, ty) }
+                    if b > 64 { return None }
+                    if b > 16 && (a < -1000000000 || a > 1000000000) { return None }
+                    return shared3.comptime_fold_int(type_table, type_delta, a.pow(b), ty)
+                }
+                .Compare -> return Val(comptime_fold_ordering(a <=> b))
+                .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .And | .Or -> return None
             }
         }
         return None
@@ -1206,22 +2627,37 @@ comptime_fold_binary: fn(type_table: foundation.Interner, type_delta: [foundatio
     }
     if left == .String(a) && right == .String(b) {
         if ty == foundation.TYPE_ID_STRING && op == .Add { return Val(foundation.TComptimeValue.String{value: "{a}{b}"}) }
-        if ty == foundation.TYPE_ID_BOOL && op == .Eq { return Val(foundation.TComptimeValue.Bool{value: a == b}) }
-        if ty == foundation.TYPE_ID_BOOL && op == .Ne { return Val(foundation.TComptimeValue.Bool{value: a != b}) }
+        if ty == foundation.TYPE_ID_BOOL {
+            if op == .Eq { return Val(foundation.TComptimeValue.Bool{value: a == b}) }
+            if op == .Ne { return Val(foundation.TComptimeValue.Bool{value: a != b}) }
+            if op == .Lt { return Val(foundation.TComptimeValue.Bool{value: a < b}) }
+            if op == .Le { return Val(foundation.TComptimeValue.Bool{value: a <= b}) }
+            if op == .Gt { return Val(foundation.TComptimeValue.Bool{value: a > b}) }
+            if op == .Ge { return Val(foundation.TComptimeValue.Bool{value: a >= b}) }
+        }
+        if op == .Compare { return Val(comptime_fold_ordering(a <=> b)) }
     }
-    if left == .Char(a) && right == .Char(b) && ty == foundation.TYPE_ID_BOOL {
-        if op == {
-            .Eq -> return Val(foundation.TComptimeValue.Bool{value: a == b})
-            .Ne -> return Val(foundation.TComptimeValue.Bool{value: a != b})
-            .Lt -> return Val(foundation.TComptimeValue.Bool{value: a < b})
-            .Gt -> return Val(foundation.TComptimeValue.Bool{value: a > b})
-            .Le -> return Val(foundation.TComptimeValue.Bool{value: a <= b})
-            .Ge -> return Val(foundation.TComptimeValue.Bool{value: a >= b})
-            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
+    if left == .Char(a) && right == .Char(b) {
+        if op == .Compare { return Val(comptime_fold_ordering(a <=> b)) }
+        if ty == foundation.TYPE_ID_BOOL {
+            if op == {
+                .Eq -> return Val(foundation.TComptimeValue.Bool{value: a == b})
+                .Ne -> return Val(foundation.TComptimeValue.Bool{value: a != b})
+                .Lt -> return Val(foundation.TComptimeValue.Bool{value: a < b})
+                .Gt -> return Val(foundation.TComptimeValue.Bool{value: a > b})
+                .Le -> return Val(foundation.TComptimeValue.Bool{value: a <= b})
+                .Ge -> return Val(foundation.TComptimeValue.Bool{value: a >= b})
+                .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
+            }
         }
     }
     if left == .Bool(a) {
         if right == .Bool(b) {
+            if op == .Compare {
+                ia: if a { 1 } else { 0 }
+                ib: if b { 1 } else { 0 }
+                return Val(comptime_fold_ordering(ia <=> ib))
+            }
             if ty != foundation.TYPE_ID_BOOL { return None }
             if op == {
                 .And -> return Val(foundation.TComptimeValue.Bool{value: a && b})
@@ -1231,6 +2667,10 @@ comptime_fold_binary: fn(type_table: foundation.Interner, type_delta: [foundatio
                 .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Lt | .Gt | .Le | .Ge | .Compare -> return None
             }
         }
+    }
+    if ty == foundation.TYPE_ID_BOOL && (op == .Eq || op == .Ne) {
+        eq: comptime_fold_value_equal(left, right) ?? return None
+        return Val(foundation.TComptimeValue.Bool{value: if op == .Eq { eq } else { !eq }})
     }
     None
 }
@@ -1394,6 +2834,64 @@ priv comptime_fold_expect: fn(actual: foundation.TComptimeValue?, expected: foun
     prefix_a: comptime_fold_test_node(^tree, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "a-"}}})
     starts: comptime_fold_test_node(^tree, foundation.TYPE_ID_BOOL, foundation.NodeKind.BuiltinMethod{receiver: joined, operation: foundation.TBuiltinOp.StartsWith, args: [Int]{prefix_a}})
     comptime_fold_expect(comptime_fold(table, tree, starts, values, symbols, delta), foundation.TComptimeValue.Bool{value: true})
+}
+
+#Test("folding covers bit-not, div/rem/mod/pow, math builtins, distinct/unit convert, inline blocks and if-expr branches") {
+    table: foundation.interner()
+    symbols: types.symbol_table()
+    ^delta: [foundation.InternerDelta]{}
+    values: [shared3.ComptimeItemValue]{}
+    distinct_ty: foundation.types_make(table, ^delta, foundation.TypeView.Named{name: "Port"})
+    res_distinct_ty: foundation.types_make(table, ^delta, foundation.TypeView.Result{ok: distinct_ty, err: foundation.TYPE_ID_STRING})
+    ^tree: body.tree_new()
+    // Bitwise NOT on Int, U8, I8.
+    n5: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 5, width: None})
+    bitnot_int: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.Unary{op: foundation.TUnaryOp.Not, operand: n5})
+    comptime_fold_expect(comptime_fold(table, tree, bitnot_int, values, symbols, delta), foundation.TComptimeValue.Int{value: -6})
+    u8_5: comptime_fold_test_node(^tree, foundation.TYPE_ID_U8, foundation.NodeKind.IntLit{value: 5, width: Val(foundation.TIntegerWidth{signed: false, bits: 8})})
+    bitnot_u8: comptime_fold_test_node(^tree, foundation.TYPE_ID_U8, foundation.NodeKind.Unary{op: foundation.TUnaryOp.Not, operand: u8_5})
+    comptime_fold_expect(comptime_fold(table, tree, bitnot_u8, values, symbols, delta), foundation.TComptimeValue.Int{value: 250})
+    // Div / Rem / FloorDiv / Mod / Pow and guards.
+    comptime_fold_expect(comptime_fold_binary(table, delta, foundation.BinOp.Div, foundation.TYPE_ID_I32, foundation.TComptimeValue.Int{value: -7}, foundation.TComptimeValue.Int{value: 3}), foundation.TComptimeValue.Int{value: -2})
+    comptime_fold_expect(comptime_fold_binary(table, delta, foundation.BinOp.Rem, foundation.TYPE_ID_I32, foundation.TComptimeValue.Int{value: -7}, foundation.TComptimeValue.Int{value: 3}), foundation.TComptimeValue.Int{value: -1})
+    comptime_fold_expect(comptime_fold_binary(table, delta, foundation.BinOp.FloorDiv, foundation.TYPE_ID_INT, foundation.TComptimeValue.Int{value: -7}, foundation.TComptimeValue.Int{value: 3}), foundation.TComptimeValue.Int{value: -3})
+    comptime_fold_expect(comptime_fold_binary(table, delta, foundation.BinOp.Mod, foundation.TYPE_ID_INT, foundation.TComptimeValue.Int{value: -7}, foundation.TComptimeValue.Int{value: 3}), foundation.TComptimeValue.Int{value: 2})
+    comptime_fold_expect(comptime_fold_binary(table, delta, foundation.BinOp.Pow, foundation.TYPE_ID_INT, foundation.TComptimeValue.Int{value: 2}, foundation.TComptimeValue.Int{value: 10}), foundation.TComptimeValue.Int{value: 1024})
+    assert(comptime_fold_binary(table, delta, foundation.BinOp.Div, foundation.TYPE_ID_I32, foundation.TComptimeValue.Int{value: 7}, foundation.TComptimeValue.Int{value: 0}) == None)
+    assert(comptime_fold_binary(table, delta, foundation.BinOp.Rem, foundation.TYPE_ID_I32, foundation.TComptimeValue.Int{value: 7}, foundation.TComptimeValue.Int{value: 0}) == None)
+    assert(comptime_fold_binary(table, delta, foundation.BinOp.Div, foundation.TYPE_ID_I8, foundation.TComptimeValue.Int{value: -128}, foundation.TComptimeValue.Int{value: -1}) == None)
+    assert(comptime_fold_binary(table, delta, foundation.BinOp.Pow, foundation.TYPE_ID_INT, foundation.TComptimeValue.Int{value: 2}, foundation.TComptimeValue.Int{value: -1}) == None)
+    assert(comptime_fold_binary(table, delta, foundation.BinOp.Pow, foundation.TYPE_ID_U8, foundation.TComptimeValue.Int{value: 2}, foundation.TComptimeValue.Int{value: 8}) == None)
+    // MathBuiltin: abs, min, max, clamp + I64.MIN / invalid clamp guards.
+    neg9: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: -9, width: None})
+    abs_n9: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.MathBuiltin{type_name: "Int", function: "abs", args: [Int]{neg9}})
+    comptime_fold_expect(comptime_fold(table, tree, abs_n9, values, symbols, delta), foundation.TComptimeValue.Int{value: 9})
+    min_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.MathBuiltin{type_name: "Int", function: "min", args: [Int]{n5, neg9}})
+    comptime_fold_expect(comptime_fold(table, tree, min_node, values, symbols, delta), foundation.TComptimeValue.Int{value: -9})
+    max_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.MathBuiltin{type_name: "Int", function: "max", args: [Int]{n5, neg9}})
+    comptime_fold_expect(comptime_fold(table, tree, max_node, values, symbols, delta), foundation.TComptimeValue.Int{value: 5})
+    n10: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 10, width: None})
+    clamp_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.MathBuiltin{type_name: "Int", function: "clamp", args: [Int]{n10, neg9, n5}})
+    comptime_fold_expect(comptime_fold(table, tree, clamp_node, values, symbols, delta), foundation.TComptimeValue.Int{value: 5})
+    bad_clamp: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.MathBuiltin{type_name: "Int", function: "clamp", args: [Int]{n5, n10, neg9}})
+    assert(comptime_fold(table, tree, bad_clamp, values, symbols, delta) == None)
+    // DistinctConvert (infallible and fallible in-range / out-of-range).
+    dc_ok: comptime_fold_test_node(^tree, res_distinct_ty, foundation.NodeKind.DistinctConvert{owner: foundation.symbol_none(), argument: n10, operation: foundation.TNumericOp.CastAs{dst_rust: "u16"}, range: Val(foundation.TIntegerBounds{lo: 1, hi: 65535}), fallible: true})
+    comptime_fold_expect(comptime_fold(table, tree, dc_ok, values, symbols, delta), foundation.TComptimeValue.Present{value: foundation.TComptimeValue.Int{value: 10}})
+    dc_bad: comptime_fold_test_node(^tree, res_distinct_ty, foundation.NodeKind.DistinctConvert{owner: foundation.symbol_none(), argument: neg9, operation: foundation.TNumericOp.CastAs{dst_rust: "i64"}, range: Val(foundation.TIntegerBounds{lo: 1, hi: 65535}), fallible: true})
+    assert(comptime_fold(table, tree, dc_bad, values, symbols, delta) == None)
+    // UnitConvert (scale and offset).
+    f100: comptime_fold_test_node(^tree, foundation.TYPE_ID_FLOAT, foundation.NodeKind.FloatLit{value: 100.0})
+    uc_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_FLOAT, foundation.NodeKind.UnitConvert{argument: f100, scale: "9/5", offset: "32/1", rounding: None, fallible: false, relative_uncertainty: None, file: "", line: 1})
+    comptime_fold_expect(comptime_fold(table, tree, uc_node, values, symbols, delta), foundation.TComptimeValue.Float{value: 212.0, bits: 64})
+    // InlineBlock and IfExpr with non-empty untaken branch.
+    stmt_idx: tree.stmts.len()
+    body.push_stmt(^tree, foundation.StmtKind.ExprStmt{value: n10, span: foundation.Span{start: 0, end: 1}})
+    ib_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.InlineBlock{body: [Int]{stmt_idx}})
+    comptime_fold_expect(comptime_fold(table, tree, ib_node, values, symbols, delta), foundation.TComptimeValue.Int{value: 10})
+    flag_true: comptime_fold_test_node(^tree, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true})
+    if_node: comptime_fold_test_node(^tree, foundation.TYPE_ID_INT, foundation.NodeKind.IfExpr{cond: foundation.IfCond.Plain{value: flag_true}, then_body: [Int]{}, then_value: ib_node, else_body: [Int]{stmt_idx}, else_value: neg9})
+    comptime_fold_expect(comptime_fold(table, tree, if_node, values, symbols, delta), foundation.TComptimeValue.Int{value: 10})
 }
 
 shared3: module {

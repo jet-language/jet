@@ -14,7 +14,8 @@ use {
     browser_trace
     browser_web_adapter.[browser_web_sync_session]
     foundation: jet_foundation.common
-    web_host.[HostState]
+    session02
+    web_host.[Facts, HostState, Terminal]
     web_host04
     web_host_mod: web_host
     web_output
@@ -24,7 +25,7 @@ WEB_HOST_SECRET_BYTES: 32
 
 // A host for `file` serving the output root `root` under `policy`; it
 // listens once web_host_bind binds it.
-web_host_new: fn(file: String, root: String, verbose: Bool, policy: ^^release_devtools.JetReleaseDevtoolsPolicy) -> Shared<HostState> web_host_mod.Error4! {
+web_host_new: fn(file: String, root: String, verbose: Bool, json: Bool, app_tui: Bool, policy: ^^release_devtools.JetReleaseDevtoolsPolicy) -> Shared<HostState> web_host_mod.Error4! {
     canonical: webhost_files.canonicalize(root) !! return Err(web_host_mod.Error4{message: "error: couldn't open static output `{root}`: {err}"})
     secret: webhost_random.token_hex(WEB_HOST_SECRET_BYTES) !! return Err(web_host_mod.Error4{message: "error: couldn't make the dev session secret: {err}"})
     session: shared.ResidentDevSession.new(file, 0, 0)
@@ -39,9 +40,8 @@ web_host_new: fn(file: String, root: String, verbose: Bool, policy: ^^release_de
             root: canonical,
             secret: secret,
             policy: ^^policy,
-            color: terminal.ColorChoice.Auto.resolve(tty),
-            pinned: tty && !verbose,
-            verbose: verbose,
+            terminal: Terminal.new(tty, json, app_tui, terminal.ColorChoice.Auto.resolve(tty)),
+            verbose: verbose && !json && !app_tui,
             trace_enabled: false,
             relays: [browser_trace.Relay]{},
             nonce: "",
@@ -58,7 +58,6 @@ web_host_new: fn(file: String, root: String, verbose: Bool, policy: ^^release_de
             recording_ticks: 0,
             log: [String]{},
             dirty: true,
-            block_lines: 0,
             stopped: None,
         }},
     )
@@ -97,7 +96,9 @@ web_host_listening: fn(state: Shared<HostState>, server: HTTPServer, requested: 
     permit.value.facts.port = port
     permit.value.session.application_port_number = port
     permit.value.dirty = true
-    webhost_term.print("App preview: http://{web_host_mod.BIND}:{port}/")
+    if !permit.value.terminal.app_tui {
+        webhost_term.print("App preview: http://{web_host_mod.BIND}:{port}/")
+    }
 }
 
 // Serves until the listener stops: its serve in one task, the dev clock
@@ -136,59 +137,104 @@ web_host_finish: fn(state: Shared<HostState>) {
     ^permit: state.guard_edit()
     permit.value.close_relay()
     permit.value.session.mark_stopped()
+    if permit.value.terminal.interactive() {
+        permit.value.terminal.dashboard = false
+        terminal.region_end(permit.value.terminal.transition())
+    }
 }
 
 // One tick of the dev clock: what the handlers queued reaches the session,
 // the frames they hand out are refilled and a changed status is drawn.
 web_host_tick: fn(state: Shared<HostState>) {
-    output: web_host_step(state, clock_time())
-    if output != "" { terminal.write_output(output) }
+    ^permit: state.guard_edit()
+    output: permit.value.step(clock_time())
+    if permit.value.terminal.app_tui {
+        return
+    }
+    if permit.value.terminal.interactive() {
+        switch_screen: permit.value.terminal.transition()
+        if switch_screen != "" { terminal.region_end(switch_screen) }
+        if output != "" { terminal.write_output(output) }
+        if permit.value.dirty {
+            terminal.region_show(permit.value.terminal.lines(permit.value.facts, webhost_term.terminal_width()))
+        }
+    } else if permit.value.dirty || output != "" {
+        ^line: ""
+        if permit.value.dirty {
+            rows: permit.value.terminal.lines(permit.value.facts, 0)
+            line = "{rows[0]}\n"
+        }
+        terminal.write_output("{output}{line}")
+    }
+    permit.value.dirty = false
 }
 
-web_host_step: fn(state: Shared<HostState>, clock: String) -> String {
+// Called by the input owner for a decoded single key, never by a second
+// reader on the application's stdin. False means forward it unchanged.
+web_host_key: fn(state: Shared<HostState>, key: U8) -> Bool {
     ^permit: state.guard_edit()
-    permit.value.step(clock)
+    if !permit.value.terminal.handle_key(key) { return false }
+    permit.value.dirty = true
+    if !permit.value.terminal.dashboard && !permit.value.verbose {
+        permit.value.requests = [String]{}
+        permit.value.log = [String]{}
+    }
+    true
 }
 
 // A build started; the trace relay of the last build ends with it.
-web_host_mark_building: fn(state: Shared<HostState>) {
+web_host_mark_building: fn(state: Shared<HostState>, revision: String) {
     ^permit: state.guard_edit()
     permit.value.close_relay()
     permit.value.facts.building()
+    permit.value.session.current_revision_text = revision.copy()
     permit.value.session.mark_building()
     permit.value.dirty = true
 }
 
-// A good build of `build_ms`; a rebuild publishes the next revision.
-web_host_mark_ready: fn(state: Shared<HostState>, build_ms: Int, rebuild: Bool) {
-    clock: clock_time()
-    ^permit: state.guard_edit()
-    if permit.value.trace_enabled { permit.value.open_relay() }
-    permit.value.facts.ready(build_ms, rebuild)
-    permit.value.session.mark_ready()
-    permit.value.dirty = true
-    if rebuild { permit.value.log_rebuild(clock, "rebuilt {web_host_mod.format_build_time(build_ms)}") }
-}
-
 // A failed build; the last good output stays served.
-web_host_mark_error: fn(state: Shared<HostState>, code: String, diagnostic: String, rebuild: Bool) {
+web_host_mark_error: fn(state: Shared<HostState>, revision: String, code: String, diagnostic: String) {
     clock: clock_time()
     ^permit: state.guard_edit()
+    if permit.value.session.current_revision_text != revision || permit.value.facts.state != "building" {
+        return
+    }
     permit.value.facts.failed(code, diagnostic)
     permit.value.session.mark_error(code, diagnostic)
     permit.value.dirty = true
-    if rebuild {
+    if permit.value.facts.published {
         permit.value.log_rebuild(clock, "error {code}")
         permit.value.note_log(diagnostic)
     }
 }
 
-// Publishes a completed bundle; no static read runs while the output root is
-// swapped.
-web_host_publish: fn(state: Shared<HostState>, staging: String, out_dir: String, root: String) IOError! {
-    ^publication: state.guard_edit()
-    publication.value.dirty = true
-    web_output.output_publish(staging, out_dir, root)!
+// Publish bytes and identity under the same guard. A stale completion or
+// failed transaction must leave the running page and its recording intact.
+web_host_publish: fn(state: Shared<HostState>, staging: String, out_dir: String, root: String, revision: String, build_ms: Int) web_host_mod.Error4! {
+    manifest: web_host04.read_web_manifest(staging) ?? return Err(web_host_mod.Error4{message: "missing web manifest"})
+    artifact: session02.session_json_string_any(manifest, "artifactIdentity") ?? return Err(web_host_mod.Error4{message: "missing application identity"})
+    runtime: session02.session_json_string_any(manifest, "runtimeIdentity") ?? return Err(web_host_mod.Error4{message: "missing runtime identity"})
+    build: "{artifact}/{runtime}"
+    destination: webhost_files.canonicalize(out_dir) !! return Err(web_host_mod.Error4{message: "{err}"})
+    ^permit: state.guard_edit()
+    if permit.value.root != destination || revision == "" || permit.value.session.current_revision_text != revision || permit.value.facts.state != "building" {
+        return Err(web_host_mod.Error4{message: "web build does not match the pending revision and output root"})
+    }
+    ^next: permit.value.session.copy()
+    source: permit.value.facts.file.copy()
+    next.set_devtools_source_identity(Val(source), Val(build.copy()), Val(revision.copy()), None) !! return Err(web_host_mod.Error4{message: "{err}"})
+    next.accepted_revision = revision.copy()
+    next.mark_last_good(revision, build)
+    next.mark_ready()
+    web_output.output_publish(staging, out_dir, root) !! return Err(web_host_mod.Error4{message: "{err}"})
+    permit.value.session = next
+    permit.value.envelopes = [shared.JetDevtoolsDecodedEnvelope]{}
+    permit.value.recording = ""
+    if permit.value.trace_enabled { permit.value.open_relay() }
+    permit.value.facts.ready(build_ms)
+    permit.value.dirty = true
+    permit.value.log_rebuild(clock_time(), "built {web_host_mod.format_build_time(build_ms)}")
+    Ok()
 }
 
 impl HostState {
@@ -222,10 +268,6 @@ impl HostState {
         self.requests = [String]{}
         loop line in self.log { out = "{out}{line}\n" }
         self.log = [String]{}
-        if self.dirty {
-            out = "{out}{self.render()}"
-            self.dirty = false
-        }
         out
     }
 
@@ -260,7 +302,7 @@ impl HostState {
         }
         self.trace_enabled = true
         self.open_relay()
-        self.facts.version += 1
+        if self.nonce != "" { self.facts.reload += 1 }
         self.dirty = true
     }
 
@@ -297,31 +339,36 @@ impl HostState {
     }
 
     note_log: fn(^self, text: String) {
-        if self.verbose { self.log.push("{text}") }
+        if self.verbose || self.terminal.dashboard { self.log.push("{text}") }
     }
 
     log_rebuild: fn(^self, clock: String, outcome: String) {
-        if self.verbose { self.log.push("{clock}  save {self.facts.file}  →  {outcome}") }
+        self.note_log("{clock}  save {self.facts.file}  →  {outcome}")
     }
+}
 
-    // The status: a block redrawn in place on a terminal, otherwise a line per
-    // change and a failed build's diagnostic as the compiler wrote it.
-    render: fn(^self) -> String {
-        words: self.facts.words()
-        line: if self.color { format_line_colored(words.word, words.rest) } else { format_line_plain(words.word, words.rest) }
-        failed: self.facts.state == "error"
-        if !self.pinned {
-            if failed && !self.verbose { return "{line}\n{self.facts.diagnostic}\n" }
-            return "{line}\n"
+impl Terminal {
+    lines: fn(self, facts: Facts, width: Int) -> [String] {
+        if self.app_tui { return [String]{} }
+        if self.json { return [String]{facts.json()} }
+        words: facts.words()
+        line: if self.color {
+            format_line_colored(words.word, words.rest)
+        } else {
+            format_line_plain(words.word, words.rest)
         }
-        ^lines: [String]{line, "         watching {self.facts.file}"}
-        if failed {
-            loop framed in frame_lines(self.facts.code, self.facts.diagnostic) { lines.push(framed) }
+        if !self.tty { return [String]{line} }
+        compact: if width < 36 { "web {words.word} :{facts.port}" } else { line }
+        ^rows: [String]{terminal.fit_line(compact, width - 1)}
+        if self.dashboard {
+            rows.push(terminal.fit_line("Esc to collapse · watching {facts.file}", width - 1))
+            if facts.state == "error" {
+                loop framed in frame_lines(facts.code, facts.diagnostic) {
+                    rows.push(terminal.fit_line(framed, width - 1))
+                }
+            }
         }
-        erase: if self.block_lines > 0 { terminal.erase_lines(self.block_lines) } else { "" }
-        self.block_lines = lines.len()
-        block: lines.join("\n")
-        "{erase}{block}\n"
+        rows
     }
 }
 

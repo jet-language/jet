@@ -54,9 +54,31 @@ item_json2: fn(checked: check.Checked, def: types.SemDef) -> String? {
 // `data` carries, else by its name in the open document its `uri` names.
 item2: fn(server: shared.Server, params: Dyn?, calls: Bool{false}) -> Item2? {
     item: shared.param2(params, "item") ?? return None
-    view: shared.view_of(server, shared.text_member(item, "uri") ?? return None) ?? return None
-    index: view.checked.index ?? return None
+    uri: shared.text_member(item, "uri") ?? return None
     identity: shared.text_member(shared.member2(item, "data") ?? Dyn.Null, "identity") ?? ""
+    // A definition can be in an unopened dependency or a build-generated
+    // module. Its calling document already has the checked graph. Never
+    // search by bare name across graphs, or recheck unrelated documents.
+    if !server.diagnostic_state.docs.has_key(uri) {
+        if identity == "" { return None }
+        ^roots: server.published.keys().to_list()
+        roots.sort()
+        loop root in roots {
+            checked: server.published[root]
+            graph: checked.index ?? skip
+            loop slot in 0..<graph.definitions.len() {
+                def: graph.definitions[slot].def
+                if def.identity != identity || !kind2(def.kind, calls: calls) { skip }
+                location: shared.location2(checked, def.module_path, def.def_span) ?? skip
+                if location.uri != uri { skip }
+                view: shared.view_of(server, root) ?? skip
+                return Val(Item2{view: view, slot: slot})
+            }
+        }
+        return None
+    }
+    view: shared.view_of(server, uri) ?? return None
+    index: view.checked.index ?? return None
     name: shared.text_member(item, "name") ?? ""
     loop slot in 0..<index.definitions.len() {
         def: index.definitions[slot].def

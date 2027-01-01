@@ -20,13 +20,13 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         if root == U32{0} && view_inside(program, body.node_type[node], 4) && views_only(program, body, body.node_type[node], 4) { root = held_root(body, program, Int{body.node_a[node]}) }
         // A field of a value just made is read before that is freed, or taken
         // out of it (node_taken 1), and the rest is freed.
-        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) && !made_part(body, program, node) { return refuse(^body, 105) }
+        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) && !made_part(body, program, node) { return refuse(^body, 1051) }
     } else if kind == NODE_INDEX {
         root = body.node_root[Int{body.node_a[node]}]
         // A plain item is read before the list it came from is freed.
         if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) && !made_part(body, program, node) { return refuse(^body, 307) }
         // An item of a place that has no name gets none, nor does a part of it (E0120).
-        if !plain_value(body, body.node_type[node]) && root != U32{0} && !place_has_name(body, node) && part_named(body, node) { return refuse(^body, 145) }
+        if !plain_value(body, body.node_type[node]) && root != U32{0} && !place_has_name(body, node) && part_named(body, node) { return refuse(^body, 14501) }
     } else if kind == NODE_SLICE {
         if view_type(program, body.node_type[node]) {
             root = body.node_root[Int{body.node_a[node]}]
@@ -35,8 +35,11 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             if view_type(program, body.node_type[Int{body.node_a[node]}]) && !place_has_name(body, Int{body.node_a[node]}) && fills_owner(body, node) { return refuse(^body, 387) }
         }
     } else if kind == NODE_COPY {
-        // A copy of a value just made is made before that is freed. One that holds a View needs its owner.
-        if view_inside(program, body.node_type[node], 4) { return refuse(^body, 304) }
+        // A copy of a value just made is made before that is freed. One that holds a View keeps its source's owner.
+        if view_inside(program, body.node_type[node], 4) {
+            root = body.node_root[Int{body.node_a[node]}]
+            if root == U32{0} { return refuse(^body, 3042) }
+        }
     } else if kind == NODE_CHOICE {
         // Each arm transfers its own result only when selected.
         if !plain_value(body, body.node_type[node]) && !arms_made(^body, program, node, Int{body.node_a[node]}, Int{body.node_b[node]}) { return refuse(^body, 108) }
@@ -46,17 +49,27 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             // With a way out as the fallback, the payload of an option in a
             // place is a part of that place. A fresh option gives it away.
             root = body.node_root[option]
-            if root == U32{0} && view_inside(program, body.node_type[node], 4) {
+            // A call proved fresh by lending_answer has no argument to
+            // pin, even when its payload type can hold a View.
+            fresh: body.node_kind[option] == NODE_CALL && program.func_fresh[Int{body.node_b[option]}] == FRESH_OWNED
+            if root == U32{0} && !fresh && view_inside(program, body.node_type[node], 4) {
                 owner: held_root(body, program, option)
-                if owner == U32{0} { return refuse(^body, 145) }
+                if owner == U32{0} { return refuse(^body, 14502) }
                 if views_only(program, body, body.node_type[node], 4) { return Int{owner} }
-                if !holder_kept(^body, program, node, owner) { return refuse(^body, 145) }
+                if !holder_kept(^body, program, node, owner) { return refuse(^body, 14503) }
             }
             // A name that only borrows its option gives a payload no name or owner (E0120).
             borrowed: body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED != U8{0}
-            if borrowed && !own_payload(body, node) && !plain_value(body, body.node_type[node]) && fills_owner(body, node) { return refuse(^body, 145) }
-            if root == U32{0} && !plain_value(body, body.node_type[node]) && !own_take(^body, program, option, U32{0}, false) { return refuse(^body, 145) }
-        } else if !plain_value(body, body.node_type[node]) && !arms_made(^body, program, node, option, Int{body.node_b[node]} - 1) { return refuse(^body, 145) }
+            if borrowed && !own_payload(body, node) && !plain_value(body, body.node_type[node]) && fills_owner(body, node) {
+                held: Int{body.node_a[option]}
+                if body.local_flags[held] & LOCAL_TEXT == U8{0} && body.local_from[held] != FROM_NONE && body.local_holds[held] != HOLDS_NAME && view_free(program, body.node_type[node]) {
+                    copy_fact(^body, program, body.node_type[node], body.node_expr[node])
+                    return 0
+                }
+                return refuse(^body, 14504)
+            }
+            if root == U32{0} && !plain_value(body, body.node_type[node]) && !own_take(^body, program, option, U32{0}, false) && !(of_constant(body, option) && own_copy(^body, program, option)) { return refuse(^body, 14505) }
+        } else if !plain_value(body, body.node_type[node]) && !arms_made(^body, program, node, option, Int{body.node_b[node]} - 1) { return refuse(^body, 14506) }
     } else if kind == NODE_CALL && !result_without_view(program, body, body.node_type[node]) {
         // `push` and `clear` have no result, so this row names a function.
         function: Int{body.node_b[node]}
@@ -88,6 +101,28 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         if body.node_root[Int{body.node_a[node]}] != U32{0} { return refuse(^body, 479) }
     } else if !own_value(kind) { return refuse(^body, 186) }
     Int{root}
+}
+
+// A noncopyable option can supply its payload directly on its last use.
+// Only a whole, unpinned local can surrender the box. The fallback itself
+// and all later rows must leave that local alone.
+own_last_option: fn(body: ^Body, program: Program, node: Int, block: U32) -> Bool {
+    ty: body.node_type[node]
+    if body.node_kind[node] != NODE_LOCAL || program.type_kind[Int{ty}] != KIND_OPTION { return false }
+    if view_inside(program, program.type_row[Int{ty}], 8) { return false }
+    moved: node + 1
+    if moved >= body.node_kind.len() || body.node_kind[moved] != NODE_MOVE || body.node_a[moved] != U32{node} { return false }
+    ^fallback: moved + 1
+    loop fallback < body.node_kind.len() && !(body.node_kind[fallback] == NODE_FALLBACK && body.node_a[fallback] == U32{moved}) { fallback += 1 }
+    if fallback == body.node_kind.len() || body.node_b[fallback] == U32{0} { return false }
+    local: Int{body.node_a[node]}
+    function: Int{body.function}
+    // A taking parameter owns its option just like a local binding.
+    param: Int{program.func_start[function]} + local
+    if param < Int{program.func_start[function + 1]} && program.param_type[param] & PARAM_TAKE == U32{0} { return false }
+    if body.local_views[local] != U32{0} || body.local_pins[local] != U32{0} || !own_holds(body, node) { return false }
+    if own_looped(body, local) || own_read_after(body, node, local) { return false }
+    own_take(^body, program, node, block, false)
 }
 
 // Whether a call may view argument `node`: a place with a name, or a window of one.
@@ -134,12 +169,25 @@ views_only: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
 }
 
 // The place, plus one, that call `node` views though its result owns something
-// too; 0 when it is no such call.
+// too; 0 when it is no such call. Peels fields and early-exit unwraps.
 held_root: fn(body: Body, program: Program, node: Int) -> U32 {
-    if body.node_kind[node] != NODE_CALL || result_without_view(program, body, body.node_type[node]) || views_only(program, body, body.node_type[node], 4) { return U32{0} }
-    lent: program.func_fresh[Int{body.node_b[node]}]
+    ^at: node
+    loop at >= 0 {
+        k: body.node_kind[at]
+        if k == NODE_FIELD {
+            at = Int{body.node_a[at]}
+            skip
+        }
+        if k == NODE_FALLBACK && body.node_b[at] == U32{0} {
+            at = Int{body.node_a[at]}
+            skip
+        }
+        break
+    }
+    if at < 0 || body.node_kind[at] != NODE_CALL || result_without_view(program, body, body.node_type[at]) || views_only(program, body, body.node_type[at], 4) { return U32{0} }
+    lent: program.func_fresh[Int{body.node_b[at]}]
     if lent < FRESH_SEVERAL { return U32{0} }
-    owner: lent_owner(body, program, node, lent - FRESH_SEVERAL)
+    owner: lent_owner(body, program, at, lent - FRESH_SEVERAL)
     if owner < 0 { U32{0} } else { U32{owner} }
 }
 
@@ -202,7 +250,8 @@ view_inside: fn(program: Program, ty: U32, depth: Int) -> Bool {
 // Rows whose value is made there, of parts the second pass takes one by one.
 // A new kind belongs to nobody until this list or an arm above names it.
 own_value: fn(kind: U8) -> Bool {
-    kind == NODE_VALUE || kind == NODE_SLICE || (kind >= NODE_LITERAL && kind <= NODE_RANGE) || kind == NODE_PATTERN || binary_kind(kind) || (kind >= NODE_MAP && kind <= NODE_LIST) || kind == NODE_MOVE || (kind >= NODE_DEFAULT && kind <= NODE_CALLED) || kind == NODE_CHANNEL
+    // Machine returns an address as an integer and retains a child stream handle.
+    kind == U8{54} || kind == U8{55} || kind == NODE_VALUE || kind == NODE_SLICE || (kind >= NODE_LITERAL && kind <= NODE_RANGE) || kind == NODE_PATTERN || binary_kind(kind) || (kind >= NODE_MAP && kind <= NODE_LIST) || kind == NODE_MOVE || (kind >= NODE_DEFAULT && kind <= NODE_CALLED) || kind == NODE_CHANNEL
 }
 
 // Makes `one` or `other` the value of row `node`. JetSema copies the arms that
@@ -210,7 +259,7 @@ own_value: fn(kind: U8) -> Bool {
 // refuses them where it fills an owner (E0120, conditional value).
 arms_made: fn(body: ^Body, program: Program, node: Int, one: Int, other: Int) -> Bool {
     if !arm_made(^body, program, one, body.node_kind[node] == NODE_FALLBACK) || !arm_made(^body, program, other, false) { return false }
-    if !arm_copied(body, one, node) && !arm_copied(body, other, node) { return true }
+    if !arm_copied(body, program, one, node) && !arm_copied(body, program, other, node) { return true }
     !fills_owner(body, node)
 }
 
@@ -246,26 +295,44 @@ names_local: fn(body: Body, node: Int, local: Int) -> Bool { body.node_kind[node
 // Whether part `node` of a value just made may be used as it is: a field in any
 // way, an item or a part of one only read (E0120). What closes stays whole.
 made_part: fn(body: Body, program: Program, node: Int) -> Bool {
-    if program.external_close || view_inside(program, body.node_type[node], 4) { return false }
+    if program.external_close { return false }
+    if view_inside(program, body.node_type[node], 4) { return only_read(body, node) }
     ^at: node
     ^item: false
     loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
         if body.node_kind[at] == NODE_INDEX { item = true }
         at = Int{body.node_a[at]}
     }
-    !item || only_read(body, node)
+    if !item || only_read(body, node) { return true }
+    // A list returned by value has no live place to borrow. Machine
+    // clones a text item before releasing the temporary list.
+    if body.node_kind[node] != NODE_INDEX || body.node_type[node] != TYPE_STRING || Int{body.node_a[node]} != at || body.node_kind[at] != NODE_CALL || program.type_kind[Int{body.node_type[at]}] != KIND_LIST { return false }
+    loop step in 0..<body.own_op.len() {
+        if body.own_op[step] & U32{255} == OWN_BIND && body.own_a[step] == U32{node} && body.local_flags[Int{body.own_b[step]}] & LOCAL_CHANGEABLE == U8{0} { return true }
+    }
+    false
 }
 
-// Whether nothing names row `node`, takes it, hands it back or makes it an arm.
-only_read: fn(body: Body, node: Int) -> Bool {
+// Whether nothing names row `node`, takes it, hands it back or makes it an owning arm.
+only_read: fn(body: Body, node: Int) -> Bool { only_read_at(body, node, 8) }
+
+only_read_at: fn(body: Body, node: Int, depth: Int) -> Bool {
+    if depth <= 0 { return false }
     loop step in 0..<body.own_op.len() {
         op: body.own_op[step] & U32{255}
         if (op == OWN_TAKE || op == OWN_BIND || op == OWN_LEAVE) && Int{body.own_a[step]} == node { return false }
     }
     loop at in (node + 1)..<body.node_kind.len() {
         kind: body.node_kind[at]
-        if kind == NODE_CHOICE && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node) { return false }
-        if kind == NODE_FALLBACK && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node + 1) { return false }
+        if kind == NODE_CHOICE && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node) {
+            if plain_value(body, body.node_type[at]) || only_read_at(body, at, depth - 1) { skip }
+            return false
+        }
+        if kind == NODE_FALLBACK && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node + 1) {
+            if plain_value(body, body.node_type[at]) { skip }
+            if body.node_b[at] != U32{0} && only_read_at(body, at, depth - 1) { skip }
+            return false
+        }
     }
     true
 }
@@ -299,43 +366,76 @@ fills_owner: fn(body: Body, node: Int) -> Bool {
 arm_made: fn(body: ^Body, program: Program, node: Int, option: Bool) -> Bool {
     kind: body.node_kind[node]
     if plain_value(body, body.node_type[node]) { return true }
-    // A text the program holds is shared with its new owner.
-    if kind == NODE_CONST { return own_copy(^body, program, node) }
+    // A text or constant part the program holds is shared with its new owner.
+    if kind == NODE_CONST || of_constant(body, node) { return own_copy(^body, program, node) }
     // So is a window of a text (`name.trim()`), whoever that belongs to.
     if kind == NODE_METHOD && body.node_type[node] == TYPE_STRING && body.node_root[node] != U32{0} { return own_copy(^body, program, node) }
     if body.node_root[node] == U32{0} { return own_take(^body, program, node, U32{0}, false) }
-    // No option is copied for being read (E0120).
-    if program.type_kind[Int{body.node_type[node]}] == KIND_OPTION && !option { return false }
+    // A read-only choice may snapshot an option whose payload has no
+    // borrowed form. Owning uses still need the arm's transfer (E0120).
+    if program.type_kind[Int{body.node_type[node]}] == KIND_OPTION && !option {
+        if !result_without_view(program, body, body.node_type[node]) { return false }
+        // A whole owned option follows the same forwarding rule as its
+        // payload. A borrowed option or projection still needs a reader.
+        if !only_read(body, node) {
+            if kind != NODE_LOCAL || body.local_flags[Int{body.node_a[node]}] & LOCAL_BORROWED != U8{0} || !own_holds(body, node) { return false }
+        }
+    }
     if kind == NODE_LOCAL {
-        // A name that owns its value would move, on this way alone.
-        flags: body.local_flags[Int{body.node_a[node]}]
-        if flags & LOCAL_BORROWED == U8{0} || flags & LOCAL_TEXT != U8{0} { return false }
+        local: Int{body.node_a[node]}
+        flags: body.local_flags[local]
+        // A text view is not copied unasked; an owned local with a view keeps its pin.
+        // An owned non-resource local is copied cleanly (`CopySites.jet:646`).
+        if flags & LOCAL_TEXT != U8{0} { return false }
+        if flags & LOCAL_BORROWED == U8{0} && (body.local_views[local] != U32{0} || view_inside(program, body.node_type[node], 8)) { return false }
     } else if kind != NODE_FIELD && kind != NODE_INDEX { return false }
     own_copy(^body, program, node)
 }
 
 // Whether a value holds a copy of a place in one of its arms, which JetSema
 // makes only for a reader. The arms end at row `end`.
-arm_copied: fn(body: Body, node: Int, end: Int) -> Bool {
+arm_copied: fn(body: Body, program: Program, node: Int, end: Int) -> Bool {
     kind: body.node_kind[node]
     if kind == NODE_MOVE {
         // The first pass took the name for a value's own (113) and it names a
         // place. What the arm's own pattern bound is copied for whoever asks.
         named: Int{body.node_a[node]}
         if body.node_kind[named] != NODE_LOCAL || body.local_flags[Int{body.node_a[named]}] & LOCAL_BORROWED == U8{0} { return false }
-        loop step in 0..<body.own_op.len() { if body.own_op[step] == (U32{113} << 8) | OWN_TAKE && Int{body.own_a[step]} == named { return arm_copied(body, named, end) } }
+        loop step in 0..<body.own_op.len() { if body.own_op[step] == (U32{113} << 8) | OWN_TAKE && Int{body.own_a[step]} == named { return arm_copied(body, program, named, end) } }
         return false
     }
     if kind == NODE_LOCAL {
         if body.node_taken[node] != U8{2} { return false }
-        // An item or a payload of what this body made is given away here.
+        // An owned non-resource local copied for an arm is allowed in owning positions (`CopySites.jet:646`).
         local: Int{body.node_a[node]}
+        if body.local_flags[local] & LOCAL_BORROWED == U8{0} && body.local_views[local] == U32{0} { return false }
+        // Under `??`, a non-resource pattern payload or loop item of an owned value is not a place alias (`CopySites.jet:177,203,884`).
+        if body.node_kind[end] == NODE_FALLBACK && body.local_flags[local] & (LOCAL_BORROWED | LOCAL_TEXT) == LOCAL_BORROWED && body.local_from[local] != FROM_NONE && body.local_holds[local] != HOLDS_NAME { return false }
+        // A copied list payload of a fresh match subject has no outer
+        // owner. A delayed read elsewhere need not pin this payload.
+        if body.own_late && body.node_kind[end] == NODE_CHOICE && body.local_from[local] == FROM_FRESH && body.local_holds[local] == HOLDS_PART && program.type_kind[Int{body.node_type[node]}] == KIND_LIST {
+            if body.local_views[local] == U32{0} && body.local_pins[local] == U32{0} && body.own_live[local] == U8{1} && own_holds(body, node) && !copy_opens(program, body.node_type[node], 64) && !own_repeated(body, local) && !own_read_after(body, node, local) { return false }
+        }
+        // An item or a payload of what this body made is given away here.
         return body.local_flags[local] & (LOCAL_BORROWED | LOCAL_TEXT) != LOCAL_BORROWED || body.local_from[local] == FROM_NONE || own_looped(body, local) || own_read_after(body, end, local)
     }
-    if kind == NODE_FIELD || kind == NODE_INDEX { return body.node_taken[node] == U8{2} }
+    if (kind == NODE_FIELD || kind == NODE_INDEX) && !of_constant(body, node) { return body.node_taken[node] == U8{2} }
     if body.node_root[node] != U32{0} { return false }
-    if kind == NODE_CHOICE { return arm_copied(body, Int{body.node_a[node]}, end) || arm_copied(body, Int{body.node_b[node]}, end) }
-    kind == NODE_FALLBACK && body.node_b[node] != U32{0} && (arm_copied(body, Int{body.node_a[node]}, end) || arm_copied(body, Int{body.node_b[node]} - 1, end))
+    if kind == NODE_CHOICE { return arm_copied(body, program, Int{body.node_a[node]}, end) || arm_copied(body, program, Int{body.node_b[node]}, end) }
+    if kind != NODE_FALLBACK || body.node_b[node] == U32{0} { return false }
+    if arm_copied(body, program, Int{body.node_b[node]} - 1, end) { return true }
+    source: Int{body.node_a[node]}
+    if !arm_copied(body, program, source, end) { return false }
+    // An immutable binding can read a field through a fallback. A String
+    // payload has its own storage after extraction, even when its bytes
+    // are shared. The other arm and consuming uses still need their proof.
+    if body.node_type[node] == TYPE_STRING && body.node_kind[source] == NODE_FIELD && program.type_kind[Int{body.node_type[source]}] == KIND_OPTION && body.node_kind[end] == NODE_CHOICE {
+        loop step in 0..<body.own_op.len() {
+            if body.own_op[step] & U32{255} != OWN_BIND || body.own_a[step] != U32{end} { skip }
+            return body.local_flags[Int{body.own_b[step]}] & LOCAL_CHANGEABLE != U8{0}
+        }
+    }
+    true
 }
 
 // func_fresh: nothing known; the result is always the caller's own; or, from

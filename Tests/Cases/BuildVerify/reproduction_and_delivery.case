@@ -1,0 +1,28 @@
+# A verifier never overwrites the delivered file with its own rebuild.
+write: package.jet = "name: \"verified\"\nversion: \"0.1.0\"\n"
+write: main.jet = "run: fn() { print(42) }\n"
+step build: jet build main.jet
+exit: 0
+capture: id = text file.after_first("\"engine\":\"jet-receipt-v3\",\"id\":\"").split("\"", 0) .jet/records/index.jsonl
+file: .jet/receipts/objects/{cap:id} ^= "jet-receipt-v3" # indexed by object digest
+step verify: jet build --verify {cap:id} --json
+exit: 0
+json: stdout doc $.reproduced = "current"
+json: stdout doc $.delivered = "current"
+append: .jet/build/main "tampered"
+step tampered: jet build --verify {cap:id} --json
+exit: 1
+json: stdout doc $.reproduced = "current"
+json: stdout doc $.delivered = "failed"
+file: .jet/build/main ~ "tampered" # the delivered bytes remain available for inspection
+remove: .jet/build/main
+step missing: jet build --verify {cap:id} --json
+exit: 1
+json: stdout doc $.reproduced = "current"
+json: stdout doc $.delivered = "none"
+file: .jet/build/main absent
+write: main.jet = "run: fn() { print(43) }\n"
+step changed: jet build --verify {cap:id} --json
+exit: 1
+json: stdout doc $.reproduced = "stale"
+json: stdout doc $.delivered = "none"

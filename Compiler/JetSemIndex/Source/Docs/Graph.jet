@@ -1,0 +1,46 @@
+// Physical paths are native bytes. Only the graph's logical labels enter
+// snapshot hashes; moving an unchanged checkout must not change its revision.
+use {
+    shared4: jet_driver.shared4
+    sha256: jet_foundation.sha256
+    types: "../SemIndex/Types.jet"
+}
+
+doc_source: fn(path: types.SemDocPath, label: String, module_name: String, origin: String, target: String, source: String) -> types.SemDocSource {
+    types.SemDocSource{path: path.copy(), label: label.copy(), module_name: module_name.copy(), origin: origin.copy(), target: target.copy(), digest: sha256.hex2(source)}
+}
+
+doc_sources: fn(modules: [shared4.DocModule]) -> [types.SemDocSource] {
+    ^sources: [types.SemDocSource]{}
+    loop doc_module in modules {
+        origin: if {
+            doc_module.path.starts_with("<build-generated>/") -> "generated"
+            doc_module.module_name.starts_with("core.") -> "external"
+            doc_module.alias != "" -> "imported"
+            doc_module.module_name == "" -> "unknown"
+            else -> "package"
+        }
+        sources.push(doc_source(types.SemDocPath{bytes: doc_module.physical_path.bytes()}, doc_module.path, doc_module.module_name, origin, doc_module.target_triple, doc_module.source))
+    }
+    sources.sort_by(fn(left: types.SemDocSource, right: types.SemDocSource) { (left.label <=> right.label).then(left.module_name <=> right.module_name).then(left.digest <=> right.digest).then(left.target <=> right.target) })
+    sources
+}
+
+// A semantic build, not a linked artifact. The driver does not supply an
+// executable ID. Include inferred contracts as well as the exact source bytes.
+revision: fn(index: types.SemIndex) -> types.SemRevision {
+    ^target: ""
+    ^inputs: [String]{}
+    loop source in index.sources {
+        if target == "" { target = source.target.copy() }
+        if source.target == "" || target != source.target { target = "unknown" }
+        inputs.push("{source.label.len()}:{source.label}{source.module_name.len()}:{source.module_name}{source.digest}")
+    }
+    if inputs.len() == 0 { return types.SemRevision{source_snapshot: "unknown", build_identity: "unknown", target_scope: "unknown"} }
+    inputs.sort()
+    snapshot: sha256.hex2(inputs.join(""))
+    ^contracts: [loop fact in index.definition_facts { "{fact.stable_id}:{fact.signature_id}:{fact.content_id}" }]
+    contracts.sort()
+    build: if target == "unknown" { "unknown" } else { sha256.hex2("semindex/{types.SCHEMA_VERSION}:{snapshot}:{target.len()}:{target}:{contracts.join(";")}") }
+    types.SemRevision{source_snapshot: snapshot, build_identity: build, target_scope: target}
+}

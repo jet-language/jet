@@ -58,7 +58,6 @@ use {
     source_documents: jet_driver.source_documents
     source_store: jet_pkg_model.source_store
     status_read
-    stencils: jet_backend.stencils
     threads_mod: jet_foundation.threads
     tool_stages: jet_driver.tool_stages
     trace: jet_foundation.trace
@@ -183,8 +182,6 @@ FRONT_RUNTIME_PACK_OUTPUT_KEY: "front.runtime_pack_output"
 
 FRONT_RUNTIME_WEB_OUTPUT_KEY: "front.runtime_web_output"
 
-FRONT_X64_STENCILS_DATA_KEY: "front.x64_stencils_data"
-
 // Opt-in incremental RuntimePack cache handoff keys (never set on cold builds).
 FRONT_RUNTIME_CACHED_KEY: "front.runtime_cached"
 
@@ -207,30 +204,8 @@ CORE_CACHE_FILES: [String]{
 
 // `front.core_carried` as well: the Core library is the one the jet at
 // that path carries, not built again (jet_cli_runtime_core_carried).
-// `front.x64_stencils_data`: the committed O0 stencil set
-// (Compiler/JetIR/Source/X64StencilData.jet), which a task checks against
-// the set this jet's encoder renders (jet_cli_x64_stencils_stale) while the
-// runtime and Core build, on every branch, so the check is on no build's
-// critical path; a stale set stops the build once those finish, and the
-// runtime step fails before `core-embed` writes jet.
 runtime_library: fn(request: ^^shared4.CompileRequest, prefix: String, lifecycle: String?, compiler_threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> shared4.CompileResult Err! {
-    if evidence_io.handoff_get(FRONT_X64_STENCILS_DATA_KEY) == .Val(data) {
-        checking: #Task x64_stencils_stale(data)
-        built: runtime_library_built(request, prefix, lifecycle, compiler_threads, trace_sink)!
-        stale: checking.join() !! return pipeline.compile_escaped_failure("the O0 stencil check stopped: {threads_mod.compiler_threads_failure_text(err)}")
-        if stale != "" { return pipeline.compile_escaped_failure(stale) }
-        return built
-    }
     runtime_library_built(request, prefix, lifecycle, compiler_threads, trace_sink)!
-}
-
-// Why the O0 stencil set in the file `data` is stale: "" when the file is
-// the whole set this jet's encoder renders (jet_backend x64_stencil_source),
-// byte for byte as Toolchain/X64Stencils/Main.jet --write writes it.
-x64_stencils_stale: fn(data: String) -> String {
-    existing: cli_files.read(data) !! return "cannot read the O0 stencil set `{data}`: {err:Debug}"
-    if existing == stencils.x64_stencil_source() { return "" }
-    "the O0 stencil set `{data}` is stale: it is not the set this jet's encoder renders; regenerate it with `jet run Toolchain/X64Stencils/Main.jet -- --write` from Compiler/"
 }
 
 // A clean, error-free doc-seam result for a cached incremental runtime build.
@@ -1038,7 +1013,7 @@ source_key_walk: fn(root: String, relative: String, paths: ^[String]) -[FS.Read]
     loop entry in listed {
         if entry.name.starts_with(".") { skip }
         path: "{relative}/{entry.name}"
-        info: cli_files.stat(shared5.authority_path(root, path)) !! return Val("can't read `{path}`: {shared5.io_error_text(err)}")
+        info: cli_files.stat(entry.path) !! return Val("can't read `{path}`: {shared5.io_error_text(err)}")
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Val("`{path}` is not a file or a folder, so the source key can't name it")
         }
@@ -2623,12 +2598,19 @@ read_held_source: fn(directory: cli_files.Directory, name: String, limit: Int) -
     }
     if expected.size > limit { return Err(status_read.read_error("file exceeds its read bound")) }
     ^bytes: [U8]{}
-    bytes.try_reserve(if expected.size < 65536 { expected.size } else { 65536 }) !! return Err(status_read.read_error("cannot reserve file read buffer: {err:Debug}"))
     loop {
         remaining: limit + 1 - bytes.len()
-        chunk: reader.read_bytes(if remaining < 65536 { remaining } else { 65536 }) !! return Err(status_read.read_error(shared5.io_error_text(err)))
+        want: if bytes.len() == 0 && expected.size < 4194304 && expected.size + 1 <= remaining { expected.size + 1 } else if remaining < 4194304 { remaining } else { 4194304 }
+        chunk: reader.read_bytes(want) !! return Err(status_read.read_error(shared5.io_error_text(err)))
         if chunk.len() == 0 { break }
-        bytes.extend(chunk)
+        if bytes.len() == 0 {
+            bytes = ^^chunk
+        } else {
+            if bytes.len() + chunk.len() <= expected.size {
+                bytes.try_reserve(expected.size - bytes.len()) !! ()
+            }
+            bytes.extend(chunk)
+        }
         if bytes.len() > limit { return Err(status_read.read_error("file exceeds its read bound")) }
     }
     after: reader.stat() !! return Err(status_read.read_error(shared5.io_error_text(err)))
@@ -2811,7 +2793,7 @@ priv source_key_walk_parallel: fn(root: String, relative: String, paths: ^[Strin
     loop entry in listed {
         if entry.name.starts_with(".") { skip }
         path: "{relative}/{entry.name}"
-        info: cli_files.stat(shared5.authority_path(root, path)) !! return Val("can't read `{path}`: {shared5.io_error_text(err)}")
+        info: cli_files.stat(entry.path) !! return Val("can't read `{path}`: {shared5.io_error_text(err)}")
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Val("`{path}` is not a file or a folder, so the source key can't name it")
         }
@@ -2870,24 +2852,46 @@ priv core_inventory_extra_parallel: fn(root: String, bounds: [Int], at: Int) -[F
     ok
 }
 
-priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read, Env]> Bool {
-    cores: max_threads ?? cli_sys.cpu_count()
-    parts: if cores < 32 { cores } else { 32 }
-    ^paths: [String]{}
-    if source_key_walk_parallel(root, "Core", ^paths, parts) != None { return false }
-    paths.sort()
-    if paths != CORE_INVENTORY.paths { return false }
+priv core_inventory_extra_check: fn(root: String, extra_parts: Int) -[FS.Read]> Bool {
     extra_len: CORE_INVENTORY.extra.len()
     if extra_len == 0 { return true }
-    extra_parts: if parts < extra_len { parts } else { extra_len }
-    if extra_parts <= 1 {
+    parts: if extra_parts < extra_len { extra_parts } else { extra_len }
+    if parts <= 1 {
         return core_inventory_extra_chunk(root, 0, extra_len)
     }
     ^bounds: [Int]{}
-    loop at in 0..<(extra_parts + 1) {
-        bounds.push(extra_len * at /% extra_parts)
+    loop at in 0..<(parts + 1) {
+        bounds.push(extra_len * at /% parts)
     }
     core_inventory_extra_parallel(root, bounds, 0)
+}
+
+priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read, Env]> Bool {
+    cores: max_threads ?? cli_sys.cpu_count()
+    parts: if cores < 16 { cores } else { 16 }
+    ^paths: [String]{}
+    paths.try_reserve(CORE_INVENTORY.paths.len()) !! ()
+    extra_len: CORE_INVENTORY.extra.len()
+    if extra_len > 0 && parts > 1 {
+        walk_parts: if parts > 2 { parts - parts /% 2 } else { 1 }
+        extra_parts: if parts > 2 { parts /% 2 } else { 1 }
+        ^walk_err: String?{None}
+        ^extra_ok: false
+        inv_group: #Task(.Group) {
+            extra_task: #Task core_inventory_extra_check(root, extra_parts)
+            walk_err = source_key_walk_parallel(root, "Core", ^paths, walk_parts)
+            extra_ok = threads_mod.compiler_threads_joined(extra_task)
+        }
+        if walk_err != None || !extra_ok { return false }
+        if paths.len() != CORE_INVENTORY.paths.len() { return false }
+        paths.sort()
+        return paths == CORE_INVENTORY.paths
+    }
+    if source_key_walk_parallel(root, "Core", ^paths, parts) != None { return false }
+    if paths.len() != CORE_INVENTORY.paths.len() { return false }
+    paths.sort()
+    if paths != CORE_INVENTORY.paths { return false }
+    core_inventory_extra_check(root, parts)
 }
 
 // Decide once for the seal, packets, registration image and native link.
@@ -2896,7 +2900,7 @@ priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read
 // and assets in parallel. Pin a matching checkout to those immutable bytes
 // (as Batch.jet does), not a second read of a possibly changed tree. Keep
 // toolchain_tree: toolchain: reads still resolve against the checkout.
-priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, known: Bool?{None}) -> Bool {
+priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, known: Bool?{None}, has_toolchain: Bool{false}, known_toolchain: String?{None}) -> Bool {
     if request.core_entry || request.core_tests != "" || request.every_core_body || request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return false }
     if request.build_args.contains("--rebuild-core") || (request.artifact_build && process_cmdline_words().contains("--rebuild-core")) { return false }
     // A row with supplied text or an authorized Core document can include
@@ -2910,7 +2914,7 @@ priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, know
             }
         }
     }
-    toolchain: shared5.named_toolchain(entry)
+    toolchain: if has_toolchain { known_toolchain.copy() } else { shared5.named_toolchain(entry) }
     ^from_tree: false
     loop row in request.core_sources {
         if !row.path.starts_with("Core/") { skip }
@@ -3438,6 +3442,20 @@ is_core_library: fn(directory: String) -[FS, Env]> Bool {
     root: named_toolchain(directory) ?? return false
     core: cli_files.realpath(authority_path(root, "Core")) !! return false
     (cli_files.realpath(directory) !! return false) == core
+}
+
+// Match either `Core` itself (`folder: ""`) or any subfolder under `Core/`
+// (e.g. `Core/DB` -> `folder: "DB"`) so `jet check Core/DB` checks that exact
+// Core area rather than falling through to an unrelated file.
+core_library_subfolder: fn(directory: String) -[FS, Env]> {core: String, folder: String}? {
+    root: named_toolchain(directory) ?? return None
+    core: cli_files.realpath(authority_path(root, "Core")) !! return None
+    real: cli_files.realpath(directory) !! return None
+    if real == core { return Val({core: real, folder: "Core"}) }
+    if real.starts_with("{core}/") {
+        return Val({core: real.copy(), folder: "Core/{real.removeprefix("{core}/")}"})
+    }
+    None
 }
 
 // Share the inherited offset with diagnostics and the launched program.
@@ -4244,8 +4262,8 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
 
 // Builds a driver request for `snapshot` reusing pre-probed `host` facts and
 // optional pre-resolved `toolchain_tree`.
-driver_request_with_host: fn(
-    snapshot: shared4.AuthorizedSourceSnapshot,
+driver_request_with_host_owned: fn(
+    snapshot: ^^shared4.AuthorizedSourceSnapshot,
     core_sources: ^^[shared4.CoreSource],
     threads: Int?,
     mode: shared4.CompileMode,
@@ -4278,7 +4296,7 @@ driver_request_with_host: fn(
         }
     }
     shared4.CompileRequest{
-        authorized_sources: snapshot.copy(),
+        authorized_sources: ^^snapshot,
         canonical_effects: EFFECT_MODULE,
         core_sources: ^^core_sources,
         host_facts: shared4.HostFacts{target_triple: Val("{host.target_triple}"), active_os: Val("{host.host_os}"), compiler_identity: ci, host_arch: Val("{host.host_arch}"), compiler_source: cs},
@@ -4303,6 +4321,23 @@ driver_request_with_host: fn(
     }
 }
 
+driver_request_with_host: fn(
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    core_sources: ^^[shared4.CoreSource],
+    threads: Int?,
+    mode: shared4.CompileMode,
+    host: BatchHostFacts,
+    toolchain_tree: BatchToolchainTree,
+    probe_toolchain_tree: Bool{false},
+) -> shared4.CompileRequest {
+    driver_request_with_host_owned(snapshot.copy(), ^^core_sources, threads, mode, host, toolchain_tree, probe_toolchain_tree)
+}
+
+driver_request_owned: fn(snapshot: ^^shared4.AuthorizedSourceSnapshot, core_sources: ^^[shared4.CoreSource], threads: Int?, mode: shared4.CompileMode) -> shared4.CompileRequest {
+    host: batch_host_facts_prepare(root3(snapshot))
+    driver_request_with_host_owned(^^snapshot, ^^core_sources, threads, mode, host, BatchToolchainTree.Probe, true)
+}
+
 // The driver request for `snapshot` on this host: the Core rows, the
 // canonical effect source, the host facts, the lock's build stamp and build
 // contributions, and at most `threads` compiler threads (`None` takes the cap
@@ -4310,7 +4345,7 @@ driver_request_with_host: fn(
 // admits threads automatically, up to one per CPU it may run on).
 driver_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, core_sources: ^^[shared4.CoreSource], threads: Int?, mode: shared4.CompileMode) -> shared4.CompileRequest {
     host: batch_host_facts_prepare(root3(snapshot))
-    driver_request_with_host(snapshot, core_sources, threads, mode, host, BatchToolchainTree.Probe, true)
+    driver_request_with_host_owned(snapshot.copy(), ^^core_sources, threads, mode, host, BatchToolchainTree.Probe, true)
 }
 
 // The entry root's `.jet/lock`, whose `[build.stamp]` and
@@ -4373,12 +4408,16 @@ BuildInputs: struct {
                 return Err(shared4.BuildInputError{message: "file exceeds its read bound"})
             }
             ^bytes: [U8]{}
-            bytes.try_reserve(if expected.size < 65536 { expected.size } else { 65536 }) !! return Err(shared4.BuildInputError{message: "cannot reserve file read buffer: {err:Debug}"})
             loop {
                 remaining: limit + 1 - bytes.len()
-                chunk: reader.read_bytes(if remaining < 65536 { remaining } else { 65536 }) !! return Err(shared4.BuildInputError{message: shared5.io_error_text(err)})
+                want: if bytes.len() == 0 && expected.size < 4194304 && expected.size + 1 <= remaining { expected.size + 1 } else if remaining < 4194304 { remaining } else { 4194304 }
+                chunk: reader.read_bytes(want) !! return Err(shared4.BuildInputError{message: shared5.io_error_text(err)})
                 if chunk.len() == 0 { break }
-                bytes.extend(chunk)
+                if bytes.len() == 0 {
+                    bytes = ^^chunk
+                } else {
+                    bytes.extend(chunk)
+                }
                 if bytes.len() > limit {
                     return Err(shared4.BuildInputError{message: "file exceeds its read bound"})
                 }
@@ -4579,11 +4618,37 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             // runtime-library build seam, Prelude checks, and `jet check Core`),
             // and checks sealed Core functions as stand-ins of this jet's Core
             // seal when its profile and flags match the seal's build.
-            bound: (selected.mode == shared4.CompileMode.Check || (selected.mode == shared4.CompileMode.Doc && library_prefix == None)) && !prelude && !every_core_body && bind_request_core(^selected, snapshot.entry_path)
+            want_bound_check: (selected.mode == shared4.CompileMode.Check || (selected.mode == shared4.CompileMode.Doc && library_prefix == None)) && !prelude && !every_core_body
+            want_fast_core: want_bound_check && !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 && runtime_embedded() && !selected.core_entry && selected.core_tests == "" && !selected.build_args.contains("--rebuild-core")
+            ^pre_check_bound: Bool?{None}
+            ^pre_check_jci: CoreJCILent?{None}
+            ^pre_check_exports: Shared<shared3.CoreExportsIndex>?{None}
+            ^pre_check_bodies: CoreBodiesLent?{None}
+            check_tc: if want_fast_core { named_toolchain(snapshot.entry_path) } else { None }
+            if want_fast_core {
+                chk_limit: threads_mod.compiler_threads_limit(selected.compiler_threads)
+                chk_verify_threads: Val(if chk_limit > 6 { chk_limit - 3 } else { chk_limit })
+                check_prep: #Task(.Group) {
+                    verify_task: #Task maybe_verify_core(true, check_tc, chk_verify_threads)
+                    exports_task: #Task maybe_core_exports_index(true)
+                    pre_check_jci = maybe_core_jci_lend(true)
+                    pre_check_bodies = maybe_core_bodies_lend(true)
+                    pre_check_bound = threads_mod.compiler_threads_joined(verify_task)
+                    pre_check_exports = threads_mod.compiler_threads_joined(exports_task)
+                }
+            }
+            bound: want_bound_check && bind_request_core(^selected, snapshot.entry_path, pre_check_bound, has_toolchain: want_fast_core, known_toolchain: check_tc)
             // The generation probe may supply the final load.
             if bound {
-                core_jci_attach(^selected)
-                if !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 {
+                if ^^pre_check_jci == .Val(lent) {
+                    selected.host_hooks.core_jci = Val(^^lent.jci)
+                    selected.host_hooks.core_jci_records = ^^lent.records
+                } else {
+                    core_jci_attach(^selected)
+                }
+                if pre_check_exports == .Val(idx) {
+                    selected.comptime_core_index = Val(idx)
+                } else if !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 {
                     selected.comptime_core_index = core_exports_index_cached()
                 }
             }
@@ -4600,7 +4665,19 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
                 if stand_ins {
                     selected.host_hooks.core_seal = Val(CoreSealRead{})
                 }
-                if core_bodies_lend(^selected) == .Val(problem) {
+                if ^^pre_check_bodies == .Val(lent_bodies) {
+                    if !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 {
+                        if ^^lent_bodies.problem == .Val(problem) {
+                            return Compiled.Refused{output: ice2(problem)}
+                        }
+                        if ^^lent_bodies.bodies == .Val(bodies) {
+                            ^b: ^^bodies
+                            b.head.context = core_bodies_context(b.head.context, selected.profile)
+                            selected.host_hooks.core_bodies = Val(^^b)
+                            selected.host_hooks.core_bodies_records = ^^lent_bodies.records
+                        }
+                    }
+                } else if core_bodies_lend(^selected) == .Val(problem) {
                     return Compiled.Refused{output: ice2(problem)}
                 }
             }
@@ -4648,6 +4725,12 @@ compile_executable_file: fn(file: String, entry: String?, color: Bool, threads: 
 // Its taker moves `request` out whole and then lends it this jet's Core
 // bodies (core_bodies_lend, when `built_in`): matched out of an enum, the
 // request would be copied, with the loaded program and the lent part in it.
+priv CoreBodiesLent: struct {
+    bodies: shared3_mod.CoreBodies?,
+    records: shared3_mod.Records?,
+    problem: String?,
+}
+
 ExecutableRequest: struct {
     request: shared4.CompileRequest,
     logged: Receiver<shared4.ComptimeInputRecord>,
@@ -4657,6 +4740,7 @@ ExecutableRequest: struct {
     built_in: Bool,
     stock: Bool{false},
     refusal: verbs.VerbOutput?{None},
+    pre_bodies: CoreBodiesLent?{None},
 }
 
 // Whether the current process's command line includes `--rebuild-core`.
@@ -4702,6 +4786,581 @@ priv maybe_core_jci_lend: fn(want: Bool) -> CoreJCILent? {
     core_jci_lend()
 }
 
+priv core_bodies_lend_prepare: fn() -> CoreBodiesLent {
+    lent: runtime_part(CORE_BODIES_FILE)
+    size: lent.len()
+    bodies: core_bodies.read3(^^lent) ?? return CoreBodiesLent{bodies: None, records: None, problem: Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")}
+    part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
+    if part == .Val(found) && found.size == size {
+        return CoreBodiesLent{bodies: Val(^^bodies), records: Val(CoreBodiesRecords{at: found.at}), problem: None}
+    }
+    CoreBodiesLent{bodies: Val(^^bodies), records: None, problem: None}
+}
+
+priv maybe_core_bodies_lend: fn(want: Bool) -> CoreBodiesLent? {
+    if !want { return None }
+    Val(core_bodies_lend_prepare())
+}
+
+priv cli_is_ident_start: fn(b: U8) -> Bool {
+    (b >= U8{65} && b <= U8{90}) || (b >= U8{97} && b <= U8{122}) || b == U8{95}
+}
+
+priv cli_is_ident_byte: fn(b: U8) -> Bool {
+    cli_is_ident_start(b) || (b >= U8{48} && b <= U8{57})
+}
+
+priv cli_skip_ws_and_comments: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^i: start
+    loop i < n {
+        b: bytes[i]
+        if b == U8{32} || b == U8{9} || b == U8{13} || b == U8{10} {
+            i += 1
+            skip
+        }
+        if b == U8{47} && i + 1 < n {
+            next: bytes[i + 1]
+            if next == U8{47} {
+                i += 2
+                loop i < n && bytes[i] != U8{10} { i += 1 }
+                skip
+            }
+            if next == U8{42} {
+                ^depth: 1
+                i += 2
+                loop i < n && depth > 0 {
+                    if bytes[i] == U8{47} && i + 1 < n && bytes[i + 1] == U8{42} {
+                        depth += 1
+                        i += 2
+                    } else if bytes[i] == U8{42} && i + 1 < n && bytes[i + 1] == U8{47} {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                skip
+            }
+        }
+        break
+    }
+    i
+}
+
+// Conservative lexical pre-filter matching `tool_stages.possible_output_hook`:
+// returns false only when no `#On` token, non-identifier `#` token, paste, or
+// raw/multiline/backtick string can appear in code outside comments and plain
+// string literals. Any uncertain construct returns true so the caller falls
+// Skips a backtick raw string starting at `start` (where `bytes[start] == 96`).
+// Returns the byte index just after the closing fence, or -1 if unterminated.
+priv cli_skip_backtick_string: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^fence: 0
+    loop start + fence < n && bytes[start + fence] == U8{96} { fence += 1 }
+    ^i: start + fence
+    loop i < n {
+        if bytes[i] == U8{96} {
+            ^run: 0
+            loop i + run < n && bytes[i + run] == U8{96} { run += 1 }
+            if run == fence { return i + run }
+            i += run
+            skip
+        }
+        i += 1
+    }
+    -1
+}
+
+// Skips a plain quoted string starting at `start` (where `bytes[start] == 34`)
+// with no interpolation (`{`). Returns the index after closing `"`, or -1 if
+// unterminated or containing interpolation.
+priv cli_skip_simple_string: fn(bytes: [U8], start: Int) -> Int {
+    n: bytes.len()
+    ^i: start + 1
+    loop i < n {
+        b: bytes[i]
+        if b == U8{92} {
+            i += 2
+            skip
+        }
+        if b == U8{34} { return i + 1 }
+        if b == U8{10} || b == U8{123} { return -1 }
+        i += 1
+    }
+    -1
+}
+
+// Advances past a `"` at `i`, updating string-nesting stacks (`str_depth`, `str_kind`:
+// 0 = plain `"..."`, 1 = triple `"""..."""`). Returns the new index, or -1 if
+// the scanner must fall back conservatively.
+priv cli_enter_quoted_string: fn(bytes: [U8], i: Int, str_depth: ^[Int], str_kind: ^[Int]) -> Int {
+    n: bytes.len()
+    if i + 2 < n && bytes[i + 1] == U8{34} && bytes[i + 2] == U8{34} {
+        str_depth.push(0)
+        str_kind.push(1)
+        return i + 3
+    }
+    if i > 0 && (bytes[i - 1] == U8{114} || bytes[i - 1] == U8{98}) && (i < 2 || !cli_is_ident_byte(bytes[i - 2])) {
+        return cli_skip_simple_string(bytes, i)
+    }
+    str_depth.push(0)
+    str_kind.push(0)
+    i + 1
+}
+
+// Advances one step inside a string literal (`str_depth[top] == 0`).
+// Returns the new index, or -1 if the scanner must fall back conservatively.
+priv cli_step_in_string: fn(bytes: [U8], i: Int, str_depth: ^[Int], str_kind: ^[Int]) -> Int {
+    n: bytes.len()
+    top: str_depth.len() - 1
+    b: bytes[i]
+    if b == U8{92} { return i + 2 }
+    if str_kind[top] == 1 {
+        if b == U8{34} && i + 2 < n && bytes[i + 1] == U8{34} && bytes[i + 2] == U8{34} {
+            if i + 3 < n && bytes[i + 3] == U8{34} { return i + 1 }
+            ^_: str_depth.pop()
+            ^_: str_kind.pop()
+            return i + 3
+        }
+        if b == U8{123} {
+            if i + 1 < n && bytes[i + 1] == U8{123} { return i + 2 }
+            str_depth[top] = 1
+            return i + 1
+        }
+        return i + 1
+    }
+    if b == U8{34} {
+        ^_: str_depth.pop()
+        ^_: str_kind.pop()
+        return i + 1
+    }
+    if b == U8{123} {
+        if i + 1 < n && bytes[i + 1] == U8{123} { return i + 2 }
+        str_depth[top] = 1
+        return i + 1
+    }
+    if b == U8{10} { return -1 }
+    i + 1
+}
+
+// back to `tool_stages.output_hooked(snapshot)`.
+priv source_may_have_output_hook: fn(source: String) -> Bool {
+    if !source.contains("#On") { return false }
+    bytes: source.bytes()
+    n: bytes.len()
+    ^str_depth: [Int]{}
+    ^str_kind: [Int]{}
+    ^i: 0
+    loop i < n {
+        top: str_depth.len() - 1
+        if top >= 0 && str_depth[top] == 0 {
+            next_i: cli_step_in_string(bytes, i, ^str_depth, ^str_kind)
+            if next_i < 0 { return true }
+            i = next_i
+            skip
+        }
+        b: bytes[i]
+        if b == U8{47} && i + 1 < n {
+            next: bytes[i + 1]
+            if next == U8{47} {
+                i += 2
+                loop i < n && bytes[i] != U8{10} { i += 1 }
+                skip
+            }
+            if next == U8{42} {
+                ^depth: 1
+                i += 2
+                loop i < n && depth > 0 {
+                    if bytes[i] == U8{47} && i + 1 < n && bytes[i + 1] == U8{42} {
+                        depth += 1
+                        i += 2
+                    } else if bytes[i] == U8{42} && i + 1 < n && bytes[i + 1] == U8{47} {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                skip
+            }
+        }
+        if b == U8{96} {
+            after: cli_skip_backtick_string(bytes, i)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{34} {
+            after: cli_enter_quoted_string(bytes, i, ^str_depth, ^str_kind)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{39} {
+            i += 1
+            if i < n && bytes[i] == U8{92} { i += 2 } else if i < n { i += 1 }
+            if i < n && bytes[i] == U8{39} { i += 1 } else { return true }
+            skip
+        }
+        if top >= 0 {
+            if b == U8{123} {
+                str_depth[top] = str_depth[top] + 1
+                i += 1
+                skip
+            }
+            if b == U8{125} {
+                str_depth[top] = str_depth[top] - 1
+                i += 1
+                skip
+            }
+        }
+        if b == U8{35} {
+            if i + 1 >= n { return true }
+            next_b: bytes[i + 1]
+            if next_b == U8{33} {
+                // `#!` (negated marker `#!Copy` or shebang `#!/...`) cannot be `#On`.
+                i += 2
+                skip
+            }
+            if next_b == U8{91} {
+                // `#[...]` marker group: only a candidate if `On` appears as a whole identifier inside.
+                ^j: i + 2
+                ^bdepth: 1
+                loop j < n && bdepth > 0 {
+                    jb: bytes[j]
+                    if jb == U8{91} {
+                        bdepth += 1
+                        j += 1
+                    } else if jb == U8{93} {
+                        bdepth -= 1
+                        j += 1
+                    } else if jb == U8{34} {
+                        after_s: cli_skip_simple_string(bytes, j)
+                        if after_s < 0 { return true }
+                        j = after_s
+                    } else if jb == U8{96} {
+                        after_bt: cli_skip_backtick_string(bytes, j)
+                        if after_bt < 0 { return true }
+                        j = after_bt
+                    } else if jb == U8{35} {
+                        return true
+                    } else if jb == U8{79} && j + 1 < n && bytes[j + 1] == U8{110} && !cli_is_ident_byte(bytes[j - 1]) && (j + 2 >= n || !cli_is_ident_byte(bytes[j + 2])) {
+                        return true
+                    } else {
+                        j += 1
+                    }
+                }
+                if bdepth != 0 { return true }
+                i = j
+                skip
+            }
+            if !cli_is_ident_start(next_b) { return true }
+            if i + 2 < n && next_b == U8{79} && bytes[i + 2] == U8{110} && (i + 3 >= n || !cli_is_ident_byte(bytes[i + 3])) {
+                return true
+            }
+        }
+        i += 1
+    }
+    str_depth.len() > 0
+}
+
+priv output_hooked_fast: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
+    ^hooks: false
+    ^spells_output: false
+    loop root in snapshot.roots {
+        loop file in root.files {
+            if !file.relative_path.ends_with(".jet") { skip }
+            if !spells_output && file.source.contains("output") { spells_output = true }
+            if !hooks && source_may_have_output_hook(file.source) { hooks = true }
+            if hooks && spells_output { return tool_stages.output_hooked(snapshot) }
+        }
+    }
+    false
+}
+
+// Conservative lexical pre-filter for `entry_package_may_have_build`:
+// returns false only when `source` cannot declare a `build: fn(...: Build)`
+// item outside comments and string literals.
+priv source_may_declare_build_fn: fn(source: String) -> Bool {
+    if !source.contains("build") || !source.contains("Build") { return false }
+    bytes: source.bytes()
+    n: bytes.len()
+    ^str_depth: [Int]{}
+    ^str_kind: [Int]{}
+    ^i: 0
+    loop i < n {
+        top: str_depth.len() - 1
+        if top >= 0 && str_depth[top] == 0 {
+            next_i: cli_step_in_string(bytes, i, ^str_depth, ^str_kind)
+            if next_i < 0 { return true }
+            i = next_i
+            skip
+        }
+        b: bytes[i]
+        if b == U8{47} && i + 1 < n {
+            next: bytes[i + 1]
+            if next == U8{47} {
+                i += 2
+                loop i < n && bytes[i] != U8{10} { i += 1 }
+                skip
+            }
+            if next == U8{42} {
+                ^depth: 1
+                i += 2
+                loop i < n && depth > 0 {
+                    if bytes[i] == U8{47} && i + 1 < n && bytes[i + 1] == U8{42} {
+                        depth += 1
+                        i += 2
+                    } else if bytes[i] == U8{42} && i + 1 < n && bytes[i + 1] == U8{47} {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                skip
+            }
+        }
+        if b == U8{96} {
+            after: cli_skip_backtick_string(bytes, i)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{34} {
+            after: cli_enter_quoted_string(bytes, i, ^str_depth, ^str_kind)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{39} {
+            i += 1
+            if i < n && bytes[i] == U8{92} { i += 2 } else if i < n { i += 1 }
+            if i < n && bytes[i] == U8{39} { i += 1 } else { return true }
+            skip
+        }
+        if top >= 0 {
+            if b == U8{123} {
+                str_depth[top] = str_depth[top] + 1
+                i += 1
+                skip
+            }
+            if b == U8{125} {
+                str_depth[top] = str_depth[top] - 1
+                i += 1
+                skip
+            }
+        }
+        if b == U8{35} && i + 1 < n && bytes[i + 1] == U8{123} { return true }
+        // Match exact identifier `build` followed by optional ws/comments, `:`, optional ws/comments, `fn`.
+        if b == U8{98} && i + 5 <= n && bytes[i + 1] == U8{117} && bytes[i + 2] == U8{105} && bytes[i + 3] == U8{108} && bytes[i + 4] == U8{100} && (i == 0 || !cli_is_ident_byte(bytes[i - 1])) && (i + 5 >= n || !cli_is_ident_byte(bytes[i + 5])) {
+            after_build: cli_skip_ws_and_comments(bytes, i + 5)
+            if after_build < n && bytes[after_build] == U8{58} {
+                after_colon: cli_skip_ws_and_comments(bytes, after_build + 1)
+                if after_colon + 2 <= n && bytes[after_colon] == U8{102} && bytes[after_colon + 1] == U8{110} && (after_colon + 2 >= n || !cli_is_ident_byte(bytes[after_colon + 2])) {
+                    return true
+                }
+            }
+            i += 5
+            skip
+        }
+        i += 1
+    }
+    str_depth.len() > 0
+}
+
+// Conservative lexical pre-filter for `sources_may_mark_profiled`:
+// returns false only when the exact identifier `Profiled` cannot appear outside
+// comments and string literals.
+priv source_may_mark_profiled: fn(source: String) -> Bool {
+    if !source.contains("Profiled") { return false }
+    bytes: source.bytes()
+    n: bytes.len()
+    ^str_depth: [Int]{}
+    ^str_kind: [Int]{}
+    ^i: 0
+    loop i < n {
+        top: str_depth.len() - 1
+        if top >= 0 && str_depth[top] == 0 {
+            next_i: cli_step_in_string(bytes, i, ^str_depth, ^str_kind)
+            if next_i < 0 { return true }
+            i = next_i
+            skip
+        }
+        b: bytes[i]
+        if b == U8{47} && i + 1 < n {
+            next: bytes[i + 1]
+            if next == U8{47} {
+                i += 2
+                loop i < n && bytes[i] != U8{10} { i += 1 }
+                skip
+            }
+            if next == U8{42} {
+                ^depth: 1
+                i += 2
+                loop i < n && depth > 0 {
+                    if bytes[i] == U8{47} && i + 1 < n && bytes[i + 1] == U8{42} {
+                        depth += 1
+                        i += 2
+                    } else if bytes[i] == U8{42} && i + 1 < n && bytes[i + 1] == U8{47} {
+                        depth -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                skip
+            }
+        }
+        if b == U8{96} {
+            after: cli_skip_backtick_string(bytes, i)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{34} {
+            after: cli_enter_quoted_string(bytes, i, ^str_depth, ^str_kind)
+            if after < 0 { return true }
+            i = after
+            skip
+        }
+        if b == U8{39} {
+            i += 1
+            if i < n && bytes[i] == U8{92} { i += 2 } else if i < n { i += 1 }
+            if i < n && bytes[i] == U8{39} { i += 1 } else { return true }
+            skip
+        }
+        if top >= 0 {
+            if b == U8{123} {
+                str_depth[top] = str_depth[top] + 1
+                i += 1
+                skip
+            }
+            if b == U8{125} {
+                str_depth[top] = str_depth[top] - 1
+                i += 1
+                skip
+            }
+        }
+        if b == U8{35} && i + 1 < n && bytes[i + 1] == U8{123} { return true }
+        // Match exact identifier `Profiled`.
+        if b == U8{80} && i + 8 <= n && bytes[i + 1] == U8{114} && bytes[i + 2] == U8{111} && bytes[i + 3] == U8{102} && bytes[i + 4] == U8{105} && bytes[i + 5] == U8{108} && bytes[i + 6] == U8{101} && bytes[i + 7] == U8{100} && (i == 0 || !cli_is_ident_byte(bytes[i - 1])) && (i + 8 >= n || !cli_is_ident_byte(bytes[i + 8])) {
+            return true
+        }
+        i += 1
+    }
+    str_depth.len() > 0
+}
+
+priv generated_may_contribute: fn(generated_modules: [shared4.GeneratedModule]) -> Bool {
+    loop generated in generated_modules {
+        if source_may_declare_build_fn(generated.source) { return true }
+        if source_may_mark_profiled(generated.source) { return true }
+    }
+    false
+}
+
+priv SnapshotScanFlags: struct {
+    hooked: Bool{false},
+    spells_output: Bool{false},
+    moment_candidate: Bool{false},
+    contributes: Bool{false},
+}
+
+priv snapshot_scan_flat_range: fn(snapshot: shared4.AuthorizedSourceSnapshot, root_ids: [Int], file_ids: [Int], start: Int, end: Int, want_hooked: Bool, want_moment: Bool) -> SnapshotScanFlags {
+    ^flags: SnapshotScanFlags{}
+    loop k in start..<end {
+        root_index: root_ids[k]
+        file_index: file_ids[k]
+        is_entry: snapshot.roots[root_index].identity == snapshot.entry_root_identity
+        is_root0: root_index == 0
+        file: snapshot.roots[root_index].files[file_index]
+        is_jet: file.relative_path.ends_with(".jet")
+        src: file.source
+        if is_jet {
+            if want_hooked {
+                if !flags.spells_output && src.contains("output") { flags.spells_output = true }
+                if !flags.hooked && source_may_have_output_hook(src) {
+                    flags.hooked = true
+                    if is_root0 && want_moment { flags.moment_candidate = true }
+                }
+            } else if is_root0 && want_moment && !flags.moment_candidate {
+                if source_may_have_output_hook(src) { flags.moment_candidate = true }
+            }
+        }
+        if !flags.contributes {
+            if (is_entry && source_may_declare_build_fn(src)) || source_may_mark_profiled(src) {
+                flags.contributes = true
+            }
+        }
+    }
+    flags
+}
+
+priv snapshot_scan_flat_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, root_ids: [Int], file_ids: [Int], bounds: [Int], at: Int, want_hooked: Bool, want_moment: Bool) -> SnapshotScanFlags {
+    last: bounds.len() - 2
+    if at > last { return SnapshotScanFlags{} }
+    if at == last {
+        return snapshot_scan_flat_range(snapshot, root_ids, file_ids, bounds[at], bounds[at + 1], want_hooked, want_moment)
+    }
+    ^merged: SnapshotScanFlags{}
+    scan_group: #Task(.Group) {
+        head: #Task snapshot_scan_flat_range(snapshot, root_ids, file_ids, bounds[at], bounds[at + 1], want_hooked, want_moment)
+        rest: snapshot_scan_flat_parts(snapshot, root_ids, file_ids, bounds, at + 1, want_hooked, want_moment)
+        h: threads_mod.compiler_threads_joined(head)
+        merged = SnapshotScanFlags{
+            hooked: h.hooked || rest.hooked,
+            spells_output: h.spells_output || rest.spells_output,
+            moment_candidate: h.moment_candidate || rest.moment_candidate,
+            contributes: h.contributes || rest.contributes,
+        }
+    }
+    merged
+}
+
+// Single fused scan of `snapshot.roots` computing output-hook, moment-hook,
+// and build-contribution pre-filters in parallel across all roots and files.
+priv snapshot_scan_request_flags: fn(snapshot: shared4.AuthorizedSourceSnapshot, want_hooked: Bool, want_moment: Bool, max_parts: Int) -> {hooked: Bool, has_moment: Bool, contributes: Bool} {
+    ^root_ids: [Int]{}
+    ^file_ids: [Int]{}
+    ^total: 0
+    loop root in snapshot.roots { total += root.files.len() }
+    if total == 0 { return {hooked: false, has_moment: false, contributes: false} }
+    root_ids.try_reserve(total) !! ()
+    file_ids.try_reserve(total) !! ()
+    loop root_index in 0..<snapshot.roots.len() {
+        n: snapshot.roots[root_index].files.len()
+        loop file_index in 0..<n {
+            root_ids.push(root_index)
+            file_ids.push(file_index)
+        }
+    }
+    parts: if max_parts > 1 && total >= 16 { if max_parts < total /% 8 { max_parts } else { total /% 8 } } else { 1 }
+    res: if parts <= 1 {
+        snapshot_scan_flat_range(snapshot, root_ids, file_ids, 0, total, want_hooked, want_moment)
+    } else {
+        ^bounds: [Int]{}
+        loop k in 0..<(parts + 1) { bounds.push(total * k /% parts) }
+        snapshot_scan_flat_parts(snapshot, root_ids, file_ids, bounds, 0, want_hooked, want_moment)
+    }
+    hooked: want_hooked && res.hooked && res.spells_output && tool_stages.output_hooked(snapshot)
+    has_moment: want_moment && res.moment_candidate && tool_stages.moment_hooks(snapshot).len() > 0
+    {hooked: hooked, has_moment: has_moment, contributes: res.contributes}
+}
+
+priv request_may_contribute: fn(request: shared4.CompileRequest) -> Bool {
+    snapshot: request.authorized_sources
+    loop root in snapshot.roots {
+        is_entry: root.identity == snapshot.entry_root_identity
+        loop file in root.files {
+            if is_entry && source_may_declare_build_fn(file.source) { return true }
+            if source_may_mark_profiled(file.source) { return true }
+        }
+    }
+    generated_may_contribute(request.generated_modules)
+}
+
 // The request of the executable compile of `snapshot` (compile_executable).
 executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableRequest Err! {
     ^selected: ^^request
@@ -4713,41 +5372,66 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     if options.profile != "" { selected.profile = options.profile.copy() }
     selected.artifact_build = options.command == "build"
     selected.deep_checks = options.deep_checks.copy()
-    // Overlap Core verification and embedded `core.jci` header loading (tiny
-    // scalar captures) with scanning `snapshot` for hooks on the main thread
-    // (borrowing `snapshot` with zero copy).
+    // Overlap Core verification, exports index, `core.jci` header, and
+    // `core.bodies` header loading with a single fused parallel scan of
+    // `snapshot` for hooks and build contributions.
     want_jci: !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && runtime_embedded()
     want_verify: core_bound == None && want_jci && !selected.core_entry && selected.core_tests == "" && !selected.every_core_body && !selected.build_args.contains("--rebuild-core") && !(selected.artifact_build && process_cmdline_words().contains("--rebuild-core"))
     tc: if want_verify { named_toolchain(snapshot.entry_path) } else { None }
-    verify_threads: Val(threads_mod.compiler_threads_limit(selected.compiler_threads))
+    req_limit: threads_mod.compiler_threads_limit(selected.compiler_threads)
+    verify_cap: if req_limit > 4 { req_limit - 2 } else { req_limit }
+    verify_threads: Val(verify_cap)
+    scan_parts: if req_limit > 4 { 4 } else { req_limit }
+    want_hooked: options.command == "build"
+    want_moment: !options.compiler_events && known_moment_hooks == None
     ^hooked: false
-    ^has_moment_hooks: false
+    ^has_moment_hooks: options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { false })
+    ^snapshot_contributes: false
     ^pre_core_bound: Bool?{None}
     ^pre_jci: CoreJCILent?{None}
     ^pre_exports_index: Shared<shared3.CoreExportsIndex>?{None}
+    ^pre_bodies: CoreBodiesLent?{None}
     want_exports: want_jci && core_bound != Val(false)
     if want_verify {
         req_prep: #Task(.Group) {
             verify_task: #Task maybe_verify_core(want_verify, tc, verify_threads)
             exports_task: #Task maybe_core_exports_index(want_exports)
-            hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
-            has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
+            scan_task: #Task snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
             pre_jci = maybe_core_jci_lend(want_jci)
+            pre_bodies = maybe_core_bodies_lend(want_exports)
+            scanned: threads_mod.compiler_threads_joined(scan_task)
+            hooked = scanned.hooked
+            if want_moment { has_moment_hooks = scanned.has_moment }
+            snapshot_contributes = scanned.contributes
             pre_core_bound = threads_mod.compiler_threads_joined(verify_task)
             pre_exports_index = threads_mod.compiler_threads_joined(exports_task)
         }
     } else if want_exports {
         req_prep_exports: #Task(.Group) {
             exports_task: #Task maybe_core_exports_index(true)
-            hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
-            has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
+            scan_task: #Task snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
             pre_jci = maybe_core_jci_lend(want_jci)
+            pre_bodies = maybe_core_bodies_lend(true)
+            scanned: threads_mod.compiler_threads_joined(scan_task)
+            hooked = scanned.hooked
+            if want_moment { has_moment_hooks = scanned.has_moment }
+            snapshot_contributes = scanned.contributes
             pre_exports_index = threads_mod.compiler_threads_joined(exports_task)
         }
+    } else if want_jci {
+        req_prep_jci: #Task(.Group) {
+            scan_task: #Task snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
+            pre_jci = maybe_core_jci_lend(true)
+            scanned: threads_mod.compiler_threads_joined(scan_task)
+            hooked = scanned.hooked
+            if want_moment { has_moment_hooks = scanned.has_moment }
+            snapshot_contributes = scanned.contributes
+        }
     } else {
-        hooked = options.command == "build" && tool_stages.output_hooked(snapshot)
-        has_moment_hooks = options.compiler_events || (if known_moment_hooks == .Val(h) { h.len() > 0 } else { tool_stages.moment_hooks(snapshot).len() > 0 })
-        pre_jci = maybe_core_jci_lend(want_jci)
+        scanned: snapshot_scan_request_flags(snapshot, want_hooked, want_moment, scan_parts)
+        hooked = scanned.hooked
+        if want_moment { has_moment_hooks = scanned.has_moment }
+        snapshot_contributes = scanned.contributes
     }
     // Hooks may change how this output's code is generated once it is
     // checked, so its check prepares for any choice.
@@ -4788,7 +5472,7 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     // Core and its registration image before that first load, with
     // exactly the deep-check policy the final compile will use.
     effective_bound: if core_bound == .Val(v) { Val(v) } else { pre_core_bound }
-    built_in: bind_request_core(^selected, snapshot.entry_path, effective_bound)
+    built_in: bind_request_core(^selected, snapshot.entry_path, effective_bound, has_toolchain: want_verify, known_toolchain: tc)
     if built_in {
         if ^^pre_jci == .Val(lent) {
             selected.host_hooks.core_jci = Val(^^lent.jci)
@@ -4803,12 +5487,17 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
         }
     }
     // A `jet build` compile already carries what its build generated.
-    contributed: contributed_request(selected, options.command != "build", color)!
-    if ^^contributed.refusal == .Val(refusal) {
-        return ExecutableRequest{request: ^^contributed.request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, refusal: Val(refusal)}
+    ^stock: true
+    ^compiled_request: if snapshot_contributes || generated_may_contribute(selected.generated_modules) {
+        contributed: contributed_request(selected, options.command != "build", color)!
+        if ^^contributed.refusal == .Val(refusal) {
+            return ExecutableRequest{request: ^^contributed.request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, refusal: Val(refusal)}
+        }
+        stock = contributed.stock
+        ^^contributed.request
+    } else {
+        ^^selected
     }
-    stock: contributed.stock
-    ^compiled_request: ^^contributed.request
     entry_option: build_options.options_value(options, "entry")
     if {
         entry != None -> {
@@ -4868,11 +5557,11 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
         compiled_request.host_hooks.core_seal = Val(CoreSealRead{})
         keep_level: shared5.native_level(options)
         keep_opt: shared5.opt_options2(keep_level, options)
-        if (cli_sys.get("JET_KEEP_DIRECT") ?? "") == "1" && compiled_request.incremental_dir == "" && keep_level <= 0 && !keep_opt.verify && !keep_opt.stress && keep_opt.dump == "" && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" {
+        if compiled_request.incremental_dir == "" && keep_level <= 0 && !keep_opt.verify && !keep_opt.stress && keep_opt.dump == "" && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" {
             compiled_request.allow_keep_direct = true
         }
     }
-    ExecutableRequest{request: ^^compiled_request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock}
+    ExecutableRequest{request: ^^compiled_request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock, pre_bodies: ^^pre_bodies}
 }
 
 // jet_cli_compile_prepared for the native executable route under the build
@@ -4890,15 +5579,36 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
 // tasks, so its next compile would run beside the last one's state, and the
 // heap keeps the pages that overlap took.
 compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}, build_log: ^^Sender<shared4.ComptimeInputRecord>?{None}, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableCompiled Err! {
-    if prepared == {
-        .Refused(output) -> ExecutableCompiled.Refused{output: output}
+    if ^^prepared == {
+        .Refused(output) -> ExecutableCompiled.Refused{output: ^^output}
         .Prepared(request, snapshot) -> {
+            if trace_sink == .Val(sink) { sink.begin("cli.request", "", -1, -1) }
             asked: executable_request(^^request, snapshot, entry, options, trace_sink, color, core_bound, release_aside, known_moment_hooks: known_moment_hooks)!
-            if ^^asked.refusal == .Val(output) { return ExecutableCompiled.Refused{output: output} }
+            if ^^asked.refusal == .Val(output) {
+                if trace_sink == .Val(sink) { sink.end("cli.request", -1) }
+                return ExecutableCompiled.Refused{output: output}
+            }
             ^compiled_request: ^^asked.request
             if asked.built_in {
-                if core_bodies_lend(^compiled_request) == .Val(problem) { return ExecutableCompiled.Refused{output: ice2(problem)} }
+                if ^^asked.pre_bodies == .Val(lent_bodies) {
+                    if !compiled_request.deep_checks.all && compiled_request.deep_checks.scopes.len() == 0 {
+                        if ^^lent_bodies.problem == .Val(problem) {
+                            if trace_sink == .Val(sink) { sink.end("cli.request", -1) }
+                            return ExecutableCompiled.Refused{output: ice2(problem)}
+                        }
+                        if ^^lent_bodies.bodies == .Val(bodies) {
+                            ^b: ^^bodies
+                            b.head.context = core_bodies_context(b.head.context, compiled_request.profile)
+                            compiled_request.host_hooks.core_bodies = Val(^^b)
+                            compiled_request.host_hooks.core_bodies_records = ^^lent_bodies.records
+                        }
+                    }
+                } else if core_bodies_lend(^compiled_request) == .Val(problem) {
+                    if trace_sink == .Val(sink) { sink.end("cli.request", -1) }
+                    return ExecutableCompiled.Refused{output: ice2(problem)}
+                }
             }
+            if trace_sink == .Val(sink) { sink.end("cli.request", -1) }
             compiler_threads: compiled_request.compiler_threads
             ^front: lowering_inputs2(compiled_request, trace_sink)!
             if asked.hooked {
@@ -4930,10 +5640,13 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
 verified_core_binding: fn(toolchain: String?, max_threads: Int?{None}) -> Bool {
     if !runtime_embedded() { return false }
     root: toolchain.copy() ?? return true
+    cores: max_threads ?? cli_sys.cpu_count()
+    inv_threads: Val(if cores >= 4 { cores /% 4 } else { 1 })
+    tree_threads: Val(if cores >= 4 { cores - cores /% 4 } else { 1 })
     ^matches: false
     verify: #Task(.Group) {
-        inventory: #Task core_inventory_matches(root, max_threads)
-        sources: core_tree_matches(root, max_threads)
+        inventory: #Task core_inventory_matches(root, inv_threads)
+        sources: core_tree_matches(root, tree_threads)
         complete: threads_mod.compiler_threads_joined(inventory)
         matches = sources && complete
     }
@@ -5007,22 +5720,16 @@ snapshot_file_count: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Int {
 // folder, and `appended` overlays only add code to the files they replace,
 // as jet_cli_prepare_snapshot says.
 prepare_overlays: fn(anchor: String, entry: String, overlays: [source_documents.SourceDocument], color: Bool, threads: Int?, mode: shared4.CompileMode, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> Prepared {
-    if prepare_snapshot(anchor, entry, overlays, color, alone, target, appended, ignore_outside_overlays, threads: threads) == {
-        .Refused(output) -> Prepared.Refused{output: output}
-        .Held(snapshot) -> prepare_request(snapshot, color, threads, mode)
+    snapshotted: prepare_snapshot(anchor, entry, overlays, color, alone, target, appended, ignore_outside_overlays, threads: threads)
+    if ^^snapshotted == {
+        .Refused(output) -> Prepared.Refused{output: ^^output}
+        .Held(snapshot) -> prepare_request_owned(^^snapshot, color, threads, mode)
     }
 }
 
-// The request that compiles `snapshot` against the Core sources of the
-// toolchain of `core_input` (the snapshot's entry when `None`); `core_tests`
-// as JetDriverCompileRequest.core_tests, its row compiled from
-// `core_tested_source` when given (the file with its doctest claims,
-// Doctests.jet); `core_entry` when the snapshot's entry is a root the
-// toolchain wrote to reach Core itself (JetDriverCompileRequest.core_entry).
-// The organization's gate policy (`JET_ORG_UNSAFE_POLICY`) is
-// its outermost policy rung; a configured policy that can't be read is
-// refused (E3109), never skipped.
-prepare_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, threads: Int?, mode: shared4.CompileMode, core_input: String?{None}, core_tests: String{""}, core_tested_source: String?{None}, core_entry: Bool{false}) -> Prepared {
+// Owned-move variant of `prepare_request`: transfers `snapshot` directly into
+// `Prepared.snapshot` without a second full-repo `snapshot.copy()`.
+prepare_request_owned: fn(snapshot: ^^shared4.AuthorizedSourceSnapshot, color: Bool, threads: Int?, mode: shared4.CompileMode, core_input: String?{None}, core_tests: String{""}, core_tested_source: String?{None}, core_entry: Bool{false}) -> Prepared {
     ^core_sources: if core_sources2(core_input ?? snapshot.entry_path) == {
         .Loaded(sources) -> sources
         .Missing(what, fix) -> {
@@ -5044,13 +5751,26 @@ prepare_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, thr
             return Prepared.Refused{output: verbs.VerbOutput{stdout: "", stderr: verbs.report_problems("", "", error.diagnostics, color, true), exit_code: verbs.EXIT_USER_ERROR2}}
         }
     }
-    ^request: driver_request(snapshot, core_sources, threads, mode)
+    ^request: driver_request(snapshot, ^^core_sources, threads, mode)
     request.organization_policy = ^^organization.declarations
     request.organization_deny = ^^organization.deny
     request.organization_source = ^^organization.source
     request.core_tests = core_tests.copy()
     request.core_entry = core_entry
-    Prepared.Prepared{request: ^^request, snapshot: snapshot.copy()}
+    Prepared.Prepared{request: ^^request, snapshot: ^^snapshot}
+}
+
+// The request that compiles `snapshot` against the Core sources of the
+// toolchain of `core_input` (the snapshot's entry when `None`); `core_tests`
+// as JetDriverCompileRequest.core_tests, its row compiled from
+// `core_tested_source` when given (the file with its doctest claims,
+// Doctests.jet); `core_entry` when the snapshot's entry is a root the
+// toolchain wrote to reach Core itself (JetDriverCompileRequest.core_entry).
+// The organization's gate policy (`JET_ORG_UNSAFE_POLICY`) is
+// its outermost policy rung; a configured policy that can't be read is
+// refused (E3109), never skipped.
+prepare_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, threads: Int?, mode: shared4.CompileMode, core_input: String?{None}, core_tests: String{""}, core_tested_source: String?{None}, core_entry: Bool{false}) -> Prepared {
+    prepare_request_owned(snapshot.copy(), color, threads, mode, core_input: core_input, core_tests: core_tests, core_tested_source: core_tested_source, core_entry: core_entry)
 }
 
 // `jet check Core`'s entry: one import of each public Core module, under an

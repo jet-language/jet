@@ -1,0 +1,311 @@
+// The linear-memory stack each defined function of an emitted module lays
+// out, read from the module's bytes: the WebAssembly side of worst-case stack
+// evidence (`jet inspect memory`, `!Mem.Stack(above: N)`), as JetIR
+// X64Stack.jet reads the x86-64 side. Jet's web code generator grows its
+// stack through one stack pointer global (JetWeb Emit.jet WEB_GLOBAL_SP). A
+// frame of N bytes is the prologue
+//     global.get sp; i64.const N; i64.sub; local.tee f; global.set sp
+// (JetWeb Select.jet web_select_body), and each restore is
+//     local.get f; i64.const N; i64.add; global.set sp
+// (web_epilogue), with `f` never overwritten elsewhere in the body. A leaf's
+// scratch words below the pointer (JetWeb Leaf.jet web_scratch) are
+// `global.get sp; i64.const K; i64.sub` with no write of the pointer; they
+// add K. Any other read or write of the stack pointer (including a dynamic
+// offset such as `global.get sp; local.get x; i64.sub`) is a frame this
+// checker cannot read: the function's frame is unknown (`own = -1`).
+//
+// Scope: a bound from these frames covers the stack the module(s) lay out in
+// linear memory. The engine's own stack beneath it (its value stack, locals
+// and native frames) is not fixed by the module's bytes, so no bound read
+// here claims it.
+//
+// Soundness across imports and indirect calls:
+// - `wasm_frames(wm, sp)` checks one emitted module in isolation. Any call
+//   to an imported function (including `rt.*` runtime imports, whose frames
+//   share linear memory) and any `call_indirect` / `return_call_indirect`
+//   (whose shared table holds other modules' slots) marks the caller
+//   `unknown: true` so no consumer can claim `proved` for a path crossing
+//   unread frames.
+// - `wasm_frames_program(program, runtime, sp)` decodes both JetWeb's program
+//   module and its runtime module into one call graph over the shared linear
+//   stack. Calls from `program` to `rt.<name>` resolve to the matching
+//   defined export in `runtime` so runtime frames are included directly. Any
+//   remaining unresolved import (`host.*`, `c.*`, or missing `rt.*`) marks
+//   the caller `unknown: true`. Any `call_indirect` / `return_call_indirect`
+//   goes through one extra node after all defined functions whose callees are
+//   the taken defined functions of both modules, and marks the caller
+//   `unknown: true` whenever the table is not provably closed over those
+//   defined functions (an imported or exported table, a table mutation
+//   instruction, a taken imported function, or no taken function).
+use {
+    module_mod: "Module.jet"
+    opcodes
+}
+
+Frames: struct {
+    // Per defined function (code section order; in `wasm_frames_program`,
+    // the program module's functions followed by the runtime module's): its
+    // own frame bytes, -1 when a read or write of the stack pointer is not a
+    // frame this checker reads.
+    own: [Int],
+    // Per defined function, then the indirect node: the callee rows, defined
+    // function rows, or own.len() for the indirect node.
+    edges: [[Int]],
+    // Per defined function: it calls through a table.
+    dynamic: [Bool],
+    // Per defined function: the unresolved imported functions it calls,
+    // `module.name`, sorted.
+    imports: [[String]],
+    // Per defined function: the module byte offset of the first stack
+    // pointer read or write it cannot read, -1 for none.
+    unread: [Int],
+    // Per defined function: true when any frame along a call out of this
+    // function is unread (unreadable `sp` read/write, unresolved import, or
+    // an indirect call whose table is not provably closed over the decoded
+    // defined functions). A consumer must never label a path reaching an
+    // `unknown` function as `proved`.
+    unknown: [Bool],
+}
+
+FrameOwn: struct {
+    bytes: Int,
+    unread: Int,
+}
+
+// The frames of one emitted module `wm` in isolation, `sp` its stack pointer
+// global's index (JetWeb imports it first: Emit.jet WEB_GLOBAL_SP). Every
+// imported call (`rt.*`, `host.*`, `c.*`) and every `call_indirect` marks
+// its caller `unknown` because no runtime module is decoded alongside `wm`.
+frames: fn(wm: module_mod.Module, sp: Int) -> Frames {
+    count: wm.codes.len()
+    ^taken: [Int]{}
+    ^seen: ([loop _ in 0..<count { false }])
+    _: collect_taken(wm, 0, ^taken, ^seen)
+    ^out: Frames{own: [Int]{}, edges: [[Int]]{}, dynamic: [Bool]{}, imports: [[String]]{}, unread: [Int]{}, unknown: [Bool]{}}
+    walk_module(^out, wm, 0, count, sp, true, false, wm, 0, 0)
+    out.edges.push(^^taken)
+    out
+}
+
+// The combined frames of JetWeb's emitted `program` module and its emitted
+// `runtime` module over their shared linear stack and `sp` global. Defined
+// functions are indexed `0..<program.codes.len()` for `program`, followed by
+// `program.codes.len()..<program.codes.len() + runtime.codes.len()` for
+// `runtime`. Calls from `program` into `rt.<name>` resolve to `runtime`'s
+// exported defined functions; all other imports (`host.*`, `c.*`, unresolved
+// `rt.*`) remain in `imports` and mark their caller `unknown`.
+combined: fn(program: module_mod.Module, runtime: module_mod.Module, sp: Int) -> Frames {
+    p_count: program.codes.len()
+    r_count: runtime.codes.len()
+    r_imported: runtime.imported(module_mod.EXTERN_FUNC)
+    total: p_count + r_count
+    ^taken: [Int]{}
+    ^seen: ([loop _ in 0..<total { false }])
+    p_takes_import: collect_taken(program, 0, ^taken, ^seen)
+    r_takes_import: collect_taken(runtime, p_count, ^taken, ^seen)
+    table_open: p_takes_import || r_takes_import || taken.len() == 0 || table_open_in(program) || table_open_in(runtime)
+    ^out: Frames{own: [Int]{}, edges: [[Int]]{}, dynamic: [Bool]{}, imports: [[String]]{}, unread: [Int]{}, unknown: [Bool]{}}
+    walk_module(^out, program, 0, total, sp, table_open, true, runtime, r_imported, p_count)
+    walk_module(^out, runtime, p_count, total, sp, table_open, false, runtime, 0, 0)
+    out.edges.push(^^taken)
+    out
+}
+
+// Walks one module `wm`'s defined functions into `frames` at row offset
+// `base_row`, with the indirect node at `indirect_node`. When `has_runtime`
+// is true, `rt.<name>` imports resolve to `runtime`'s defined exports at row
+// offset `rt_base_row`.
+walk_module: fn(
+    out: ^Frames,
+    wm: module_mod.Module,
+    base_row: Int,
+    indirect_node: Int,
+    sp: Int,
+    dynamic_unknown: Bool,
+    has_runtime: Bool,
+    runtime: module_mod.Module,
+    r_imported: Int,
+    rt_base_row: Int,
+) {
+    ^func_imports: [Int]{}
+    loop index in 0..<wm.imports.len() {
+        if wm.imports[index].kind == module_mod.EXTERN_FUNC { func_imports.push(index) }
+    }
+    imported: func_imports.len()
+    count: wm.codes.len()
+    loop code in wm.codes {
+        ^callees: [Int]{}
+        ^reached: [String]{}
+        ^dynamic: false
+        loop k in 0..<code.op.len() {
+            op: code.op[k]
+            if op == opcodes.OP_CALL || op == opcodes.OP_RETURN_CALL {
+                callee: code.a[k]
+                row: callee - imported
+                if {
+                    callee >= 0 && callee < imported -> {
+                        imp_idx: func_imports[callee]
+                        ^resolved: -1
+                        if has_runtime && wm.imports[imp_idx].module_name == "rt" {
+                            resolved = runtime_export(runtime, r_imported, rt_base_row, wm.imports[imp_idx].name)
+                        }
+                        if resolved >= 0 {
+                            if !callees.contains(resolved) { callees.push(resolved) }
+                        } else {
+                            label: "{wm.imports[imp_idx].module_name}.{wm.imports[imp_idx].name}"
+                            if !reached.contains(label) { reached.push(label) }
+                        }
+                    }
+                    row >= 0 && row < count -> {
+                        target: base_row + row
+                        if !callees.contains(target) { callees.push(target) }
+                    }
+                    else -> {}
+                }
+            }
+            if op == opcodes.OP_CALL_INDIRECT || op == opcodes.OP_RETURN_CALL_INDIRECT { dynamic = true }
+        }
+        if dynamic && !dynamic_unknown { callees.push(indirect_node) }
+        reached.sort()
+        own: frame_own(code, sp)
+        is_unknown: own.bytes < 0 || reached.len() > 0 || (dynamic && dynamic_unknown)
+        out.own.push(own.bytes)
+        out.unread.push(own.unread)
+        out.edges.push(^^callees)
+        out.dynamic.push(dynamic)
+        out.imports.push(^^reached)
+        out.unknown.push(is_unknown)
+    }
+}
+
+// Combined row index of `runtime`'s defined function exported as `name`, or
+// -1 when `runtime` does not export a defined function with that name.
+runtime_export: fn(runtime: module_mod.Module, r_imported: Int, rt_base_row: Int, name: String) -> Int {
+    r_count: runtime.codes.len()
+    loop entry in runtime.exports {
+        if entry.kind == module_mod.EXTERN_FUNC && entry.name == name {
+            row: entry.index - r_imported
+            if row >= 0 && row < r_count { return rt_base_row + row }
+            return -1
+        }
+    }
+    -1
+}
+
+// Collects defined function rows taken by `wm` (elems, global inits,
+// `ref.func`) at offset `base_row`. Returns true if any reference targets an
+// imported function rather than a defined function.
+collect_taken: fn(wm: module_mod.Module, base_row: Int, taken: ^[Int], seen: ^[Bool]) -> Bool {
+    imported: wm.imported(module_mod.EXTERN_FUNC)
+    ^takes_import: false
+    loop elem in wm.elems {
+        loop item in elem.items {
+            if item >= 0 && item < imported { takes_import = true }
+            if item >= imported { take_row(^taken, ^seen, base_row + (item - imported)) }
+        }
+    }
+    loop global in wm.globals {
+        if global.init.op == opcodes.OP_REF_FUNC {
+            idx: global.init.value
+            if idx >= 0 && idx < imported { takes_import = true }
+            if idx >= imported { take_row(^taken, ^seen, base_row + (idx - imported)) }
+        }
+    }
+    loop code in wm.codes {
+        loop k in 0..<code.op.len() {
+            if code.op[k] == opcodes.OP_REF_FUNC {
+                idx: code.a[k]
+                if idx >= 0 && idx < imported { takes_import = true }
+                if idx >= imported { take_row(^taken, ^seen, base_row + (idx - imported)) }
+            }
+        }
+    }
+    takes_import
+}
+
+// Whether `wm`'s function table(s) can receive entries outside static elem
+// initialization of decoded defined functions (imported/exported table, or a
+// table-mutating instruction).
+table_open_in: fn(wm: module_mod.Module) -> Bool {
+    if wm.imported(module_mod.EXTERN_TABLE) > 0 { return true }
+    loop entry in wm.exports {
+        if entry.kind == module_mod.EXTERN_TABLE { return true }
+    }
+    loop code in wm.codes {
+        loop k in 0..<code.op.len() {
+            op: code.op[k]
+            if op == opcodes.OP_TABLE_SET || op == opcodes.OP_TABLE_INIT || op == opcodes.OP_TABLE_COPY || op == opcodes.OP_TABLE_GROW || op == opcodes.OP_TABLE_FILL {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Records defined function row `row` as taken, once.
+take_row: fn(taken: ^[Int], seen: ^[Bool], row: Int) {
+    if row < 0 || row >= seen.len() || seen[row] { return }
+    seen[row] = true
+    taken.push(row)
+}
+
+// The frame one body lays out: its prologue's N plus its deepest constant
+// scratch K. Every read and write of `sp` must match a recognized prologue,
+// restore or constant scratch sequence; any dynamic `sp` read/write or
+// clobber of the saved frame-base local returns `bytes = -1`.
+frame_own: fn(code: module_mod.Code2, sp: Int) -> FrameOwn {
+    n: code.op.len()
+    ^frame: 0
+    ^local: -1
+    ^prologue_tee: -1
+    ^scratch: 0
+    loop k in 0..<n {
+        op: code.op[k]
+        if op == opcodes.OP_GLOBAL_SET && code.a[k] == sp {
+            if frame == 0 && frame_prologue(code, sp, k) {
+                frame = code.a[k - 3]
+                local = code.a[k - 1]
+                prologue_tee = k - 1
+                skip
+            }
+            if frame > 0 && frame_restore(code, k, local, frame) { skip }
+            return FrameOwn{bytes: -1, unread: code.at[k]}
+        }
+        if op == opcodes.OP_GLOBAL_GET && code.a[k] == sp {
+            // A prologue's read is validated when the loop visits its `global.set sp`.
+            if k + 4 < n && frame_prologue(code, sp, k + 4) { skip }
+            // Constant leaf scratch: `global.get sp; i64.const K; i64.sub` with K >= 0.
+            if k + 2 < n && code.op[k + 1] == opcodes.OP_I64_CONST && code.op[k + 2] == opcodes.OP_I64_SUB {
+                words: code.a[k + 1]
+                if words < 0 { return FrameOwn{bytes: -1, unread: code.at[k]} }
+                if words > scratch { scratch = words }
+                skip
+            }
+            // Any other `global.get sp` (such as a dynamic scratch offset
+            // `global.get sp; local.get x; i64.sub`) cannot be bounded.
+            return FrameOwn{bytes: -1, unread: code.at[k]}
+        }
+    }
+    if frame > 0 {
+        loop k in 0..<n {
+            op: code.op[k]
+            if k != prologue_tee && (op == opcodes.OP_LOCAL_SET || op == opcodes.OP_LOCAL_TEE) && code.a[k] == local {
+                return FrameOwn{bytes: -1, unread: code.at[k]}
+            }
+        }
+    }
+    FrameOwn{bytes: frame + scratch, unread: -1}
+}
+
+// Whether the `global.set sp` at `k` ends a prologue of a positive size.
+frame_prologue: fn(code: module_mod.Code2, sp: Int, k: Int) -> Bool {
+    if k < 4 { return false }
+    code.op[k - 4] == opcodes.OP_GLOBAL_GET && code.a[k - 4] == sp && code.op[k - 3] == opcodes.OP_I64_CONST && code.a[k - 3] > 0 && code.op[k - 2] == opcodes.OP_I64_SUB && code.op[k - 1] == opcodes.OP_LOCAL_TEE
+}
+
+// Whether the `global.set sp` at `k` restores the frame `frame` the
+// prologue saved in `local`.
+frame_restore: fn(code: module_mod.Code2, k: Int, local: Int, frame: Int) -> Bool {
+    if k < 3 { return false }
+    code.op[k - 3] == opcodes.OP_LOCAL_GET && code.a[k - 3] == local && code.op[k - 2] == opcodes.OP_I64_CONST && code.a[k - 2] == frame && code.op[k - 1] == opcodes.OP_I64_ADD
+}

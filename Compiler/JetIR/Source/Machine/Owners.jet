@@ -28,7 +28,8 @@ set_state: fn(w: ^Work, s: I64, v: I64) {
         }
         w.leader = s
     }
-    if was == v { return }
+    eff: if was < 0 { w.vals[-1 - was].state } else { was }
+    if eff == v { return }
     if was >= SHARED {
         // it gets something new: the old thing stays with its other names
         ^k: was - SHARED
@@ -75,8 +76,24 @@ check_read: fn(w: ^Work, s: I64) {
     if s < 0 || w.left { return }
     of: w.vals[s].state
     v: if of < 0 { w.vals[-1 - of].state } else { of }
-    if v == 0 || v == 2 { w.found += 1 }
-    if v == 3 { w.maybe += 1 }
+    if v == 0 || v == 2 {
+        if w.found == 0 {
+            w.found_slot = s
+            w.found_site = 1
+            w.found_state = v
+            w.found_row = w.rows.len()
+        }
+        w.found += 1
+    }
+    if v == 3 {
+        if w.found == 0 && w.maybe == 0 {
+            w.found_slot = s
+            w.found_site = 4
+            w.found_state = v
+            w.found_row = w.rows.len()
+        }
+        w.maybe += 1
+    }
 }
 
 // The bytes at address s are written: a record that was freed is filled again.
@@ -146,7 +163,9 @@ owners_jump: fn(w: ^Work, depth: I64) {
 
 // One value on two ways. Made on one of them only: fine to read on that way's
 // word, but in a loop it would have to live from turn to turn, which no range says.
-both: fn(w: Work, a: I64, b: I64) -> I64 {
+both: fn(w: Work, a_in: I64, b_in: I64) -> I64 {
+    a: if a_in < 0 { w.vals[-1 - a_in].state } else { a_in }
+    b: if b_in < 0 { w.vals[-1 - b_in].state } else { b_in }
     if a == b { return a }
     if whole(a) && whole(b) { return 1 }
     if a > 0 && b > 0 { return 3 }

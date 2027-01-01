@@ -1,0 +1,62 @@
+// The launcher supplies an aligned shared arena, a frozen table of one word
+// per RuntimeInterface row and the recording turn counter before spawning
+// carriers. All three remain live until the last carrier exits. No env key
+// inside the program can disarm a recording or change a row to Pass.
+DOOR_PASS: I64{0}
+DOOR_OVERLAY: I64{1}
+DOOR_STOP: I64{2}
+
+^door_world: I64{0}
+
+// Header: lock, capacity, committed cursor, last record offset, stopped
+// flag, class table pointer, row count, turn pointer, finished. Unfinished
+// (including a killed carrier mid-record) is never an applicable plan.
+door_world_start: fn(arena: I64, capacity: I64, classes: I64, rows: I64, turns: I64) -> Bool {
+    if (door_world != I64{0} || arena == I64{0} || capacity < I64{512} || capacity > I64{1073741824}) { return false }
+    if (classes == I64{0} || rows <= I64{0} || rows > I64{1048576} || turns == I64{0}) { return false }
+    if ((arena & I64{7}) != I64{0} || (classes & I64{7}) != I64{0} || (turns & I64{7}) != I64{0}) { return false }
+    thread_zero(arena, I64{80})
+    sync_store(wrapping(arena + I64{8}), capacity)
+    sync_store(wrapping(arena + I64{16}), I64{80})
+    sync_store(wrapping(arena + I64{40}), classes)
+    sync_store(wrapping(arena + I64{48}), rows)
+    sync_store(wrapping(arena + I64{56}), turns)
+    #Raw("install once during single-threaded runtime startup") {
+        door_world = arena
+    }
+    true
+}
+
+// The door caller may reach the host only on PASS. An unknown row, an
+// unsupported operation on an overlay row, and a full arena all fail closed.
+#Inline(Always) door_world_class: fn(row: I64) -> I64 {
+    root: door_world
+    if (root == I64{0}) { return DOOR_PASS }
+    if (row < I64{0} || row >= sync_load(wrapping(root + I64{48}))) { return DOOR_STOP }
+    table: sync_load(wrapping(root + I64{40}))
+    kind: sync_load(wrapping(table + row * I64{8}))
+    if (kind == DOOR_PASS || kind == DOOR_OVERLAY) { return kind }
+    DOOR_STOP
+}
+
+door_world_lock: fn(root: I64) {
+    loop sync_cas(root, I64{0}, I64{1}) != I64{0} {
+        ^_: sync_wait(root, I64{1}, sync_deadline(REPLAY_POLL_NS))
+    }
+}
+
+door_world_unlock: fn(root: I64) {
+    sync_store(root, I64{0})
+    sync_wake(root, I64{1})
+}
+
+// Called only after a clean program return and all carrier joins.
+door_world_finish: fn() {
+    root: door_world
+    if (root == I64{0}) { return }
+    door_world_lock(root)
+    if (sync_load(wrapping(root + I64{32})) == I64{0}) {
+        sync_store(wrapping(root + I64{64}), I64{1})
+    }
+    door_world_unlock(root)
+}

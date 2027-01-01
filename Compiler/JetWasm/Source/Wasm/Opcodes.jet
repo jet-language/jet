@@ -79,6 +79,11 @@ OP_CALL: 0x10
 
 OP_CALL_INDIRECT: 0x11
 
+// The tail calls: only the table of emitted modules (OpTable.emitted) has them.
+OP_RETURN_CALL: 0x12
+
+OP_RETURN_CALL_INDIRECT: 0x13
+
 OP_DROP: 0x1a
 
 OP_SELECT: 0x1b
@@ -110,6 +115,10 @@ OP_I64_CONST: 0x42
 OP_F32_CONST: 0x43
 
 OP_F64_CONST: 0x44
+
+OP_I64_ADD: 0x7c
+
+OP_I64_SUB: 0x7d
 
 OP_REF_NULL: 0xd0
 
@@ -262,8 +271,8 @@ op_rows: fn() -> [OpInfo] {
         op2("i64.clz", 0x79, IMM_NONE, "l:l"),
         op2("i64.ctz", 0x7a, IMM_NONE, "l:l"),
         op2("i64.popcnt", 0x7b, IMM_NONE, "l:l"),
-        op2("i64.add", 0x7c, IMM_NONE, "ll:l"),
-        op2("i64.sub", 0x7d, IMM_NONE, "ll:l"),
+        op2("i64.add", OP_I64_ADD, IMM_NONE, "ll:l"),
+        op2("i64.sub", OP_I64_SUB, IMM_NONE, "ll:l"),
         op2("i64.mul", 0x7e, IMM_NONE, "ll:l"),
         op2("i64.div_s", 0x7f, IMM_NONE, "ll:l"),
         op2("i64.div_u", 0x80, IMM_NONE, "ll:l"),
@@ -369,8 +378,21 @@ OpTable: struct {
     names: names_mod.NameTable,
     by_name: [Int],
 
-    new: fn() -> OpTable {
-        rows: op_rows()
+    // The plugin engine's table: the accepted subset, no tail calls.
+    new: fn() -> OpTable { OpTable.of(op_rows()) }
+
+    // The table of the modules Jet's web code generator emits (JetWeb
+    // Select.jet): the plugin engine's, plus the tail calls it selects
+    // (Emit.jet web_return_call). Only the frame checker (Frames.jet) decodes
+    // with it; the plugin engine still refuses tail calls.
+    emitted: fn() -> OpTable {
+        ^rows: op_rows()
+        rows.push(op2("return_call", OP_RETURN_CALL, IMM_FUNC, ""))
+        rows.push(op2("return_call_indirect", OP_RETURN_CALL_INDIRECT, IMM_CALL_INDIRECT, ""))
+        OpTable.of(^^rows)
+    }
+
+    of: fn(rows: ^^[OpInfo]) -> OpTable {
         ^by_op: [Int:Int]{}
         ^names: names_mod.name_column_table(rows.len())
         ^by_name: names_mod.name_column(rows.len())

@@ -257,13 +257,30 @@ flow_innermost: fn(flow: Flow) -> Int {
     at
 }
 
+// The `depth_up`-th enclosing loop (0 = innermost), or -1.
+flow_loop_at: fn(flow: Flow, depth_up: Int) -> Int {
+    ^at: flow.kind.len() - 1
+    ^need: depth_up
+    loop at >= 0 {
+        if flow.kind[at] == FRAME_LOOP || flow.kind[at] == FRAME_FOREVER {
+            if need == 0 { return at }
+            need -= 1
+        }
+        at -= 1
+    }
+    -1
+}
+
 // This way ends in block `block`: 0 leaves the innermost loop, 1 starts its
-// next round, 2 leaves the function. False as for flow_exit.
+// next round, 2 leaves the function; 3+2*(k-1) / 4+2*(k-1) break/skip the k-th
+// enclosing loop. False as for flow_exit.
 flow_end: fn(flow: ^Flow, block: U32, how: U32) -> Bool {
-    if !flow.ended && how < U32{2} {
-        at: flow_innermost(flow)
+    if !flow.ended && how != U32{2} {
+        depth_up: if how < U32{2} { 0 } else { (Int{how} - 1) /% 2 }
+        is_break: if how < U32{2} { how == U32{0} } else { (how & U32{1}) == U32{1} }
+        at: flow_loop_at(flow, depth_up)
         if at < 0 { return false }
-        if how == U32{0} { flow_way(^flow, at) } else if !flow_round(flow, at) { return false }
+        if is_break { flow_way(^flow, at) } else if !flow_round(flow, at) { return false }
     }
     // `value ?? return` goes on when there is a value.
     if block == flow.here { flow.ended = true }

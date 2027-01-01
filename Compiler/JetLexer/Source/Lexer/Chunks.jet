@@ -104,11 +104,11 @@ lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identi
     LexedChunks{chunks: ^^chunks, has_fences: has_fences}
 }
 
-// The one-thread lex of `source` with its newline table and one run.
+// The one-thread lex of `source` with its single-pass newline table and one run.
 lexed_threads_single: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> LexedThreads {
-    lexed: terminators.lex_with_terminators(source, config_surface, allow_reserved_identifiers)
-    count: lexed.tokens.len()
-    LexedThreads{lexed: ^^lexed, line_starts: line_starts2(source, 0, source.len(), true), runs: [Int]{0, count}}
+    out: terminators.lex_with_terminators_and_lines(source, config_surface, allow_reserved_identifiers)
+    count: out.lexed.tokens.len()
+    LexedThreads{lexed: ^^out.lexed, line_starts: ^^out.line_starts, runs: [Int]{0, count}}
 }
 
 // The starts of the lines that begin inside `source[from..<to]`: line 1 when
@@ -117,33 +117,7 @@ line_starts2: fn(source: [U8], from: Int, to: Int, first: Bool) -> [Int] {
     ^starts: [Int]{}
     if to > from { starts.try_reserve((to - from) /% 32 + 2) !! () }
     if first { starts.push(0) }
-    ^index: from
-    if from >= 0 && to <= source.len() {
-        #Raw("0 <= from <= index and to <= source.len(), so index + 0..7 and tail index lie in bounds") {
-            #Unchecked(bounds) {
-                loop index + 8 <= to {
-                    if source[index] == (U8{10}) { starts.push(index + 1) }
-                    if source[index + 1] == (U8{10}) { starts.push(index + 2) }
-                    if source[index + 2] == (U8{10}) { starts.push(index + 3) }
-                    if source[index + 3] == (U8{10}) { starts.push(index + 4) }
-                    if source[index + 4] == (U8{10}) { starts.push(index + 5) }
-                    if source[index + 5] == (U8{10}) { starts.push(index + 6) }
-                    if source[index + 6] == (U8{10}) { starts.push(index + 7) }
-                    if source[index + 7] == (U8{10}) { starts.push(index + 8) }
-                    index += 8
-                }
-                loop index < to {
-                    if source[index] == (U8{10}) { starts.push(index + 1) }
-                    index += 1
-                }
-            }
-        }
-    } else {
-        loop index < to {
-            if source[index] == (U8{10}) { starts.push(index + 1) }
-            index += 1
-        }
-    }
+    shared.swar_record_newlines(source, from, to, ^starts)
     starts
 }
 
@@ -230,48 +204,11 @@ chunk_cut: fn(source: [U8], target: Int) -> Int {
     ^at: if target < 3 { 3 } else { target }
     count: source.len()
     loop at < count {
-        #Raw("at >= 3 and at + 7 <= count == source.len(), so at - 1 + 0..7 lies in bounds") {
-            #Unchecked(bounds) {
-                loop at + 7 <= count {
-                    base: at - 1
-                    if source[base] == (U8{10}) { break }
-                    if source[base + 1] == (U8{10}) {
-                        at += 1
-                        break
-                    }
-                    if source[base + 2] == (U8{10}) {
-                        at += 2
-                        break
-                    }
-                    if source[base + 3] == (U8{10}) {
-                        at += 3
-                        break
-                    }
-                    if source[base + 4] == (U8{10}) {
-                        at += 4
-                        break
-                    }
-                    if source[base + 5] == (U8{10}) {
-                        at += 5
-                        break
-                    }
-                    if source[base + 6] == (U8{10}) {
-                        at += 6
-                        break
-                    }
-                    if source[base + 7] == (U8{10}) {
-                        at += 7
-                        break
-                    }
-                    at += 8
-                }
-            }
-        }
+        nl: shared.skip_to_newline_range(source, at - 1, count)
+        at = nl + 1
         if at >= count { break }
-        if source[at - 1] == (U8{10}) {
-            prev: source[at - 2]
-            if (prev == (U8{125}) || prev == (U8{13})) && chunk_head_at(source, at) { return at }
-        }
+        prev: source[at - 2]
+        if (prev == (U8{125}) || prev == (U8{13})) && chunk_head_at(source, at) { return at }
         at += 1
     }
     -1
@@ -469,16 +406,16 @@ lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
 // close without its open in the chunk, and (`closed`) every open closed.
 // Then every forward or backward delimiter match the scan and the
 // terminator pass make from inside the chunk ends inside it.
-chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
-    facts_len: facts.len()
+chunk_delimiters_nest: fn(facts: [shared.RawFact], first: Int, closed: Bool) -> Bool {
+    fact_count: facts.len()
     ^parens: I64{0}
     ^brackets: I64{0}
     ^braces: I64{0}
-    ^pos: if first < 0 { 0 } else { first * 4 }
-    #Raw("0 <= pos < facts_len == facts.len()") {
+    ^pos: if first < 0 { 0 } else { first }
+    #Raw("0 <= pos < fact_count == facts.len()") {
         #Unchecked(bounds) {
-            loop pos < facts_len {
-                kind: facts[pos]
+            loop pos < fact_count {
+                kind: Int{facts[pos].kf & U32{255}}
                 if kind >= shared.TOKEN_RPAREN && kind <= shared.TOKEN_RBRACE {
                     if kind == {
                         shared.TOKEN_RPAREN -> {
@@ -501,7 +438,7 @@ chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
                         else -> brackets = wrapping(brackets + I64{1})
                     }
                 }
-                pos += 4
+                pos += 1
             }
         }
     }
@@ -514,13 +451,14 @@ chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
 // place during payload construction (`lex_payload_from_facts_range`).
 lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, from: Int, to: Int) -> ChunkOutput {
     last: to >= source.len()
-    ^facts: [Int]{}
-    if to > from { facts.try_reserve((to - from) + 16) !! () }
+    ^facts: [shared.RawFact]{}
+    if to > from { facts.try_reserve(((to - from) >> 2) + 16) !! () }
     seed: from > 0
     seed_rbrace: if seed { chunk_rbrace_before(source, from) } else { -1 }
     previous_code: if seed { shared.TOKEN_RBRACE } else { -1 }
     if seed && seed_rbrace >= 0 { scan.emit(^facts, shared.TOKEN_RBRACE, seed_rbrace, seed_rbrace + 1, false) }
-    scanned: shared.raw_token_facts_range(source, config_surface, from, to, previous_code, ^facts)
+    ^line_starts: [Int]{}
+    scanned: shared.raw_token_facts_range_with_overrides_lines(source, config_surface, from, to, previous_code, [foundation.Span]{}, true, ^line_starts, ^facts)
     ^clean: true
     if seed && seed_rbrace < 0 { clean = false }
     if seed && !scanned.bodies_local { clean = false }
@@ -528,19 +466,23 @@ lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
     if !last {
         if scanned.stop != to { clean = false }
         end_rbrace: chunk_rbrace_before(source, to)
-        facts_len: facts.len()
-        if end_rbrace < 0 || facts_len < 4 || facts[facts_len - 4] != shared.TOKEN_RBRACE || facts[facts_len - 3] != end_rbrace || facts[facts_len - 2] != end_rbrace + 1 {
+        fact_count: facts.len()
+        if end_rbrace < 0 || fact_count < 1 {
             clean = false
+        } else {
+            last_fact: facts[fact_count - 1]
+            if Int{last_fact.kf & U32{255}} != shared.TOKEN_RBRACE || Int{last_fact.start} != end_rbrace || Int{last_fact.end} != end_rbrace + 1 {
+                clean = false
+            }
         }
     }
     if !chunk_delimiters_nest(facts, if seed { 1 } else { 0 }, !last) { clean = false }
     ^tables: shared.token_tables()
     tables.has_paste = scanned.has_paste
-    events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
     ^bidi_diagnostics: [foundation.Diagnostic]{}
-    lexed: payload.lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
-    ChunkOutput{start: from, end: to, tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^lexed.diagnostics, bidi_diagnostics: ^^bidi_diagnostics, terminator_diagnostics: ^^terminator_diagnostics, line_starts: line_starts2(source, from, to, from == 0), clean: clean, bodies_local: !seed || scanned.bodies_local, map: [names.Name]{}, literal_base: 0}
+    lexed: payload.lex_payload_from_facts_range(source, facts, true, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
+    ChunkOutput{start: from, end: to, tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^lexed.diagnostics, bidi_diagnostics: ^^bidi_diagnostics, terminator_diagnostics: ^^terminator_diagnostics, line_starts: ^^line_starts, clean: clean, bodies_local: !seed || scanned.bodies_local, map: [names.Name]{}, literal_base: 0}
 }
 
 // Remaps `chunks` (held last first) onto the joined tables, one task per
@@ -586,15 +528,26 @@ remap_name: fn(name: names.Name, map: [names.Name]) -> names.Name { map[names.na
 
 remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int) {
     count: tokens.len()
+    map_len: map.len()
     ^index: 0
-    loop index < count {
-        text_id: tokens[index].text.id
-        decoded_id: tokens[index].decoded.id
-        mapped_text: map[Int{text_id}]
-        tokens[index].text = mapped_text
-        tokens[index].decoded = if decoded_id == text_id { mapped_text } else { map[Int{decoded_id}] }
-        if tokens[index].literal >= 0 { tokens[index].literal = tokens[index].literal + base }
-        index += 1
+    #Raw("index iterates 0..<count == tokens.len(), and text_id/decoded_id are checked < map_len before unchecked map reads") {
+        #Unchecked(bounds) {
+            loop index < count {
+                text_id: Int{tokens[index].text.id}
+                decoded_id: Int{tokens[index].decoded.id}
+                if text_id < map_len {
+                    mapped_text: map[text_id]
+                    tokens[index].text = mapped_text
+                    if decoded_id == text_id {
+                        tokens[index].decoded = mapped_text
+                    } else if decoded_id < map_len {
+                        tokens[index].decoded = map[decoded_id]
+                    }
+                }
+                if tokens[index].literal >= 0 { tokens[index].literal = tokens[index].literal + base }
+                index += 1
+            }
+        }
     }
 }
 

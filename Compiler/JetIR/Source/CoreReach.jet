@@ -1068,154 +1068,628 @@ template_key: fn(key: String) -> String {
 // traced compile the calling thread reports the rows read so far to
 // `trace_sink` as `lower` progress, of the candidate rows: a candidate no
 // kept body names is never read, so the count can end below the total.
-reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, interner: foundation.Interner, candidates: ^^[Bool], core_module_identities: [names.ModuleID], rooted_keys: names.NameTable, held: ^^ReachHeld, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, core_kept: [shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> [Bool] Err! {
-    if core_module_identities.len() == 0 { return candidates }
-    ^core_modules: [U32:Bool]{}
-    loop identity in core_module_identities { core_modules[identity.id] = true }
-    // Each candidate key's first row (a hashed map: only looked up).
-    ^by_key: shared3.FunctionRows{keys: names.name_column_table(), rows: names.name_column()}
+priv ReachByKey: struct {
+    shards: [[Int]],
+}
+
+priv reach_by_key_hashed: fn(by_key: ReachByKey, functions: [foundation.FnBody], key: String, hash: Int) -> Int? {
+    count: by_key.shards.len()
+    if count == 0 { return None }
+    home: hash /% count
+    shard: hash - home * count
+    mask: by_key.shards[shard].len() - 1
+    ^slot: home & mask
+    loop {
+        entry: by_key.shards[shard][slot]
+        if entry == 0 { return None }
+        if (entry >> 32) == hash {
+            row: (entry & 0xffffffff) - 1
+            if functions[row].key == key { return Val(row) }
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+priv reach_by_key_get: fn(by_key: ReachByKey, functions: [foundation.FnBody], key: String) -> Int? {
+    if by_key.shards.len() == 0 { return None }
+    reach_by_key_hashed(by_key, functions, key, names.name_text_hash(key))
+}
+
+priv reach_bind_symbol: fn(symbols: types.SymbolTable, key: String, hash: Int) -> foundation.SymbolID? {
+    if key == "" { return Val(foundation.symbol_none()) }
+    if symbols.slots.len() > 0 {
+        ^slot: hash & symbols.mask
+        loop symbols.slots[slot] != 0 {
+            id: symbols.slots[slot] - 1
+            if types.symbol_table_holds(symbols, id, hash, key) {
+                return Val(foundation.SymbolID{id: checked(U32{id}) ?? return None})
+            }
+            slot = (slot + 1) & symbols.mask
+        }
+    }
+    if symbols.ranges.len() == 0 { return None }
+    open: symbols.ranges.len() - 1
+    row: types.symbol_key_rows_find(symbols.ranges[open].keys, key, hash) ?? return None
+    Val(foundation.SymbolID{id: checked(U32{symbols.ranges[open].base + row}) ?? return None})
+}
+
+priv direct_role_for_key: fn(key: String) -> String {
+    if !key.contains(".__") { return "" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.collections.iter.__string_split" { return "StringSplit" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.collections.iter.__string_rsplit" { return "StringRsplit" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_from_byte" { return "StringFromByte" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_trim_newlines" { return "StringTrimNewlines" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_compare_version" { return "StringCompareVersion" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_first_lines" { return "StringFirstLines" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_last_lines" { return "StringLastLines" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_has_line_prefix" { return "StringHasLinePrefix" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_is_title" { return "StringIsTitle" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_tsv_records" { return "StringTSVRecords" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.regex.__string_matches" { return "StringMatches" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.regex.__string_match" { return "StringMatch" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.regex.__string_has_line" { return "StringHasLine" }
+    if key == "function:{names.MODULE_CORE_PREFIX}core.mem.__int_from_csize" { return "IntFromCSize" }
+    ""
+}
+
+priv ReachRoleHit: struct {
+    role: String,
+    row: Int,
+    decode_key: String,
+}
+
+priv ReachInitPart: struct {
+    sizes: [Int],
+    reachable: [Bool],
+    roots: [Int],
+    weights: [Int],
+    decl_indices: [Int],
+    fn_rows: [Int],
+    buckets: [[Int]],
+    roles: [ReachRoleHit],
+    candidate_count: Int,
+}
+
+priv reach_init_range: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, candidates: [Bool], core_modules: [U32:Bool], rooted_keys: names.NameTable, start: Int, end: Int, shard_count: Int) -> ReachInitPart {
+    span: end - start
+    ^sizes: [Int]{}
     ^reachable: [Bool]{}
     ^roots: [Int]{}
     ^weights: [Int]{}
-    // Each row's source bytes, a wave's weight per row.
+    ^decl_indices: [Int]{}
+    ^fn_rows: [Int]{}
+    ^buckets: [loop _ in 0..<shard_count { [Int]{} }]
+    ^roles: [ReachRoleHit]{}
+    ^candidate_count: 0
+    sizes.try_reserve(span) !! ()
+    reachable.try_reserve(span) !! ()
+    loop index in start..<end {
+        size: functions[index].source_span.end - functions[index].source_span.start
+        sizes.push(size)
+        if !candidates[index] {
+            reachable.push(false)
+            skip
+        }
+        candidate_count += 1
+        hash: names.name_text_hash(functions[index].key)
+        shard: hash - (hash /% shard_count) * shard_count
+        buckets[shard].push((hash << 32) | (index + 1))
+        if reach_bind_symbol(symbols, functions[index].key, hash) == .Val(sym) {
+            if types.decl_table_find_symbol(decls, sym) == .Val(id) {
+                decl_indices.push(id.row.index())
+                fn_rows.push(index)
+            }
+        }
+        core: names.module_is_core(functions[index].module_identity)
+        eff_role: if core {
+            if functions[index].role != "" { functions[index].role.copy() } else if functions[index].stand_in { direct_role_for_key(functions[index].key) } else { "" }
+        } else { "" }
+        if eff_role != "" {
+            decode_key: if codec_decode_role(eff_role) { functions[index].key.copy() } else { "" }
+            roles.push(ReachRoleHit{role: eff_role.copy(), row: index, decode_key: ^^decode_key})
+        }
+        role_rooted: eff_role != "" && !codec_decode_role(eff_role) && !shared3.core_inline_role(eff_role) && core
+        rooted: !core_modules.has_key(functions[index].module_identity.id) || has2(rooted_keys, functions[index].key) || (!is_top_level(functions[index].kind) && !functions[index].synthetic) || generated_codec(functions[index]) || generated_method(functions[index]) || role_rooted
+        reachable.push(rooted)
+        if rooted {
+            roots.push(index)
+            weights.push(size)
+        }
+    }
+    ReachInitPart{sizes: ^^sizes, reachable: ^^reachable, roots: ^^roots, weights: ^^weights, decl_indices: ^^decl_indices, fn_rows: ^^fn_rows, buckets: ^^buckets, roles: ^^roles, candidate_count: candidate_count}
+}
+
+priv reach_init_threads: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, candidates: [Bool], core_modules: [U32:Bool], rooted_keys: names.NameTable, starts: [Int], ends: [Int], shard_count: Int, at: Int) -> [ReachInitPart] {
+    if at >= starts.len() { return [ReachInitPart]{} }
+    if at + 1 == starts.len() {
+        return [ReachInitPart]{reach_init_range(functions, decls, symbols, candidates, core_modules, rooted_keys, starts[at], ends[at], shard_count)}
+    }
+    ^out: [ReachInitPart]{}
+    ir_core_reach_init_group: #Task(.Group) {
+        head: #Task reach_init_range(functions, decls, symbols, candidates, core_modules, rooted_keys, starts[at], ends[at], shard_count)
+        ^rest: reach_init_threads(functions, decls, symbols, candidates, core_modules, rooted_keys, starts, ends, shard_count, at + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        foundation.compiler_transfer_rows<ReachInitPart>(^out, ^rest)
+    }
+    out
+}
+
+priv reach_build_shard: fn(parts: [ReachInitPart], shard: Int, shard_count: Int) -> [Int] {
+    ^count: 0
+    loop part in parts { count += part.buckets[shard].len() }
+    ^capacity: 4
+    loop capacity < count * 2 { capacity *= 2 }
+    ^slots: [loop _ in 0..<capacity { 0 }]
+    mask: capacity - 1
+    loop part in parts {
+        loop entry in part.buckets[shard] {
+            ^slot: ((entry >> 32) /% shard_count) & mask
+            loop slots[slot] != 0 { slot = (slot + 1) & mask }
+            slots[slot] = entry
+        }
+    }
+    slots
+}
+
+priv reach_build_shards: fn(parts: [ReachInitPart], shard_count: Int, at: Int) -> [[Int]] {
+    if at + 1 >= shard_count { return [[Int]]{reach_build_shard(parts, at, shard_count)} }
+    ^out: [[Int]]{}
+    ir_core_reach_shard_group: #Task(.Group) {
+        head: #Task reach_build_shard(parts, at, shard_count)
+        ^rest: reach_build_shards(parts, shard_count, at + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        foundation.compiler_transfer_rows<[Int]>(^out, ^rest)
+    }
+    out
+}
+
+priv reach_resolve_keys_range: fn(keys: [String], by_key: ReachByKey, functions: [foundation.FnBody], start: Int, end: Int) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end {
+        if keys[i] == "" {
+            out.push(-1)
+        } else {
+            out.push(reach_by_key_get(by_key, functions, keys[i]) ?? -1)
+        }
+    }
+    out
+}
+
+priv reach_resolve_keys_parts: fn(keys: [String], by_key: ReachByKey, functions: [foundation.FnBody], count: Int, workers: Int, part: Int) -> [[Int]] {
+    start: (part * count) /% workers
+    end: ((part + 1) * count) /% workers
+    if part + 1 >= workers { return [[Int]]{reach_resolve_keys_range(keys, by_key, functions, start, end)} }
+    ^out: [[Int]]{}
+    ir_core_reach_key_group: #Task(.Group) {
+        head: #Task reach_resolve_keys_range(keys, by_key, functions, start, end)
+        ^rest: reach_resolve_keys_parts(keys, by_key, functions, count, workers, part + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        foundation.compiler_transfer_rows<[Int]>(^out, ^rest)
+    }
+    out
+}
+
+priv reach_resolve_keys_all: fn(keys: [String], by_key: ReachByKey, functions: [foundation.FnBody], threads: threads_mod.CompilerThreads) -> [Int] {
+    count: keys.len()
+    if count == 0 { return [Int]{} }
+    workers: threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, 0)
+    if workers <= 1 {
+        return reach_resolve_keys_range(keys, by_key, functions, 0, count)
+    }
+    ^chunks: reach_resolve_keys_parts(keys, by_key, functions, count, workers, 0)
+    ^out: [Int]{}
+    out.try_reserve(count) !! ()
+    loop i in 0..<chunks.len() {
+        foundation.compiler_transfer_rows<Int>(^out, ^chunks[i])
+    }
+    out
+}
+
+reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, interner: foundation.Interner, candidates: ^^[Bool], core_module_identities: [names.ModuleID], rooted_keys: names.NameTable, held: ^^ReachHeld, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, core_kept: [shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> [Bool] Err! {
+    if core_module_identities.len() == 0 { return candidates }
+    if functions.len() == 0 { return [Bool]{} }
+    ^core_modules: [U32:Bool]{}
+    loop identity in core_module_identities { core_modules[identity.id] = true }
+    decl_workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 1024, 0, 0)
+    shard_count: if decl_workers <= 1 { 1 } else { decl_workers }
+    ^starts: [Int]{}
+    ^ends: [Int]{}
+    fn_count: functions.len()
+    loop w in 0..<decl_workers {
+        s: (w * fn_count) /% decl_workers
+        e: ((w + 1) * fn_count) /% decl_workers
+        if s < e {
+            starts.push(s)
+            ends.push(e)
+        }
+    }
+    frozen_parts: if starts.len() <= 1 {
+        [ReachInitPart]{reach_init_range(functions, decls, symbols, candidates, core_modules, rooted_keys, 0, fn_count, shard_count)}
+    } else {
+        reach_init_threads(functions, decls, symbols, candidates, core_modules, rooted_keys, starts, ends, shard_count, 0)
+    }
+    ^by_key: ReachByKey{shards: [[Int]]{}}
+    ^reachable: [Bool]{}
+    ^roots: [Int]{}
+    ^weights: [Int]{}
     ^sizes: [Int]{}
-    // The Core source helpers a lowering calls with no keyed call: Fmt.jet
-    // selector helpers by name and decode helpers by role.
     ^source_keys: ReachSources{names: names.name_table_sized(64), keys: [String]{""}}
-    // A declaration's first candidate row by DeclID row (-1: none).
+    ^role_rows: ReachRoles{names: names.name_table_sized(128), rows: [Int]{-1}}
     ^decl_rows: ([loop _ in 0..<decls.rows.len() { -1 }])
     ^candidate_count: 0
-    decl_workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 1024, 0, 0)
-    if decl_workers <= 1 {
-        loop (index, function) in functions {
-            sizes.push(function.source_span.end - function.source_span.start)
-            if !candidates[index] {
-                reachable.push(false)
-                skip
+    reachable.try_reserve(fn_count) !! ()
+    sizes.try_reserve(fn_count) !! ()
+    if shard_count > 1 {
+        ^built_shards: [[Int]]{}
+        ir_core_reach_finish_init: #Task(.Group) {
+            shard_task: #Task reach_build_shards(frozen_parts, shard_count, 0)
+            loop p_i in 0..<frozen_parts.len() {
+                candidate_count += frozen_parts[p_i].candidate_count
+                loop sz in frozen_parts[p_i].sizes { sizes.push(sz) }
+                loop rc in frozen_parts[p_i].reachable { reachable.push(rc) }
+                loop rt in frozen_parts[p_i].roots { roots.push(rt) }
+                loop wt in frozen_parts[p_i].weights { weights.push(wt) }
+                loop i in 0..<frozen_parts[p_i].decl_indices.len() {
+                    d: frozen_parts[p_i].decl_indices[i]
+                    if decl_rows[d] < 0 { decl_rows[d] = frozen_parts[p_i].fn_rows[i] }
+                }
+                loop rh in frozen_parts[p_i].roles {
+                    role_set(^role_rows, rh.role, rh.row)
+                    if rh.decode_key != "" { source_set(^source_keys, rh.role, rh.decode_key) }
+                }
             }
-            candidate_count += 1
-            names.name_column_set_first(^by_key.keys, ^by_key.rows, function.key, index)
-            if types.decl_table_find(decls, symbols, function.key) == .Val(id) {
-                if decl_rows[id.row.index()] < 0 { decl_rows[id.row.index()] = index }
-            }
-            core: names.module_is_core(function.module_identity)
-            if core && codec_decode_role(function.role) {
-                source_set(^source_keys, function.role, function.key)
-            }
-            rooted: !core_modules.has_key(function.module_identity.id) || has2(rooted_keys, function.key) || (!is_top_level(function.kind) && !function.synthetic) || generated_codec(function) || generated_method(function) || core_role_target(function)
-            reachable.push(rooted)
-            if rooted {
-                roots.push(index)
-                weights.push(sizes[index])
-            }
+            built_shards = threads_mod.compiler_threads_joined(shard_task)
         }
+        by_key = ReachByKey{shards: ^^built_shards}
     } else {
-        ^decl_parts: [DeclPart]{}
-        ir_core_reach_decl_init: #Task(.Group) {
-            decl_task: #Task decl_parts2(functions, decls, symbols, candidates, decl_workers)!
-            loop (index, function) in functions {
-                sizes.push(function.source_span.end - function.source_span.start)
-                if !candidates[index] {
-                    reachable.push(false)
-                    skip
-                }
-                candidate_count += 1
-                names.name_column_set_first(^by_key.keys, ^by_key.rows, function.key, index)
-                core: names.module_is_core(function.module_identity)
-                if core && codec_decode_role(function.role) {
-                    source_set(^source_keys, function.role, function.key)
-                }
-                rooted: !core_modules.has_key(function.module_identity.id) || has2(rooted_keys, function.key) || (!is_top_level(function.kind) && !function.synthetic) || generated_codec(function) || generated_method(function) || core_role_target(function)
-                reachable.push(rooted)
-                if rooted {
-                    roots.push(index)
-                    weights.push(sizes[index])
-                }
+        by_key = ReachByKey{shards: reach_build_shards(frozen_parts, shard_count, 0)}
+        loop p_i in 0..<frozen_parts.len() {
+            candidate_count += frozen_parts[p_i].candidate_count
+            loop sz in frozen_parts[p_i].sizes { sizes.push(sz) }
+            loop rc in frozen_parts[p_i].reachable { reachable.push(rc) }
+            loop rt in frozen_parts[p_i].roots { roots.push(rt) }
+            loop wt in frozen_parts[p_i].weights { weights.push(wt) }
+            loop i in 0..<frozen_parts[p_i].decl_indices.len() {
+                d: frozen_parts[p_i].decl_indices[i]
+                if decl_rows[d] < 0 { decl_rows[d] = frozen_parts[p_i].fn_rows[i] }
             }
-            decl_parts = threads_mod.compiler_threads_joined(decl_task)
-        }
-        loop part in decl_parts {
-            loop i in 0..<part.decl_indices.len() {
-                d: part.decl_indices[i]
-                if decl_rows[d] < 0 { decl_rows[d] = part.fn_rows[i] }
+            loop rh in frozen_parts[p_i].roles {
+                role_set(^role_rows, rh.role, rh.row)
+                if rh.decode_key != "" { source_set(^source_keys, rh.role, rh.decode_key) }
             }
         }
     }
     // Shared by serial and partitioned walks. Don't rescan ordinary bodies
     // for observer roots in a program with no observer sources.
     loop hook in shared3.OBSERVER_HOOKS {
-        if shared3.function_rows_get(by_key, hook.key) != None {
+        if reach_by_key_get(by_key, functions, hook.key) != None {
             source_keys.observers = true
             break
         }
     }
     // Each function a held constant names, as its candidate row (-1: none).
     ^held_rows: [Int]{}
+    held_rows.try_reserve(held.functions.len()) !! ()
     loop key in held.functions {
-        ^target: shared3.function_rows_get(by_key, key)
-        if target == None { target = shared3.function_rows_get(by_key, template_key(key)) }
+        ^target: reach_by_key_get(by_key, functions, key)
+        if target == None { target = reach_by_key_get(by_key, functions, template_key(key)) }
         held_rows.push(target ?? -1)
     }
     ^kept_part: [Int]{}
     ^kept_body: [Int]{}
+    ^kept_key_rows: [Int]{}
+    ^kept_method_rows: [Int]{}
     if core_kept.len() > 0 {
-        kept_part.try_reserve(functions.len()) !! ()
-        kept_body.try_reserve(functions.len()) !! ()
-        loop _ in 0..<functions.len() {
-            kept_part.push(-1)
-            kept_body.push(-1)
-        }
-        kept_rows: core_kept[0]
-        loop (part_idx, part) in kept_rows.parts {
-            if part.program.len() == 0 { skip }
-            loop (body_idx, body) in part.bodies {
-                if body.function < 0 || body.function >= kept_rows.key.len() { skip }
-                key: kept_rows.key[body.function]
-                if key == "" { skip }
-                row: shared3.function_rows_get(by_key, key) ?? skip
-                if functions[row].stand_in {
-                    kept_part[row] = part_idx
-                    kept_body[row] = body_idx
-                }
+        kept_key_rows = reach_resolve_keys_all(core_kept[0].key, by_key, functions, threads)
+        kept_method_rows = reach_resolve_keys_all(core_kept[0].method, by_key, functions, threads)
+        kept_index_init_resolved(core_kept[0], functions, kept_key_rows, ^kept_part, ^kept_body)
+        // Re-weight initial roots so Direct stand-ins carry their Direct body work.
+        loop i in 0..<roots.len() {
+            r: roots[i]
+            pidx: kept_part[r]
+            if pidx >= 0 {
+                bidx: kept_body[r]
+                weights[i] = 16 * (1 + core_kept[0].parts[pidx].bodies[bidx].body.fact_kind.len() + core_kept[0].parts[pidx].bodies[bidx].body.stmt_kind.len() + core_kept[0].parts[pidx].bodies[bidx].body.node_kind.len())
             }
         }
     }
-    inputs: ReachInputs{by_key: ^^by_key, source_keys: ^^source_keys, decl_rows: ^^decl_rows, held: held, held_rows: ^^held_rows}
+    ^marked_role_mask: 0
+    inputs: ReachInputs{by_key: ^^by_key, source_keys: ^^source_keys, decl_rows: ^^decl_rows, held: held, held_rows: ^^held_rows, kept_part: ^^kept_part, kept_body: ^^kept_body, kept_key_rows: ^^kept_key_rows, kept_method_rows: ^^kept_method_rows}
     ^read: 0
     loop {
         ^reached: [Int]{}
-        loop target in root_targets(functions, symbols, interner, inputs, roots, weights, threads, ReachProgress{read: read, total: candidate_count}, trace_sink)! {
+        wave_out: root_targets(functions, symbols, interner, inputs, core_kept, roots, weights, threads, ReachProgress{read: read, total: candidate_count}, trace_sink)!
+        loop target in wave_out.targets {
             if !reachable[target] {
                 reachable[target] = true
                 reached.push(target)
             }
         }
-        if kept_part.len() > 0 {
-            kept_rows: core_kept[0]
-            loop r in roots {
-                if kept_part[r] < 0 { skip }
-                given: kept_rows.parts[kept_part[r]].bodies[kept_body[r]]
-                loop k in 0..<given.body.fact_kind.len() {
-                    target: Int{given.body.fact_a[k]}
-                    called: given.body.fact_kind[k] == walk_mod.FACT_CALLS && target < kept_rows.key.len()
-                    if !called && (given.body.fact_kind[k] != walk_mod.FACT_ROW || target >= kept_rows.method.len()) { skip }
-                    callee_key: if called { kept_rows.key[target].copy() } else { kept_rows.method[target].copy() }
-                    if callee_key == "" { skip }
-                    row: shared3.function_rows_get(inputs.by_key, callee_key) ?? skip
-                    if !reachable[row] {
-                        reachable[row] = true
-                        reached.push(row)
-                    }
-                }
-            }
+        new_roles: wave_out.role_mask & (~marked_role_mask)
+        if new_roles != 0 {
+            marked_role_mask = marked_role_mask | new_roles
+            kept_mark_role_mask(new_roles, role_rows, inputs.by_key, functions, ^reachable, ^reached)
         }
         read += roots.len()
         if reached.len() == 0 { break }
-        weights = ([loop row in reached { sizes[row] }])
+        ^next_weights: [Int]{}
+        next_weights.try_reserve(reached.len()) !! ()
+        has_kept_idx: inputs.kept_part.len() > 0 && core_kept.len() > 0
+        loop row in reached {
+            if has_kept_idx && inputs.kept_part[row] >= 0 {
+                pidx: inputs.kept_part[row]
+                bidx: inputs.kept_body[row]
+                next_weights.push(16 * (1 + core_kept[0].parts[pidx].bodies[bidx].body.fact_kind.len() + core_kept[0].parts[pidx].bodies[bidx].body.stmt_kind.len() + core_kept[0].parts[pidx].bodies[bidx].body.node_kind.len()))
+            } else {
+                next_weights.push(sizes[row])
+            }
+        }
+        weights = ^^next_weights
         roots = ^^reached
     }
     if trace_sink == .Val(sink) { sink.progress("lower", read, candidate_count) }
     reachable
+}
+
+ReachRoles: struct {
+    names: names.NameTable,
+    rows: [Int],
+}
+
+priv role_set: fn(roles: ^ReachRoles, name: String, row: Int) {
+    id: names.name_index(names.name_intern(^roles.names, name))
+    if id == 0 { return }
+    if id < roles.rows.len() {
+        if roles.rows[id] < 0 { roles.rows[id] = row }
+        return
+    }
+    loop roles.rows.len() < id { roles.rows.push(-1) }
+    roles.rows.push(row)
+}
+
+priv role_row: fn(roles: ReachRoles, name: String) -> Int {
+    found: names.name_find(roles.names, name) ?? return -1
+    id: names.name_index(found)
+    if id <= 0 || id >= roles.rows.len() { return -1 }
+    roles.rows[id]
+}
+
+// Builds the dense `kept_part` / `kept_body` lookup using pre-resolved
+// `key_rows` with zero hash lookups and zero copies.
+priv kept_index_init_resolved: fn(kept: shared3_mod.CoreKept, functions: [foundation.FnBody], key_rows: [Int], kept_part: ^[Int], kept_body: ^[Int]) {
+    kept_part.try_reserve(functions.len()) !! ()
+    kept_body.try_reserve(functions.len()) !! ()
+    loop _ in 0..<functions.len() {
+        kept_part.push(-1)
+        kept_body.push(-1)
+    }
+    loop part_idx in 0..<kept.parts.len() {
+        if kept.parts[part_idx].program.len() == 0 { skip }
+        body_count: kept.parts[part_idx].bodies.len()
+        loop body_idx in 0..<body_count {
+            fn_id: kept.parts[part_idx].bodies[body_idx].function
+            if fn_id < 0 || fn_id >= key_rows.len() { skip }
+            row: key_rows[fn_id]
+            if row >= 0 && functions[row].stand_in {
+                kept_part[row] = part_idx
+                kept_body[row] = body_idx
+            }
+        }
+    }
+}
+
+priv kept_mark_row: fn(row: Int, reachable: ^[Bool], reached: ^[Int]) {
+    if row >= 0 && row < reachable.len() && !reachable[row] {
+        reachable[row] = true
+        reached.push(row)
+    }
+}
+
+priv direct_role_fallback_key: fn(role: String) -> String {
+    if role == "StringSplit" { return "function:{names.MODULE_CORE_PREFIX}core.collections.iter.__string_split" }
+    if role == "StringRsplit" { return "function:{names.MODULE_CORE_PREFIX}core.collections.iter.__string_rsplit" }
+    if role == "StringFromByte" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_from_byte" }
+    if role == "StringTrimNewlines" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_trim_newlines" }
+    if role == "StringCompareVersion" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_compare_version" }
+    if role == "StringFirstLines" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_first_lines" }
+    if role == "StringLastLines" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_last_lines" }
+    if role == "StringHasLinePrefix" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_has_line_prefix" }
+    if role == "StringIsTitle" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_is_title" }
+    if role == "StringTSVRecords" { return "function:{names.MODULE_CORE_PREFIX}core.text.parse.__string_tsv_records" }
+    if role == "StringMatches" { return "function:{names.MODULE_CORE_PREFIX}core.regex.__string_matches" }
+    if role == "StringMatch" { return "function:{names.MODULE_CORE_PREFIX}core.regex.__string_match" }
+    if role == "StringHasLine" { return "function:{names.MODULE_CORE_PREFIX}core.regex.__string_has_line" }
+    if role == "IntFromCSize" { return "function:{names.MODULE_CORE_PREFIX}core.mem.__int_from_csize" }
+    ""
+}
+
+priv kept_mark_role: fn(role: String, role_rows: ReachRoles, by_key: ReachByKey, functions: [foundation.FnBody], reachable: ^[Bool], reached: ^[Int]) {
+    r: role_row(role_rows, role)
+    if r >= 0 {
+        kept_mark_row(r, ^reachable, ^reached)
+        return
+    }
+    fb: direct_role_fallback_key(role)
+    if fb != "" {
+        if reach_by_key_get(by_key, functions, fb) == .Val(fr) {
+            kept_mark_row(fr, ^reachable, ^reached)
+        }
+    }
+}
+
+ROLE_BIT_MAP: 1
+ROLE_BIT_SET_ITEMS: 2
+ROLE_BIT_SET_FROM: 4
+ROLE_BIT_ITER_PULL: 8
+ROLE_BIT_ITER_ERASE: 16
+ROLE_BIT_ITER_TO_LIST: 32
+ROLE_BIT_ITER_FROM_COPIES: 64
+ROLE_BIT_ITER_FROM_LIST: 128
+ROLE_BIT_ITER_INDEXES: 256
+ROLE_BIT_CHAN_NEW: 512
+ROLE_BIT_CHAN_BOUNDED: 1024
+ROLE_BIT_STR_SPLIT: 2048
+ROLE_BIT_STR_RSPLIT: 4096
+ROLE_BIT_STR_TRIM_NL: 8192
+ROLE_BIT_STR_CMP_VER: 16384
+ROLE_BIT_STR_FIRST_LINES: 32768
+ROLE_BIT_STR_LAST_LINES: 65536
+ROLE_BIT_STR_HAS_LINE_PFX: 131072
+ROLE_BIT_STR_IS_TITLE: 262144
+ROLE_BIT_STR_TSV: 524288
+ROLE_BIT_STR_MATCHES: 1048576
+ROLE_BIT_STR_MATCH: 2097152
+ROLE_BIT_STR_HAS_LINE: 4194304
+ROLE_BIT_STR_FROM_BYTE: 8388608
+ROLE_BIT_INT_FROM_CSIZE: 16777216
+
+priv kept_mark_role_mask: fn(mask: Int, role_rows: ReachRoles, by_key: ReachByKey, functions: [foundation.FnBody], reachable: ^[Bool], reached: ^[Int]) {
+    if (mask & ROLE_BIT_MAP) != 0 {
+        loop role in CORE_MAP_ROLES {
+            kept_mark_role(role, role_rows, by_key, functions, ^reachable, ^reached)
+        }
+        kept_mark_role("TableSlotsCopy", role_rows, by_key, functions, ^reachable, ^reached)
+        kept_mark_role("TableSlotsLetGo", role_rows, by_key, functions, ^reachable, ^reached)
+    }
+    if (mask & ROLE_BIT_SET_ITEMS) != 0 { kept_mark_role("SetItems", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_SET_FROM) != 0 { kept_mark_role("SetFrom", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_PULL) != 0 { kept_mark_role("IterPull", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_ERASE) != 0 { kept_mark_role("IterErase", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_TO_LIST) != 0 { kept_mark_role("IterToList", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_FROM_COPIES) != 0 { kept_mark_role("IterFromCopies", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_FROM_LIST) != 0 { kept_mark_role("IterFromList", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_ITER_INDEXES) != 0 { kept_mark_role("IterIndexes", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_CHAN_NEW) != 0 { kept_mark_role("InlineChannelNew", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_CHAN_BOUNDED) != 0 { kept_mark_role("InlineChannelBounded", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_SPLIT) != 0 { kept_mark_role("StringSplit", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_RSPLIT) != 0 { kept_mark_role("StringRsplit", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_TRIM_NL) != 0 { kept_mark_role("StringTrimNewlines", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_CMP_VER) != 0 { kept_mark_role("StringCompareVersion", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_FIRST_LINES) != 0 { kept_mark_role("StringFirstLines", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_LAST_LINES) != 0 { kept_mark_role("StringLastLines", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_HAS_LINE_PFX) != 0 { kept_mark_role("StringHasLinePrefix", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_IS_TITLE) != 0 { kept_mark_role("StringIsTitle", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_TSV) != 0 { kept_mark_role("StringTSVRecords", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_MATCHES) != 0 { kept_mark_role("StringMatches", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_MATCH) != 0 { kept_mark_role("StringMatch", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_HAS_LINE) != 0 { kept_mark_role("StringHasLine", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_STR_FROM_BYTE) != 0 { kept_mark_role("StringFromByte", role_rows, by_key, functions, ^reachable, ^reached) }
+    if (mask & ROLE_BIT_INT_FROM_CSIZE) != 0 { kept_mark_role("IntFromCSize", role_rows, by_key, functions, ^reachable, ^reached) }
+}
+
+// Scans one Direct `CoreKeptBody` in place (borrowing both `CoreKept` and
+// `CoreKeptBody` with zero copies and zero hash lookups) for call/method facts
+// and implicit Core roles wired by `build_retained_walk_body`.
+priv kept_body_targets: fn(kept: shared3_mod.CoreKept, program: walk_mod.Program, given: shared3_mod.CoreKeptBody, key_rows: [Int], method_rows: [Int], targets: ^[Int], role_mask: ^Int) {
+    loop k in 0..<given.body.fact_kind.len() {
+        target: Int{given.body.fact_a[k]}
+        fk: given.body.fact_kind[k]
+        if fk == walk_mod.FACT_CALLS && target < key_rows.len() {
+            row: key_rows[target]
+            if row >= 0 { targets.push(row) }
+        } else if fk == walk_mod.FACT_ROW && target < method_rows.len() {
+            row: method_rows[target]
+            if row >= 0 { targets.push(row) }
+        }
+    }
+    loop s in 0..<given.body.stmt_kind.len() {
+        if given.body.stmt_kind[s] != walk_mod.STMT_LOOP { skip }
+        src: Int{given.body.stmt_value[s]}
+        if src < 0 || src >= given.body.node_type.len() { skip }
+        sty: Int{given.body.node_type[src]}
+        if sty >= program.type_kind.len() || program.type_kind[sty] != walk_mod.KIND_CORE { skip }
+        head: program.core_head[Int{program.type_row[sty]}]
+        if head == program.heads.map {
+            role_mask = role_mask | ROLE_BIT_MAP
+        } else if head == program.heads.set {
+            role_mask = role_mask | ROLE_BIT_SET_ITEMS
+        } else if head == program.heads.iter {
+            role_mask = role_mask | ROLE_BIT_ITER_PULL | ROLE_BIT_ITER_ERASE
+        }
+    }
+    loop n in 0..<given.body.node_kind.len() {
+        nk: given.body.node_kind[n]
+        if nk == walk_mod.NODE_MAP {
+            role_mask = role_mask | ROLE_BIT_MAP
+        } else if nk == walk_mod.NODE_INDEX {
+            na: Int{given.body.node_a[n]}
+            if na >= 0 && na < given.body.node_type.len() {
+                aty: Int{given.body.node_type[na]}
+                if aty < program.type_kind.len() && program.type_kind[aty] == walk_mod.KIND_CORE && program.core_head[Int{program.type_row[aty]}] == program.heads.map {
+                    role_mask = role_mask | ROLE_BIT_MAP
+                }
+            }
+        } else if nk == walk_mod.NODE_CHANNEL {
+            nb: Int{given.body.node_b[n]}
+            role_mask = role_mask | (if nb == 0 { ROLE_BIT_CHAN_NEW } else { ROLE_BIT_CHAN_BOUNDED })
+        } else if nk == walk_mod.NODE_METHOD {
+            na: Int{given.body.node_a[n]}
+            nb: Int{given.body.node_b[n]}
+            if na < 0 || na >= program.methods.row_owner.len() || nb < 0 || nb >= given.body.list.len() { skip }
+            recv_raw: given.body.list[nb]
+            if recv_raw == walk_mod.FIELD_OPEN || Int{recv_raw} >= given.body.node_type.len() { skip }
+            rty: Int{given.body.node_type[Int{recv_raw}]}
+            if rty < program.type_kind.len() && program.type_kind[rty] == walk_mod.KIND_CORE {
+                head: program.core_head[Int{program.type_row[rty]}]
+                if head == program.heads.iter {
+                    role_mask = role_mask | ROLE_BIT_ITER_TO_LIST | ROLE_BIT_ITER_PULL | ROLE_BIT_ITER_ERASE
+                } else if head == program.heads.map {
+                    role_mask = role_mask | ROLE_BIT_MAP
+                } else if head == program.heads.set {
+                    role_mask = role_mask | ROLE_BIT_SET_ITEMS | ROLE_BIT_SET_FROM
+                }
+            } else if U32{rty} == walk_mod.TYPE_STRING {
+                mnid: Int{program.methods.row_name[na]}
+                if mnid >= 0 && mnid < kept.names.len() {
+                    if kept.names[mnid] == "split" {
+                        role_mask = role_mask | ROLE_BIT_STR_SPLIT | ROLE_BIT_ITER_ERASE | ROLE_BIT_ITER_PULL
+                    } else if kept.names[mnid] == "rsplit" {
+                        role_mask = role_mask | ROLE_BIT_STR_RSPLIT | ROLE_BIT_ITER_ERASE | ROLE_BIT_ITER_PULL
+                    } else if kept.names[mnid] == "trim_newlines" {
+                        role_mask = role_mask | ROLE_BIT_STR_TRIM_NL
+                    } else if kept.names[mnid] == "compare_version" {
+                        role_mask = role_mask | ROLE_BIT_STR_CMP_VER
+                    } else if kept.names[mnid] == "first_lines" {
+                        role_mask = role_mask | ROLE_BIT_STR_FIRST_LINES
+                    } else if kept.names[mnid] == "last_lines" {
+                        role_mask = role_mask | ROLE_BIT_STR_LAST_LINES
+                    } else if kept.names[mnid] == "has_line_prefix" {
+                        role_mask = role_mask | ROLE_BIT_STR_HAS_LINE_PFX
+                    } else if kept.names[mnid] == "istitle" {
+                        role_mask = role_mask | ROLE_BIT_STR_IS_TITLE
+                    } else if kept.names[mnid] == "tsv_records" {
+                        role_mask = role_mask | ROLE_BIT_STR_TSV
+                    } else if kept.names[mnid] == "matches" {
+                        role_mask = role_mask | ROLE_BIT_STR_MATCHES
+                    } else if kept.names[mnid] == "match" {
+                        role_mask = role_mask | ROLE_BIT_STR_MATCH
+                    } else if kept.names[mnid] == "has_line" {
+                        role_mask = role_mask | ROLE_BIT_STR_HAS_LINE
+                    }
+                }
+            } else if U32{rty} == walk_mod.TYPE_UNIT {
+                mnid: Int{program.methods.row_name[na]}
+                nty: Int{given.body.node_type[n]}
+                if mnid >= 0 && mnid < kept.names.len() {
+                    if kept.names[mnid] == "from_byte" && U32{nty} == walk_mod.TYPE_STRING {
+                        role_mask = role_mask | ROLE_BIT_STR_FROM_BYTE
+                    } else if kept.names[mnid] == "from_csize" && U32{nty} == walk_mod.TYPE_INT {
+                        role_mask = role_mask | ROLE_BIT_INT_FROM_CSIZE
+                    }
+                }
+            } else if program.methods.row_owner[na] == walk_mod.OWNER_LIST {
+                mnid: Int{program.methods.row_name[na]}
+                if mnid >= 0 && mnid < kept.names.len() {
+                    if kept.names[mnid] == "lazy" {
+                        role_mask = role_mask | ROLE_BIT_ITER_FROM_COPIES | ROLE_BIT_ITER_FROM_LIST | ROLE_BIT_ITER_ERASE | ROLE_BIT_ITER_PULL
+                    } else if kept.names[mnid] == "indexes" {
+                        role_mask = role_mask | ROLE_BIT_ITER_INDEXES | ROLE_BIT_ITER_ERASE | ROLE_BIT_ITER_PULL
+                    }
+                }
+            }
+        }
+    }
 }
 
 DeclPart: struct {
@@ -1350,11 +1824,15 @@ reach_held_row: fn(held: ReachHeld, key: String) -> Int {
 // functions each constant's landed value holds, and the candidate row of
 // each held function (-1: none).
 ReachInputs: struct {
-    by_key: shared3.FunctionRows,
+    by_key: ReachByKey,
     source_keys: ReachSources,
     decl_rows: [Int],
     held: ReachHeld,
     held_rows: [Int],
+    kept_part: [Int]{[Int]{}},
+    kept_body: [Int]{[Int]{}},
+    kept_key_rows: [Int]{[Int]{}},
+    kept_method_rows: [Int]{[Int]{}},
 }
 
 // Where a wave stands in the trace's `lower` progress: the rows the waves
@@ -1364,10 +1842,17 @@ ReachProgress: struct {
     total: Int,
 }
 
-// The rows one part of a wave names: its number and the rows.
+// The rows one part of a wave names: its number, its target rows, and any
+// Direct Core role bits triggered in that part.
 ReachPart: struct {
     part: Int,
     targets: [Int],
+    role_mask: Int{0},
+}
+
+priv ReachWaveOut: struct {
+    targets: [Int],
+    role_mask: Int{0},
 }
 
 // A wave's source bytes per admitted reachability thread.
@@ -1384,60 +1869,70 @@ REACH_PROGRESS_STRIDE: 64
 // Every row the bodies of rows `rows` (one wave) name, read on the threads
 // `threads` admits for their source bytes (`weights`, one per row), in
 // consecutive parts each thread claims until none is left, joined in part
-// order. Every thread reads the functions, the symbol table, the interner
-// and `inputs` in place: nothing writes or moves them before the group
-// joins.
-root_targets: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, rows: [Int], weights: [Int], threads: threads_mod.CompilerThreads, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> [Int] Err! {
+// order. Every thread reads the functions, the symbol table, the interner,
+// `inputs` and `core_kept` in place: nothing writes or moves them before the
+// group joins.
+root_targets: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, core_kept: [shared3_mod.CoreKept], rows: [Int], weights: [Int], threads: threads_mod.CompilerThreads, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> ReachWaveOut Err! {
     ^total: 0
     loop weight in weights { total += weight }
     workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, REACH_MIN_BYTES_PER_THREAD, 0, 0)
     ^count: workers * REACH_PARTS_PER_THREAD
     if count > weights.len() { count = weights.len() }
     if workers <= 1 || count <= 1 {
-        return part_targets(functions, symbols, interner, inputs, rows, 0, weights.len(), progress, trace_sink)
+        return part_targets(functions, symbols, interner, inputs, core_kept, rows, 0, weights.len(), progress, trace_sink)
     }
     bounds: threads_mod.compiler_threads_partition(weights, count)
     queue: shared3.PartQueue{next: 0}
     ^parts: [[Int]]{}
-    loop _ in 0..<count { parts.push([Int]{}) }
-    claimers(functions, symbols, interner, inputs, rows, bounds, queue, 0, workers, ^parts, progress, trace_sink)!
+    ^masks: [Int]{}
+    loop _ in 0..<count {
+        parts.push([Int]{})
+        masks.push(0)
+    }
+    claimers(functions, symbols, interner, inputs, core_kept, rows, bounds, queue, 0, workers, ^parts, ^masks, progress, trace_sink)!
     ^targets: [Int]{}
-    loop part in 0..<count { targets.extend(foundation.compiler_take_rows<Int>(^parts[part])) }
-    targets
+    ^role_mask: 0
+    loop part in 0..<count {
+        targets.extend(foundation.compiler_take_rows<Int>(^parts[part]))
+        role_mask = role_mask | masks[part]
+    }
+    ReachWaveOut{targets: ^^targets, role_mask: role_mask}
 }
 
 // Runs claiming threads `from..<workers`, one task each and the last on this
 // thread, the one that reports `lower` progress to `trace_sink`, and moves
 // every part a thread returned into `parts`.
-claimers: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, rows: [Int], bounds: [Int], queue: shared3.PartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) Err! {
+claimers: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, core_kept: [shared3_mod.CoreKept], rows: [Int], bounds: [Int], queue: shared3.PartQueue, from: Int, workers: Int, parts: ^[[Int]], masks: ^[Int], progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) Err! {
     if from >= workers - 1 {
-        ^own: claimed2(functions, symbols, interner, inputs, rows, bounds, queue, progress, trace_sink)
-        place2(^own, ^parts)
+        ^own: claimed2(functions, symbols, interner, inputs, core_kept, rows, bounds, queue, progress, trace_sink)
+        place2(^own, ^parts, ^masks)
         return
     }
     core_reach_threads: #Task(.Group) {
-        head: #Task claimed2(functions, symbols, interner, inputs, rows, bounds, queue, progress, None)
-        claimers(functions, symbols, interner, inputs, rows, bounds, queue, from + 1, workers, ^parts, progress, trace_sink)!
+        head: #Task claimed2(functions, symbols, interner, inputs, core_kept, rows, bounds, queue, progress, None)
+        claimers(functions, symbols, interner, inputs, core_kept, rows, bounds, queue, from + 1, workers, ^parts, ^masks, progress, trace_sink)!
         ^claimed: threads_mod.compiler_threads_joined(head)
-        place2(^claimed, ^parts)
+        place2(^claimed, ^parts, ^masks)
     }
 }
 
 // Moves each claimed part's rows into its row of `parts`.
-place2: fn(claimed: ^[ReachPart], parts: ^[[Int]]) {
+place2: fn(claimed: ^[ReachPart], parts: ^[[Int]], masks: ^[Int]) {
     loop claimed.len() > 0 {
         ^done: claimed.pop() ?? break
         parts[done.part] = foundation.compiler_take_rows<Int>(^done.targets)
+        masks[done.part] = done.role_mask
     }
 }
 
 // One thread: the rows named by the parts it claims until none is left.
-claimed2: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, rows: [Int], bounds: [Int], queue: shared3.PartQueue, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> [ReachPart] {
+claimed2: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, core_kept: [shared3_mod.CoreKept], rows: [Int], bounds: [Int], queue: shared3.PartQueue, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> [ReachPart] {
     ^claimed: [ReachPart]{}
     loop {
         part: queue.next.add(1)
         if part >= bounds.len() - 1 { break }
-        claimed.push(ReachPart{part: part, targets: part_targets(functions, symbols, interner, inputs, rows, bounds[part], bounds[part + 1], progress, trace_sink)})
+        got: part_targets(functions, symbols, interner, inputs, core_kept, rows, bounds[part], bounds[part + 1], progress, trace_sink)
+        claimed.push(ReachPart{part: part, targets: ^^got.targets, role_mask: got.role_mask})
     }
     claimed
 }
@@ -1445,27 +1940,36 @@ claimed2: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interne
 // The rows that rows `rows[first..<last]` name, in row order. Given the
 // trace sink, every IR_REACH_PROGRESS_STRIDE-th row reports the rows read
 // so far: the waves' before this one and this one's up to the row.
-part_targets: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, rows: [Int], first: Int, last: Int, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> [Int] {
+part_targets: fn(functions: [foundation.FnBody], symbols: types.SymbolTable, interner: foundation.Interner, inputs: ReachInputs, core_kept: [shared3_mod.CoreKept], rows: [Int], first: Int, last: Int, progress: ReachProgress, trace_sink: trace.CompilerTraceSink?) -> ReachWaveOut {
     ^targets: [Int]{}
+    ^role_mask: 0
+    has_kept: inputs.kept_part.len() > 0 && core_kept.len() > 0
     loop position in first..<last {
         if position %% REACH_PROGRESS_STRIDE == 0 {
             if trace_sink == .Val(sink) {
                 sink.progress("lower", progress.read + position, progress.total)
             }
         }
-        row_targets(interner, functions, symbols, inputs.by_key, inputs.source_keys, inputs.decl_rows, inputs.held, inputs.held_rows, rows[position], ^targets)
+        r: rows[position]
+        if has_kept && inputs.kept_part[r] >= 0 {
+            pidx: inputs.kept_part[r]
+            bidx: inputs.kept_body[r]
+            kept_body_targets(core_kept[0], core_kept[0].parts[pidx].program[0], core_kept[0].parts[pidx].bodies[bidx], inputs.kept_key_rows, inputs.kept_method_rows, ^targets, ^role_mask)
+        } else if !functions[r].stand_in || functions[r].body.len() > 0 || functions[r].tree.nodes.len() > 0 {
+            row_targets(interner, functions, symbols, inputs.by_key, inputs.source_keys, inputs.decl_rows, inputs.held, inputs.held_rows, r, ^targets)
+        }
     }
-    targets
+    ReachWaveOut{targets: ^^targets, role_mask: role_mask}
 }
 
 // The rows checked function row `row` names (a direct call's by its
 // DeclID row; others by key, or by their generic declaration's key), and
 // the candidate rows (`held_rows`) of the functions held by each constant
 // it reads (`held`), appended to `targets`.
-row_targets: fn(interner: foundation.Interner, functions: [foundation.FnBody], symbols: types.SymbolTable, by_key: shared3.FunctionRows, source_keys: ReachSources, decl_rows: [Int], held: ReachHeld, held_rows: [Int], row: Int, targets: ^[Int]) {
+row_targets: fn(interner: foundation.Interner, functions: [foundation.FnBody], symbols: types.SymbolTable, by_key: ReachByKey, source_keys: ReachSources, decl_rows: [Int], held: ReachHeld, held_rows: [Int], row: Int, targets: ^[Int]) {
     loop key in function_keys(interner, functions[row], functions, symbols, source_keys, decl_rows, ^targets) {
-        ^target: shared3.function_rows_get(by_key, key)
-        if target == None { target = shared3.function_rows_get(by_key, template_key(key)) }
+        ^target: reach_by_key_get(by_key, functions, key)
+        if target == None { target = reach_by_key_get(by_key, functions, template_key(key)) }
         if target == .Val(found) { targets.push(found) }
         constant: reach_held_row(held, key)
         if constant < 0 { skip }

@@ -12,17 +12,32 @@ error_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] != .Try { return refuse(^body, 499) }
     base: Int{tables.expr_a[row]}
-    // `value?` and a text that explains the error.
-    if tables.extra[base + 2] != U32{0} || tables.extra[base + 3] != U32{0} { return refuse(^body, 498) }
+    // `value?`: propagate `None` out of a function returning `T?`.
+    if tables.extra[base + 3] != U32{0} {
+        if tables.extra[base + 2] != U32{0} || body.fn_mark >= 0 || body.fails != TYPE_NONE || program.type_kind[Int{body.returns}] != KIND_OPTION { return refuse(^body, 498) }
+        hint: if want != TYPE_NONE && program.type_kind[Int{want}] != KIND_OPTION { type_option(^program, want) } else { TYPE_NONE }
+        value: expr(^body, ^program, file, names, tables, tables.extra[base], hint)
+        if value < 0 { return -1 }
+        vty: body.node_type[value]
+        if program.type_kind[Int{vty}] != KIND_OPTION { return refuse(^body, 498) }
+        outer: apart(^body)
+        drops(^body, 0)
+        stmt_add(^body, STMT_RETURN, 0, 0)
+        body.block = outer
+        return node_add(^body, NODE_FALLBACK, program.type_row[Int{vty}], U32{value}, U32{0}, node)
+    }
+    // A text that explains the error (`call()! "context"`).
+    if tables.extra[base + 2] != U32{0} || body.fn_mark >= 0 { return refuse(^body, 498) }
     value: expr(^body, ^program, file, names, tables, tables.extra[base], want)
     if value < 0 || !can_fail(^body, program, value) { return -1 }
     // Another error type needs a conversion (E2402, E2404).
     error: program.argument[Int{body.node_type[value]}]
-    // `Err!` takes every declared error as it is.
-    if body.fails == TYPE_NONE || (error != body.fails && !(error_plain(error) && error_plain(body.fails)) && !(body.fails == TYPE_ERR_INFERRED && program.type_error[Int{error}] != U8{0})) { return refuse(^body, 497) }
+    // `Err!` and `Err` accept plain `Err` and every Core error family member;
+    // `Err!` also takes every declared `#Error` as it is.
+    if body.fails == TYPE_NONE || (error != body.fails && !((error == TYPE_STRING || error_is_plain_or_core(program, names, error)) && error_plain(body.fails)) && !(body.fails == TYPE_ERR_INFERRED && program.type_error[Int{error}] != U8{0})) { return refuse(^body, 497) }
     // A call that never fails owes L0537, and only the whole program tells
     // whether an inferred `Err!` ever does.
-    if error == TYPE_ERR_INFERRED && (body.node_kind[value] != NODE_CALL || program.fails.get(body.node_b[value]) == None) { lint_due(^body, 496) }
+    if error == TYPE_ERR_INFERRED && body.node_kind[value] != NODE_CALLED && (body.node_kind[value] != NODE_CALL || program.fails.get(body.node_b[value]) == None) { lint_due(^body, 496) }
     outer: apart(^body)
     drops(^body, 0)
     stmt_add(^body, STMT_RETURN, 0, 0)
@@ -30,63 +45,2260 @@ error_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     node_add(^body, NODE_FALLBACK, program.type_row[Int{body.node_type[value]}], U32{value}, U32{0}, node)
 }
 
+// The standard library's own error family (`impl From(<T>)` on `Err` in
+// Prelude/Errors.jet): each converts into plain `Err` and never forms a typed
+// member of an inferred `Err!` union (FailureUnion.jet, `typed2`).
+CORE_ERROR_FAMILY: [String]{
+    "AllocError", "AppError", "ArchiveError", "Base32Error", "Base64Error",
+    "BuildError", "BrowserError", "BufferError", "CBORError", "Closed",
+    "ComputeError", "CryptoError", "PluginError", "DataError", "EncodingError",
+    "EnvError", "FileCryptoError", "HTTPError", "HexError", "IOError",
+    "MIMEError", "NetError", "PerfError", "RangeError", "RegexError",
+    "Refused", "SendError", "SendRefused", "TextError", "TimeError",
+    "TimeoutError", "UIHostError", "URLError", "UTF8Error", "UUIDError",
+    "XMLError", "WsError",
+}
+
+core_error_family_text: fn(text: String) -> Bool {
+    ^leaf: text.copy()
+    loop leaf.split_once(".") == .Val(parts) { leaf = parts.after.copy() }
+    CORE_ERROR_FAMILY.contains(leaf)
+}
+
+// Whether `error` is plain `Err` or a Core error family member that converts
+// into plain `Err` without creating a typed union member.
+error_is_plain_or_core: fn(program: Program, names: names_mod.NameTable, error: U32) -> Bool {
+    if error_plain(error) { return true }
+    if Int{error} < program.type_kind.len() {
+        ek: program.type_kind[Int{error}]
+        if ek == KIND_CORE {
+            head: program.core_head[Int{program.type_row[Int{error}]}]
+            if head == program.heads.io_error || head == program.heads.alloc_error { return true }
+            if core_error_family_text(names_mod.name_text(names, names_mod.Name{id: head})) { return true }
+        } else if ek == KIND_APPLY {
+            base_e: program.type_row[Int{error}]
+            if base_e != error && error_is_plain_or_core(program, names, base_e) { return true }
+        }
+    }
+    if program.core_home.get(error) == .Val(home) {
+        if core_error_family_text(names_mod.name_text(names, names_mod.Name{id: home})) { return true }
+    }
+    false
+}
+
+// AST-level return error classification for every function row (handles unresolved
+// generic, tuple, alias, or marked signatures when `program.func_result[row]` is TYPE_NONE).
+RET_ERR_NONE: U8{0}
+RET_ERR_INFERRED: U8{1}
+RET_ERR_PLAIN: U8{2}
+RET_ERR_TYPED: U8{3}
+RET_NON_RESULT: U8{4}
+
 // The bodies of one file, in source order, and who calls whom with `!`.
 Failing: struct {
+    // Direct failure seeds are worker-local. All program columns stay borrowed.
+    seeds: [U32:Bool]{[U32:Bool]{}},
     row: [U32],
+    owner: [U32],
     start: [U32],
     end: [U32],
     from: [U32],
     to: [U32],
     // A function whose errors may name a type, and the function it gets them from.
     mixed: [U32:Bool],
+    mixed_site: [U32:U32]{[U32:U32]{}},
     mixed_from: [U32],
     mixed_to: [U32],
+    ret_err: [U8],
+    ret_plain_val: [Bool],
+    // Program-wide O(1) pre-indexes built once in `failing_run`.
+    any_err_type: Bool,
+    field_plain: [U32:U8],
+    unique_res_method: [U32:U32],
+    all_methods_fail_map: [U32:U8],
+    core_method_plain: [U32:U8],
+    user_method_plain: [U32:U8],
+    um_head: [U32:Int],
+    um_next: [Int],
+    um_callee: [U32],
+}
+
+MEMO_UNKNOWN: U32{0xfffffffe}
+
+// Per-file lazy O(N) AST index and memoization tables for `failing_run`.
+// Eliminates all per-expression file-wide scans of bindings, patterns, switches, loops, and `!!`.
+FailingFileIdx: struct {
+    built: Bool,
+    bind_head: [Int:Int],
+    bind_next: [Int],
+    loop_head: [Int:Int],
+    loop_srow: [Int],
+    loop_next: [Int],
+    arm_subject: [Int:Int]{[Int:Int]{}},
+    sw_head: [Int],
+    sw_srow: [Int],
+    sw_end: [U32],
+    sw_next: [Int],
+    pat_head: [Int:Int],
+    pat_er: [Int],
+    pat_next: [Int],
+    orfb_head: [Int],
+    orfb_er: [Int],
+    orfb_next: [Int],
+    expr_memo: [Int:U32],
+    plain_arg_memo: [Int:U8],
+    failure_rows: [Int]{[Int]{}},
+    pattern_rows: [Int]{[Int]{}},
+    task_try: [Int:Bool],
+    dbind_head: [Int:Int],
+    dbind_bi: [Int],
+    dbind_field: [U32],
+    dbind_next: [Int],
+    enum_payload: [Int:U32],
+    fn_param_err: [Int:U8],
+    plain_result_param: [Int:Bool],
+    param_opt_inner: [Int:U32],
+    param_type_ast: [Int:U32],
+    param_core_head: [Int:U32],
+    loop_local_return: [U32:Bool],
+    live_expr_body: [Int],
+    live_stmt_body: [Int],
+    live_bind_body: [Int],
+    live_orfb_body: [Int],
+}
+
+failing_file_idx_empty: fn() -> FailingFileIdx {
+    FailingFileIdx{
+        built: false,
+        bind_head: [Int:Int]{},
+        bind_next: [Int]{},
+        loop_head: [Int:Int]{},
+        loop_srow: [Int]{},
+        loop_next: [Int]{},
+        sw_head: [Int]{},
+        sw_srow: [Int]{},
+        sw_end: [U32]{},
+        sw_next: [Int]{},
+        pat_head: [Int:Int]{},
+        pat_er: [Int]{},
+        pat_next: [Int]{},
+        orfb_head: [Int]{},
+        orfb_er: [Int]{},
+        orfb_next: [Int]{},
+        expr_memo: [Int:U32]{},
+        plain_arg_memo: [Int:U8]{},
+        task_try: [Int:Bool]{},
+        dbind_head: [Int:Int]{},
+        dbind_bi: [Int]{},
+        dbind_field: [U32]{},
+        dbind_next: [Int]{},
+        enum_payload: [Int:U32]{},
+        fn_param_err: [Int:U8]{},
+        plain_result_param: [Int:Bool]{},
+        param_opt_inner: [Int:U32]{},
+        param_type_ast: [Int:U32]{},
+        param_core_head: [Int:U32]{},
+        loop_local_return: [U32:Bool]{},
+        live_expr_body: [Int]{},
+        live_stmt_body: [Int]{},
+        live_bind_body: [Int]{},
+        live_orfb_body: [Int]{},
+    }
+}
+
+failing_mark_or_fallback: fn(fb: foundation.OrFallback, expr_stack: ^[U32], stmt_stack: ^[U32]) {
+    if fb == {
+        .Value(v) -> expr_stack.push(v.id)
+        .Block(body_stmts, last, _) -> {
+            loop si in 0..<body_stmts.len() { stmt_stack.push(body_stmts[si].id) }
+            if last == .Val(v) { expr_stack.push(v.id) }
+        }
+        .Return(last, _) -> {
+            if last == .Val(v) { expr_stack.push(v.id) }
+        }
+        .Panic(_, args) -> {
+            loop ai in 0..<args.len() { expr_stack.push(args[ai].expr.id) }
+        }
+        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+    }
+}
+
+failing_mark_loop_head: fn(head: foundation.LoopHead, expr_stack: ^[U32], stmt_stack: ^[U32]) {
+    if head == {
+        .Forever -> {}
+        .While(cond) -> expr_stack.push(cond.id)
+        .For(_, _, _, kind, _) -> {
+            if kind == {
+                .Range(start_e, end_e, step, _) -> {
+                    expr_stack.push(start_e.id)
+                    expr_stack.push(end_e.id)
+                    if step == .Val(st) { expr_stack.push(st.id) }
+                }
+                .In(coll, step, _) | .InMut(coll, step, _) -> {
+                    expr_stack.push(coll.id)
+                    if step == .Val(st) { expr_stack.push(st.id) }
+                }
+            }
+        }
+        .Counted(init_b, cond, step) -> {
+            expr_stack.push(init_b.init.id)
+            if init_b.pattern == .Val(.Refutable(_, fb, _, _)) {
+                failing_mark_or_fallback(fb, ^expr_stack, ^stmt_stack)
+            }
+            expr_stack.push(cond.id)
+            if step == .Val(st) { stmt_stack.push(st.id) }
+        }
+    }
+}
+
+failing_mark_marked_kind: fn(mk: foundation.MarkedKind, expr_stack: ^[U32]) {
+    if mk == {
+        .Unsafe(_, audit_expr) -> {
+            if audit_expr == .Val(ae) { expr_stack.push(ae.id) }
+        }
+        .Impure(_, reason_expr) -> {
+            if reason_expr == .Val(re) { expr_stack.push(re.id) }
+        }
+        .AssumeDet(_, reason_expr) -> expr_stack.push(reason_expr.id)
+        .ContextBlock(cfields) -> {
+            loop ci in 0..<cfields.len() { expr_stack.push(cfields[ci].value.id) }
+        }
+        .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+    }
+}
+
+failing_mark_typed_lit: fn(tl: foundation.TypedLitBody, expr_stack: ^[U32]) {
+    if tl == {
+        .Fields(tfields) -> {
+            loop fi in 0..<tfields.len() { expr_stack.push(tfields[fi].value.id) }
+        }
+        .Elements(elems) -> {
+            loop ei in 0..<elems.len() { expr_stack.push(elems[ei].id) }
+        }
+        .Entries(entries) -> {
+            loop pi in 0..<entries.len() {
+                expr_stack.push(entries[pi].key.id)
+                expr_stack.push(entries[pi].value.id)
+            }
+        }
+        .Value(v) -> expr_stack.push(v.id)
+        .ByteText(_) | .Empty -> {}
+    }
+}
+
+// A value block is encoded as an immediate lambda call. Its statements
+// belong to the containing function, unlike an ordinary closure's body.
+failing_value_block: fn(tables: foundation.ASTTables, row: Int) -> Int {
+    if tables.expr_tag[row] != .CallValue { return -1 }
+    base: Int{tables.expr_a[row]}
+    if tables.extra[base + 2] != U32{0} || tables.extra[base] < tables.expr_base { return -1 }
+    callee: Int{tables.extra[base] - tables.expr_base}
+    if tables.expr_tag[callee] != .Lambda { return -1 }
+    at: Int{tables.expr_a[callee]}
+    if tables.lambdas[at].meta.value_block == None || tables.lambdas[at].params.len() != 0 { return -1 }
+    at
+}
+
+// Marks only live AST nodes reachable from function/method bodies in `items`,
+// excluding dead pre-rewrite orphan rows left in `ASTTables` by inline-module
+// and template rewrites and excluding nested ordinary `.Lambda` bodies.
+failing_mark_body: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], tables: foundation.ASTTables, body_idx: Int, stmts: [foundation.StmtNode], stmt_stack: ^[U32], expr_stack: ^[U32]) {
+    stmt_stack.clear()
+    expr_stack.clear()
+    loop si in 0..<stmts.len() { stmt_stack.push(stmts[si].id) }
+    // Inline loops share propagation edges with their owner. Their own
+    // statements (especially Emit) are not direct failure sources there.
+    ^loop_bodies: [Int]{}
+    ^inside_loop: false
+    loop stmt_stack.len() > 0 || expr_stack.len() > 0 || loop_bodies.len() > 0 {
+        if stmt_stack.len() == 0 && expr_stack.len() == 0 {
+            inside_loop = true
+            at: loop_bodies.pop() ?? break
+            if tables.lambdas[at].body == .Block(lines) {
+                loop line in lines { stmt_stack.push(line.id) }
+            }
+            skip
+        }
+        if stmt_stack.len() > 0 {
+            sid: stmt_stack.pop() ?? U32{0}
+            if sid < tables.stmt_base { skip }
+            srow: Int{sid - tables.stmt_base}
+            if srow < 0 || srow >= tables.stmt_tag.len() || fidx.live_stmt_body[srow] != -1 { skip }
+            stag: tables.stmt_tag[srow]
+            // Keep loop and switch rows available to the binding index.
+            fidx.live_stmt_body[srow] = if inside_loop && stag != .Loop && stag != .Switch { -2 } else { body_idx }
+            if stag == {
+                .Expr -> expr_stack.push(tables.stmt_a[srow])
+                .Val -> {
+                    bi: Int{tables.stmt_a[srow]}
+                    if bi >= 0 && bi < tables.bindings.len() {
+                        fidx.live_bind_body[bi] = body_idx
+                        expr_stack.push(tables.bindings[bi].init.id)
+                        if tables.bindings[bi].pattern == .Val(.Refutable(_, fb, _, _)) {
+                            if inside_loop && fb == .Return(.Val(v), _) { fidx.loop_local_return[v.id] = true }
+                            failing_mark_or_fallback(fb, ^expr_stack, ^stmt_stack)
+                        }
+                    }
+                }
+                .Assign -> {
+                    base: Int{tables.stmt_a[srow]}
+                    expr_stack.push(tables.extra[base])
+                    expr_stack.push(tables.extra[base + 4])
+                }
+                .Return -> {
+                    val_id: tables.extra[Int{tables.stmt_a[srow]}]
+                    if val_id != U32{0} { expr_stack.push(val_id) }
+                }
+                .Switch -> {
+                    base: Int{tables.stmt_a[srow]}
+                    expr_stack.push(tables.extra[base])
+                    afirst: Int{tables.extra[base + 1]}
+                    acount: Int{tables.extra[base + 2]}
+                    if afirst >= 0 && afirst + acount <= tables.list_switch_arm.len() {
+                        loop ai in afirst..<(afirst + acount) {
+                            expr_stack.push(tables.list_switch_arm[ai].cond.id)
+                            loop bsi in 0..<tables.list_switch_arm[ai].body.len() {
+                                stmt_stack.push(tables.list_switch_arm[ai].body[bsi].id)
+                            }
+                        }
+                    }
+                    efirst: Int{tables.extra[base + 3]}
+                    ecount: Int{tables.extra[base + 4]}
+                    if efirst >= 0 && efirst + ecount <= tables.list_stmt.len() {
+                        loop ei in efirst..<(efirst + ecount) { stmt_stack.push(tables.list_stmt[ei].id) }
+                    }
+                }
+                .Jump -> {
+                    val_id: tables.extra[Int{tables.stmt_a[srow]} + 2]
+                    if val_id != U32{0} { expr_stack.push(val_id) }
+                }
+                .Loop -> {
+                    base: Int{tables.stmt_a[srow]}
+                    lhi: Int{tables.extra[base]}
+                    if lhi >= 0 && lhi < tables.loop_heads.len() {
+                        failing_mark_loop_head(tables.loop_heads[lhi], ^expr_stack, ^stmt_stack)
+                    }
+                    bfirst: Int{tables.extra[base + 1]}
+                    bcount: Int{tables.extra[base + 2]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .Marked -> {
+                    base: Int{tables.stmt_a[srow]}
+                    mki: Int{tables.extra[base + 1]}
+                    if mki >= 0 && mki < tables.marked_kinds.len() {
+                        failing_mark_marked_kind(tables.marked_kinds[mki], ^expr_stack)
+                    }
+                    bfirst: Int{tables.extra[base + 2]}
+                    bcount: Int{tables.extra[base + 3]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .TaskGroup -> {
+                    base: Int{tables.stmt_a[srow]}
+                    tgi: Int{tables.extra[base + 3]}
+                    if tgi >= 0 && tgi < tables.task_group_args.len() {
+                        if tables.task_group_args[tgi].limit == .Val(le) { expr_stack.push(le.id) }
+                        if tables.task_group_args[tgi].stack == .Val(se) { expr_stack.push(se.id) }
+                    }
+                    bfirst: Int{tables.extra[base + 4]}
+                    bcount: Int{tables.extra[base + 5]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .AuthorityScope -> {
+                    base: Int{tables.stmt_a[srow]}
+                    bfirst: Int{tables.extra[base + 5]}
+                    bcount: Int{tables.extra[base + 6]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .ComptimeIf -> {
+                    comptime_bodies[body_idx] = true
+                    base: Int{tables.stmt_a[srow]}
+                    expr_stack.push(tables.extra[base])
+                    tfirst: Int{tables.extra[base + 3]}
+                    tcount: Int{tables.extra[base + 4]}
+                    if tfirst >= 0 && tfirst + tcount <= tables.list_stmt.len() {
+                        loop ti in tfirst..<(tfirst + tcount) { stmt_stack.push(tables.list_stmt[ti].id) }
+                    }
+                    efirst: Int{tables.extra[base + 5]}
+                    ecount: Int{tables.extra[base + 6]}
+                    if efirst >= 0 && efirst + ecount <= tables.list_stmt.len() {
+                        loop ei in efirst..<(efirst + ecount) { stmt_stack.push(tables.list_stmt[ei].id) }
+                    }
+                }
+                .ComptimeSwitch -> {
+                    comptime_bodies[body_idx] = true
+                    base: Int{tables.stmt_a[srow]}
+                    expr_stack.push(tables.extra[base])
+                    afirst: Int{tables.extra[base + 1]}
+                    acount: Int{tables.extra[base + 2]}
+                    if afirst >= 0 && afirst + acount <= tables.list_switch_arm.len() {
+                        loop ai in afirst..<(afirst + acount) {
+                            expr_stack.push(tables.list_switch_arm[ai].cond.id)
+                            loop bsi in 0..<tables.list_switch_arm[ai].body.len() {
+                                stmt_stack.push(tables.list_switch_arm[ai].body[bsi].id)
+                            }
+                        }
+                    }
+                    efirst: Int{tables.extra[base + 3]}
+                    ecount: Int{tables.extra[base + 4]}
+                    if efirst >= 0 && efirst + ecount <= tables.list_stmt.len() {
+                        loop ei in efirst..<(efirst + ecount) { stmt_stack.push(tables.list_stmt[ei].id) }
+                    }
+                }
+                .ComptimeBlock -> {
+                    comptime_bodies[body_idx] = true
+                    base: Int{tables.stmt_a[srow]}
+                    bfirst: Int{tables.extra[base]}
+                    bcount: Int{tables.extra[base + 1]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .Emit | .DeferClose -> expr_stack.push(tables.extra[Int{tables.stmt_a[srow]}])
+                .ScopeMember -> {
+                    base: Int{tables.stmt_a[srow]}
+                    afirst: Int{tables.extra[base + 3]}
+                    acount: Int{tables.extra[base + 4]}
+                    if afirst >= 0 && afirst + acount <= tables.list_expr.len() {
+                        loop ai in afirst..<(afirst + acount) { expr_stack.push(tables.list_expr[ai].id) }
+                    }
+                    bfirst: Int{tables.extra[base + 7]}
+                    bcount: Int{tables.extra[base + 8]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+                .Defer -> {
+                    base: Int{tables.stmt_a[srow]}
+                    bfirst: Int{tables.extra[base + 7]}
+                    bcount: Int{tables.extra[base + 8]}
+                    if bfirst >= 0 && bfirst + bcount <= tables.list_stmt.len() {
+                        loop bi in bfirst..<(bfirst + bcount) { stmt_stack.push(tables.list_stmt[bi].id) }
+                    }
+                }
+            }
+        } else {
+            eid: expr_stack.pop() ?? U32{0}
+            if eid < tables.expr_base { skip }
+            erow: Int{eid - tables.expr_base}
+            if erow < 0 || erow >= tables.expr_tag.len() || fidx.live_expr_body[erow] >= 0 { skip }
+            fidx.live_expr_body[erow] = body_idx
+            etag: tables.expr_tag[erow]
+            if etag == .Try || etag == .Err || (etag == .Call && tables.calls[Int{tables.expr_a[erow]}].name.id == names_mod.NAME_ERR.id) {
+                fidx.failure_rows.push(erow)
+            } else if etag == .PatternTest || etag == .OrFallback {
+                fidx.pattern_rows.push(erow)
+            }
+            if etag == {
+                .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue | .Lambda -> {}
+                .Spread | .Deref | .RawOf | .Copy | .Place | .Field | .Tainted | .Present | .Ok | .Err | .Paren | .PatternTest -> expr_stack.push(tables.expr_a[erow])
+                .Unary -> expr_stack.push(tables.expr_b[erow])
+                .Str -> {
+                    first: Int{tables.expr_a[erow]}
+                    count: Int{tables.expr_b[erow]}
+                    if first >= 0 && first + count <= tables.list_str_part.len() {
+                        loop pi in first..<(first + count) {
+                            if tables.list_str_part[pi] == .Interp(ie, _) { expr_stack.push(ie.id) }
+                        }
+                    }
+                }
+                .ListLit -> {
+                    first: Int{tables.expr_a[erow]}
+                    count: Int{tables.expr_b[erow]}
+                    if first >= 0 && first + count <= tables.list_expr.len() {
+                        loop ei in first..<(first + count) { expr_stack.push(tables.list_expr[ei].id) }
+                    }
+                }
+                .MemberSpread | .OptField -> expr_stack.push(tables.extra[Int{tables.expr_a[erow]}])
+                .MapLit -> {
+                    first: Int{tables.expr_a[erow]}
+                    count: Int{tables.expr_b[erow]}
+                    if first >= 0 && first + count <= tables.list_expr_pair.len() {
+                        loop pi in first..<(first + count) {
+                            expr_stack.push(tables.list_expr_pair[pi].key.id)
+                            expr_stack.push(tables.list_expr_pair[pi].value.id)
+                        }
+                    }
+                }
+                .Index | .Range -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    expr_stack.push(tables.extra[base + 1])
+                }
+                .Slice -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    expr_stack.push(tables.extra[base + 1])
+                    expr_stack.push(tables.extra[base + 2])
+                    if tables.extra[base + 3] != U32{0} { expr_stack.push(tables.extra[base + 3]) }
+                }
+                .Call -> {
+                    ci: Int{tables.expr_a[erow]}
+                    if ci >= 0 && ci < tables.calls.len() {
+                        loop ai in 0..<tables.calls[ci].args.len() { expr_stack.push(tables.calls[ci].args[ai].expr.id) }
+                    }
+                }
+                .Binary -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base + 1])
+                    expr_stack.push(tables.extra[base + 2])
+                }
+                .CompareChain -> {
+                    base: Int{tables.expr_a[erow]}
+                    first: Int{tables.extra[base]}
+                    count: Int{tables.extra[base + 1]}
+                    if first >= 0 && first + count <= tables.list_expr.len() {
+                        loop ei in first..<(first + count) { expr_stack.push(tables.list_expr[ei].id) }
+                    }
+                }
+                .MethodCall -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    afirst: Int{tables.extra[base + 6]}
+                    acount: Int{tables.extra[base + 7]}
+                    if afirst >= 0 && afirst + acount <= tables.list_call_arg.len() {
+                        loop ai in afirst..<(afirst + acount) { expr_stack.push(tables.list_call_arg[ai].expr.id) }
+                        // `#Task expr` / `#Task { ... }` lowers to `__task_form.spawn(fn() { ... })`;
+                        // walk its spawn lambda body as part of the enclosing function body.
+                        mname: tables.extra[base + 1]
+                        if (mname == names_mod.NAME_TASK_SPAWN.id && acount == 1) || (mname == names_mod.NAME_TASK_SPAWN_IN_GROUP.id && acount == 2) {
+                            rnode: failing_unwrap(tables, tables.extra[base])
+                            if rnode >= tables.expr_base {
+                                rrow: Int{rnode - tables.expr_base}
+                                if rrow >= 0 && rrow < tables.expr_tag.len() && tables.expr_tag[rrow] == .Ident && tables.expr_a[rrow] == names_mod.NAME_TASK_FORM_RECEIVER.id {
+                                    anode: failing_unwrap(tables, tables.list_call_arg[afirst].expr.id)
+                                    if anode >= tables.expr_base {
+                                        arow: Int{anode - tables.expr_base}
+                                        if arow >= 0 && arow < tables.expr_tag.len() && tables.expr_tag[arow] == .Lambda {
+                                            lidx: Int{tables.expr_a[arow]}
+                                            if lidx >= 0 && lidx < tables.lambdas.len() {
+                                                // Index the task's propagation before either failure pass.
+                                                inner: failing_unwrap(tables, failing_task_body(tables, lidx))
+                                                if inner >= tables.expr_base {
+                                                    try_row: Int{inner - tables.expr_base}
+                                                    if try_row < tables.expr_tag.len() && tables.expr_tag[try_row] == .Try { fidx.task_try[try_row] = true }
+                                                }
+                                                if tables.lambdas[lidx].body == {
+                                                    .Expr(v) -> expr_stack.push(v.id)
+                                                    .Block(lstms) -> {
+                                                        loop lsi in 0..<lstms.len() { stmt_stack.push(lstms[lsi].id) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .OptMethodCall -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    afirst: Int{tables.extra[base + 4]}
+                    acount: Int{tables.extra[base + 5]}
+                    if afirst >= 0 && afirst + acount <= tables.list_call_arg.len() {
+                        loop ai in afirst..<(afirst + acount) { expr_stack.push(tables.list_call_arg[ai].expr.id) }
+                    }
+                }
+                .StructLit -> {
+                    base: Int{tables.expr_a[erow]}
+                    ffirst: Int{tables.extra[base + 5]}
+                    fcount: Int{tables.extra[base + 6]}
+                    if ffirst >= 0 && ffirst + fcount <= tables.list_expr_field.len() {
+                        loop fi in ffirst..<(ffirst + fcount) { expr_stack.push(tables.list_expr_field[fi].value.id) }
+                    }
+                }
+                .TypedLit -> {
+                    tbi: Int{tables.expr_b[erow]}
+                    if tbi >= 0 && tbi < tables.typed_lit_bodies.len() {
+                        failing_mark_typed_lit(tables.typed_lit_bodies[tbi], ^expr_stack)
+                    }
+                }
+                .EnumLit -> {
+                    base: Int{tables.expr_a[erow]}
+                    afirst: Int{tables.extra[base + 4]}
+                    acount: Int{tables.extra[base + 5]}
+                    if afirst >= 0 && afirst + acount <= tables.list_enum_lit_arg.len() {
+                        loop ai in afirst..<(afirst + acount) {
+                            if tables.list_enum_lit_arg[ai] == {
+                                .Positional(v) -> expr_stack.push(v.id)
+                                .Named(_, v) -> expr_stack.push(v.id)
+                            }
+                        }
+                    }
+                }
+                .Try -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    if tables.extra[base + 2] != U32{0} { expr_stack.push(tables.extra[base + 2]) }
+                }
+                .OrFallback -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    ofi: Int{tables.extra[base + 1]}
+                    if ofi >= 0 && ofi < tables.or_fallbacks.len() {
+                        if !inside_loop { fidx.live_orfb_body[ofi] = body_idx }
+                        failing_mark_or_fallback(tables.or_fallbacks[ofi], ^expr_stack, ^stmt_stack)
+                    }
+                }
+                .If -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    tfirst: Int{tables.extra[base + 1]}
+                    tcount: Int{tables.extra[base + 2]}
+                    if tfirst >= 0 && tfirst + tcount <= tables.list_stmt.len() {
+                        loop ti in tfirst..<(tfirst + tcount) { stmt_stack.push(tables.list_stmt[ti].id) }
+                    }
+                    expr_stack.push(tables.extra[base + 3])
+                    efirst: Int{tables.extra[base + 4]}
+                    ecount: Int{tables.extra[base + 5]}
+                    if efirst >= 0 && efirst + ecount <= tables.list_stmt.len() {
+                        loop ei in efirst..<(efirst + ecount) { stmt_stack.push(tables.list_stmt[ei].id) }
+                    }
+                    expr_stack.push(tables.extra[base + 6])
+                }
+                .TupleLit -> {
+                    base: Int{tables.expr_a[erow]}
+                    ffirst: Int{tables.extra[base]}
+                    fcount: Int{tables.extra[base + 1]}
+                    if ffirst >= 0 && ffirst + fcount <= tables.list_tuple_field.len() {
+                        loop fi in ffirst..<(ffirst + fcount) { expr_stack.push(tables.list_tuple_field[fi].value.id) }
+                    }
+                }
+                .CallValue -> {
+                    block: failing_value_block(tables, erow)
+                    if block >= 0 {
+                        if tables.lambdas[block].body == {
+                            .Expr(value) -> expr_stack.push(value.id)
+                            .Block(lines) -> { loop line in lines { stmt_stack.push(line.id) } }
+                        }
+                        skip
+                    }
+                    base: Int{tables.expr_a[erow]}
+                    callee: tables.extra[base]
+                    if tables.extra[base + 2] == U32{0} && callee >= tables.expr_base && tables.expr_tag[Int{callee - tables.expr_base}] == .Lambda {
+                        at: Int{tables.expr_a[Int{callee - tables.expr_base}]}
+                        if tables.lambdas[at].params.len() == 0 && (tables.lambdas[at].meta.collecting_loop || tables.lambdas[at].meta.result_loop) {
+                            loop_bodies.push(at)
+                            skip
+                        }
+                    }
+                    expr_stack.push(callee)
+                    afirst: Int{tables.extra[base + 1]}
+                    acount: Int{tables.extra[base + 2]}
+                    if afirst >= 0 && afirst + acount <= tables.list_call_arg.len() {
+                        loop ai in afirst..<(afirst + acount) { expr_stack.push(tables.list_call_arg[ai].expr.id) }
+                    }
+                }
+                .PtrFromAddr -> expr_stack.push(tables.extra[Int{tables.expr_a[erow]} + 4])
+                .Pipe -> {
+                    base: Int{tables.expr_a[erow]}
+                    expr_stack.push(tables.extra[base])
+                    sfirst: Int{tables.extra[base + 1]}
+                    scount: Int{tables.extra[base + 2]}
+                    if sfirst >= 0 && sfirst + scount <= tables.list_pipe_step.len() {
+                        loop si in sfirst..<(sfirst + scount) { expr_stack.push(tables.list_pipe_step[si].value.id) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+failing_mark_method: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row_to_body: [U32:Int], owner: U32, func: foundation.Func, stmt_stack: ^[U32], expr_stack: ^[U32]) {
+    if owner == TYPE_NONE { return }
+    mrow: program.own_methods.get((Int{owner} << 32) | Int{func.name.id}) ?? return
+    if mrow == METHOD_OTHER { return }
+    b: row_to_body.get(mrow & ~METHOD_OF_TYPE) ?? return
+    failing_index_func_params_at(^fidx, program, file, names, b, func)
+    failing_mark_body(^fidx, ^comptime_bodies, tables, b, func.body, ^stmt_stack, ^expr_stack)
+}
+
+failing_mark_live: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], program: Program, found: Failing, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item]) {
+    ^row_to_body: [U32:Int]{}
+    ^top_row: U32{0xffffffff}
+    loop bi in 0..<found.row.len() {
+        r: found.row[bi]
+        // Keep row numbering across every declaration. Only an inferred
+        // contract needs its body scanned. Explicit callees are seeded by
+        // their callers, even when their own body never raises an error.
+        if found.owner[bi] == TYPE_NONE && r < top_row { top_row = r }
+        if failing_callee_err_kind(program, names, found, Int{r}) == 1 { row_to_body[r] = bi }
+    }
+    if row_to_body.len() == 0 { return }
+    fidx.live_expr_body = [loop _ in 0..<tables.expr_tag.len() { -1 }]
+    fidx.live_stmt_body = [loop _ in 0..<tables.stmt_tag.len() { -1 }]
+    fidx.live_bind_body = [loop _ in 0..<tables.bindings.len() { -1 }]
+    fidx.live_orfb_body = [loop _ in 0..<tables.or_fallbacks.len() { -1 }]
+    ^stmt_stack: [U32]{}
+    ^expr_stack: [U32]{}
+    loop ii in 0..<items.len() {
+        if items[ii] == {
+            .Func(func) -> {
+                if row_to_body.get(top_row) == .Val(b) {
+                    failing_index_func_params_at(^fidx, program, file, names, b, func)
+                    failing_mark_body(^fidx, ^comptime_bodies, tables, b, func.body, ^stmt_stack, ^expr_stack)
+                }
+                top_row += U32{1}
+            }
+            .Struct(def) -> {
+                owner: method_owner(file, def.name.id)
+                loop mi in 0..<def.methods.len() {
+                    failing_mark_method(^fidx, ^comptime_bodies, program, file, names, tables, row_to_body, owner, def.methods[mi], ^stmt_stack, ^expr_stack)
+                }
+                loop ti in 0..<def.trait_impls.len() {
+                    loop mi in 0..<def.trait_impls[ti].methods.len() {
+                        failing_mark_method(^fidx, ^comptime_bodies, program, file, names, tables, row_to_body, owner, def.trait_impls[ti].methods[mi], ^stmt_stack, ^expr_stack)
+                    }
+                }
+            }
+            .Enum(def) -> {
+                owner: method_owner(file, def.name.id)
+                if owner != TYPE_NONE && Int{owner} < program.type_kind.len() && program.type_kind[Int{owner}] == KIND_ENUM {
+                    loop vi in 0..<def.variants.len() {
+                        enum_row: Int{program.type_row[Int{owner}]}
+                        vr: Int{program.enum_start[enum_row]} + vi
+                        if vr < Int{program.enum_start[enum_row + 1]} && vr + 1 < program.payload_start.len() {
+                            first: Int{program.payload_start[vr]}
+                            end: Int{program.payload_start[vr + 1]}
+                            if end <= program.payload_type.len() {
+                                ^complete: true
+                                loop slot in first..<end {
+                                    if program.payload_type[slot] == TYPE_NONE { complete = false; break }
+                                }
+                                if complete { skip }
+                            }
+                        }
+                        if def.variants[vi].payload == {
+                            .Unit -> {}
+                            .Single(pty, _) -> {
+                                resolved: failing_ast_type(program, file, names, pty, 4)
+                                if resolved != TYPE_NONE {
+                                    fidx.enum_payload[(Int{owner} << 40) | (Int{def.variants[vi].name.id} << 8)] = resolved
+                                }
+                            }
+                            .Named(vfields) -> {
+                                loop si in 0..<vfields.len() {
+                                    if si < 256 {
+                                        resolved: failing_ast_type(program, file, names, vfields[si].ty, 4)
+                                        if resolved != TYPE_NONE {
+                                            fidx.enum_payload[(Int{owner} << 40) | (Int{def.variants[vi].name.id} << 8) | si] = resolved
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                loop mi in 0..<def.methods.len() {
+                    failing_mark_method(^fidx, ^comptime_bodies, program, file, names, tables, row_to_body, owner, def.methods[mi], ^stmt_stack, ^expr_stack)
+                }
+                loop ti in 0..<def.trait_impls.len() {
+                    loop mi in 0..<def.trait_impls[ti].methods.len() {
+                        failing_mark_method(^fidx, ^comptime_bodies, program, file, names, tables, row_to_body, owner, def.trait_impls[ti].methods[mi], ^stmt_stack, ^expr_stack)
+                    }
+                }
+            }
+            .Impl(def) -> {
+                decl: failing_decl_written(program, file, names, names_mod.name_text(names, def.type_name))
+                owner: if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { decl >> 3 } else { TYPE_NONE }
+                loop mi in 0..<def.methods.len() {
+                    failing_mark_method(^fidx, ^comptime_bodies, program, file, names, tables, row_to_body, owner, def.methods[mi], ^stmt_stack, ^expr_stack)
+                }
+            }
+            .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Extracts the inner expression of a `#Task expr` (`__task_form.spawn(fn() { expr })`)
+// or `#Task(group:) expr` (`__task_form.spawn_in_group(fn() { expr }, group)`) node, or 0.
+failing_task_spawn_inner: fn(tables: foundation.ASTTables, row: Int) -> U32 {
+    if row < 0 || row >= tables.expr_tag.len() || tables.expr_tag[row] != .MethodCall { return U32{0} }
+    base: Int{tables.expr_a[row]}
+    mname: tables.extra[base + 1]
+    argc: tables.extra[base + 7]
+    if !((mname == names_mod.NAME_TASK_SPAWN.id && argc == U32{1}) || (mname == names_mod.NAME_TASK_SPAWN_IN_GROUP.id && argc == U32{2})) { return U32{0} }
+    recv_node: failing_unwrap(tables, tables.extra[base])
+    if recv_node < tables.expr_base { return U32{0} }
+    recv: Int{recv_node - tables.expr_base}
+    if recv < 0 || recv >= tables.expr_tag.len() || tables.expr_tag[recv] != .Ident || tables.expr_a[recv] != names_mod.NAME_TASK_FORM_RECEIVER.id { return U32{0} }
+    arg_node: failing_unwrap(tables, tables.list_call_arg[Int{tables.extra[base + 6]}].expr.id)
+    if arg_node < tables.expr_base { return U32{0} }
+    arg_row: Int{arg_node - tables.expr_base}
+    if tables.expr_tag[arg_row] != .Lambda { return U32{0} }
+    failing_task_body(tables, Int{tables.expr_a[arg_row]})
+}
+
+failing_task_body: fn(tables: foundation.ASTTables, lidx: Int) -> U32 {
+    if tables.lambdas[lidx].body == {
+        .Expr(v) -> v.id
+        .Block(stmts) -> {
+            if stmts.len() == 1 && stmts[0].id >= tables.stmt_base && tables.stmt_tag[Int{stmts[0].id - tables.stmt_base}] == .Expr {
+                tables.stmt_a[Int{stmts[0].id - tables.stmt_base}]
+            } else { U32{0} }
+        }
+    }
+}
+
+failing_collect_pat_names: fn(tables: foundation.ASTTables, pat_id: U32, depth: Int, out: ^[U32]) {
+    if depth <= 0 || pat_id < tables.pattern_base { return }
+    prow: Int{pat_id - tables.pattern_base}
+    ptag: tables.pattern_tag[prow]
+    if ptag == .Present || ptag == .Ok || ptag == .Err {
+        nid: tables.extra[Int{tables.pattern_a[prow]}]
+        if nid != U32{0} && !out.contains(nid) { out.push(nid) }
+        return
+    }
+    if ptag == .Or {
+        base: Int{tables.pattern_a[prow]}
+        first: Int{tables.extra[base]}
+        count: Int{tables.extra[base + 1]}
+        if first + count <= tables.list_pattern.len() {
+            loop idx in first..<(first + count) {
+                failing_collect_pat_names(tables, tables.list_pattern[idx].id, depth - 1, ^out)
+            }
+        }
+        return
+    }
+    if ptag == .Variant {
+        base: Int{tables.pattern_a[prow]}
+        vfirst: Int{tables.extra[base + 1]}
+        vcount: Int{tables.extra[base + 2]}
+        if vfirst + vcount <= tables.list_pat_slot.len() {
+            loop idx in vfirst..<(vfirst + vcount) {
+                if tables.list_pat_slot[idx] == {
+                    .Bind(bound, _) -> {
+                        if bound.id != U32{0} && !out.contains(bound.id) { out.push(bound.id) }
+                    }
+                    .Nested(inner) -> failing_collect_pat_names(tables, inner.id, depth - 1, ^out)
+                    .Wildcard | .Value(_) | .Range(_, _) | .Named(_, _, _) | .Rest(_) -> {}
+                }
+            }
+        }
+    }
+}
+
+failing_file_idx_ensure: fn(fidx: ^FailingFileIdx, found: Failing, tables: foundation.ASTTables) {
+    if fidx.built { return }
+    fidx.built = true
+    nbodies: found.row.len()
+    loop _ in 0..<nbodies {
+        fidx.sw_head.push(-1)
+        fidx.orfb_head.push(-1)
+    }
+    loop bi in 0..<tables.bindings.len() {
+        fidx.bind_next.push(-1)
+        b: if bi < fidx.live_bind_body.len() { fidx.live_bind_body[bi] } else { -1 }
+        if b >= 0 {
+            if tables.bindings[bi].name.id != U32{0} {
+                key: (b << 32) | Int{tables.bindings[bi].name.id}
+                fidx.bind_next[bi] = fidx.bind_head.get(key) ?? -1
+                fidx.bind_head[key] = bi
+            }
+            if tables.bindings[bi].pattern == .Val(bpat) {
+                if bpat == .Tuple(elems, _) {
+                    loop el in elems {
+                        bound_id: if el.rename == .Val(r) { r.name.id } else { el.name.id }
+                        if bound_id != U32{0} {
+                            dkey: (b << 32) | Int{bound_id}
+                            didx: fidx.dbind_bi.len()
+                            fidx.dbind_bi.push(bi)
+                            fidx.dbind_field.push(el.name.id)
+                            fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
+                            fidx.dbind_head[dkey] = didx
+                        }
+                    }
+                } else if bpat == .Struct(_, _, sfields, _, _) {
+                    loop sf in sfields {
+                        bound_id: if sf.rename == .Val(r) { r.name.id } else { sf.name.id }
+                        if bound_id != U32{0} {
+                            dkey: (b << 32) | Int{bound_id}
+                            didx: fidx.dbind_bi.len()
+                            fidx.dbind_bi.push(bi)
+                            fidx.dbind_field.push(sf.name.id)
+                            fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
+                            fidx.dbind_head[dkey] = didx
+                        }
+                    }
+                }
+            }
+        }
+    }
+    loop srow in 0..<tables.stmt_tag.len() {
+        b: if srow < fidx.live_stmt_body.len() { fidx.live_stmt_body[srow] } else { -1 }
+        if b < 0 { skip }
+        stag: tables.stmt_tag[srow]
+        if stag == .Switch {
+            sbase: Int{tables.stmt_a[srow]}
+            subj_node: failing_unwrap(tables, tables.extra[sbase])
+            if subj_node >= tables.expr_base && tables.expr_tag[Int{subj_node - tables.expr_base}] != .Bool {
+                // `Stmt.Switch.span` only covers the 2-byte `if` keyword; compute the
+                // full switch end across its arms so `failing_pattern_subject` matches.
+                ^sw_end_pos: tables.extra[sbase + 6]
+                afirst: Int{tables.extra[sbase + 1]}
+                acount: Int{tables.extra[sbase + 2]}
+                if afirst >= 0 && afirst + acount <= tables.list_switch_arm.len() {
+                    loop ai in afirst..<(afirst + acount) {
+                        // Use the actual arm edge even when the synthetic
+                        // subject has no usable source span.
+                        cond: failing_unwrap(tables, tables.list_switch_arm[ai].cond.id)
+                        if cond >= tables.expr_base && tables.expr_tag[Int{cond - tables.expr_base}] == .PatternTest {
+                            fidx.arm_subject[Int{cond - tables.expr_base}] = Int{subj_node - tables.expr_base}
+                        }
+                        aend: U32{tables.list_switch_arm[ai].span.end}
+                        if aend > sw_end_pos { sw_end_pos = aend }
+                    }
+                }
+                idx: fidx.sw_srow.len()
+                fidx.sw_srow.push(srow)
+                fidx.sw_end.push(sw_end_pos)
+                fidx.sw_next.push(fidx.sw_head[b])
+                fidx.sw_head[b] = idx
+            }
+        } else if stag == .Loop {
+            lbase: Int{tables.stmt_a[srow]}
+            if tables.loop_heads[Int{tables.extra[lbase]}] == .For(lname, _, lsecond, lkind, _) {
+                is_iter: if lkind == {
+                    .In(_, _, _) | .InMut(_, _, _) -> true
+                    .Range(_, _, _, _) -> false
+                }
+                if is_iter {
+                    k1: (b << 32) | Int{lname.id}
+                    idx1: fidx.loop_srow.len()
+                    fidx.loop_srow.push(srow)
+                    fidx.loop_next.push(fidx.loop_head.get(k1) ?? -1)
+                    fidx.loop_head[k1] = idx1
+                    if lsecond == .Val(other) {
+                        k2: (b << 32) | Int{other.name.id}
+                        idx2: fidx.loop_srow.len()
+                        fidx.loop_srow.push(srow)
+                        fidx.loop_next.push(fidx.loop_head.get(k2) ?? -1)
+                        fidx.loop_head[k2] = idx2
+                    }
+                }
+            }
+        }
+    }
+    ^pat_names: [U32]{}
+    fidx.pattern_rows.sort()
+    loop er in fidx.pattern_rows {
+        b: fidx.live_expr_body[er]
+        if b < 0 { skip }
+        etag: tables.expr_tag[er]
+        if etag == .PatternTest {
+            pat_names.clear()
+            failing_collect_pat_names(tables, tables.expr_b[er], 8, ^pat_names)
+            loop nid in pat_names {
+                key: (b << 32) | Int{nid}
+                idx: fidx.pat_er.len()
+                fidx.pat_er.push(er)
+                fidx.pat_next.push(fidx.pat_head.get(key) ?? -1)
+                fidx.pat_head[key] = idx
+            }
+        } else if etag == .OrFallback {
+            ebase: Int{tables.expr_a[er]}
+            if tables.extra[ebase + 2] == U32{0} {
+                idx: fidx.orfb_er.len()
+                fidx.orfb_er.push(er)
+                fidx.orfb_next.push(fidx.orfb_head[b])
+                fidx.orfb_head[b] = idx
+            }
+        }
+    }
+}
+
+// Core modules whose fallible functions only ever return plain `Err` or
+// members of `CORE_ERROR_FAMILY` (needed before `core_rows_from_meta` runs).
+CORE_PLAIN_MODULES: [String]{
+    "core.files", "core.process", "core.sys", "core.time", "core.build",
+    "core.io", "core.env", "core.text", "core.text.parse", "core.text.fmt",
+    "core.term", "core.encoding", "core.encoding.jsonl", "core.encoding.hex",
+    "core.encoding.base64", "core.encoding.base32", "core.encoding.utf8",
+    "core.encoding.csv", "core.encoding.xml", "core.encoding.yaml",
+    "core.net", "core.net.url", "core.net.mime", "core.net.ws",
+    "core.net.ip", "core.net.tls", "core.net.dtls",
+    "core.http", "core.http.client", "core.crypto", "core.crypto.uuid",
+    "core.crypto.random", "core.regex", "core.archive",
+    "core.compress", "core.compress.gzip", "core.compress.zstd",
+    "core.compress.deflate", "core.jci", "core.data", "core.db",
+    "core.collections", "core.mem", "core.log", "core.events",
+    "core.perf", "core.browser", "core.ui", "core.app", "core.plugin",
+    "core.math", "core.compiler", "core.predicate",
+}
+
+// Core handle instance methods whose failure type is always a Core error family member.
+CORE_PLAIN_HANDLE_METHODS: [String]{
+    "read_all", "read_bytes", "read_line", "read_text", "read_exact", "read_into",
+    "read_byte", "read_at", "read_link", "read_string", "read_to_end", "read_to_string",
+    "write_all", "write_bytes", "write_str", "write_string",
+    "write_text", "write_atomic", "write_at", "write_byte", "write_some", "write_line",
+    "append_text", "copy_to", "flush", "sync", "fsync", "seek", "stat", "entry_stat",
+    "open", "open_raw", "open_directory", "create", "create_new", "create_directory",
+    "remove_file", "remove_directory", "remove_raw", "rename", "list", "lock", "try_lock",
+    "set_mode", "set_times", "shutdown", "connect", "accept", "bind", "listen",
+    "send", "try_send", "send_bytes", "send_text", "send_to", "send_timeout",
+    "receive", "recv", "try_recv", "try_receive", "recv_timeout",
+    "try_read", "try_write", "set_nonblocking", "peer_addr", "local_addr", "set_nodelay",
+    "kill", "terminate", "exited", "wait", "wait_output", "wait_with_output", "try_wait",
+    "spawn", "output", "status", "set_len", "metadata", "sync_all", "sync_data", "try_clone",
+    "shutdown_read", "shutdown_write", "read_dir", "create_dir", "create_dir_all",
+    "remove_dir", "remove_dir_all", "write_file", "read_file", "canonicalize", "realpath",
+    "run_checked", "run_status",
 }
 
 // Finds the functions that surely can fail: some `Err(…)` is handed back, in
 // a line nothing reaches too, or the error of a call that surely can fail.
 // What isn't seen here stays a doubt, never a yes.
 failing: fn(program: ^Program, names: names_mod.NameTable, files: [File], sources: [Source]) {
-    ^found: Failing{row: [U32]{}, start: [U32]{}, end: [U32]{}, from: [U32]{}, to: [U32]{}, mixed: [U32:Bool]{}, mixed_from: [U32]{}, mixed_to: [U32]{}}
+    failing_run(^program, program.field_type.copy(), names, files, sources)
+}
+
+// Like `decl_written`, plus a direct `file_decl` fallback for lifted inline-module
+// names that already contain a dot (e.g. `shared4.Foo` stored verbatim in `file.decl`).
+failing_decl_written: fn(program: Program, file: File, names: names_mod.NameTable, text: String) -> U32 {
+    direct: decl_written(program, file, names, text)
+    if direct != U32{0} { return direct }
+    if names_mod.name_find(names, text) == .Val(exact) { return file_decl(program, file, exact.id) }
+    U32{0}
+}
+
+failing_ast_err_kind: fn(program: Program, file: File, names: names_mod.NameTable, failure: foundation.Type) -> U8 {
+    if failure == .Never { return RET_ERR_NONE }
+    if failure == .String { return RET_ERR_PLAIN }
+    if failure == .Named("!") { return RET_ERR_INFERRED }
+    if failure == .Named(tname) {
+        decl: failing_decl_written(program, file, names, tname)
+        if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE {
+            return if error_is_plain_or_core(program, names, decl >> 3) { RET_ERR_PLAIN } else { RET_ERR_TYPED }
+        }
+        if tname == "Err" || core_error_family_text(tname) { return RET_ERR_PLAIN }
+        return RET_ERR_TYPED
+    }
+    if failure == .Apply(tname, _) {
+        if tname == "Err" || core_error_family_text(tname) { return RET_ERR_PLAIN }
+        return RET_ERR_TYPED
+    }
+    if failure == .Union(members) {
+        if members.len() == 0 { return RET_ERR_TYPED }
+        ^any_plain: false
+        loop m in members {
+            mk: failing_ast_err_kind(program, file, names, m)
+            if mk == RET_ERR_TYPED || mk == RET_ERR_INFERRED { return RET_ERR_TYPED }
+            if mk == RET_ERR_PLAIN { any_plain = true }
+        }
+        return if any_plain { RET_ERR_PLAIN } else { RET_ERR_NONE }
+    }
+    RET_ERR_TYPED
+}
+
+failing_ast_ret_err: fn(program: Program, file: File, names: names_mod.NameTable, func: foundation.Func) -> U8 {
+    if func.return_type == .Val(ret_ty) {
+        if ret_ty == .Result(_, err) {
+            return failing_ast_err_kind(program, file, names, err)
+        }
+    }
+    RET_ERR_NONE
+}
+
+// Indexes callable, optional, and AST-typed parameter signatures for body `b`.
+failing_index_func_params_at: fn(fidx: ^FailingFileIdx, program: Program, file: File, names: names_mod.NameTable, b: Int, func: foundation.Func) {
+    if b < 0 { return }
+    loop pi in 0..<func.params.len() {
+        pkey: (b << 32) | Int{func.params[pi].name.id}
+        if func.params[pi].ty == .Fn(_, .Val(.Result(_, failure)), _, _, _, _) {
+            ek: failing_ast_err_kind(program, file, names, failure)
+            // In a callable parameter type `fn(...) -> T Err!`, the inferred mark means plain `Err`.
+            re: if ek == RET_ERR_INFERRED { RET_ERR_PLAIN } else { ek }
+            if re != RET_ERR_NONE { fidx.fn_param_err[pkey] = re }
+        } else if func.params[pi].ty == .Result(_, failure) {
+            // The success type may be too complex to intern. Only an explicit
+            // plain contract proves the error side independently of it.
+            if failure == .String || (failure == .Named("Err") && !name_declared(program, file, names, "Err")) {
+                fidx.plain_result_param[pkey] = true
+            } else if failure == .Named(text) {
+                // Resolve the failure independently of the success type.
+                // A leaf spelling alone cannot distinguish a user error.
+                decl: failing_decl_written(program, file, names, text)
+                if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE {
+                    err: decl >> 3
+                    if err != TYPE_ERR_INFERRED && error_is_plain_or_core(program, names, err) {
+                        fidx.plain_result_param[pkey] = true
+                    }
+                }
+            }
+        } else if func.params[pi].ty == .Option(inner) {
+            ity: failing_ast_type(program, file, names, inner, 4)
+            if ity != TYPE_NONE { fidx.param_opt_inner[pkey] = ity }
+        }
+        pty_ast: failing_ast_type(program, file, names, func.params[pi].ty, 4)
+        if pty_ast != TYPE_NONE { fidx.param_type_ast[pkey] = pty_ast }
+        phead: failing_ast_core_head(program, names, func.params[pi].ty)
+        if phead != U32{0} { fidx.param_core_head[pkey] = phead }
+    }
+}
+
+// Extracts the Core type head directly from an AST type annotation even when
+// generic type arguments (e.g. `Sender<shared4.ParseStreamJob>`) do not resolve
+// to an interned `Program` type.
+failing_ast_core_head: fn(program: Program, names: names_mod.NameTable, bty: foundation.Type) -> U32 {
+    if bty == .Shared(_) { return program.heads.shared }
+    if bty == .Map(_, _, _) { return program.heads.map }
+    if bty == .Apply(tname, _) {
+        leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+        return if leaf == {
+            "Sender" -> program.heads.sender
+            "Receiver" -> program.heads.receiver
+            "Atomic" -> program.heads.atomic
+            "View" -> program.heads.view
+            "Set" -> program.heads.set
+            "Iter" -> program.heads.iter
+            "Task" -> program.heads.task
+            "Shared" -> program.heads.shared
+            "Map" -> program.heads.map
+            else -> U32{0}
+        }
+    }
+    if bty == .Named(tname) {
+        leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+        if names_mod.name_find(names, leaf) == .Val(lname) {
+            if program.core_types.get(lname.id) != None { return lname.id }
+        }
+    }
+    U32{0}
+}
+
+// A callable signature declares its error contract even when the callback
+// comes from a field or an indexed collection. Only direct declarations
+// have a body whose inferred failures must be followed through the graph.
+failing_callable_err_kind: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> U8 {
+    if body < 0 || row < 0 || row >= tables.expr_tag.len() { return RET_ERR_NONE }
+    tag: tables.expr_tag[row]
+    if tag == .Call {
+        id: tables.calls[Int{tables.expr_a[row]}].name.id
+        return fidx.fn_param_err.get((body << 32) | Int{id}) ?? RET_ERR_NONE
+    }
+    ^callable: TYPE_NONE
+    if tag == .CallValue {
+        cnode: failing_unwrap(tables, tables.extra[Int{tables.expr_a[row]}])
+        if cnode < tables.expr_base { return RET_ERR_NONE }
+        ctag: tables.expr_tag[Int{cnode - tables.expr_base}]
+        if ctag == .Ident {
+            id: tables.expr_a[Int{cnode - tables.expr_base}]
+            return fidx.fn_param_err.get((body << 32) | Int{id}) ?? RET_ERR_NONE
+        }
+        if ctag != .Field && ctag != .Index { return RET_ERR_NONE }
+        callable = failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, cnode, 8)
+    } else if tag == .MethodCall {
+        // The parser also represents a call through a record field as a
+        // method call. The caller has already tried the declared method.
+        base: Int{tables.expr_a[row]}
+        receiver: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base], 8)
+        if receiver == TYPE_NONE || program.type_kind[Int{receiver}] != KIND_STRUCT { return RET_ERR_NONE }
+        member: tables.extra[base + 1]
+        if program.own_methods.get((Int{receiver} << 32) | Int{member}) != None { return RET_ERR_NONE }
+        owner: Int{program.type_row[Int{receiver}]}
+        if owner + 1 >= program.struct_start.len() { return RET_ERR_NONE }
+        loop at in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
+            if at < fields.len() && at < program.field_name.len() && program.field_name[at] == member {
+                callable = fields[at]
+                break
+            }
+        }
+    } else { return RET_ERR_NONE }
+    if callable == TYPE_NONE || Int{callable} >= program.type_kind.len() || program.type_kind[Int{callable}] != KIND_FN { return RET_ERR_NONE }
+    result: program.fn_result[Int{program.type_row[Int{callable}]}]
+    if program.type_kind[Int{result}] != KIND_RESULT { return RET_ERR_NONE }
+    err_ty: program.argument[Int{result}]
+    if err_ty == TYPE_NONE || err_ty == TYPE_NEVER { return RET_ERR_NONE }
+    if err_ty == TYPE_STRING || error_is_plain_or_core(program, names, err_ty) { RET_ERR_PLAIN } else { RET_ERR_TYPED }
+}
+
+failing_ast_ret_plain_val: fn(program: Program, file: File, names: names_mod.NameTable, func: foundation.Func) -> Bool {
+    if func.return_type == .Val(ret_ty) {
+        if ret_ty == .String { return true }
+        if ret_ty == .Named(tname) {
+            decl: failing_decl_written(program, file, names, tname)
+            if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE {
+                return error_is_plain_or_core(program, names, decl >> 3)
+            }
+            return tname == "Err" || core_error_family_text(tname)
+        }
+        if ret_ty == .Apply(tname, _) { return tname == "Err" || core_error_family_text(tname) }
+    }
+    false
+}
+
+failing_record_meta: fn(found: ^Failing, program: ^Program, file: File, names: names_mod.NameTable, row: U32, func: foundation.Func) {
+    program.plain[row] = true
+    idx: Int{row}
+    if idx >= 0 && idx < found.ret_err.len() {
+        found.ret_err[idx] = failing_ast_ret_err(program, file, names, func)
+        found.ret_plain_val[idx] = failing_ast_ret_plain_val(program, file, names, func)
+    }
+}
+
+failing_method_meta: fn(found: ^Failing, program: ^Program, file: File, names: names_mod.NameTable, owner: U32, func: foundation.Func) {
+    if owner == TYPE_NONE { return }
+    row: program.own_methods.get((Int{owner} << 32) | Int{func.name.id}) ?? return
+    if row != METHOD_OTHER { failing_record_meta(^found, ^program, file, names, row & ~METHOD_OF_TYPE, func) }
+}
+
+failing_run: fn(program: ^Program, fields: [U32], names: names_mod.NameTable, files: [File], sources: [Source]) {
+    ^mixed_origin: [U32:U32]{}
+    ^mixed_site: [U32:U32]{}
+    failing_collect(^mixed_origin, ^mixed_site, ^program, fields, names, files, sources)
+}
+
+failing_collect: fn(mixed_origin: ^[U32:U32], mixed_site: ^[U32:U32], program: ^Program, fields: [U32], names: names_mod.NameTable, files: [File], sources: [Source]) {
+    program.fails = [U32:Bool]{}
+    program.plain = [U32:Bool]{}
+    ^ret_err: [U8]{}
+    ^ret_plain_val: [Bool]{}
+    loop _ in 0..<program.func_result.len() {
+        ret_err.push(RET_ERR_NONE)
+        ret_plain_val.push(false)
+    }
+    ^found: Failing{row: [U32]{}, owner: [U32]{}, start: [U32]{}, end: [U32]{}, from: [U32]{}, to: [U32]{}, mixed: [U32:Bool]{}, mixed_from: [U32]{}, mixed_to: [U32]{}, ret_err: ^^ret_err, ret_plain_val: ^^ret_plain_val, any_err_type: false, field_plain: [U32:U8]{}, unique_res_method: [U32:U32]{}, all_methods_fail_map: [U32:U8]{}, core_method_plain: [U32:U8]{}, user_method_plain: [U32:U8]{}, um_head: [U32:Int]{}, um_next: [Int]{}, um_callee: [U32]{}}
+    // Pass 1: record AST-level return error metadata for every function/method across all modules.
+    ^fn_meta: U32{0}
+    loop (at, source) in sources {
+        loop item in source.items {
+            if item == {
+                .Func(func) -> {
+                    failing_record_meta(^found, ^program, files[at], names, fn_meta, func)
+                    fn_meta += U32{1}
+                }
+                .Struct(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { failing_method_meta(^found, ^program, files[at], names, owner, func) }
+                    loop block in def.trait_impls { loop func in block.methods { failing_method_meta(^found, ^program, files[at], names, owner, func) } }
+                }
+                .Enum(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { failing_method_meta(^found, ^program, files[at], names, owner, func) }
+                    loop block in def.trait_impls { loop func in block.methods { failing_method_meta(^found, ^program, files[at], names, owner, func) } }
+                }
+                .Impl(def) -> {
+                    decl: failing_decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
+                    owner: if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { decl >> 3 } else { TYPE_NONE }
+                    loop func in def.methods { failing_method_meta(^found, ^program, files[at], names, owner, func) }
+                }
+                .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            }
+        }
+    }
+    // Pre-index program-wide tables once in O(M + F + T) so Pass 2 never scans them per expression.
+    loop flag in program.type_error {
+        if flag != U8{0} {
+            found.any_err_type = true
+            break
+        }
+    }
+    flimit: if fields.len() < program.field_name.len() { fields.len() } else { program.field_name.len() }
+    loop fi in 0..<flimit {
+        fname_id: program.field_name[fi]
+        cur_st: found.field_plain.get(fname_id) ?? U8{0}
+        if cur_st == U8{2} { skip }
+        ft: fields[fi]
+        if ft == TYPE_STRING || error_is_plain_or_core(program, names, ft) {
+            if cur_st == U8{0} { found.field_plain[fname_id] = U8{1} }
+        } else {
+            found.field_plain[fname_id] = U8{2}
+        }
+    }
+    loop mrow in 0..<program.methods.row_name.len() {
+        member: program.methods.row_name[mrow]
+        cur_st: found.core_method_plain.get(member) ?? U8{0}
+        if cur_st == U8{2} { skip }
+        ck: failing_core_result_plain(program, names, mrow)
+        if ck == 2 {
+            found.core_method_plain[member] = U8{2}
+        } else if ck == 1 && cur_st == U8{0} {
+            found.core_method_plain[member] = U8{1}
+        }
+    }
+    loop at in 0..<program.method_name.len() {
+        member: program.method_name[at]
+        callee: program.method_first + U32{at}
+        ckind: failing_callee_err_kind(program, names, found, Int{callee})
+        result: Int{program.func_result[Int{callee}]}
+        is_res: (result < program.type_kind.len() && program.type_kind[result] == KIND_RESULT) || (Int{callee} < found.ret_err.len() && found.ret_err[Int{callee}] != RET_ERR_NONE)
+        if is_res {
+            prev_u: found.unique_res_method.get(member) ?? U32{0}
+            if prev_u == U32{0} {
+                found.unique_res_method[member] = (callee << 3) | DECL_FUNC
+            } else {
+                found.unique_res_method[member] = U32{0xffffffff}
+            }
+        }
+        if ckind != 0 {
+            af_st: found.all_methods_fail_map.get(member) ?? U8{0}
+            if ckind == 1 {
+                found.all_methods_fail_map[member] = U8{2}
+            } else if af_st == U8{0} {
+                found.all_methods_fail_map[member] = U8{1}
+            }
+            up_st: found.user_method_plain.get(member) ?? U8{0}
+            if ckind == 3 {
+                found.user_method_plain[member] = U8{2}
+            } else if up_st != U8{2} {
+                found.user_method_plain[member] = U8{1}
+                if ckind == 1 {
+                    idx: found.um_callee.len()
+                    found.um_callee.push((callee << 3) | DECL_FUNC)
+                    found.um_next.push(found.um_head.get(member) ?? -1)
+                    found.um_head[member] = idx
+                }
+            }
+        }
+    }
+    // Pass 2: scan every file's bodies with full cross-module return metadata available.
     ^function: U32{0}
     loop (at, source) in sources {
         found.row.clear()
+        found.owner.clear()
         found.start.clear()
         found.end.clear()
         loop item in source.items {
             if item == {
                 .Func(func) -> {
-                    failing_body(^found, ^program, function, func)
+                    failing_body(^found, function, TYPE_NONE, func)
                     function += U32{1}
                 }
-                .Struct(def) -> { loop func in def.methods { failing_method(^found, ^program, method_owner(files[at], def.name.id), func) } }
-                .Enum(def) -> { loop func in def.methods { failing_method(^found, ^program, method_owner(files[at], def.name.id), func) } }
-                .Impl(_) | .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+                .Struct(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { failing_method(^found, program, owner, func) }
+                    loop block in def.trait_impls { loop func in block.methods { failing_method(^found, program, owner, func) } }
+                }
+                .Enum(def) -> {
+                    owner: method_owner(files[at], def.name.id)
+                    loop func in def.methods { failing_method(^found, program, owner, func) }
+                    loop block in def.trait_impls { loop func in block.methods { failing_method(^found, program, owner, func) } }
+                }
+                .Impl(def) -> {
+                    decl: failing_decl_written(program, files[at], names, names_mod.name_text(names, def.type_name))
+                    owner: if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { decl >> 3 } else { TYPE_NONE }
+                    loop func in def.methods { failing_method(^found, program, owner, func) }
+                }
+                .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
-        failing_file(^program, ^found, names, files[at], source.parsed.program.tables, source.items)
+        failing_file(program, ^found, fields, names, files[at], source.parsed.program.tables, source.items)
     }
-    ^more: true
-    loop more {
-        more = false
-        loop at in 0..<found.from.len() {
-            if program.fails.get(found.to[at]) != None && program.fails.get(found.from[at]) == None {
-                program.fails[found.from[at]] = true
-                more = true
+    program.fails = replace(^found.seeds, [U32:Bool]{})
+    mixed_site = replace(^found.mixed_site, [U32:U32]{})
+    failing_propagate(^mixed_origin, ^program, ^found)
+}
+
+// Both collectors must settle the same graph after all rows have been seeded.
+failing_propagate: fn(mixed_origin: ^[U32:U32], program: ^Program, found: ^Failing) {
+    // O(V + E) BFS propagation of `fails` along `from -> to` edges.
+    ^rev_head: [U32:Int]{}
+    ^rev_next: [Int]{}
+    loop at in 0..<found.from.len() {
+        to_row: found.to[at]
+        rev_next.push(rev_head.get(to_row) ?? -1)
+        rev_head[to_row] = at
+    }
+    ^fqueue: [U32]{}
+    loop row in program.fails.keys() { fqueue.push(row) }
+    ^fq_at: 0
+    loop fq_at < fqueue.len() {
+        cur: fqueue[fq_at]
+        fq_at += 1
+        ^edge: rev_head.get(cur) ?? -1
+        loop edge >= 0 {
+            src: found.from[edge]
+            if program.fails.get(src) == None {
+                program.fails[src] = true
+                fqueue.push(src)
             }
+            edge = rev_next[edge]
         }
     }
-    more = true
-    loop more {
-        more = false
-        loop at in 0..<found.mixed_from.len() {
-            if found.mixed.get(found.mixed_from[at]) == None && (found.mixed.get(found.mixed_to[at]) != None || program.plain.get(found.mixed_to[at]) == None) {
-                found.mixed[found.mixed_from[at]] = true
-                more = true
+    // O(V + E) BFS propagation of `mixed` along `mixed_from -> mixed_to` edges.
+    ^mrev_head: [U32:Int]{}
+    ^mrev_next: [Int]{}
+    loop at in 0..<found.mixed_from.len() {
+        to_row: found.mixed_to[at]
+        mrev_next.push(mrev_head.get(to_row) ?? -1)
+        mrev_head[to_row] = at
+        if program.plain.get(to_row) == None { found.mixed[found.mixed_from[at]] = true }
+    }
+    ^mqueue: [U32]{}
+    // Capture local refusals (including missing targets) before callers join.
+    loop row in found.mixed.keys() {
+        mixed_origin[row] = row
+        mqueue.push(row)
+    }
+    // Break equal-distance ties by row, independent of worker partition.
+    mqueue.sort()
+    ^mq_at: 0
+    loop mq_at < mqueue.len() {
+        cur: mqueue[mq_at]
+        mq_at += 1
+        ^edge: mrev_head.get(cur) ?? -1
+        loop edge >= 0 {
+            src: found.mixed_from[edge]
+            if found.mixed.get(src) == None {
+                found.mixed[src] = true
+                mixed_origin[src] = mixed_origin.get(cur) ?? cur
+                mqueue.push(src)
             }
+            edge = mrev_next[edge]
         }
     }
     loop row in found.mixed.keys() { ^_: program.plain.remove(row) }
+}
+
+// Classifies callee `callee`'s failure contract:
+// 0 = not a Result, 1 = inferred `Err!`, 2 = explicit plain `Err` / Core error family, 3 = explicit typed `#Error`.
+failing_callee_err_kind: fn(program: Program, names: names_mod.NameTable, found: Failing, callee: Int) -> Int {
+    if callee < 0 || callee >= program.func_result.len() { return 0 }
+    result: Int{program.func_result[callee]}
+    if result < program.type_kind.len() && program.type_kind[result] == KIND_RESULT {
+        error: program.argument[result]
+        if error == TYPE_NONE || error == TYPE_NEVER { return 0 }
+        if error == TYPE_ERR_INFERRED { return 1 }
+        if error == TYPE_STRING || error_is_plain_or_core(program, names, error) { return 2 }
+        return 3
+    }
+    if callee < found.ret_err.len() {
+        re: found.ret_err[callee]
+        if re == RET_ERR_INFERRED { return 1 }
+        if re == RET_ERR_PLAIN { return 2 }
+        if re == RET_ERR_TYPED { return 3 }
+    }
+    0
+}
+
+// Transparent wrappers preserve the source of a returned or propagated error.
+failing_unwrap: fn(tables: foundation.ASTTables, node: U32) -> U32 {
+    ^cur: node
+    loop cur >= tables.expr_base {
+        r: Int{cur - tables.expr_base}
+        t: tables.expr_tag[r]
+        if t == .Paren || t == .Place || t == .Copy || t == .Tainted {
+            cur = tables.expr_a[r]
+        } else { break }
+    }
+    cur
+}
+
+// Read-only resolution of a Core method result shape to a known Program type, or TYPE_NONE.
+failing_shape_type: fn(program: Program, shape: U32, rargs: [U32], depth: Int) -> U32 {
+    if depth <= 0 || shape == TYPE_NONE { return TYPE_NONE }
+    if shape < SHAPE_FIRST { return shape }
+    at: Int{shape - SHAPE_FIRST}
+    if at < 0 || at >= program.methods.shape_kind.len() { return TYPE_NONE }
+    sk: program.methods.shape_kind[at]
+    if sk == SHAPE_PARAM {
+        idx: Int{program.methods.shape_name[at]}
+        return if idx >= 0 && idx < rargs.len() { rargs[idx] } else { TYPE_NONE }
+    }
+    if sk == SHAPE_NAMED { return program.core_types.get(program.methods.shape_name[at]) ?? TYPE_NONE }
+    if sk == SHAPE_LIST {
+        el: failing_shape_type(program, program.methods.shape_part[Int{program.methods.shape_start[at]}], rargs, depth - 1)
+        if el != TYPE_NONE && Int{el} < program.list_of.len() { return program.list_of[Int{el}] }
+        return TYPE_NONE
+    }
+    if sk == SHAPE_OPTION {
+        el: failing_shape_type(program, program.methods.shape_part[Int{program.methods.shape_start[at]}], rargs, depth - 1)
+        if el != TYPE_NONE && Int{el} < program.option_of.len() { return program.option_of[Int{el}] }
+        return TYPE_NONE
+    }
+    if sk == SHAPE_RESULT {
+        start: Int{program.methods.shape_start[at]}
+        if Int{program.methods.shape_start[at + 1]} == start + 2 {
+            ok_ty: failing_shape_type(program, program.methods.shape_part[start], rargs, depth - 1)
+            err_ty: failing_shape_type(program, program.methods.shape_part[start + 1], rargs, depth - 1)
+            if ok_ty != TYPE_NONE && err_ty != TYPE_NONE {
+                return program.results.get((Int{ok_ty} << 32) | Int{err_ty}) ?? TYPE_NONE
+            }
+        }
+        return TYPE_NONE
+    }
+    TYPE_NONE
+}
+
+// Read-only resolution of a Core module, static, or handle method call's return shape (unwrapping Result/Option when `unwrap` is true).
+failing_core_call_type: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, unwrap: Bool, depth: Int) -> U32 {
+    if depth <= 0 || tables.expr_tag[row] != .MethodCall { return TYPE_NONE }
+    base: Int{tables.expr_a[row]}
+    recv_node: failing_unwrap(tables, tables.extra[base])
+    if recv_node < tables.expr_base { return TYPE_NONE }
+    recv: Int{recv_node - tables.expr_base}
+    member: tables.extra[base + 1]
+    argc: Int{tables.extra[base + 7]}
+    ^mrow: -1
+    ^rargs: [U32]{}
+    if tables.expr_tag[recv] == .Ident {
+        recv_name: tables.expr_a[recv]
+        alias: file_alias(file, recv_name)
+        if alias & MODULE_CORE != U32{0} {
+            mrow = method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), member, argc)
+        }
+        if mrow < 0 { mrow = static_call_row(program.methods, recv_name, member, argc) }
+    }
+    if mrow < 0 && body >= 0 {
+        rty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, recv_node, depth - 1)
+        if rty != TYPE_NONE && Int{rty} < program.type_kind.len() {
+            rk: program.type_kind[Int{rty}]
+            if rk == KIND_LIST {
+                rargs.push(program.type_row[Int{rty}])
+                mrow = method_row(program.methods, OWNER_LIST, member, argc)
+            } else if rk == KIND_OPTION {
+                rargs.push(program.type_row[Int{rty}])
+                mrow = method_row(program.methods, OWNER_OPTION, member, argc)
+            } else if rk == KIND_RESULT {
+                rargs.push(program.type_row[Int{rty}])
+                rargs.push(program.argument[Int{rty}])
+                mrow = method_row(program.methods, OWNER_NAMED + program.heads.result, member, argc)
+            } else if program.core_home.get(rty) == .Val(head) {
+                if program.argument[Int{rty}] != TYPE_NONE { rargs.push(program.argument[Int{rty}]) }
+                mrow = method_row(program.methods, OWNER_NAMED + head, member, argc)
+            } else if rk == KIND_CORE {
+                crow: Int{program.type_row[Int{rty}]}
+                head: program.core_head[crow]
+                loop part in Int{program.core_start[crow]}..<Int{program.core_start[crow + 1]} { rargs.push(program.core_part[part]) }
+                mrow = method_row(program.methods, OWNER_NAMED + head, member, argc)
+            } else if rty == TYPE_RANGE {
+                mrow = method_row(program.methods, OWNER_NAMED + program.heads.range, member, argc)
+            } else if rty == TYPE_STRING || rty == TYPE_CHAR || rty == TYPE_BOOL || type_number(rty) || rty == TYPE_FLOAT {
+                mrow = method_row(program.methods, rty, member, argc)
+            }
+        }
+    }
+    if mrow < 0 { return TYPE_NONE }
+    res: program.methods.row_result[mrow]
+    if unwrap && res >= SHAPE_FIRST {
+        at: Int{res - SHAPE_FIRST}
+        sk: program.methods.shape_kind[at]
+        if sk == SHAPE_RESULT || sk == SHAPE_OPTION {
+            return failing_shape_type(program, program.methods.shape_part[Int{program.methods.shape_start[at]}], rargs, 4)
+        }
+    }
+    failing_shape_type(program, res, rargs, 4)
+}
+
+// Read-only resolution of a written AST type annotation in `failing_expr_type`.
+failing_ast_type: fn(program: Program, file: File, names: names_mod.NameTable, bty: foundation.Type, depth: Int) -> U32 {
+    if depth <= 0 { return TYPE_NONE }
+    if bty == .String { return TYPE_STRING }
+    if bty == .Int { return TYPE_INT }
+    if bty == .Bool { return TYPE_BOOL }
+    if bty == .Float { return TYPE_FLOAT }
+    if bty == .Char { return TYPE_CHAR }
+    if bty == .IntN(signed, bits) {
+        step: if bits == {
+            8 -> 0
+            16 -> 2
+            32 -> 4
+            64 -> 6
+            else -> return TYPE_NONE
+        }
+        return TYPE_SIZED + U32{step} + (if signed { U32{1} } else { U32{0} })
+    }
+    if bty == .Named(tname) {
+        if tname == "Err" && !name_declared(program, file, names, tname) { return TYPE_ERR }
+        if tname == "!" { return TYPE_ERR_INFERRED }
+        td: failing_decl_written(program, file, names, tname)
+        if td & U32{7} == DECL_TYPE || td & U32{7} == DECL_OPAQUE { return td >> 3 }
+        leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+        if names_mod.name_find(names, leaf) == .Val(lname) {
+            if program.core_types.get(lname.id) == .Val(cty) { return cty }
+        }
+        return TYPE_NONE
+    }
+    if bty == .List(el) {
+        inner: failing_ast_type(program, file, names, el, depth - 1)
+        if inner != TYPE_NONE && Int{inner} < program.list_of.len() { return program.list_of[Int{inner}] }
+        return TYPE_NONE
+    }
+    if bty == .Option(el) {
+        inner: failing_ast_type(program, file, names, el, depth - 1)
+        if inner != TYPE_NONE && Int{inner} < program.option_of.len() { return program.option_of[Int{inner}] }
+        return TYPE_NONE
+    }
+    if bty == .Shared(el) {
+        inner: failing_ast_type(program, file, names, el, depth - 1)
+        if inner != TYPE_NONE {
+            return program.core_first.get((Int{program.heads.shared} << 32) | Int{inner}) ?? TYPE_NONE
+        }
+        return TYPE_NONE
+    }
+    if bty == .Apply(tname, args) && args.len() == 1 {
+        inner: failing_ast_type(program, file, names, args[0], depth - 1)
+        if inner == TYPE_NONE { return TYPE_NONE }
+        td: failing_decl_written(program, file, names, tname)
+        if td & U32{7} == DECL_GENERIC {
+            return program.applications.get((Int{td >> 3} << 32) | Int{inner}) ?? TYPE_NONE
+        }
+        leaf: if tname.cut_last(".") == .Val(cut) { cut.after.copy() } else { tname.copy() }
+        chead: if leaf == {
+            "Sender" -> program.heads.sender
+            "Receiver" -> program.heads.receiver
+            "Atomic" -> program.heads.atomic
+            "View" -> program.heads.view
+            "Set" -> program.heads.set
+            "Iter" -> program.heads.iter
+            "Task" -> program.heads.task
+            "Shared" -> program.heads.shared
+            else -> U32{0}
+        }
+        if chead != U32{0} {
+            return program.core_first.get((Int{chead} << 32) | Int{inner}) ?? TYPE_NONE
+        }
+        return TYPE_NONE
+    }
+    if bty == .Result(ok, err) {
+        ok_ty: failing_ast_type(program, file, names, ok, depth - 1)
+        err_ty: failing_ast_type(program, file, names, err, depth - 1)
+        if ok_ty != TYPE_NONE && err_ty != TYPE_NONE {
+            return program.results.get((Int{ok_ty} << 32) | Int{err_ty}) ?? TYPE_NONE
+        }
+        return TYPE_NONE
+    }
+    TYPE_NONE
+}
+
+// Resolves the type of `name_id` when bound by pattern `pat_id` against `subj_ty`.
+failing_pattern_bind_type: fn(program: Program, fidx: FailingFileIdx, names: names_mod.NameTable, tables: foundation.ASTTables, pat_id: U32, subj_ty: U32, name_id: U32, depth: Int) -> U32 {
+    if depth <= 0 || pat_id < tables.pattern_base || subj_ty == TYPE_NONE || Int{subj_ty} >= program.type_kind.len() { return TYPE_NONE }
+    prow: Int{pat_id - tables.pattern_base}
+    ptag: tables.pattern_tag[prow]
+    skind: program.type_kind[Int{subj_ty}]
+    if ptag == .Present {
+        if tables.extra[Int{tables.pattern_a[prow]}] == name_id {
+            if skind == KIND_OPTION { return program.type_row[Int{subj_ty}] }
+            if skind == KIND_RESULT {
+                inner: program.type_row[Int{subj_ty}]
+                if Int{inner} < program.type_kind.len() && program.type_kind[Int{inner}] == KIND_OPTION { return program.type_row[Int{inner}] }
+            }
+        }
+        return TYPE_NONE
+    }
+    if ptag == .Ok {
+        if tables.extra[Int{tables.pattern_a[prow]}] == name_id && skind == KIND_RESULT { return program.type_row[Int{subj_ty}] }
+        return TYPE_NONE
+    }
+    if ptag == .Err {
+        if tables.extra[Int{tables.pattern_a[prow]}] == name_id && skind == KIND_RESULT { return program.argument[Int{subj_ty}] }
+        return TYPE_NONE
+    }
+    if ptag == .Or {
+        base: Int{tables.pattern_a[prow]}
+        first: Int{tables.extra[base]}
+        count: Int{tables.extra[base + 1]}
+        loop idx in first..<(first + count) {
+            got: failing_pattern_bind_type(program, fidx, names, tables, tables.list_pattern[idx].id, subj_ty, name_id, depth - 1)
+            if got != TYPE_NONE { return got }
+        }
+        return TYPE_NONE
+    }
+    if ptag == .Variant {
+        base: Int{tables.pattern_a[prow]}
+        vname: tables.extra[base]
+        vfirst: Int{tables.extra[base + 1]}
+        vcount: Int{tables.extra[base + 2]}
+        if skind == KIND_OPTION {
+            if vcount == 1 && names_mod.name_text(names, names_mod.Name{id: vname}) == "Val" {
+                return failing_slot_bind_type(program, fidx, names, tables, vfirst, program.type_row[Int{subj_ty}], name_id, depth - 1)
+            }
+            return TYPE_NONE
+        }
+        if skind == KIND_RESULT {
+            if vcount != 1 { return TYPE_NONE }
+            vtext: names_mod.name_text(names, names_mod.Name{id: vname})
+            if vtext == "Ok" { return failing_slot_bind_type(program, fidx, names, tables, vfirst, program.type_row[Int{subj_ty}], name_id, depth - 1) }
+            if vtext == "Err" { return failing_slot_bind_type(program, fidx, names, tables, vfirst, program.argument[Int{subj_ty}], name_id, depth - 1) }
+            if vtext == "Val" {
+                inner: program.type_row[Int{subj_ty}]
+                if Int{inner} < program.type_kind.len() && program.type_kind[Int{inner}] == KIND_OPTION {
+                    return failing_slot_bind_type(program, fidx, names, tables, vfirst, program.type_row[Int{inner}], name_id, depth - 1)
+                }
+            }
+            return TYPE_NONE
+        }
+        if skind == KIND_ENUM {
+            vrow: variant_row(program, subj_ty, vname)
+            if vrow >= 0 && vrow + 1 < program.payload_start.len() {
+                pfirst: Int{program.payload_start[vrow]}
+                pcount: Int{program.payload_start[vrow + 1]} - pfirst
+                if vcount == pcount && vfirst + vcount <= tables.list_pat_slot.len() {
+                    if pfirst + vcount <= program.payload_type.len() {
+                        loop idx in 0..<vcount {
+                            got: failing_slot_bind_type(program, fidx, names, tables, vfirst + idx, program.payload_type[pfirst + idx], name_id, depth - 1)
+                            if got != TYPE_NONE { return got }
+                        }
+                    }
+                }
+            }
+            // An unresolved signature slot may still have a local AST type.
+            if fidx.enum_payload.len() > 0 && vfirst + vcount <= tables.list_pat_slot.len() {
+                loop idx in 0..<vcount {
+                    if idx < 256 {
+                        if fidx.enum_payload.get((Int{subj_ty} << 40) | (Int{vname} << 8) | idx) == .Val(ep_ty) {
+                            got: failing_slot_bind_type(program, fidx, names, tables, vfirst + idx, ep_ty, name_id, depth - 1)
+                            if got != TYPE_NONE { return got }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    TYPE_NONE
+}
+
+failing_slot_bind_type: fn(program: Program, fidx: FailingFileIdx, names: names_mod.NameTable, tables: foundation.ASTTables, slot_idx: Int, slot_ty: U32, name_id: U32, depth: Int) -> U32 {
+    if depth <= 0 || slot_ty == TYPE_NONE { return TYPE_NONE }
+    if tables.list_pat_slot[slot_idx] == {
+        .Bind(bound, _) -> if bound.id == name_id { slot_ty } else { TYPE_NONE }
+        .Nested(inner) -> failing_pattern_bind_type(program, fidx, names, tables, inner.id, slot_ty, name_id, depth - 1)
+        .Wildcard | .Value(_) | .Range(_, _) | .Named(_, _, _) | .Rest(_) -> TYPE_NONE
+    }
+}
+
+// Fallback for `Option<T>` subjects whose `program.option_of[T]` was not pre-interned (e.g. `Err?{None}`).
+failing_option_inner_type: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, depth: Int) -> U32 {
+    if depth <= 0 || node < tables.expr_base { return TYPE_NONE }
+    unwrapped: failing_unwrap(tables, node)
+    if unwrapped < tables.expr_base { return TYPE_NONE }
+    row: Int{unwrapped - tables.expr_base}
+    kind: tables.expr_tag[row]
+    if kind == .Present {
+        return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.expr_a[row], depth - 1)
+    }
+    if kind == .TypedLit && tables.expr_a[row] != U32{0} {
+        tidx: Int{tables.expr_a[row]} - 1
+        if tidx >= 0 && tidx < tables.list_type.len() {
+            if tables.list_type[tidx] == .Option(inner) {
+                return failing_ast_type(program, file, names, inner, 4)
+            }
+        }
+        return TYPE_NONE
+    }
+    if kind == .Ident && body >= 0 {
+        id: tables.expr_a[row]
+        key: (body << 32) | Int{id}
+        use_pos: Int{tables.expr_span_start[row]}
+        ^best_pos: -1
+        ^best_bind: -1
+        ^bi: fidx.bind_head.get(key) ?? -1
+        loop bi >= 0 {
+            bpos: tables.bindings[bi].name_span.start
+            if bpos <= use_pos && bpos >= best_pos {
+                best_pos = bpos
+                best_bind = bi
+            }
+            bi = fidx.bind_next[bi]
+        }
+        if best_bind >= 0 {
+            if tables.bindings[best_bind].ty == .Val(.Option(inner)) {
+                aty: failing_ast_type(program, file, names, inner, 4)
+                if aty != TYPE_NONE { return aty }
+            }
+            return failing_option_inner_type(program, fields, found, ^fidx, body, file, names, tables, tables.bindings[best_bind].init.id, depth - 1)
+        }
+        if fidx.param_opt_inner.get(key) == .Val(pinner) { return pinner }
+    }
+    TYPE_NONE
+}
+
+failing_pattern_bind_option_inner: fn(program: Program, fidx: FailingFileIdx, names: names_mod.NameTable, tables: foundation.ASTTables, pat_id: U32, inner_ty: U32, name_id: U32, depth: Int) -> U32 {
+    if depth <= 0 || pat_id < tables.pattern_base || inner_ty == TYPE_NONE { return TYPE_NONE }
+    prow: Int{pat_id - tables.pattern_base}
+    ptag: tables.pattern_tag[prow]
+    if ptag == .Present {
+        return if tables.extra[Int{tables.pattern_a[prow]}] == name_id { inner_ty } else { TYPE_NONE }
+    }
+    if ptag == .Variant {
+        base: Int{tables.pattern_a[prow]}
+        vname: tables.extra[base]
+        vfirst: Int{tables.extra[base + 1]}
+        vcount: Int{tables.extra[base + 2]}
+        if vcount == 1 && vfirst < tables.list_pat_slot.len() && names_mod.name_text(names, names_mod.Name{id: vname}) == "Val" {
+            return failing_slot_bind_type(program, fidx, names, tables, vfirst, inner_ty, name_id, depth - 1)
+        }
+    }
+    if ptag == .Or {
+        base: Int{tables.pattern_a[prow]}
+        first: Int{tables.extra[base]}
+        count: Int{tables.extra[base + 1]}
+        loop idx in first..<(first + count) {
+            got: failing_pattern_bind_option_inner(program, fidx, names, tables, tables.list_pattern[idx].id, inner_ty, name_id, depth - 1)
+            if got != TYPE_NONE { return got }
+        }
+    }
+    TYPE_NONE
+}
+
+// Memoized O(1)-amortized expression type lookup for receiver-aware method and field resolution in `failing_run`.
+failing_expr_type: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, depth: Int) -> U32 {
+    if depth <= 0 || node < tables.expr_base { return TYPE_NONE }
+    unwrapped: failing_unwrap(tables, node)
+    row: Int{unwrapped - tables.expr_base}
+    if fidx.expr_memo.get(row) == .Val(cached) {
+        return if cached == MEMO_UNKNOWN { TYPE_NONE } else { cached }
+    }
+    fidx.expr_memo[row] = MEMO_UNKNOWN
+    res: failing_expr_type_uncached(program, fields, found, ^fidx, body, file, names, tables, unwrapped, row, depth)
+    // A shallow receiver probe can run before the enclosing pattern is
+    // typed. Only retain successful answers across different depth budgets.
+    if res != TYPE_NONE { fidx.expr_memo[row] = res } else { ^_: fidx.expr_memo.remove(row) }
+    res
+}
+
+failing_expr_type_uncached: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, unwrapped: U32, row: Int, depth: Int) -> U32 {
+    kind: tables.expr_tag[row]
+    if kind == .Str { return TYPE_STRING }
+    if kind == .Try || kind == .OrFallback {
+        base: Int{tables.expr_a[row]}
+        raw_inner: failing_unwrap(tables, tables.extra[base])
+        inner: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, raw_inner, depth - 1)
+        if inner != TYPE_NONE && Int{inner} < program.type_kind.len() {
+            tk: program.type_kind[Int{inner}]
+            if tk == KIND_RESULT || tk == KIND_OPTION { return program.type_row[Int{inner}] }
+        }
+        if raw_inner >= tables.expr_base {
+            cty: failing_core_call_type(program, fields, found, ^fidx, body, file, names, tables, Int{raw_inner - tables.expr_base}, true, depth - 1)
+            if cty != TYPE_NONE { return cty }
+        }
+        if kind == .OrFallback {
+            if tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(fb) {
+                return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, fb.id, depth - 1)
+            }
+        }
+        return TYPE_NONE
+    }
+    if kind == .Slice {
+        parts: foundation.ast_expr_slice(tables, foundation.ExprNode{id: unwrapped})
+        return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, parts.base.id, depth - 1)
+    }
+    if kind == .Index {
+        base_ty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[Int{tables.expr_a[row]}], depth - 1)
+        if base_ty != TYPE_NONE && Int{base_ty} < program.type_kind.len() {
+            btk: program.type_kind[Int{base_ty}]
+            if btk == KIND_LIST { return program.type_row[Int{base_ty}] }
+            if btk == KIND_CORE {
+                hrow: Int{program.type_row[Int{base_ty}]}
+                head: program.core_head[hrow]
+                part: Int{program.core_start[hrow]}
+                if head == program.heads.view { return program.core_part[part] }
+                if head == program.heads.map { return program.core_part[part + 1] }
+            }
+        }
+        return TYPE_NONE
+    }
+    if kind == .StructLit {
+        base: Int{tables.expr_a[row]}
+        leaf: tables.extra[base]
+        qualifier: tables.extra[base + 3]
+        decl: if qualifier == U32{0} { file_decl(program, file, leaf) } else { constant_member(program, file, qualifier, leaf) }
+        if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { return decl >> 3 }
+        return TYPE_NONE
+    }
+    if kind == .EnumLit {
+        ebase: Int{tables.expr_a[row]}
+        if tables.extra[ebase] != U32{0} {
+            decl: file_decl(program, file, tables.extra[ebase])
+            if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { return decl >> 3 }
+        }
+        return TYPE_NONE
+    }
+    if kind == .ListLit && tables.expr_b[row] > U32{0} {
+        el: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.list_expr[Int{tables.expr_a[row]}].id, depth - 1)
+        if el != TYPE_NONE && Int{el} < program.list_of.len() { return program.list_of[Int{el}] }
+        return TYPE_NONE
+    }
+    if kind == .TypedLit && tables.expr_a[row] != U32{0} {
+        tidx: Int{tables.expr_a[row]} - 1
+        if tidx >= 0 && tidx < tables.list_type.len() {
+            return failing_ast_type(program, file, names, tables.list_type[tidx], depth - 1)
+        }
+        return TYPE_NONE
+    }
+    if kind == .If {
+        base: Int{tables.expr_a[row]}
+        then_node: tables.extra[base + 3]
+        if then_node >= tables.expr_base && tables.expr_tag[Int{then_node - tables.expr_base}] != .NoElse {
+            tty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, then_node, depth - 1)
+            if tty != TYPE_NONE { return tty }
+        }
+        else_node: tables.extra[base + 6]
+        if else_node >= tables.expr_base && tables.expr_tag[Int{else_node - tables.expr_base}] != .NoElse {
+            return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, else_node, depth - 1)
+        }
+        return TYPE_NONE
+    }
+    if kind == .Present {
+        ity: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.expr_a[row], depth - 1)
+        if ity != TYPE_NONE && Int{ity} < program.option_of.len() { return program.option_of[Int{ity}] }
+        return TYPE_NONE
+    }
+    if kind == .Binary {
+        base: Int{tables.expr_a[row]}
+        if tables.extra[base] == U32{0} {
+            lty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base + 1], depth - 1)
+            if lty == TYPE_STRING { return TYPE_STRING }
+        }
+        return TYPE_NONE
+    }
+    if kind == .Ident {
+        id: tables.expr_a[row]
+        if body >= 0 {
+            if id == names_mod.NAME_SELF.id && found.owner[body] != TYPE_NONE { return found.owner[body] }
+            fn_row: Int{found.row[body]}
+            pstart: Int{program.func_start[fn_row]}
+            pend: Int{program.func_start[fn_row + 1]}
+            loop pi in pstart..<pend {
+                if program.param_label[pi] == id {
+                    pty: program.param_type[pi] & PARAM_TYPE
+                    if pty != TYPE_NONE { return pty }
+                }
+            }
+            if fidx.param_type_ast.get((body << 32) | Int{id}) == .Val(pasty) { return pasty }
+            failing_file_idx_ensure(^fidx, found, tables)
+            key: (body << 32) | Int{id}
+            use_pos: Int{tables.expr_span_start[row]}
+            ^best_pos: -1
+            ^best_bind: -1
+            ^any_bind: -1
+            ^bi: fidx.bind_head.get(key) ?? -1
+            loop bi >= 0 {
+                bpos: tables.bindings[bi].name_span.start
+                if bpos <= use_pos && bpos >= best_pos {
+                    best_pos = bpos
+                    best_bind = bi
+                }
+                any_bind = bi
+                bi = fidx.bind_next[bi]
+            }
+            picked_bind: if best_bind >= 0 { best_bind } else { any_bind }
+            if picked_bind >= 0 {
+                if tables.bindings[picked_bind].ty == .Val(bty) {
+                    aty: failing_ast_type(program, file, names, bty, 4)
+                    if aty != TYPE_NONE { return aty }
+                }
+                return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.bindings[picked_bind].init.id, depth - 1)
+            }
+            // Resolve destructured bindings (`{ sender: tx, receiver: rx }: channel<T>()`, `S{a, b}: expr`).
+            ^dbest_pos: -1
+            ^dbest_idx: -1
+            ^dcur: fidx.dbind_head.get(key) ?? -1
+            loop dcur >= 0 {
+                dbi: fidx.dbind_bi[dcur]
+                dpos: tables.bindings[dbi].name_span.start
+                if dpos <= use_pos && dpos >= dbest_pos {
+                    dbest_pos = dpos
+                    dbest_idx = dcur
+                }
+                dcur = fidx.dbind_next[dcur]
+            }
+            if dbest_idx >= 0 {
+                dbi: fidx.dbind_bi[dbest_idx]
+                dfield: fidx.dbind_field[dbest_idx]
+                dinit: failing_unwrap(tables, tables.bindings[dbi].init.id)
+                if dinit >= tables.expr_base {
+                    drow: Int{dinit - tables.expr_base}
+                    if tables.expr_tag[drow] == .Call {
+                        dcall: tables.calls[Int{tables.expr_a[drow]}]
+                        if names_mod.name_text(names, dcall.name) == "channel" {
+                            dfname: names_mod.name_text(names, names_mod.Name{id: dfield})
+                            if (dfname == "sender" || dfname == "receiver") && dcall.type_args.len() == 1 {
+                                el_ty: failing_ast_type(program, file, names, dcall.type_args[0], 4)
+                                chead: if dfname == "sender" { program.heads.sender } else { program.heads.receiver }
+                                if el_ty != TYPE_NONE {
+                                    if program.core_first.get((Int{chead} << 32) | Int{el_ty}) == .Val(cty) { return cty }
+                                }
+                            }
+                        }
+                    }
+                    dity: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, dinit, depth - 1)
+                    if dity != TYPE_NONE && Int{dity} < program.type_kind.len() && program.type_kind[Int{dity}] == KIND_STRUCT {
+                        dsowner: Int{program.type_row[Int{dity}]}
+                        if dsowner >= 0 && dsowner + 1 < program.struct_start.len() {
+                            loop fi in Int{program.struct_start[dsowner]}..<Int{program.struct_start[dsowner + 1]} {
+                                if fi < program.field_name.len() && program.field_name[fi] == dfield && fi < fields.len() { return fields[fi] }
+                            }
+                        }
+                    }
+                }
+            }
+            // Resolve pattern-bound variables (`.DatabaseExplain(request)`, `.Val(x)`, `.Failed(error)`).
+            ^pat_best_pos: -1
+            ^pat_best_ty: TYPE_NONE
+            ^pcur: fidx.pat_head.get(key) ?? -1
+            loop pcur >= 0 {
+                er: fidx.pat_er[pcur]
+                pcur = fidx.pat_next[pcur]
+                epos: Int{tables.expr_span_start[er]}
+                if epos > use_pos || epos < pat_best_pos { skip }
+                starget: failing_pattern_subject(fidx, body, tables, er)
+                if starget < 0 { skip }
+                snode: U32{starget} + tables.expr_base
+                sty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, snode, depth - 1)
+                pty: if sty != TYPE_NONE {
+                    failing_pattern_bind_type(program, fidx, names, tables, tables.expr_b[er], sty, id, 4)
+                } else {
+                    opt_inner: failing_option_inner_type(program, fields, found, ^fidx, body, file, names, tables, snode, depth - 1)
+                    if opt_inner != TYPE_NONE {
+                        failing_pattern_bind_option_inner(program, fidx, names, tables, tables.expr_b[er], opt_inner, id, 4)
+                    } else { TYPE_NONE }
+                }
+                if pty != TYPE_NONE {
+                    pat_best_pos = epos
+                    pat_best_ty = pty
+                }
+            }
+            if pat_best_ty != TYPE_NONE { return pat_best_ty }
+            // Resolve `loop item in source` / `loop (i, item) in source` variables.
+            ^lcur: fidx.loop_head.get(key) ?? -1
+            loop lcur >= 0 {
+                srow: fidx.loop_srow[lcur]
+                lcur = fidx.loop_next[lcur]
+                lbase: Int{tables.stmt_a[srow]}
+                lstart: Int{tables.extra[lbase + 3]}
+                lend: Int{tables.extra[lbase + 4]}
+                if use_pos < lstart || use_pos >= lend { skip }
+                if tables.loop_heads[Int{tables.extra[lbase]}] == .For(lname, _, lsecond, lkind, _) {
+                    is_first: lname.id == id
+                    is_second: if lsecond == .Val(other) { other.name.id == id } else { false }
+                    if !is_first && !is_second { skip }
+                    if lkind == {
+                        .In(coll, _, _) | .InMut(coll, _, _) -> {
+                            cty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, coll.id, depth - 1)
+                            if cty != TYPE_NONE && Int{cty} < program.type_kind.len() {
+                                ck: program.type_kind[Int{cty}]
+                                if ck == KIND_LIST && ((is_first && lsecond == None) || is_second) { return program.type_row[Int{cty}] }
+                                if ck == KIND_CORE {
+                                    hrow: Int{program.type_row[Int{cty}]}
+                                    head: program.core_head[hrow]
+                                    part: Int{program.core_start[hrow]}
+                                    if head == program.heads.view && ((is_first && lsecond == None) || is_second) { return program.core_part[part] }
+                                    if (head == program.heads.set || head == program.heads.iter) && is_first && lsecond == None { return program.core_part[part] }
+                                    if head == program.heads.map { return if is_first { program.core_part[part] } else { program.core_part[part + 1] } }
+                                }
+                            }
+                        }
+                        .Range(_, _, _, _) -> {}
+                    }
+                }
+            }
+        }
+        decl: file_decl(program, file, id)
+        if decl & U32{7} == DECL_CONST { return program.const_type[Int{decl >> 3}] }
+        return TYPE_NONE
+    }
+    if kind == .Field {
+        member: tables.expr_b[row]
+        fbase_node: failing_unwrap(tables, tables.expr_a[row])
+        if fbase_node >= tables.expr_base {
+            fbase: Int{fbase_node - tables.expr_base}
+            if tables.expr_tag[fbase] == .Ident {
+                mdecl: constant_member(program, file, tables.expr_a[fbase], member)
+                if mdecl & U32{7} == DECL_CONST { return program.const_type[Int{mdecl >> 3}] }
+            }
+        }
+        base_ty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.expr_a[row], depth - 1)
+        if base_ty != TYPE_NONE && Int{base_ty} < program.type_kind.len() {
+            bk: program.type_kind[Int{base_ty}]
+            if bk == KIND_STRUCT || bk == KIND_APPLY {
+                ^sowner: Int{program.type_row[Int{base_ty}]}
+                if bk == KIND_APPLY {
+                    if sowner >= 0 && sowner < program.type_row.len() { sowner = Int{program.type_row[sowner]} } else { sowner = -1 }
+                }
+                if sowner >= 0 && sowner + 1 < program.struct_start.len() {
+                    loop fi in Int{program.struct_start[sowner]}..<Int{program.struct_start[sowner + 1]} {
+                        if fi < program.field_name.len() && program.field_name[fi] == member && fi < fields.len() { return fields[fi] }
+                    }
+                }
+            } else if bk == KIND_CORE && program.core_head[Int{program.type_row[Int{base_ty}]}] == program.heads.shared && member == program.heads.value {
+                crow_sh: Int{program.type_row[Int{base_ty}]}
+                if crow_sh >= 0 && crow_sh < program.core_start.len() && Int{program.core_start[crow_sh]} < program.core_part.len() {
+                    return program.core_part[Int{program.core_start[crow_sh]}]
+                }
+            } else if error_is_plain_or_core(program, names, base_ty) {
+                fname: names_mod.name_text(names, names_mod.Name{id: member})
+                if fname == "message" || fname == "fix" { return TYPE_STRING }
+                if fname == "code" && Int{TYPE_STRING} < program.option_of.len() { return program.option_of[Int{TYPE_STRING}] }
+            }
+        }
+        return TYPE_NONE
+    }
+    if kind == .Call || kind == .MethodCall {
+        decl: failing_called(program, file, tables, row)
+        if decl & U32{7} == DECL_FUNC {
+            callee: Int{decl >> 3}
+            res: program.func_result[callee]
+            if res != TYPE_NONE { return res }
+            if callee < found.ret_plain_val.len() && found.ret_plain_val[callee] { return TYPE_STRING }
+            return TYPE_NONE
+        }
+        if kind == .Call && body >= 0 {
+            cid: tables.calls[Int{tables.expr_a[row]}].name.id
+            fn_row: Int{found.row[body]}
+            loop pi in Int{program.func_start[fn_row]}..<Int{program.func_start[fn_row + 1]} {
+                if program.param_label[pi] == cid {
+                    pty: program.param_type[pi] & PARAM_TYPE
+                    if pty != TYPE_NONE && Int{pty} < program.type_kind.len() && program.type_kind[Int{pty}] == KIND_FN {
+                        frow: Int{program.type_row[Int{pty}]}
+                        if frow >= 0 && frow < program.fn_result.len() { return program.fn_result[frow] }
+                    }
+                }
+            }
+            return TYPE_NONE
+        }
+        if kind == .MethodCall {
+            base: Int{tables.expr_a[row]}
+            mname: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
+            if tables.extra[base + 7] == U32{0} && (mname == "copy" || mname == "clone" || mname == "in_place") {
+                return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base], depth - 1)
+            }
+            if tables.extra[base + 7] == U32{0} && (mname == "guard_read" || mname == "guard_edit") {
+                rty_g: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base], depth - 1)
+                if rty_g != TYPE_NONE && Int{rty_g} < program.type_kind.len() && program.type_kind[Int{rty_g}] == KIND_CORE && program.core_head[Int{program.type_row[Int{rty_g}]}] == program.heads.shared {
+                    return rty_g
+                }
+            }
+            mdecl: failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, row, depth - 1)
+            if mdecl & U32{7} == DECL_FUNC {
+                mcallee: Int{mdecl >> 3}
+                mres: program.func_result[mcallee]
+                if mres != TYPE_NONE { return mres }
+                if mcallee < found.ret_plain_val.len() && found.ret_plain_val[mcallee] { return TYPE_STRING }
+                return TYPE_NONE
+            }
+            cty: failing_core_call_type(program, fields, found, ^fidx, body, file, names, tables, row, false, depth - 1)
+            if cty != TYPE_NONE { return cty }
+            if mname == "to_string" || mname == "join" || mname == "trim" || mname == "trim_start" || mname == "trim_end" || mname == "before" || mname == "after" || mname == "slice" || mname == "byte_slice" || mname == "replace" || mname == "to_lower" || mname == "to_upper" || mname == "format" { return TYPE_STRING }
+        }
+    }
+    if kind == .CallValue {
+        cty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[Int{tables.expr_a[row]}], depth - 1)
+        if cty != TYPE_NONE && Int{cty} < program.type_kind.len() && program.type_kind[Int{cty}] == KIND_FN {
+            frow: Int{program.type_row[Int{cty}]}
+            if frow >= 0 && frow < program.fn_result.len() { return program.fn_result[frow] }
+        }
+        return TYPE_NONE
+    }
+    TYPE_NONE
+}
+
+// Resolves `recv.member(...)` to the exact method on `recv`'s type when known.
+failing_receiver_method: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, depth: Int) -> U32 {
+    if depth <= 0 || body < 0 || tables.expr_tag[row] != .MethodCall { return U32{0} }
+    base: Int{tables.expr_a[row]}
+    rty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base], depth)
+    if rty == TYPE_NONE { return U32{0} }
+    member: tables.extra[base + 1]
+    if program.own_methods.get((Int{rty} << 32) | Int{member}) == .Val(mrow) {
+        if mrow != METHOD_OTHER { return ((mrow & ~METHOD_OF_TYPE) << 3) | DECL_FUNC }
+    }
+    U32{0}
+}
+
+// Resolves `recv.member(...)` on a known Core handle, Core type, String, List, or primitive receiver.
+failing_receiver_core_try: fn(program: Program, fields: [U32], found: Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, distinguish_infallible: Bool{false}) -> Int {
+    if body < 0 || tables.expr_tag[row] != .MethodCall { return 0 }
+    base: Int{tables.expr_a[row]}
+    rty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[base], 8)
+    member: tables.extra[base + 1]
+    argc: Int{tables.extra[base + 7]}
+    if rty == TYPE_NONE || Int{rty} >= program.type_kind.len() {
+        // Destructured `channel<T>()` ends (`{ sender: tx, receiver: rx }: channel<T>()`),
+        // plus AST Core-head fallback for generic/opaque Core handle parameters & locals
+        // (e.g. `jobs: Sender<shared4.ParseStreamJob>`).
+        rnode: failing_unwrap(tables, tables.extra[base])
+        if rnode >= tables.expr_base && tables.expr_tag[Int{rnode - tables.expr_base}] == .Ident {
+            rid: tables.expr_a[Int{rnode - tables.expr_base}]
+            key: (body << 32) | Int{rid}
+            if fidx.param_core_head.get(key) == .Val(phead) {
+                mrow_p: method_row(program.methods, OWNER_NAMED + phead, member, argc)
+                if mrow_p >= 0 { return failing_core_result_plain(program, names, mrow_p) }
+            }
+            failing_file_idx_ensure(^fidx, found, tables)
+            use_pos: Int{tables.expr_span_start[row]}
+            ^bbest_pos: -1
+            ^bbest_bi: -1
+            ^bcur: fidx.bind_head.get(key) ?? -1
+            loop bcur >= 0 {
+                bpos: tables.bindings[bcur].name_span.start
+                if bpos <= use_pos && bpos >= bbest_pos {
+                    bbest_pos = bpos
+                    bbest_bi = bcur
+                }
+                bcur = fidx.bind_next[bcur]
+            }
+            if bbest_bi >= 0 {
+                if tables.bindings[bbest_bi].ty == .Val(bty) {
+                    bhead: failing_ast_core_head(program, names, bty)
+                    if bhead != U32{0} {
+                        mrow_b: method_row(program.methods, OWNER_NAMED + bhead, member, argc)
+                        if mrow_b >= 0 { return failing_core_result_plain(program, names, mrow_b) }
+                    }
+                }
+            }
+            ^dcur: fidx.dbind_head.get(key) ?? -1
+            ^dbest_pos: -1
+            ^dbest_idx: -1
+            loop dcur >= 0 {
+                dpos: tables.bindings[fidx.dbind_bi[dcur]].name_span.start
+                if dpos <= use_pos && dpos >= dbest_pos {
+                    dbest_pos = dpos
+                    dbest_idx = dcur
+                }
+                dcur = fidx.dbind_next[dcur]
+            }
+            if dbest_idx >= 0 {
+                dinit: failing_unwrap(tables, tables.bindings[fidx.dbind_bi[dbest_idx]].init.id)
+                if dinit >= tables.expr_base && tables.expr_tag[Int{dinit - tables.expr_base}] == .Call {
+                    dcall: tables.calls[Int{tables.expr_a[Int{dinit - tables.expr_base}]}]
+                    if names_mod.name_text(names, dcall.name) == "channel" {
+                        dfname: names_mod.name_text(names, names_mod.Name{id: fidx.dbind_field[dbest_idx]})
+                        if dfname == "sender" || dfname == "receiver" {
+                            chead: if dfname == "sender" { program.heads.sender } else { program.heads.receiver }
+                            mrow_ch: method_row(program.methods, OWNER_NAMED + chead, member, argc)
+                            if mrow_ch >= 0 { return failing_core_result_plain(program, names, mrow_ch) }
+                        }
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    if program.core_home.get(rty) == .Val(head) {
+        mrow: method_row(program.methods, OWNER_NAMED + head, member, argc)
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+    }
+    rk: program.type_kind[Int{rty}]
+    if rk == KIND_CORE {
+        head: program.core_head[Int{program.type_row[Int{rty}]}]
+        mrow: method_row(program.methods, OWNER_NAMED + head, member, argc)
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+    } else if rk == KIND_LIST {
+        mrow: method_row(program.methods, OWNER_LIST, member, argc)
+        if distinguish_infallible && mrow >= 0 && program.methods.row_result[mrow] == TYPE_UNIT { return 3 }
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+    } else if rty == TYPE_RANGE {
+        mrow: method_row(program.methods, OWNER_NAMED + program.heads.range, member, argc)
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+    } else if rty == TYPE_STRING || rty == TYPE_CHAR || rty == TYPE_BOOL || type_number(rty) || rty == TYPE_FLOAT {
+        mrow: method_row(program.methods, rty, member, argc)
+        if distinguish_infallible && mrow >= 0 && program.methods.row_result[mrow] == TYPE_STRING { return 3 }
+        if distinguish_infallible && mrow < 0 && rty == TYPE_STRING && argc == 2 && names_mod.name_text(names, names_mod.Name{id: member}) == "replace" { return 3 }
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+    }
+    0
 }
 
 // What `err`, or the name in `.Err(name)`, is where row `value` failed. `Err!`
@@ -95,29 +2307,32 @@ failing: fn(program: ^Program, names: names_mod.NameTable, files: [File], source
 caught: fn(body: Body, program: Program, value: Int) -> U32 {
     error: program.argument[Int{body.node_type[value]}]
     if error != TYPE_ERR_INFERRED { return error }
-    if body.node_kind[value] == NODE_CALL && program.plain.get(body.node_b[value]) != None { TYPE_ERR } else { error }
+    // A callback has a declared error contract, with no body to infer here.
+    if body.node_kind[value] == NODE_CALLED || (body.node_kind[value] == NODE_CALL && program.plain.get(body.node_b[value]) != None) { TYPE_ERR } else { error }
 }
 
-failing_method: fn(found: ^Failing, program: ^Program, owner: U32, func: foundation.Func) {
+failing_method: fn(found: ^Failing, program: Program, owner: U32, func: foundation.Func) {
     if owner == TYPE_NONE { return }
     row: program.own_methods.get((Int{owner} << 32) | Int{func.name.id}) ?? return
-    if row != METHOD_OTHER { failing_body(^found, ^program, row & ~METHOD_OF_TYPE, func) }
+    if row != METHOD_OTHER { failing_body(^found, row & ~METHOD_OF_TYPE, owner, func) }
 }
 
 // Bodies come in source order but for methods after a type's own.
-failing_body: fn(found: ^Failing, program: ^Program, row: U32, func: foundation.Func) {
-    program.plain[row] = true
+failing_body: fn(found: ^Failing, row: U32, owner: U32, func: foundation.Func) {
     found.row.push(row)
+    found.owner.push(owner)
     found.start.push(U32{func.span.start})
     found.end.push(U32{func.span.end})
     ^at: found.row.len() - 1
     loop at > 0 && found.start[at - 1] > U32{func.span.start} {
         found.row[at] = found.row[at - 1]
+        found.owner[at] = found.owner[at - 1]
         found.start[at] = found.start[at - 1]
         found.end[at] = found.end[at - 1]
         at -= 1
     }
     found.row[at] = row
+    found.owner[at] = owner
     found.start[at] = U32{func.span.start}
     found.end[at] = U32{func.span.end}
 }
@@ -133,68 +2348,867 @@ failing_at: fn(found: Failing, place: U32) -> Int {
     if low > 0 && place < found.end[low - 1] { low - 1 } else { -1 }
 }
 
-failing_file: fn(program: ^Program, found: ^Failing, names: names_mod.NameTable, file: File, tables: foundation.ASTTables, items: [foundation.Item]) {
-    failing_mixed(^found, program, names, file, tables)
-    // Not every line of these counts. What stands in a function without a name
-    // does: today's checker gives its errors to the body around it.
-    loop kind in tables.stmt_tag { if kind == .ComptimeIf || kind == .ComptimeSwitch || kind == .ComptimeBlock { return } }
+failing_file: fn(program: Program, found: ^Failing, fields: [U32], names: names_mod.NameTable, file: File, tables: foundation.ASTTables, items: [foundation.Item]) {
+    if found.row.len() == 0 { return }
+    ^comptime_bodies: [Int:Bool]{}
+    ^fidx: failing_file_idx_empty()
+    failing_mark_live(^fidx, ^comptime_bodies, program, found, file, names, tables, items)
+    if fidx.live_expr_body.len() == 0 { return }
+    // Preserve table order for the first rejected call and propagation edges.
+    ^failure_rows: replace(^fidx.failure_rows, [Int]{})
+    failure_rows.sort()
+    failing_mixed(failure_rows, ^found, program, fields, ^fidx, names, file, tables, comptime_bodies)
     wrong: names_mod.NAME_ERR
-    if file_decl(program, file, wrong.id) != U32{0} { return }
+    err_unshadowed: file_decl(program, file, wrong.id) == U32{0}
+    err_id: if err_unshadowed { wrong.id } else { U32{0} }
     loop row in 0..<tables.stmt_tag.len() {
-        if tables.stmt_tag[row] == .Return { failing_value(^program, found, tables, wrong.id, tables.extra[Int{tables.stmt_a[row]}]) } else if tables.stmt_tag[row] == .TaskGroup {
-            // A task of a group can always fail.
-            body: failing_at(found, tables.extra[Int{tables.stmt_a[row]} + 6])
-            if body >= 0 { program.fails[found.row[body]] = true }
+        body: fidx.live_stmt_body[row]
+        if body < 0 { skip }
+        stag: tables.stmt_tag[row]
+        if stag == .Return {
+            failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, tables.extra[Int{tables.stmt_a[row]}])
+        } else if stag == .TaskGroup || stag == .ScopeMember || stag == .Emit || stag == .DeferClose {
+            // A task of a group (or scope member / emit / defer close) can always fail.
+            if comptime_bodies.get(body) == None { found.seeds[found.row[body]] = true }
+        } else if stag == .Marked {
+            mbase: Int{tables.stmt_a[row]}
+            mk_idx: Int{tables.extra[mbase + 1]}
+            if mk_idx >= 0 && mk_idx < tables.marked_kinds.len() {
+                direct_fail: if tables.marked_kinds[mk_idx] == {
+                    .Transact(_) | .Live | .Reactive | .Shield | .Switched(_) -> true
+                    .Unsafe(_, _) | .Impure(_, _) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .AssumeDet(_, _) -> false
+                }
+                if direct_fail && comptime_bodies.get(body) == None { found.seeds[found.row[body]] = true }
+            }
         }
     }
-    loop fallback in tables.or_fallbacks { if fallback == .Return(.Val(value), _) { failing_value(^program, found, tables, wrong.id, U32{value.id}) } }
+    loop ofi in 0..<tables.or_fallbacks.len() {
+        if fidx.live_orfb_body[ofi] < 0 { skip }
+        if tables.or_fallbacks[ofi] == .Return(.Val(value), _) {
+            failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, U32{value.id})
+        }
+    }
+    loop bi in 0..<tables.bindings.len() {
+        if fidx.live_bind_body[bi] < 0 { skip }
+        if tables.bindings[bi].pattern == .Val(.Refutable(_, fb, _, _)) {
+            if fb == .Return(.Val(value), _) && fidx.loop_local_return.get(value.id) == None {
+                failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, U32{value.id})
+            }
+        }
+    }
     loop item in items {
         if item == {
-            .Func(func) -> failing_last(^program, found, tables, wrong.id, func.body)
-            .Struct(def) -> { loop func in def.methods { failing_last(^program, found, tables, wrong.id, func.body) } }
-            .Enum(def) -> { loop func in def.methods { failing_last(^program, found, tables, wrong.id, func.body) } }
-            .Impl(_) | .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            .Func(func) -> failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body)
+            .Struct(def) -> {
+                loop func in def.methods { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body) }
+                loop block in def.trait_impls { loop func in block.methods { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body) } }
+            }
+            .Enum(def) -> {
+                loop func in def.methods { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body) }
+                loop block in def.trait_impls { loop func in block.methods { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body) } }
+            }
+            .Impl(def) -> { loop func in def.methods { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, func.body) } }
+            .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    loop row in 0..<tables.expr_tag.len() {
-        if tables.expr_tag[row] != .Try { skip }
-        decl: failing_called(program, file, tables, Int{tables.extra[Int{tables.expr_a[row]}] - tables.expr_base})
-        if decl & U32{7} != DECL_FUNC { skip }
-        body: failing_at(found, tables.expr_span_start[row])
-        if body < 0 { skip }
-        result: Int{program.func_result[Int{decl >> 3}]}
-        if program.type_kind[result] != KIND_RESULT { skip }
-        found.from.push(found.row[body])
-        found.to.push(decl >> 3)
-        // An error the head names is no guess.
-        error: program.argument[result]
-        if error != TYPE_NONE && error != TYPE_NEVER && !error_plain(error) { program.fails[decl >> 3] = true }
+    loop row in failure_rows {
+        // Skip option `?` propagation (`extra[base + 3] != 0`): never adds a Result error.
+        if tables.expr_tag[row] != .Try || tables.extra[Int{tables.expr_a[row]} + 3] != U32{0} { skip }
+        body: fidx.live_expr_body[row]
+        if body < 0 || comptime_bodies.get(body) != None { skip }
+        raw_target: failing_unwrap(tables, tables.extra[Int{tables.expr_a[row]}])
+        if raw_target < tables.expr_base { skip }
+        ^target: Int{raw_target - tables.expr_base}
+        tspawn: failing_task_spawn_inner(tables, target)
+        if tspawn != U32{0} {
+            tunwrapped: failing_unwrap(tables, tspawn)
+            if tunwrapped >= tables.expr_base { target = Int{tunwrapped - tables.expr_base} }
+        }
+        ^decl: failing_called(program, file, tables, target)
+        if decl & U32{7} != DECL_FUNC { decl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, target, 8) }
+        if decl & U32{7} == DECL_FUNC {
+            callee: Int{decl >> 3}
+            ckind: failing_callee_err_kind(program, names, found, callee)
+            if ckind == 0 { skip }
+            found.from.push(found.row[body])
+            found.to.push(decl >> 3)
+            // Any explicit failure contract (including explicit `Err`) is always fallible.
+            if ckind == 2 || ckind == 3 { found.seeds[decl >> 3] = true }
+            skip
+        }
+        if failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, target) != RET_ERR_NONE {
+            found.seeds[found.row[body]] = true
+            skip
+        }
+        core_kind: failing_core_try(program, found, names, file, tables, target)
+        if core_kind != 0 {
+            found.seeds[found.row[body]] = true
+            skip
+        }
+        rcore_kind: failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, target)
+        if rcore_kind != 0 {
+            found.seeds[found.row[body]] = true
+            skip
+        }
+        // Unique user method returning a Result, or all matching Result methods explicit/Core handle.
+        unique_meth: failing_unique_method(found, tables, target)
+        if unique_meth != U32{0} {
+            callee: Int{unique_meth >> 3}
+            ckind: failing_callee_err_kind(program, names, found, callee)
+            if ckind != 0 {
+                found.from.push(found.row[body])
+                found.to.push(unique_meth >> 3)
+                if ckind == 2 || ckind == 3 { found.seeds[unique_meth >> 3] = true }
+            }
+        } else if failing_all_methods_fail(names, found, tables, target) {
+            found.seeds[found.row[body]] = true
+        } else {
+            failing_record_target_fails(program, ^found, fields, ^fidx, body, file, names, tables, target, 8)
+        }
+    }
+}
+
+// The explicit error side of a parameter survives an unresolved success
+// type. Require an unshadowed binding for both halves of the proof.
+failing_plain_result_parameter: fn(fidx: ^FailingFileIdx, found: Failing, tables: foundation.ASTTables, key: Int) -> Bool {
+    if fidx.plain_result_param.get(key) == None { return false }
+    failing_file_idx_ensure(^fidx, found, tables)
+    fidx.bind_head.get(key) == None && fidx.dbind_head.get(key) == None && fidx.pat_head.get(key) == None && fidx.loop_head.get(key) == None
+}
+
+// Records `fails` reachability for a non-call `!` target (`res!`, `self.res!`, `(if c { a() } else { b() })!`, `(a ?? b())!`).
+failing_record_target_fails: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, target: Int, depth: Int) {
+    if depth <= 0 || body < 0 || target < 0 || target >= tables.expr_tag.len() { return }
+    tag: tables.expr_tag[target]
+    if tag == .Call || tag == .MethodCall || tag == .CallValue {
+        ^cdecl: failing_called(program, file, tables, target)
+        if cdecl & U32{7} != DECL_FUNC { cdecl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, target, depth) }
+        if cdecl & U32{7} == DECL_FUNC {
+            ckind: failing_callee_err_kind(program, names, found, Int{cdecl >> 3})
+            if ckind != 0 {
+                found.from.push(found.row[body])
+                found.to.push(cdecl >> 3)
+                if ckind == 2 || ckind == 3 { found.seeds[cdecl >> 3] = true }
+            }
+            return
+        }
+        if failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, target) != RET_ERR_NONE {
+            found.seeds[found.row[body]] = true
+            return
+        }
+        if failing_core_try(program, found, names, file, tables, target) != 0 || failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, target) != 0 || failing_all_methods_fail(names, found, tables, target) {
+            found.seeds[found.row[body]] = true
+            return
+        }
+        unique_meth: failing_unique_method(found, tables, target)
+        if unique_meth != U32{0} {
+            ckind: failing_callee_err_kind(program, names, found, Int{unique_meth >> 3})
+            if ckind != 0 {
+                found.from.push(found.row[body])
+                found.to.push(unique_meth >> 3)
+                if ckind == 2 || ckind == 3 { found.seeds[unique_meth >> 3] = true }
+            }
+            return
+        }
+    }
+    if tag == .OrFallback {
+        base: Int{tables.expr_a[target]}
+        if tables.extra[base + 2] != U32{0} {
+            lhs_node: failing_unwrap(tables, tables.extra[base])
+            if lhs_node >= tables.expr_base {
+                failing_record_target_fails(program, ^found, fields, ^fidx, body, file, names, tables, Int{lhs_node - tables.expr_base}, depth - 1)
+            }
+            if tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(fb) {
+                fb_node: failing_unwrap(tables, fb.id)
+                if fb_node >= tables.expr_base {
+                    failing_record_target_fails(program, ^found, fields, ^fidx, body, file, names, tables, Int{fb_node - tables.expr_base}, depth - 1)
+                }
+            }
+            return
+        }
+    }
+    if tag == .If {
+        base: Int{tables.expr_a[target]}
+        t_node: failing_unwrap(tables, tables.extra[base + 3])
+        if t_node >= tables.expr_base && tables.expr_tag[Int{t_node - tables.expr_base}] != .NoElse {
+            failing_record_target_fails(program, ^found, fields, ^fidx, body, file, names, tables, Int{t_node - tables.expr_base}, depth - 1)
+        }
+        e_node: failing_unwrap(tables, tables.extra[base + 6])
+        if e_node >= tables.expr_base && tables.expr_tag[Int{e_node - tables.expr_base}] != .NoElse {
+            failing_record_target_fails(program, ^found, fields, ^fidx, body, file, names, tables, Int{e_node - tables.expr_base}, depth - 1)
+        }
+        return
+    }
+    if tag == .Ident {
+        id: tables.expr_a[target]
+        if failing_plain_result_parameter(^fidx, found, tables, (body << 32) | Int{id}) {
+            found.seeds[found.row[body]] = true
+            return
+        }
+        failing_file_idx_ensure(^fidx, found, tables)
+        ^bi: fidx.bind_head.get((body << 32) | Int{id}) ?? -1
+        loop bi >= 0 {
+            init_node: failing_unwrap(tables, tables.bindings[bi].init.id)
+            bi = fidx.bind_next[bi]
+            if init_node >= tables.expr_base {
+                itarget: Int{init_node - tables.expr_base}
+                ^idecl: failing_called(program, file, tables, itarget)
+                if idecl & U32{7} != DECL_FUNC { idecl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, itarget, depth) }
+                if idecl & U32{7} == DECL_FUNC {
+                    ckind: failing_callee_err_kind(program, names, found, Int{idecl >> 3})
+                    if ckind != 0 {
+                        found.from.push(found.row[body])
+                        found.to.push(idecl >> 3)
+                        if ckind == 2 || ckind == 3 { found.seeds[idecl >> 3] = true }
+                    }
+                    skip
+                }
+                if failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, itarget) != RET_ERR_NONE {
+                    found.seeds[found.row[body]] = true
+                    skip
+                }
+                if failing_core_try(program, found, names, file, tables, itarget) != 0 || failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, itarget) != 0 {
+                    found.seeds[found.row[body]] = true
+                    skip
+                }
+            }
+        }
+    }
+    tty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, U32{target} + tables.expr_base, 8)
+    if tty != TYPE_NONE && Int{tty} < program.type_kind.len() && program.type_kind[Int{tty}] == KIND_RESULT {
+        err_ty: program.argument[Int{tty}]
+        if err_ty != TYPE_NONE && err_ty != TYPE_NEVER && err_ty != TYPE_ERR_INFERRED {
+            found.seeds[found.row[body]] = true
+        }
+    }
+}
+
+// Keep the first rejected call name for each local failure origin.
+priv failing_rejected_call: fn(found: ^Failing, body: Int, tables: foundation.ASTTables, row: Int) {
+    failing_note(^found, body, U32{0})
+    owner: found.row[body]
+    if found.mixed_site.get(owner) != None { return }
+    if tables.expr_tag[row] == .Call {
+        found.mixed_site[owner] = tables.calls[Int{tables.expr_a[row]}].name.id
+    } else if tables.expr_tag[row] == .MethodCall {
+        found.mixed_site[owner] = tables.extra[Int{tables.expr_a[row]} + 1]
     }
 }
 
 // Notes who may fail with more than `Err`: whoever passes on an error this
-// doesn't know, or makes one of anything but a text.
-failing_mixed: fn(found: ^Failing, program: Program, names: names_mod.NameTable, file: File, tables: foundation.ASTTables) {
+// doesn't know, or makes one of anything but a text or plain/Core error.
+// `#Task(.Group)` sets `failure_direct_source` / `union_general` only (never
+// adding a typed member); any `TaskFailure` comes from `.join()!` below.
+failing_mixed: fn(failure_rows: [Int], found: ^Failing, program: Program, fields: [U32], fidx: ^FailingFileIdx, names: names_mod.NameTable, file: File, tables: foundation.ASTTables, comptime_bodies: [Int:Bool]) {
     wrong: names_mod.NAME_ERR
-    loop row in 0..<tables.stmt_tag.len() {
-        if tables.stmt_tag[row] == .TaskGroup { failing_note(^found, failing_at(found, tables.extra[Int{tables.stmt_a[row]} + 6]), U32{0}) }
-    }
-    loop row in 0..<tables.expr_tag.len() {
+    loop row in failure_rows {
         kind: tables.expr_tag[row]
         if kind == .Call {
             at: Int{tables.expr_a[row]}
             if tables.calls[at].name.id != wrong.id { skip }
-            if tables.calls[at].args.len() == 1 && tables.expr_tag[Int{tables.calls[at].args[0].expr.id - tables.expr_base}] == .Str { skip }
-            failing_note(^found, failing_at(found, tables.expr_span_start[row]), U32{0})
+            body: fidx.live_expr_body[row]
+            if body < 0 { skip }
+            if tables.calls[at].args.len() == 1 && failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.calls[at].args[0].expr.id, 8) { skip }
+            failing_note(^found, body, U32{0})
+        } else if kind == .Err {
+            body: fidx.live_expr_body[row]
+            if body < 0 { skip }
+            if failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.expr_a[row], 8) { skip }
+            failing_note(^found, body, U32{0})
         } else if kind == .Try {
-            decl: failing_called(program, file, tables, Int{tables.extra[Int{tables.expr_a[row]}] - tables.expr_base})
-            failing_note(^found, failing_at(found, tables.expr_span_start[row]), decl)
-            if decl & U32{7} == DECL_FUNC {
-                result: Int{program.func_result[Int{decl >> 3}]}
-                if program.type_kind[result] != KIND_RESULT || !error_plain(program.argument[result]) { failing_note(^found, failing_at(found, tables.expr_span_start[row]), U32{0}) }
+            // Option `?` propagation never introduces a typed Result failure.
+            if tables.extra[Int{tables.expr_a[row]} + 3] != U32{0} { skip }
+            body: fidx.live_expr_body[row]
+            if body < 0 { skip }
+            if comptime_bodies.get(body) != None {
+                failing_note(^found, body, U32{0})
+                skip
             }
+            // A spawned lambda contributes general Err to the enclosing
+            // carrier (Expressions/Lambdas). Keep the can-fail edge in
+            // failing_file, but don't import the child's typed union.
+            if fidx.task_try.get(row) != None { skip }
+            raw_target: failing_unwrap(tables, tables.extra[Int{tables.expr_a[row]}])
+            if raw_target < tables.expr_base {
+                failing_note(^found, body, U32{0})
+                skip
+            }
+            ^target: Int{raw_target - tables.expr_base}
+            ^is_task_try: false
+            tspawn: failing_task_spawn_inner(tables, target)
+            if tspawn != U32{0} {
+                is_task_try = true
+                tunwrapped: failing_unwrap(tables, tspawn)
+                if tunwrapped >= tables.expr_base { target = Int{tunwrapped - tables.expr_base} }
+            }
+            ^decl: failing_called(program, file, tables, target)
+            if decl & U32{7} != DECL_FUNC { decl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, target, 8) }
+            if decl & U32{7} == DECL_FUNC {
+                callee_idx: Int{decl >> 3}
+                ckind: failing_callee_err_kind(program, names, found, callee_idx)
+                if ckind == 3 {
+                    failing_rejected_call(^found, body, tables, target)
+                } else if ckind == 0 {
+                    // A definitively non-Result or `T Never!` callee can never produce a custom `#Error`
+                    // (a stale `!` on it is L0537 only; direct callers stay guarded by `fails`).
+                    nominal_result: callee_idx < found.ret_err.len() && found.ret_err[callee_idx] == RET_NON_RESULT
+                    known_infallible: nominal_result || (callee_idx >= 0 && callee_idx < program.func_result.len() && program.func_result[callee_idx] != TYPE_NONE && (program.type_kind[Int{program.func_result[callee_idx]}] != KIND_RESULT || program.argument[Int{program.func_result[callee_idx]}] == TYPE_NEVER))
+                    if !is_task_try && !known_infallible { failing_rejected_call(^found, body, tables, target) }
+                } else if ckind == 1 {
+                    failing_note(^found, body, decl)
+                }
+                skip
+            }
+            fp_err: failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, target)
+            if fp_err == RET_ERR_PLAIN { skip }
+            if fp_err == RET_ERR_TYPED {
+                failing_rejected_call(^found, body, tables, target)
+                skip
+            }
+            core_kind: failing_core_try(program, found, names, file, tables, target)
+            if core_kind == 1 { skip }
+            if core_kind == 2 {
+                failing_rejected_call(^found, body, tables, target)
+                skip
+            }
+            rcore_kind: failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, target)
+            if rcore_kind == 1 { skip }
+            if rcore_kind == 2 {
+                failing_rejected_call(^found, body, tables, target)
+                skip
+            }
+            if failing_try_methods(^found, names, tables, body, target) { skip }
+            if !failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, target, 8) { failing_rejected_call(^found, body, tables, target) }
         }
     }
+}
+
+// Whether pattern `pat_id` binds `name_id` as an `.Err(name_id)` payload.
+failing_pattern_binds_err: fn(tables: foundation.ASTTables, pat_id: U32, name_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || pat_id < tables.pattern_base { return false }
+    prow: Int{pat_id - tables.pattern_base}
+    if tables.pattern_tag[prow] == .Err {
+        return tables.extra[Int{tables.pattern_a[prow]}] == name_id
+    }
+    if tables.pattern_tag[prow] == .Variant {
+        base: Int{tables.pattern_a[prow]}
+        if tables.extra[base] == names_mod.NAME_ERR.id && tables.extra[base + 2] == U32{1} {
+            if tables.list_pat_slot[Int{tables.extra[base + 1]}] == .Bind(bound, _) { return bound.id == name_id }
+        }
+        return false
+    }
+    if tables.pattern_tag[prow] == .Or {
+        base: Int{tables.pattern_a[prow]}
+        first: Int{tables.extra[base]}
+        count: Int{tables.extra[base + 1]}
+        loop idx in first..<(first + count) {
+            if failing_pattern_binds_err(tables, tables.list_pattern[idx].id, name_id, depth - 1) { return true }
+        }
+    }
+    false
+}
+
+// Checks whether a fallible target expression `ftarget` only produces plain `Err` / Core error family
+// (recording a transitive `mixed` edge via `failing_note` if `ftarget` calls an inferred `Err!` function).
+failing_target_is_plain: fn(program: Program, fields: [U32], found: ^Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ftarget: Int, depth: Int) -> Bool {
+    if depth <= 0 || ftarget < 0 || ftarget >= tables.expr_tag.len() { return false }
+    ^cur_target: ftarget
+    tspawn: failing_task_spawn_inner(tables, cur_target)
+    if tspawn != U32{0} {
+        tunwrapped: failing_unwrap(tables, tspawn)
+        if tunwrapped >= tables.expr_base { cur_target = Int{tunwrapped - tables.expr_base} }
+    }
+    ftag: tables.expr_tag[cur_target]
+    if ftag == .OrFallback {
+        base: Int{tables.expr_a[cur_target]}
+        if tables.extra[base + 2] != U32{0} {
+            lhs_node: failing_unwrap(tables, tables.extra[base])
+            lhs_ok: if lhs_node >= tables.expr_base { failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{lhs_node - tables.expr_base}, depth - 1) } else { false }
+            if !lhs_ok { return false }
+            if tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(fb) {
+                fb_node: failing_unwrap(tables, fb.id)
+                return fb_node >= tables.expr_base && failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{fb_node - tables.expr_base}, depth - 1)
+            }
+            return true
+        }
+    }
+    if ftag == .Try {
+        base: Int{tables.expr_a[cur_target]}
+        if tables.extra[base + 3] != U32{0} {
+            inner_node: failing_unwrap(tables, tables.extra[base])
+            return inner_node >= tables.expr_base && failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{inner_node - tables.expr_base}, depth - 1)
+        }
+    }
+    if ftag == .If {
+        base: Int{tables.expr_a[cur_target]}
+        then_node: failing_unwrap(tables, tables.extra[base + 3])
+        else_node: failing_unwrap(tables, tables.extra[base + 6])
+        then_none: then_node < tables.expr_base || tables.expr_tag[Int{then_node - tables.expr_base}] == .NoElse
+        else_none: else_node < tables.expr_base || tables.expr_tag[Int{else_node - tables.expr_base}] == .NoElse
+        if then_none && else_none { return false }
+        then_ok: then_none || failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{then_node - tables.expr_base}, depth - 1)
+        else_ok: else_none || failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{else_node - tables.expr_base}, depth - 1)
+        return then_ok && else_ok
+    }
+    if ftag == .Ident && body >= 0 {
+        id: tables.expr_a[cur_target]
+        key: (body << 32) | Int{id}
+        if failing_plain_result_parameter(^fidx, found, tables, key) { return true }
+        fn_row: Int{found.row[body]}
+        pstart: Int{program.func_start[fn_row]}
+        pend: Int{program.func_start[fn_row + 1]}
+        loop pi in pstart..<pend {
+            if program.param_label[pi] == id {
+                ^pty: program.param_type[pi] & PARAM_TYPE
+                if pty == TYPE_NONE { pty = fidx.param_type_ast.get((body << 32) | Int{id}) ?? TYPE_NONE }
+                if pty != TYPE_NONE && Int{pty} < program.type_kind.len() && program.type_kind[Int{pty}] == KIND_RESULT {
+                    err_ty: program.argument[Int{pty}]
+                    if err_ty != TYPE_ERR_INFERRED && (err_ty == TYPE_STRING || error_is_plain_or_core(program, names, err_ty)) { return true }
+                }
+                return false
+            }
+        }
+        failing_file_idx_ensure(^fidx, found, tables)
+        ^matched: false
+        ^all_plain: true
+        ^bi: fidx.bind_head.get((body << 32) | Int{id}) ?? -1
+        loop bi >= 0 {
+            matched = true
+            init_node: failing_unwrap(tables, tables.bindings[bi].init.id)
+            bi = fidx.bind_next[bi]
+            if init_node < tables.expr_base || !failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{init_node - tables.expr_base}, depth - 1) {
+                all_plain = false
+                break
+            }
+        }
+        if matched { return all_plain }
+    }
+    ^fdecl: failing_called(program, file, tables, cur_target)
+    if fdecl & U32{7} != DECL_FUNC { fdecl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, cur_target, depth) }
+    if fdecl & U32{7} == DECL_FUNC {
+        callee_idx: Int{fdecl >> 3}
+        ckind: failing_callee_err_kind(program, names, found, callee_idx)
+        if ckind == 2 { return true }
+        if ckind == 1 {
+            failing_note(^found, body, fdecl)
+            return true
+        }
+        if ckind == 0 && callee_idx >= 0 && callee_idx < program.func_result.len() {
+            // The scoped nominal proof also applies inside a branch or binding.
+            if callee_idx < found.ret_err.len() && found.ret_err[callee_idx] == RET_NON_RESULT { return true }
+            callee_r: program.func_result[callee_idx]
+            if callee_r != TYPE_NONE && (program.type_kind[Int{callee_r}] != KIND_RESULT || program.argument[Int{callee_r}] == TYPE_NEVER) { return true }
+        }
+        return false
+    }
+    fp_err: failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, cur_target)
+    if fp_err == RET_ERR_PLAIN { return true }
+    if fp_err == RET_ERR_TYPED { return false }
+    ck: failing_core_try(program, found, names, file, tables, cur_target)
+    if ck == 1 { return true }
+    if ck == 2 { return false }
+    rck: failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, cur_target)
+    if rck == 1 { return true }
+    if rck == 2 { return false }
+    if failing_try_methods(^found, names, tables, body, cur_target) { return true }
+    tty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, U32{cur_target} + tables.expr_base, 8)
+    if tty != TYPE_NONE && Int{tty} < program.type_kind.len() && program.type_kind[Int{tty}] == KIND_RESULT {
+        err_ty: program.argument[Int{tty}]
+        if err_ty != TYPE_ERR_INFERRED && (err_ty == TYPE_STRING || error_is_plain_or_core(program, names, err_ty)) { return true }
+    }
+    false
+}
+
+// Resolves a `PatternTest` subject row, mapping `NAME_INTERNAL_TABLE_SUBJECT` back to its enclosing `Stmt.Switch.subject` in O(body switches).
+failing_pattern_subject: fn(fidx: FailingFileIdx, body: Int, tables: foundation.ASTTables, pt_row: Int) -> Int {
+    raw_subj: failing_unwrap(tables, tables.expr_a[pt_row])
+    if raw_subj < tables.expr_base { return -1 }
+    ^starget: Int{raw_subj - tables.expr_base}
+    if tables.expr_tag[starget] == .Ident && tables.expr_a[starget] == names_mod.NAME_INTERNAL_TABLE_SUBJECT.id && body >= 0 && body < fidx.sw_head.len() {
+        if fidx.arm_subject.get(pt_row) == .Val(subject) { return subject }
+        at_pos: tables.expr_span_start[pt_row]
+        ^best_len: 0x7fffffff
+        ^best_subj: -1
+        ^scur: fidx.sw_head[body]
+        loop scur >= 0 {
+            srow: fidx.sw_srow[scur]
+            send: fidx.sw_end[scur]
+            scur = fidx.sw_next[scur]
+            sbase: Int{tables.stmt_a[srow]}
+            sstart: tables.extra[sbase + 5]
+            if at_pos >= sstart && at_pos <= send {
+                slen: Int{send - sstart}
+                if slen < best_len {
+                    subj_node: failing_unwrap(tables, tables.extra[sbase])
+                    if subj_node >= tables.expr_base {
+                        best_len = slen
+                        best_subj = Int{subj_node - tables.expr_base}
+                    }
+                }
+            }
+        }
+        if best_subj >= 0 { starget = best_subj }
+    }
+    starget
+}
+
+// Whether `node` passed to `Err(node)` is surely a String, plain `Err`, or
+// Core error family member (never a user `#Error` struct/enum).
+failing_plain_err_arg: fn(program: Program, fields: [U32], found: ^Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, depth: Int) -> Bool {
+    if depth <= 0 || node < tables.expr_base { return false }
+    row: Int{node - tables.expr_base}
+    if fidx.plain_arg_memo.get(row) == .Val(cached) { return cached == U8{1} }
+    fidx.plain_arg_memo[row] = U8{2}
+    res: failing_plain_err_arg_uncached(program, fields, ^found, ^fidx, body, file, names, tables, node, row, depth)
+    if res { fidx.plain_arg_memo[row] = U8{1} }
+    res
+}
+
+failing_plain_err_arg_uncached: fn(program: Program, fields: [U32], found: ^Failing, fidx: ^FailingFileIdx, body: Int, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, row: Int, depth: Int) -> Bool {
+    kind: tables.expr_tag[row]
+    if kind == .Str || kind == .Todo { return true }
+    if kind == .Paren || kind == .Place || kind == .Copy || kind == .Tainted { return failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.expr_a[row], depth - 1) }
+    if kind == .Binary { return true }
+    if kind == .Try {
+        tty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, node, 8)
+        return tty == TYPE_STRING || (tty != TYPE_NONE && tty != TYPE_ERR_INFERRED && error_is_plain_or_core(program, names, tty))
+    }
+    if kind == .If {
+        base: Int{tables.expr_a[row]}
+        then_node: tables.extra[base + 3]
+        else_node: tables.extra[base + 6]
+        then_none: then_node < tables.expr_base || tables.expr_tag[Int{then_node - tables.expr_base}] == .NoElse
+        else_none: else_node < tables.expr_base || tables.expr_tag[Int{else_node - tables.expr_base}] == .NoElse
+        if then_none && else_none { return false }
+        then_ok: then_none || failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, then_node, depth - 1)
+        else_ok: else_none || failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, else_node, depth - 1)
+        return then_ok && else_ok
+    }
+    if kind == .OrFallback {
+        base: Int{tables.expr_a[row]}
+        fb_entry: tables.or_fallbacks[Int{tables.extra[base + 1]}]
+        if fb_entry == .Value(fb) {
+            if failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, fb.id, depth - 1) { return true }
+        } else if fb_entry == .Block(_, .Val(fb), _) {
+            if failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, fb.id, depth - 1) { return true }
+        }
+        lhs_ty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, node, 8)
+        return lhs_ty == TYPE_STRING || (lhs_ty != TYPE_NONE && error_is_plain_or_core(program, names, lhs_ty))
+    }
+    if kind == .Index {
+        base_ty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.extra[Int{tables.expr_a[row]}], 8)
+        if base_ty != TYPE_NONE && Int{base_ty} < program.type_kind.len() {
+            bk_idx: program.type_kind[Int{base_ty}]
+            if bk_idx == KIND_LIST {
+                el: program.type_row[Int{base_ty}]
+                return el == TYPE_STRING || error_is_plain_or_core(program, names, el)
+            }
+            if bk_idx == KIND_CORE {
+                crow_idx: Int{program.type_row[Int{base_ty}]}
+                chead_idx: program.core_head[crow_idx]
+                cstart_idx: Int{program.core_start[crow_idx]}
+                if chead_idx == program.heads.view && cstart_idx < program.core_part.len() {
+                    el: program.core_part[cstart_idx]
+                    return el == TYPE_STRING || error_is_plain_or_core(program, names, el)
+                }
+                if chead_idx == program.heads.map && cstart_idx + 1 < program.core_part.len() {
+                    el: program.core_part[cstart_idx + 1]
+                    return el == TYPE_STRING || error_is_plain_or_core(program, names, el)
+                }
+            }
+        }
+        return false
+    }
+    if kind == .EnumLit {
+        base: Int{tables.expr_a[row]}
+        if tables.extra[base] != U32{0} {
+            tname: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+            if tname == "Err" || core_error_family_text(tname) { return true }
+        }
+        return false
+    }
+    if kind == .StructLit {
+        tname: names_mod.name_text(names, names_mod.Name{id: tables.extra[Int{tables.expr_a[row]}]})
+        return tname == "Err" || core_error_family_text(tname)
+    }
+    if kind == .TypedLit && tables.expr_a[row] != U32{0} {
+        if tables.list_type[Int{tables.expr_a[row]} - 1] == .String { return true }
+        if tables.list_type[Int{tables.expr_a[row]} - 1] == .Named(tname) { return tname == "Err" || core_error_family_text(tname) }
+        return false
+    }
+    if kind == .Field {
+        member: tables.expr_b[row]
+        fname: names_mod.name_text(names, names_mod.Name{id: member})
+        recv_node: failing_unwrap(tables, tables.expr_a[row])
+        if recv_node >= tables.expr_base {
+            recv: Int{recv_node - tables.expr_base}
+            if tables.expr_tag[recv] == .Ident {
+                rname: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[recv]})
+                if rname == "Err" || core_error_family_text(rname) { return true }
+                // Ambient `err.message` / `err.fix` inside `!!` is always a String.
+                if rname == "err" && (fname == "message" || fname == "fix") { return true }
+            }
+        }
+        fty_exact: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, node, 8)
+        if fty_exact != TYPE_NONE {
+            return fty_exact == TYPE_STRING || (fty_exact != TYPE_ERR_INFERRED && error_is_plain_or_core(program, names, fty_exact))
+        }
+        fp: found.field_plain.get(member) ?? U8{0}
+        if fp == U8{2} { return false }
+        return fp == U8{1} || fname == "message" || fname == "fix"
+    }
+    if kind == .Call {
+        cname: tables.calls[Int{tables.expr_a[row]}].name
+        ctext: names_mod.name_text(names, cname)
+        if ctext == "Err" || core_error_family_text(ctext) { return true }
+        decl: file_decl(program, file, cname.id)
+        if decl == U32{0} && (ctext == "panic" || ctext == "unreachable") { return true }
+        if decl & U32{7} == DECL_FUNC {
+            callee: Int{decl >> 3}
+            res: program.func_result[callee]
+            if res == TYPE_STRING || error_is_plain_or_core(program, names, res) { return true }
+            if res == TYPE_NONE && callee < found.ret_plain_val.len() && found.ret_plain_val[callee] { return true }
+            return false
+        }
+        return false
+    }
+    if kind == .MethodCall {
+        base: Int{tables.expr_a[row]}
+        recv_node: failing_unwrap(tables, tables.extra[base])
+        if recv_node >= tables.expr_base {
+            recv: Int{recv_node - tables.expr_base}
+            if tables.expr_tag[recv] == .Ident {
+                recv_id: tables.expr_a[recv]
+                rname: names_mod.name_text(names, names_mod.Name{id: recv_id})
+                if rname == "Err" || core_error_family_text(rname) { return true }
+                alias: file_alias(file, recv_id)
+                if alias & MODULE_CORE != U32{0} {
+                    mrow: method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), tables.extra[base + 1], Int{tables.extra[base + 7]})
+                    if mrow >= 0 {
+                        mres: program.methods.row_result[mrow]
+                        if mres == TYPE_STRING || error_plain(mres) { return true }
+                    }
+                }
+            }
+        }
+        ^decl: failing_called(program, file, tables, row)
+        if decl & U32{7} != DECL_FUNC { decl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, row, 8) }
+        if decl & U32{7} == DECL_FUNC {
+            callee: Int{decl >> 3}
+            res: program.func_result[callee]
+            if res == TYPE_STRING || error_is_plain_or_core(program, names, res) { return true }
+            if res == TYPE_NONE && callee < found.ret_plain_val.len() && found.ret_plain_val[callee] { return true }
+            return false
+        }
+        cty: failing_core_call_type(program, fields, found, ^fidx, body, file, names, tables, row, false, 8)
+        if cty == TYPE_STRING || (cty != TYPE_NONE && cty != TYPE_ERR_INFERRED && error_is_plain_or_core(program, names, cty)) { return true }
+        mname: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
+        if (mname == "copy" || mname == "clone" || mname == "in_place") && tables.extra[base + 7] == U32{0} {
+            return failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.extra[base], depth - 1)
+        }
+        return mname == "to_string" || mname == "join" || mname == "trim" || mname == "trim_start" || mname == "trim_end" || mname == "strip" || mname == "lstrip" || mname == "rstrip" || mname == "slice" || mname == "byte_slice" || mname == "replace" || mname == "to_lower" || mname == "to_upper" || mname == "lower" || mname == "upper" || mname == "to_ascii_lower" || mname == "to_ascii_upper" || mname == "format" || mname == "before" || mname == "after" || mname == "removesuffix" || mname == "removeprefix" || mname == "remove_suffix" || mname == "remove_prefix" || mname == "repeat" || mname == "pad_start" || mname == "pad_end" || mname == "concat" || mname == "with_context" || mname == "message" || mname == "display" || mname == "debug" || mname == "hex"
+    }
+    if kind == .Ident {
+        id: tables.expr_a[row]
+        decl: file_decl(program, file, id)
+        if decl & U32{7} == DECL_CONST {
+            cty: program.const_type[Int{decl >> 3}]
+            return cty == TYPE_STRING || error_is_plain_or_core(program, names, cty)
+        }
+        if body >= 0 {
+            fn_row: Int{found.row[body]}
+            pstart: Int{program.func_start[fn_row]}
+            pend: Int{program.func_start[fn_row + 1]}
+            loop pi in pstart..<pend {
+                pty: program.param_type[pi] & PARAM_TYPE
+                if program.param_label[pi] == id && (pty == TYPE_STRING || error_is_plain_or_core(program, names, pty)) { return true }
+            }
+            if fidx.param_type_ast.get((body << 32) | Int{id}) == .Val(pasty) {
+                if pasty == TYPE_STRING || error_is_plain_or_core(program, names, pasty) { return true }
+            }
+            failing_file_idx_ensure(^fidx, found, tables)
+            key: (body << 32) | Int{id}
+            use_pos: Int{tables.expr_span_start[row]}
+            ^matched: false
+            ^all_plain: true
+            ^latest_bind_pos: -1
+            ^bi: fidx.bind_head.get(key) ?? -1
+            loop bi >= 0 {
+                cur_bi: bi
+                bi = fidx.bind_next[bi]
+                bpos: tables.bindings[cur_bi].name_span.start
+                if bpos > use_pos { skip }
+                matched = true
+                if bpos > latest_bind_pos { latest_bind_pos = bpos }
+                if tables.bindings[cur_bi].ty == .Val(bty) {
+                    if bty == .String { skip }
+                    if bty == .Named(tname) && (tname == "Err" || core_error_family_text(tname)) { skip }
+                }
+                init_id: tables.bindings[cur_bi].init.id
+                if !failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, init_id, depth - 1) {
+                    ity: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, init_id, 8)
+                    if !(ity != TYPE_NONE && ity != TYPE_ERR_INFERRED && (ity == TYPE_STRING || error_is_plain_or_core(program, names, ity))) {
+                        all_plain = false
+                    }
+                }
+            }
+            if matched && all_plain { return true }
+            // `Err(err)` inside a `!!` fallback: innermost enclosing `!!` shadows outer `err` bindings.
+            if names_mod.name_text(names, names_mod.Name{id: id}) == "err" && body < fidx.orfb_head.len() {
+                err_pos: tables.expr_span_start[row]
+                ^best_len: 0x7fffffff
+                ^best_er: -1
+                ^best_es: -1
+                ^ocur: fidx.orfb_head[body]
+                loop ocur >= 0 {
+                    er: fidx.orfb_er[ocur]
+                    ocur = fidx.orfb_next[ocur]
+                    es: tables.expr_span_start[er]
+                    ee: tables.expr_span_end[er]
+                    if err_pos >= es && err_pos <= ee && Int{ee - es} < best_len {
+                        best_len = Int{ee - es}
+                        best_er = er
+                        best_es = Int{es}
+                    }
+                }
+                if best_er >= 0 && best_es >= latest_bind_pos {
+                    ebase: Int{tables.expr_a[best_er]}
+                    ft_node: failing_unwrap(tables, tables.extra[ebase])
+                    if ft_node >= tables.expr_base && failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, Int{ft_node - tables.expr_base}, 8) { return true }
+                }
+            }
+            // `Err(e)` where `e` is bound by the nearest preceding `.Err(e)` / `Err(e)` pattern
+            // (shadowing any earlier `let` binding) whose subject only fails with plain/Core/inferred `Err!`.
+            ^best_pat_pos: -1
+            ^best_pat_er: -1
+            ^pcur: fidx.pat_head.get(key) ?? -1
+            loop pcur >= 0 {
+                er: fidx.pat_er[pcur]
+                pcur = fidx.pat_next[pcur]
+                epos: Int{tables.expr_span_start[er]}
+                if epos > use_pos || epos < best_pat_pos { skip }
+                if !failing_pattern_binds_err(tables, tables.expr_b[er], id, 4) { skip }
+                best_pat_pos = epos
+                best_pat_er = er
+            }
+            if best_pat_er >= 0 && best_pat_pos >= latest_bind_pos {
+                starget: failing_pattern_subject(fidx, body, tables, best_pat_er)
+                if starget >= 0 && failing_target_is_plain(program, fields, ^found, ^fidx, body, file, names, tables, starget, 8) { return true }
+            }
+            // Pattern-bound or loop-bound String / explicit plain/Core error local (e.g. `.Failed(error)`, `.Val(detail)`).
+            if !matched {
+                ity: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, node, 8)
+                if ity != TYPE_NONE && ity != TYPE_ERR_INFERRED && (ity == TYPE_STRING || error_is_plain_or_core(program, names, ity)) { return true }
+            }
+        }
+        // `Err(msg)` where no `#Error` type exists in the program is always plain.
+        if !found.any_err_type { return true }
+        return false
+    }
+    false
+}
+
+// Classifies a Core module or builtin static call in `expr!`:
+// 0 = not a Core call, 1 = plain `Err` / Core-error-family Result, 2 = typed/mixed error Result.
+failing_core_try: fn(program: Program, found: Failing, names: names_mod.NameTable, file: File, tables: foundation.ASTTables, row: Int) -> Int {
+    if tables.expr_tag[row] == .Call {
+        cname: tables.calls[Int{tables.expr_a[row]}].name
+        if file_decl(program, file, cname.id) == U32{0} && file.core_words.get(cname.id) != None {
+            cst: found.core_method_plain.get(cname.id) ?? U8{0}
+            if cst == U8{1} { return 1 }
+            if cst == U8{2} { return 2 }
+        }
+        return 0
+    }
+    if tables.expr_tag[row] != .MethodCall { return 0 }
+    base: Int{tables.expr_a[row]}
+    rnode: failing_unwrap(tables, tables.extra[base])
+    if rnode < tables.expr_base { return 0 }
+    receiver: Int{rnode - tables.expr_base}
+    if tables.expr_tag[receiver] != .Ident { return 0 }
+    recv_name: tables.expr_a[receiver]
+    member: tables.extra[base + 1]
+    argc: Int{tables.extra[base + 7]}
+    alias: file_alias(file, recv_name)
+    if alias & MODULE_CORE != U32{0} {
+        mrow: method_row(program.methods, OWNER_NAMED + (alias - MODULE_CORE), member, argc)
+        if mrow >= 0 { return failing_core_result_plain(program, names, mrow) }
+        mpath: names_mod.name_text(names, names_mod.Name{id: alias - MODULE_CORE})
+        if CORE_PLAIN_MODULES.contains(mpath) { return 1 }
+        if mpath == "core.encoding.json" || mpath == "core.encoding.toml" || mpath == "core.encoding.cbor" {
+            mname: names_mod.name_text(names, names_mod.Name{id: member})
+            if mname != "read" && mname != "write" { return 1 }
+        }
+    }
+    srow: static_call_row(program.methods, recv_name, member, argc)
+    if srow >= 0 { return failing_core_result_plain(program, names, srow) }
+    rtext: names_mod.name_text(names, names_mod.Name{id: recv_name})
+    mtext: names_mod.name_text(names, names_mod.Name{id: member})
+    if file_decl(program, file, recv_name) == U32{0} && alias == U32{0} {
+        if rtext == "String" && (mtext == "from_bytes" || mtext == "from_utf8" || mtext == "from_utf16") { return 1 }
+        if (rtext == "Int" || rtext == "Float" || rtext == "U8" || rtext == "U16" || rtext == "U32" || rtext == "U64" || rtext == "I8" || rtext == "I16" || rtext == "I32" || rtext == "I64") && (mtext == "from_str" || mtext == "parse" || mtext == "from_radix") { return 1 }
+        if rtext == "File" && (mtext == "open" || mtext == "create" || mtext == "create_new" || mtext == "open_raw") { return 1 }
+        if (rtext == "URL" || rtext == "UUID" || rtext == "IP" || rtext == "Duration" || rtext == "JSON" || rtext == "TOML" || rtext == "CBOR") && mtext == "parse" { return 1 }
+        if rtext == "Regex" && (mtext == "compile" || mtext == "new") { return 1 }
+    }
+    0
+}
+
+failing_core_result_plain: fn(program: Program, names: names_mod.NameTable, row: Int) -> Int {
+    res: program.methods.row_result[row]
+    if res < SHAPE_FIRST { return 0 }
+    at: Int{res - SHAPE_FIRST}
+    if program.methods.shape_kind[at] != SHAPE_RESULT { return 0 }
+    start: Int{program.methods.shape_start[at]}
+    if Int{program.methods.shape_start[at + 1]} != start + 2 { return 2 }
+    failure: program.methods.shape_part[start + 1]
+    if failure == TYPE_STRING || error_plain(failure) { return 1 }
+    if failure < SHAPE_FIRST {
+        return if error_is_plain_or_core(program, names, failure) { 1 } else { 2 }
+    }
+    if failure >= SHAPE_FIRST {
+        target: Int{failure - SHAPE_FIRST}
+        if program.methods.shape_kind[target] == SHAPE_NAMED {
+            sname: program.methods.shape_name[target]
+            if sname == names_mod.NAME_ERR.id || core_error_family_text(names_mod.name_text(names, names_mod.Name{id: sname})) { return 1 }
+        }
+    }
+    2
+}
+
+// Unique user method named `member` returning a Result (for `x.foo()!`), in O(1).
+failing_unique_method: fn(found: Failing, tables: foundation.ASTTables, row: Int) -> U32 {
+    if tables.expr_tag[row] != .MethodCall { return U32{0} }
+    member: tables.extra[Int{tables.expr_a[row]} + 1]
+    got: found.unique_res_method.get(member) ?? U32{0}
+    if got == U32{0xffffffff} { U32{0} } else { got }
+}
+
+// Whether every Result-returning method named `member` has an explicit error contract
+// (or is a known Core handle fallible method), in O(1).
+failing_all_methods_fail: fn(names: names_mod.NameTable, found: Failing, tables: foundation.ASTTables, row: Int) -> Bool {
+    if tables.expr_tag[row] != .MethodCall { return false }
+    member: tables.extra[Int{tables.expr_a[row]} + 1]
+    st: found.all_methods_fail_map.get(member) ?? U8{0}
+    if st == U8{1} { return true }
+    if st == U8{2} { return false }
+    CORE_PLAIN_HANDLE_METHODS.contains(names_mod.name_text(names, names_mod.Name{id: member}))
+}
+
+// Handles `x.foo()!` in `failing_mixed` via O(1) pre-indexed user & Core method maps.
+failing_try_methods: fn(found: ^Failing, names: names_mod.NameTable, tables: foundation.ASTTables, body: Int, row: Int) -> Bool {
+    if tables.expr_tag[row] != .MethodCall { return false }
+    member: tables.extra[Int{tables.expr_a[row]} + 1]
+    cst: found.core_method_plain.get(member) ?? U8{0}
+    if cst == U8{2} { return false }
+    ust: found.user_method_plain.get(member) ?? U8{0}
+    if ust == U8{2} { return false }
+    ^cur: found.um_head.get(member) ?? -1
+    loop cur >= 0 {
+        failing_note(^found, body, found.um_callee[cur])
+        cur = found.um_next[cur]
+    }
+    cst == U8{1} || ust == U8{1} || CORE_PLAIN_HANDLE_METHODS.contains(names_mod.name_text(names, names_mod.Name{id: member}))
 }
 
 // Body `body` fails with what the function `decl` fails with, 0 for unknown.
@@ -208,38 +3222,215 @@ failing_note: fn(found: ^Failing, body: Int, decl: U32) {
     found.mixed_to.push(decl >> 3)
 }
 
-// What `name(…)` or `module.name(…)` calls, 0 for anything else.
+// What `name(…)`, `module.name(…)`, `Type.method(…)` or `module.Type.method(…)`
+// calls, 0 for anything else.
 failing_called: fn(program: Program, file: File, tables: foundation.ASTTables, row: Int) -> U32 {
     if tables.expr_tag[row] == .Call { return file_decl(program, file, tables.calls[Int{tables.expr_a[row]}].name.id) }
     if tables.expr_tag[row] != .MethodCall { return U32{0} }
     base: Int{tables.expr_a[row]}
-    receiver: Int{tables.extra[base] - tables.expr_base}
+    rnode: failing_unwrap(tables, tables.extra[base])
+    if rnode < tables.expr_base { return U32{0} }
+    receiver: Int{rnode - tables.expr_base}
+    member: tables.extra[base + 1]
+    if tables.expr_tag[receiver] == .Field {
+        fnode: failing_unwrap(tables, tables.expr_a[receiver])
+        if fnode < tables.expr_base { return U32{0} }
+        fbase: Int{fnode - tables.expr_base}
+        if tables.expr_tag[fbase] == .Ident {
+            tdecl: constant_member(program, file, tables.expr_a[fbase], tables.expr_b[receiver])
+            if tdecl & U32{7} == DECL_TYPE || tdecl & U32{7} == DECL_OPAQUE {
+                owner: tdecl >> 3
+                if program.own_methods.get((Int{owner} << 32) | Int{member}) == .Val(mrow) {
+                    if mrow != METHOD_OTHER { return ((mrow & ~METHOD_OF_TYPE) << 3) | DECL_FUNC }
+                }
+            }
+        }
+        return U32{0}
+    }
     if tables.expr_tag[receiver] != .Ident { return U32{0} }
-    constant_member(program, file, tables.expr_a[receiver], tables.extra[base + 1])
+    recv_name: tables.expr_a[receiver]
+    direct: constant_member(program, file, recv_name, member)
+    if direct != U32{0} { return direct }
+    tdecl: file_decl(program, file, recv_name)
+    owner: if tdecl & U32{7} == DECL_TYPE || tdecl & U32{7} == DECL_OPAQUE { tdecl >> 3 } else { method_owner(file, recv_name) }
+    if owner != TYPE_NONE {
+        if program.own_methods.get((Int{owner} << 32) | Int{member}) == .Val(mrow) {
+            if mrow != METHOD_OTHER { return ((mrow & ~METHOD_OF_TYPE) << 3) | DECL_FUNC }
+        }
+    }
+    U32{0}
 }
 
-// `Err(…)` as the last line, or as one of the ways it goes.
-failing_last: fn(program: ^Program, found: Failing, tables: foundation.ASTTables, wrong: U32, lines: [foundation.StmtNode]) {
-    if lines.len() == 0 { return }
-    row: Int{lines[lines.len() - 1].id - tables.stmt_base}
-    if tables.stmt_tag[row] == .Expr { failing_value(^program, found, tables, wrong, tables.stmt_a[row]) } else if tables.stmt_tag[row] == .Switch {
+// `Err(…)` or a tail-returned fallible call as the last line, or as one of the ways it goes.
+failing_last: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^FailingFileIdx, file: File, names: names_mod.NameTable, comptime_bodies: [Int:Bool], tables: foundation.ASTTables, wrong: U32, lines: [foundation.StmtNode]) {
+    failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, lines, 0, lines.len())
+}
+
+failing_last_slice: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^FailingFileIdx, file: File, names: names_mod.NameTable, comptime_bodies: [Int:Bool], tables: foundation.ASTTables, wrong: U32, lines: [foundation.StmtNode], first: Int, count: Int) {
+    if count <= 0 || first + count > lines.len() { return }
+    row: Int{lines[first + count - 1].id - tables.stmt_base}
+    if tables.stmt_tag[row] == .Expr {
+        failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.stmt_a[row])
+    } else if tables.stmt_tag[row] == .Switch {
         base: Int{tables.stmt_a[row]}
-        loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} { failing_last(^program, found, tables, wrong, tables.list_switch_arm[at].body) }
+        loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_switch_arm[at].body) }
+        else_start: Int{tables.extra[base + 3]}
+        else_count: Int{tables.extra[base + 4]}
+        if else_count > 0 { failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, else_start, else_count) }
+    } else if tables.stmt_tag[row] == .Marked {
+        base: Int{tables.stmt_a[row]}
+        failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, Int{tables.extra[base + 2]}, Int{tables.extra[base + 3]})
+    } else if tables.stmt_tag[row] == .AuthorityScope {
+        base: Int{tables.stmt_a[row]}
+        failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, Int{tables.extra[base + 5]}, Int{tables.extra[base + 6]})
     }
 }
 
-// Notes the body in which `node`, a value handed back, is `Err(…)`.
-failing_value: fn(program: ^Program, found: Failing, tables: foundation.ASTTables, wrong: U32, node: U32) {
-    if node < tables.expr_base { return }
-    row: Int{node - tables.expr_base}
-    if tables.expr_tag[row] == .If {
-        failing_value(^program, found, tables, wrong, tables.extra[Int{tables.expr_a[row]} + 3])
-        failing_value(^program, found, tables, wrong, tables.extra[Int{tables.expr_a[row]} + 6])
+// Notes the body in which `node`, a value handed back, is `Err(…)` or a
+// tail-returned Result call (propagating both `fails` and `mixed` edges).
+failing_value: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^FailingFileIdx, file: File, names: names_mod.NameTable, comptime_bodies: [Int:Bool], tables: foundation.ASTTables, wrong: U32, node: U32) {
+    failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, node, 8)
+}
+
+failing_value_at: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^FailingFileIdx, file: File, names: names_mod.NameTable, comptime_bodies: [Int:Bool], tables: foundation.ASTTables, wrong: U32, node: U32, depth: Int, option_source: Bool{false}) {
+    if depth <= 0 || node < tables.expr_base { return }
+    unwrapped: failing_unwrap(tables, node)
+    if unwrapped < tables.expr_base { return }
+    row: Int{unwrapped - tables.expr_base}
+    block: failing_value_block(tables, row)
+    if block >= 0 {
+        if tables.lambdas[block].body == {
+            .Expr(value) -> failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, value.id, depth - 1)
+            .Block(lines) -> failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, lines)
+        }
         return
     }
-    if tables.expr_tag[row] != .Call || tables.calls[Int{tables.expr_a[row]}].name.id != wrong { return }
-    body: failing_at(found, tables.expr_span_start[row])
-    if body >= 0 { program.fails[found.row[body]] = true }
+    if tables.expr_tag[row] == .If {
+        base: Int{tables.expr_a[row]}
+        // An explicit branch value follows the statement slice. Only
+        // inspect the last statement when the branch has no separate tail.
+        loop branch in 0..<2 {
+            offset: 1 + branch * 3
+            tail: tables.extra[base + offset + 2]
+            if tail >= tables.expr_base && tables.expr_tag[Int{tail - tables.expr_base}] != .NoElse {
+                failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tail, depth - 1, option_source: option_source)
+            } else {
+                failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, Int{tables.extra[base + offset]}, Int{tables.extra[base + offset + 1]})
+            }
+        }
+        return
+    }
+    if tables.expr_tag[row] == .OrFallback {
+        base: Int{tables.expr_a[row]}
+        if tables.extra[base + 2] != U32{0} {
+            failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.extra[base], depth - 1, option_source: true)
+        }
+        fb_entry: tables.or_fallbacks[Int{tables.extra[base + 1]}]
+        if fb_entry == .Value(fb) {
+            failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, fb.id, depth - 1)
+        } else if fb_entry == .Block(statements, last, _) {
+            if last == .Val(fb) {
+                failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, fb.id, depth - 1)
+            } else {
+                failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, statements)
+            }
+        }
+        return
+    }
+    is_err: tables.expr_tag[row] == .Err || (wrong != U32{0} && tables.expr_tag[row] == .Call && tables.calls[Int{tables.expr_a[row]}].name.id == wrong)
+    body: if row < fidx.live_expr_body.len() && fidx.live_expr_body[row] >= 0 { fidx.live_expr_body[row] } else { failing_at(found, tables.expr_span_start[row]) }
+    if body < 0 || comptime_bodies.get(body) != None { return }
+    if failing_callee_err_kind(program, names, found, Int{found.row[body]}) != 1 { return }
+    if is_err {
+        found.seeds[found.row[body]] = true
+        return
+    }
+    if tables.expr_tag[row] == .Ident {
+        id: tables.expr_a[row]
+        use_pos: Int{tables.expr_span_start[row]}
+        failing_file_idx_ensure(^fidx, found, tables)
+        ^bi: fidx.bind_head.get((body << 32) | Int{id}) ?? -1
+        if failing_plain_result_parameter(^fidx, found, tables, (body << 32) | Int{id}) {
+            found.seeds[found.row[body]] = true
+            return
+        }
+        // A returned Result parameter has no initializer. Let the common
+        // explicit Result check below read its failure type. Direct calls
+        // still propagate through their own edges (Statements/Returns).
+        bound: bi >= 0
+        loop bi >= 0 {
+            cur_bi: bi
+            bi = fidx.bind_next[bi]
+            if tables.bindings[cur_bi].name_span.start <= use_pos {
+                failing_value_at(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.bindings[cur_bi].init.id, depth - 1)
+            }
+        }
+        if bound { return }
+    }
+    if tables.expr_tag[row] == .Call || tables.expr_tag[row] == .MethodCall || tables.expr_tag[row] == .CallValue {
+        ^decl: failing_called(program, file, tables, row)
+        if decl & U32{7} != DECL_FUNC { decl = failing_receiver_method(program, fields, found, ^fidx, body, file, names, tables, row, 8) }
+        if decl & U32{7} == DECL_FUNC {
+            callee: Int{decl >> 3}
+            ckind: failing_callee_err_kind(program, names, found, callee)
+            if ckind != 0 {
+                found.from.push(found.row[body])
+                found.to.push(decl >> 3)
+                if ckind == 2 || ckind == 3 { found.seeds[decl >> 3] = true }
+                if ckind == 3 { failing_rejected_call(^found, body, tables, row) } else if ckind == 1 { failing_note(^found, body, decl) }
+            }
+            return
+        }
+        fp_err: failing_callable_err_kind(program, fields, found, ^fidx, body, file, names, tables, row)
+        if fp_err != RET_ERR_NONE {
+            found.seeds[found.row[body]] = true
+            if fp_err == RET_ERR_TYPED { failing_rejected_call(^found, body, tables, row) }
+            return
+        }
+        core_kind: failing_core_try(program, found, names, file, tables, row)
+        if core_kind != 0 {
+            found.seeds[found.row[body]] = true
+            if core_kind == 2 { failing_rejected_call(^found, body, tables, row) }
+            return
+        }
+        rcore_kind: failing_receiver_core_try(program, fields, found, ^fidx, body, file, names, tables, row, distinguish_infallible: true)
+        // Known Unit and String results cannot forward the error of
+        // an unrelated method with the same name.
+        if rcore_kind == 3 { return }
+        if rcore_kind != 0 {
+            found.seeds[found.row[body]] = true
+            if rcore_kind == 2 { failing_rejected_call(^found, body, tables, row) }
+            return
+        }
+        // The left operand of ?? must be optional. A fallible method
+        // sharing its name cannot be its source (E0403). Explicit inner
+        // propagation is visited separately by the live Try scan.
+        unique_meth: if option_source { U32{0} } else { failing_unique_method(found, tables, row) }
+        if unique_meth != U32{0} {
+            callee: Int{unique_meth >> 3}
+            ckind: failing_callee_err_kind(program, names, found, callee)
+            if ckind != 0 {
+                found.from.push(found.row[body])
+                found.to.push(unique_meth >> 3)
+                if ckind == 2 || ckind == 3 { found.seeds[unique_meth >> 3] = true }
+                if ckind == 3 { failing_rejected_call(^found, body, tables, row) } else if ckind == 1 { failing_note(^found, body, unique_meth) }
+            }
+            return
+        }
+        if !option_source && failing_all_methods_fail(names, found, tables, row) {
+            found.seeds[found.row[body]] = true
+            if !failing_try_methods(^found, names, tables, body, row) { failing_rejected_call(^found, body, tables, row) }
+            return
+        }
+    }
+    tty: failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, unwrapped, 8)
+    if tty != TYPE_NONE && Int{tty} < program.type_kind.len() && program.type_kind[Int{tty}] == KIND_RESULT {
+        err_ty: program.argument[Int{tty}]
+        if err_ty != TYPE_NONE && err_ty != TYPE_NEVER && err_ty != TYPE_ERR_INFERRED {
+            found.seeds[found.row[body]] = true
+            if err_ty != TYPE_STRING && !error_is_plain_or_core(program, names, err_ty) { failing_note(^found, body, U32{0}) }
+        }
+    }
 }
 
 error_plain: fn(error: U32) -> Bool { error == TYPE_ERR || error == TYPE_ERR_INFERRED }
@@ -247,7 +3438,7 @@ error_plain: fn(error: U32) -> Bool { error == TYPE_ERR || error == TYPE_ERR_INF
 // Whether row `value` is a call that can fail, whose mark or recovery is the
 // caller's: its result is settled here.
 can_fail: fn(body: ^Body, program: Program, value: Int) -> Bool {
-    if program.type_kind[Int{body.node_type[value]}] != KIND_RESULT || (body.node_kind[value] != NODE_CALL && body.node_kind[value] != NODE_METHOD) {
+    if program.type_kind[Int{body.node_type[value]}] != KIND_RESULT || (body.node_kind[value] != NODE_CALL && body.node_kind[value] != NODE_METHOD && body.node_kind[value] != NODE_CALLED) {
         ^_: refuse(^body, 41)
         return false
     }
@@ -255,10 +3446,35 @@ can_fail: fn(body: ^Body, program: Program, value: Int) -> Bool {
     true
 }
 
+// A parsed constructor and a contextual call share the same payload checks.
+handed_result: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, payload: U32, good: Bool) -> Int {
+    // `Err("text")` makes the error no declaration names.
+    into: if good { body.returns } else if error_plain(body.fails) { TYPE_STRING } else { body.fails }
+    if into == TYPE_UNIT { return refuse(^body, 495) }
+    given: good && body.val_expr == bare(tables, node)
+    if given { body.val_expr = bare(tables, payload) }
+    ^value: expr(^body, ^program, file, names, tables, payload, into)
+    if value < 0 { return -1 }
+    if given { value = given_over(^body, value, 119, false) }
+    // `Err(err)` passes on what `!!` caught or a Core error family member.
+    again: !good && error_plain(body.fails) && error_is_plain_or_core(program, names, body.node_type[value])
+    // So does a declared error, which `Err!` takes as it is.
+    named: !good && body.fails == TYPE_ERR_INFERRED && program.type_error[Int{body.node_type[value]}] != U8{0}
+    held: if again || named { value } else { lifted(^body, program, tables, value, into) }
+    if held < 0 { return refuse(^body, 494) }
+    takes(^body, held, 119)
+    made: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{held}, if good { U32{1} } else { U32{2} }, node)
+    result_settled(^body, made)
+    return made
+}
+
 // Checks what the function hands back at `node`: a value of its type, `Ok` or
 // `Err` around one, or something that never gets there. The row, or -1.
 handed_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{bare(tables, node) - tables.expr_base}
+    if body.fails != TYPE_NONE && (tables.expr_tag[row] == .Ok || tables.expr_tag[row] == .Err) {
+        return handed_result(^body, ^program, file, names, tables, node, tables.expr_a[row], tables.expr_tag[row] == .Ok)
+    }
     if body.fails != TYPE_NONE && tables.expr_tag[row] == .Call {
         at: Int{tables.expr_a[row]}
         name: tables.calls[at].name
@@ -270,25 +3486,19 @@ handed_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
                 result_settled(^body, empty)
                 return empty
             }
-            if tables.calls[at].type_args.len() > 0 || tables.calls[at].args.len() != 1 || tables.calls[at].args[0].mark != None || tables.calls[at].args[0].label != None || tables.calls[at].args[0].spread { return refuse(^body, 495) }
-            // `Err("text")` makes the error no declaration names.
-            into: if good { body.returns } else if error_plain(body.fails) { TYPE_STRING } else { body.fails }
-            if into == TYPE_UNIT { return refuse(^body, 495) }
-            given: good && body.val_expr == bare(tables, node)
-            if given { body.val_expr = bare(tables, tables.calls[at].args[0].expr.id) }
-            ^value: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, into)
-            if value < 0 { return -1 }
-            if given { value = given_over(^body, value, 119, false) }
-            // `Err(err)` passes on what `!!` caught.
-            again: !good && error_plain(body.fails) && body.node_type[value] == TYPE_ERR
-            // So does a declared error, which `Err!` takes as it is.
-            named: !good && body.fails == TYPE_ERR_INFERRED && program.type_error[Int{body.node_type[value]}] != U8{0}
-            held: if again || named { value } else { lifted(^body, program, tables, value, into) }
-            if held < 0 { return refuse(^body, 494) }
-            takes(^body, held, 119)
-            made: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{held}, if good { U32{1} } else { U32{2} }, node)
-            result_settled(^body, made)
-            return made
+            if tables.calls[at].type_args.len() > 0 || tables.calls[at].args.len() != 1 || tables.calls[at].args[0].label != None || tables.calls[at].args[0].spread { return refuse(^body, 495) }
+            argument: tables.calls[at].args[0]
+            if !argument_plain(argument) {
+                // Ok(^^name) owns its payload. Use the same whole-name and
+                // explicit-take checks as a collection retaining an argument.
+                if !good || body.returns == TYPE_UNIT { return refuse(^body, 495) }
+                held: kept_argument(^body, ^program, file, names, tables, argument, body.returns)
+                if held < 0 { return -1 }
+                made: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{held}, U32{1}, node)
+                result_settled(^body, made)
+                return made
+            }
+            return handed_result(^body, ^program, file, names, tables, node, argument.expr.id, good)
         }
     }
     given: body.val_expr == bare(tables, node)

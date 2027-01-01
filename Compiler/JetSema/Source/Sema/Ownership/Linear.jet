@@ -35,14 +35,13 @@ declared2: fn(type_delta: ^[foundation.InternerDelta], name: String, environment
 // facts hold no duty at all, neither a resource nor a `#Linear` part, is
 // answered without a walk.
 holder2: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
-    graph: program.registration_graph
-    caller: shared3.type_module_row(graph, environment.module_identity)
-    row: shared3.fork_row_at(^type_delta, ty, graph, caller) ?? return false
+    caller: shared3.type_module_row(program.registration_graph, environment.module_identity)
+    row: shared3.fork_row_at(^type_delta, ty, program.registration_graph, caller) ?? return false
     if shared3.table_facts(program.copy_facts, row) == .Val(facts) && !facts.holds_resource {
         return false
     }
     ^seen: [String]{}
-    shared3.holds_declared(^type_delta, ty, graph, caller, ^seen, marker_hooks.MarkerHook.Linear)
+    shared3.holds_declared(^type_delta, ty, program.registration_graph, caller, ^seen, marker_hooks.MarkerHook.Linear)
 }
 
 // The job a duty names: "`join` or `detach`", or "`consume`".
@@ -75,17 +74,15 @@ duty_fields: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, 
         .Named(_) | .Apply(_, _) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
             if declared2(^type_delta, name, environment, program) { return fields }
-            graph: program.registration_graph
-            caller: shared3.type_module_row(graph, environment.module_identity)
-            row: shared3.fork_row_at(^type_delta, ty, graph, caller) ?? return fields
-            nominal: graph.modules[row.module_index].nominals[row.row]
-            if nominal.kind != shared3.RegistrationNominalKind.Struct { return fields }
-            bindings: shared3.generic_bindings(program.registration_graph.interner, type_delta, nominal, ty).bindings
-            loop field in nominal.fields {
+            caller: shared3.type_module_row(program.registration_graph, environment.module_identity)
+            row: shared3.fork_row_at(^type_delta, ty, program.registration_graph, caller) ?? return fields
+            if program.registration_graph.modules[row.module_index].nominals[row.row].kind != shared3.RegistrationNominalKind.Struct { return fields }
+            bindings: shared3.generic_bindings(program.registration_graph.interner, type_delta, program.registration_graph.modules[row.module_index].nominals[row.row], ty).bindings
+            loop field in program.registration_graph.modules[row.module_index].nominals[row.row].fields {
                 if field.computed { skip }
                 ^seen: [String]{}
-                type_bindings: shared3.type_bound_member(^type_delta, graph, nominal, field.ty, bindings)
-                if shared3.holds_declared(^type_delta, type_bindings, graph, caller, ^seen, marker_hooks.MarkerHook.Linear) {
+                type_bindings: shared3.type_bound_member(^type_delta, program.registration_graph, program.registration_graph.modules[row.module_index].nominals[row.row], field.ty, bindings)
+                if shared3.holds_declared(^type_delta, type_bindings, program.registration_graph, caller, ^seen, marker_hooks.MarkerHook.Linear) {
                     fields.push(field.symbol.name.copy())
                 }
             }
@@ -535,7 +532,6 @@ check_consume: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AS
 // no `consume`: it may go out of scope. Fails closed: the type decides.
 unaudited2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, expr: foundation.ExprNode, ty: foundation.TypeID) -> String? {
     if !type3(^type_delta, ty, environment, program) { return None }
-    ast_names: program.registration_graph.interner.names
     own: check.tables_own
     ^named: unparenthesized(tables, own, expr)
     if foundation.ast_over_expr_kind(tables, own, named) == .Place {
@@ -543,9 +539,9 @@ unaudited2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTa
         if place_view.access == foundation.PlaceAccess.Take { named = unparenthesized(tables, own, place_view.value) }
     } else if foundation.ast_over_expr_kind(tables, own, named) == .MethodCall {
         taken: foundation.ast_over_expr_method_call(tables, own, named)
-        if overlay.ast_over_name_is(ast_names, own, taken.method, "move") && taken.args.len() == 0 && taken.type_args.len() == 0 { named = unparenthesized(tables, own, taken.receiver) }
+        if overlay.ast_over_name_is(program.registration_graph.interner.names, own, taken.method, "move") && taken.args.len() == 0 && taken.type_args.len() == 0 { named = unparenthesized(tables, own, taken.receiver) }
     }
-    Val(ownership_expr_root_name(ast_names, tables, own, named) ?? foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)))
+    Val(ownership_expr_root_name(program.registration_graph.interner.names, tables, own, named) ?? foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)))
 }
 
 // `expr` without the parentheses around it.

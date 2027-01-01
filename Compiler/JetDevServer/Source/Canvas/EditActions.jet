@@ -101,6 +101,9 @@ apply_rename: fn(checker: check.Checker, path: String, src: String, from: String
             edits.push(shared4.edit(definition.def.def_span, to))
         }
     }
+    if edits.len() > 1 {
+        return Err(shared4.edit_error("ambiguous", "Canvas rename needs one binding; select a unique definition"))
+    }
     loop reference in index.references {
         if reference.name == from && reference.module_path == module_path {
             edits.push(shared4.edit(reference.span, to))
@@ -113,7 +116,14 @@ apply_rename: fn(checker: check.Checker, path: String, src: String, from: String
     formatted: parser.jet_format_source(changed, false)
     if !formatted.ok { return Err(shared4.diagnostics_error(path, changed, formatted.diagnostics)) }
     result: write_checked_source(checker, path, src, formatted.text)!
-    if formatted.text != src { record_canvas_rename(path, src, formatted.text, from, to, index)! }
+    if formatted.text != src {
+        if record_canvas_rename(path, src, formatted.text, from, to, index) == .Err(failure) {
+            if source_model.write_source_if_unchanged(path, formatted.text, src) == .Err(_) {
+                return Err(shared4.edit_conflict("rename receipt failed and the source could not be restored; reload before retrying", current_revision_or_missing(path)))
+            }
+            return Err(failure)
+        }
+    }
     Ok(result)
 }
 
@@ -153,7 +163,7 @@ record_canvas_rename: fn(path: String, before: String, after: String, from: Stri
 
 apply_create_function: fn(checker: check.Checker, path: String, src: String, name: String, params: String, ret_type: String) -> String Err! {
     body: if ret_type == "Void" { "" } else { "    return {shared4.default_arg_for_type(ret_type)}\n" }
-    ret: if ret_type == "Void" { " ->" } else { " -> {ret_type}" }
+    ret: if ret_type == "Void" { "" } else { " -> {ret_type}" }
     function: "{name}: fn({params}){ret} {{\n{body}}}\n\n"
     changed: fix_engine.apply_edits(src, [foundation.TextEdit]{shared4.edit(foundation.Span{start: 0, end: 0}, function)}) !! return Err(shared4.edit_error("overlap", "Canvas create function edit overlapped"))
     shared4.write_checked_formatted(checker, path, src, changed)!
@@ -275,10 +285,11 @@ apply_promote_inline: fn(checker: check.Checker, path: String, src: String, inli
     shared4.write_checked_formatted(checker, path, src, changed)!
 }
 
-apply_visible_conversion: fn(checker: check.Checker, path: String, src: String, inline_id: String, callee: String) -> String Err! {
+apply_visible_conversion: fn(checker: check.Checker, path: String, src: String, inline_id: String, callee: String, operand: String?) -> String Err! {
     projection: shared4.projection_for_edit(checker, path, src)!
     span: inline_span(projection.inline_exprs, inline_id)!
-    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{shared4.edit(span, "{callee}({canvas.snippet(src, span)})")}) !! return Err(shared4.edit_error("overlap", "Canvas conversion edit overlapped"))
+    value: operand.copy() ?? canvas.snippet(src, span)
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{shared4.edit(span, "{callee}({value})")}) !! return Err(shared4.edit_error("overlap", "Canvas conversion edit overlapped"))
     shared4.write_checked_formatted(checker, path, src, changed)!
 }
 
@@ -329,6 +340,9 @@ inline_helper_candidate: fn(checker: check.Checker, path: String, src: String, i
         uses: shared4.ident_uses(helper.returned, param)
         if uses != 1 && !shared4.plain_operand(call.args[at]) {
             return Err(shared4.edit_error("diagnostic", "Canvas inline would evaluate `{call.args[at]}` {uses} times instead of once; bind it to a name first"))
+        }
+        if !shared4.plain_operand(call.args[at]) {
+            return Err(shared4.edit_error("diagnostic", "Canvas inline cannot prove when to evaluate `{call.args[at]}`; bind it to a name first"))
         }
     }
     expression: shared4.substitute_params(helper.returned, helper.params, call.args)
@@ -830,7 +844,13 @@ apply_edit_transaction: fn(checker: check.Checker, path: String, request: String
             inline_id: edit_req_required_string(parsed, "inline_expr_id")!
             callee: edit_req_required_string(parsed, "callee")!
             validate_qualified_name(callee)!
-            return apply_visible_conversion(checker, path, src, inline_id, callee)!
+            operand: edit_req_string(parsed, "operand")
+            if operand == .Val(value) {
+                if !plain_operand(value) { validate_qualified_name(value)! }
+            } else if edit_req_field(parsed, "operand") != None {
+                return Err(edit_error("bad_request", "Canvas conversion operand must be a source value"))
+            }
+            return apply_visible_conversion(checker, path, src, inline_id, callee, operand)!
         }
         "break_link" -> {
             wire_id: edit_req_required_string(parsed, "wire_id")!
@@ -846,8 +866,12 @@ apply_edit_transaction: fn(checker: check.Checker, path: String, request: String
             graph_id: edit_req_required_string(parsed, "graph_id")!
             moved: edit_req_span(parsed, "moved")!
             anchor: edit_req_span(parsed, "anchor")!
-            position: edit_req_string(parsed, "position") ?? "after"
-            return apply_reorder_statements(checker, path, src, graph_id, moved, anchor, position, op == "preview_reorder_statements")!
+            position: if edit_req_field(parsed, "position") != None { edit_req_required_string(parsed, "position")! } else { "after" }
+            expected: edit_req_string(parsed, "after_revision")
+            if expected == None && edit_req_field(parsed, "after_revision") != None {
+                return Err(edit_error("bad_request", "Canvas reorder preview revision must be a string"))
+            }
+            return apply_reorder_statements(checker, path, src, graph_id, moved, anchor, position, op == "preview_reorder_statements", expected)!
         }
         "add_pattern_arm" -> {
             graph_id: edit_req_required_string(parsed, "graph_id")!
@@ -947,8 +971,9 @@ apply_edit_transaction: fn(checker: check.Checker, path: String, request: String
             function: edit_req_required_string(parsed, "function")!
             validate_ident(function)!
             ret_type: edit_req_string(parsed, "ret_type") ?? "Int"
+            validate_type_fragment(ret_type)!
             candidate: extract_inline_candidate(checker, path, src, inline_id, function, ret_type)!
-            if op == "preview_extract_inline_expr" { return Ok(preview_ok(path, src, candidate)) }
+            if op == "preview_extract_inline_expr" { return Ok(preview_ok(path, src, checked_formatted(checker, path, candidate)!)) }
             return write_checked_formatted(checker, path, src, candidate)!
         }
         "inline_helper_call" -> {

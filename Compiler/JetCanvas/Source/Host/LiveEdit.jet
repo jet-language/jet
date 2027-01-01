@@ -150,11 +150,11 @@ host_edit_accept: fn(state: Shared<common.HostState>, edit: Edit, candidate: Str
 
 // Answer an operation the dev loop's edit engine applied: `answer` is the
 // engine's `canvas.edit` answer, or its preview when the operation only
-// previews. An edit's receipt names the entry's revision now; a preview
-// writes nothing and keeps no receipt.
+// previews. Keep the checked revision, not a later read of the entry file.
 host_edit_applied: fn(state: Shared<common.HostState>, edit: Edit, answer: String) Err! {
     if !edit.op.starts_with("preview_") {
-        after: host_disk_revision(host_entry_path(state))
+        result: protocol_json.json_parse(answer) !! Dyn.Null
+        after: edit_text(result, "revision") ?? edit.revision.copy()
         host_note_receipt(state, common.HostReceipt{kind: edit.op.copy(), status: "accepted", before: edit.revision.copy(), after: after, client: edit.client.copy()})  // copy: the receipt keeps its own words
     }
     edit.reply.send(HostReply{status: 200, body: common.machine_output("canvas.edit", true, answer)})!
@@ -169,17 +169,22 @@ host_edit_refuse_operation: fn(state: Shared<common.HostState>, edit: Edit, refu
 // Answer a project transaction (the `/project/transaction` route) the dev
 // loop's edit engine applied (`ok`) or refused: `answer` is the engine's
 // `canvas.project.edit` answer. Its receipt names the project revision it was
-// drawn on and the entry's revision now.
+// drawn on and the resulting project revision. Previews are not commits.
 host_project_answer: fn(state: Shared<common.HostState>, taken: common.HostEdit, ok: Bool, answer: String) Err! {
     request: protocol_json.json_parse(taken.body) !! Dyn.Null
-    after: host_disk_revision(host_entry_path(state))
-    status: if ok { "accepted" } else { "refused" }
-    host_note_receipt(state, common.HostReceipt{kind: edit_text(request, "op") ?? "", status: status, before: edit_text(request, "project_revision") ?? "", after: after, client: edit_text(request, "client_id") ?? ""})
+    result: protocol_json.json_parse(answer) !! Dyn.Null
+    if edit_field(result, "preview") != .Val(Dyn.Bool(true)) {
+        before: edit_text(request, "project_revision") ?? ""
+        after: edit_text(result, "after_project_revision") ?? edit_text(result, "current_revision") ?? before.copy()
+        status: if ok { "accepted" } else { "refused" }
+        host_note_receipt(state, common.HostReceipt{kind: edit_text(request, "op") ?? "", status: status, before: before, after: after, client: edit_text(request, "client_id") ?? ""})
+    }
     taken.reply.send(HostReply{status: if ok { 200 } else { 409 }, body: common.machine_output("canvas.project.edit", ok, answer)})!
 }
 
 host_edit_refused: fn(state: Shared<common.HostState>, reply: Sender<HostReply>, op: String, revision: String, client: String, payload: String) -> Step Err! {
-    after: host_disk_revision(host_entry_path(state))
+    result: protocol_json.json_parse(payload) !! Dyn.Null
+    after: edit_text(result, "current_revision") ?? revision.copy()
     host_note_receipt(state, common.HostReceipt{kind: op.copy(), status: "refused", before: revision.copy(), after: after, client: client.copy()})  // copy: the receipt keeps its own words
     reply.send(HostReply{status: 409, body: common.machine_output("canvas.edit", false, payload)})!
     Step.Answered
@@ -238,6 +243,12 @@ edit_text: fn(request: Dyn, key: String) -> String? {
     value: edit_field(request, key) ?? return None
     if value == .Text(text) { return Val(text) }
     None
+}
+
+// The same projected document and revision the transaction engine checks.
+host_publish_project_payload: fn(state: Shared<common.HostState>, payload: String) {
+    ^permit: state.guard_edit()
+    permit.value.project = common.machine_output("canvas.project", true, payload)
 }
 
 // The project document of `files` under `root`, with the entry at `entry`
@@ -320,12 +331,19 @@ host_transaction: fn(state: Shared<HostState>, request: HTTPRequest, edits: Send
         else -> "transaction"
     }
     body: host_body_text(request) ?? return response(400, TEXT, "a Canvas {what} must be UTF-8 JSON")
+    host_exchange(state, edits, route, body, what)!
+}
+
+host_exchange: fn(state: Shared<HostState>, edits: Sender<HostEdit>, route: Route, body: String, what: String) -[Time.Wait, State.Replace]> HTTPResponse Err! {
     { sender: reply, receiver: answer }: channel<HostReply>(capacity: 1)
-    edits.send(HostEdit{body: body, route: route.copy(), reply: reply})!
+    edits.send(HostEdit{body: body.copy(), route: route.copy(), reply: reply})!
     answered: answer.receive() !! return response(503, TEXT, "the Canvas dev loop stopped before it answered this {what}")
+    if route == .Source {
+        return response(answered.status, TEXT, answered.body)
+    }
     // A debug or profile answer names its own session (the debugged
     // program's); only a transaction carries the host's.
-    if route != .Transaction && route != .ProjectTransaction {
+    if route != .Transaction && route != .ProjectTransaction && route != .Graph {
         return response(answered.status, JSON, answered.body)
     }
     response(answered.status, JSON, with_session(state, answered.body))

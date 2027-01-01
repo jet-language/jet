@@ -78,13 +78,21 @@ pass_facts_claimers: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
     if from >= workers {
         return
     }
+    if from + 1 == workers {
+        ^local: pass_facts_claimed(graph, queue, threads, jobs)
+        loop local.len() > 0 {
+            done: local.pop() ?? break
+            pass_fact_join(^^done, ^facts)
+        }
+        return
+    }
     sema_pass_facts_threads: #Task(.Group) {
         head: #Task pass_facts_claimed(graph, queue, threads, jobs)
         pass_facts_claimers(^type_delta, graph, queue, threads, jobs, from + 1, workers, ^facts)
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
-            pass_fact_join(done, ^facts)
+            pass_fact_join(^^done, ^facts)
         }
     }
 }
@@ -354,32 +362,30 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
 // Each finding is placed in its own file: one with no file counts as the
 // entry package's, and would fail a build over a dependency's names.
 check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: Int, diagnostics: ^[foundation.Diagnostic]) {
-    ast_names: graph.interner.names
-    row: graph.modules[module_index_value]
-    if names.module_is_core(row.module_identity) { return }
+    if names.module_is_core(graph.modules[module_index_value].module_identity) { return }
     start: diagnostics.len()
-    package_name: naming.snake(row.package.name)
+    package_name: naming.snake(graph.modules[module_index_value].package.name)
     // The package's own names come first: a private name meets only those.
     ^owners: [String]{package_name.copy()}
     if package_name.starts_with("jet_") { owners.push(package_name.slice(4, package_name.len())) }
     package_owners: owners.len()
-    owners.push(casing.file_module_name(row.source_file))
-    owners.push(naming.snake(row.module_name))
-    if row.declared_module != "" {
-        parts: row.declared_module.split(".").to_list()
+    owners.push(casing.file_module_name(graph.modules[module_index_value].source_file))
+    owners.push(naming.snake(graph.modules[module_index_value].module_name))
+    if graph.modules[module_index_value].declared_module != "" {
+        parts: graph.modules[module_index_value].declared_module.split(".").to_list()
         owners.push(naming.snake(parts[parts.len() - 1]))
     }
-    loop item in row.program.items {
-        name: shared3.registration_root_name(ast_names, item)
+    loop item in graph.modules[module_index_value].program.items {
+        name: shared3.registration_root_name(graph.interner.names, item)
         if name == "" || name.starts_with("_") { skip }
         span: shared3.registration_root_span(item)
-        if (shared3.stmt_source_text(row.source_bytes, span) ?? "") != name { skip }
+        if (shared3.stmt_source_text(graph.modules[module_index_value].source_bytes, span) ?? "") != name { skip }
         if item == .Func(function) {
-            if function.compiler_generated || function.inline_foreign != None || shared3.function_is_guest_import(ast_names, row.program.tables, function) || shared3.function_is_guest_export(ast_names, row.program.tables, function) { skip }
+            if function.compiler_generated || function.inline_foreign != None || shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, function) || shared3.function_is_guest_export(graph.interner.names, graph.modules[module_index_value].program.tables, function) { skip }
         }
-        position: shared3.registration_symbol_position(row, name, names.name_text_hash(name)) ?? skip
-        if row.symbols[position].kind == .Foreign { skip }
-        public: row.symbols[position].visibility >= 2
+        position: shared3.registration_symbol_position(graph.modules[module_index_value], name, names.name_text_hash(name)) ?? skip
+        if graph.modules[module_index_value].symbols[position].kind == .Foreign { skip }
+        public: graph.modules[module_index_value].symbols[position].visibility >= 2
         normalized: naming.snake(name)
         ^owner: ""
         loop (place, candidate) in owners {
@@ -389,15 +395,15 @@ check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: 
         if owner == "" { skip }
         shorter: casing.name_without_owner(name, owner) ?? skip
         finding: shared3.lint2("L3406", span, "Name `{name}` repeats `{owner}`", "The package or module it lives in already says `{owner}`.", "Rename it to `{shorter}`, or to another name without `{owner}` if that one is taken, and update its uses.")
-        if (shorter.bytes()[0] >= 48 && shorter.bytes()[0] <= 57) || spellings.KEYWORD_NAMES.contains(shorter) || name_wins.prelude2(shorter) || shared3.name_is_written(row.source, shorter) {
+        if (shorter.bytes()[0] >= 48 && shorter.bytes()[0] <= 57) || spellings.KEYWORD_NAMES.contains(shorter) || name_wins.prelude2(shorter) || shared3.name_is_written(graph.modules[module_index_value].source, shorter) {
             diagnostics.push(finding)
             skip
         }
-        ^renamed: name_wins.with_edits(finding, span, name_wins.declaration_uses(row.source, name), name, shorter)
+        ^renamed: name_wins.with_edits(finding, span, name_wins.declaration_uses(graph.modules[module_index_value].source, name), name, shorter)
         name_wins.rename_elsewhere(graph, module_index_value, name, shorter, ^renamed)
         diagnostics.push(renamed)
     }
-    shared3.attach_diagnostic_source_locations(^diagnostics, start, row.source_segments)
+    shared3.attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_index_value].source_segments)
 }
 
 // `modules`, moved in, as a finalization's stage needs them: it reads only
@@ -424,20 +430,19 @@ stage_declaration_modules: fn(modules: ^^[shared3.GraphModuleResult]) -> [shared
 }
 
 priv check_single_module_top_jobs: fn(graph: shared3.RegistrationGraph, module_index_value: Int, weights: ^[Int]) -> [shared3.BodyJob] {
-    source_module: graph.modules[module_index_value]
     core_wave: shared3.core_wave_size(graph.core_wave_rows) > 0
     ^jobs: [shared3.BodyJob]{}
-    if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || shared3.held5(graph, source_module) || shared3.inc_bodies_held(graph, source_module) {
+    if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || shared3.held5(graph, graph.modules[module_index_value]) || shared3.inc_bodies_held(graph, graph.modules[module_index_value]) {
         return jobs
     }
     ^item_index: 0
-    module_name: graph.module_table.identities.texts[names.module_index(source_module.module_identity)]
-    loop item in source_module.program.items {
+    module_name: graph.module_table.identities.texts[names.module_index(graph.modules[module_index_value].module_identity)]
+    loop item in graph.modules[module_index_value].program.items {
         if item == .Func(func) {
             name: shared3.graph_name_text(graph, func.name)
             key: shared3.check_top_level_key(module_name, name)
             waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { shared3.deferred2(graph, key) }
-            if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, source_module.program.tables, func) && !waiting && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
+            if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && !waiting && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
                 jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
                 weights.push(func.span.end - func.span.start)
             }
@@ -627,13 +632,16 @@ pass_facts: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGra
         return owned
     }
     queue: CoreQueue{next: 0}
-    pass_facts_claimers(^type_delta, owned, queue, threads, jobs, 0, workers, ^facts)
+    limit: threads_mod.compiler_threads_limit(threads)
+    parallel_jobs: if workers > 1 { workers - 1 } else { 1 }
+    sub_cap: if limit > parallel_jobs { (limit - 1) /% parallel_jobs } else { 1 }
+    sub_threads: threads_mod.compiler_threads_capped(threads, if sub_cap < 1 { 1 } else { sub_cap })
+    pass_facts_claimers(^type_delta, owned, queue, sub_threads, jobs, 0, workers, ^facts)
     owned
 }
 
 check_registered_module_item_count: fn(environment: ScopeEnvironment, program: ProgramTables, module_index_value: Int) -> Int {
-    graph: program.registration_graph
-    graph.modules[module_index_value].program.items.len()
+    program.registration_graph.modules[module_index_value].program.items.len()
 }
 
 // `environment` carries module-local source facts while `program` retains
@@ -752,8 +760,7 @@ check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], envi
 // yet" E2104). The refusal keeps an unported runtime out of the IR, and
 // `jet check` lowers nothing, so only build, run and test refuse.
 refuses_unbuilt: fn(program: ProgramTables) -> Bool {
-    graph: program.registration_graph
-    !graph.check_tests
+    !program.registration_graph.check_tests
 }
 
 // sema_check_registration_module reports `sema.bodies` progress every this
@@ -763,8 +770,8 @@ CHECK_PROGRESS_STRIDE: 64
 // The checked type definitions a finalization reads: every staged module's.
 stage_checked_types: fn(modules: [GraphModuleResult]) -> [foundation.TTypeDef] {
     ^checked_types: [foundation.TTypeDef]{}
-    loop staged_module in modules {
-        loop type_definition in staged_module.declarations.type_defs {
+    loop m in 0..<modules.len() {
+        loop type_definition in modules[m].declarations.type_defs {
             checked_types.push(type_definition.copy())
         }
     }

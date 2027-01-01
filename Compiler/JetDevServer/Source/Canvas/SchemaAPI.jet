@@ -2,6 +2,7 @@
 // and debug request answers as one `jet.status/v1` envelope whose `canvas`
 // field carries the Canvas protocol payload.
 use {
+    core.encoding.[Dyn]
     schema_files: core.files
     schema_process: core.process
     schema_sys: core.sys
@@ -11,17 +12,18 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     source_documents: jet_driver.source_documents
     check_mod: jet_lsp.check
-    shared5: jet_pkg_model.shared5
     syntax_registry: jetpack_foundation.syntax_registry
 }
 use {
     canvas: jet_canvas.shared
+    edit_actions
     live_host: jet_canvas.live_host
     foundation: jet_foundation.common
     graph_helpers: jet_canvas.graph_helpers
     live_inspect
     paused_evaluate
     protocol_json: jet_foundation.protocol_json
+    query_actions
     render: jet_foundation.render
     report: jetpack_foundation.report
     source_model: jet_canvas.source_model
@@ -133,13 +135,6 @@ project_path_for_source_id: fn(entry: String, source_id: String) -> String? {
             return Val(schema_files.join(ctx.project_root, file.path))
         }
     }
-    candidate: schema_files.join(ctx.project_root, wanted)
-    info: schema_files.stat(candidate) !! return None
-    if !info.is_file { return None }
-    if shared4.validate_project_path(ctx.project_root, candidate, wanted) == .Err(_) { return None }
-    loop root in project_source_roots(ctx) {
-        if shared4.path_is_within(candidate, root) { return Val(candidate) }
-    }
     None
 }
 
@@ -147,20 +142,6 @@ resolve_entry_source_path: fn(entry: String, source_id: String?) -> String Err! 
     id: source_id.copy() ?? return Ok(entry)
     path: project_path_for_source_id(entry, id) ?? return Err(graph_helpers.query_error("not_found", "Canvas source_id must name a projected Jet source file"))
     Ok(path)
-}
-
-project_source_roots: fn(ctx: shared4.ProjectContext) -> [String] {
-    if ctx.workspace_root == .Val(workspace_root) {
-        ^cache: shared5.WorkspaceDeclarationCache.new()
-        view: shared4.workspace_view(^cache, workspace_root)
-        if !view.source_failed && view.members.len() > 0 {
-            roots: [loop member in view.members { schema_files.join(workspace_root, member.path) }]
-            return roots
-        }
-    }
-    if ctx.manifest_root == .Val(root) { return [String]{root.copy()} }
-    if ctx.ecosystem_root == .Val(root) { return [String]{root.copy()} }
-    [String]{shared4.entry_parent(ctx.entry_path)}
 }
 
 project_capabilities_json: fn(packages: String, targets: String, environment: shared4.EnvProjectJSON) -> String {
@@ -215,49 +196,52 @@ apply_project_transaction_json: fn(checker: check_mod.Checker, path: String, req
 
 // The source at `path`, refused unless it is still the revision the request
 // was drawn against.
-current_query_source: fn(path: String, request: String) -> String Err! {
+current_query_source: fn(path: String, request: Dyn) -> String Err! {
     src: source_model.read_source_without_symlinks(path) !! return Err(graph_helpers.query_error("io", err.message))
-    revision: shared4.required_query_string(request, "revision")!
+    revision: edit_actions.edit_req_string(request, "revision") ?? return Err(graph_helpers.query_error("bad_request", "missing `revision`"))
     if revision != source_model.source_revision(src) {
         return Err(graph_helpers.query_error("conflict", "source changed since this Canvas graph was drawn"))
     }
     Ok(src)
 }
 
-query_json_for_file_inner: fn(checker: check_mod.Checker, path: String, request: String) -> String Err! {
+query_json_for_file_inner: fn(checker: check_mod.Checker, path: String, request: Dyn) -> String Err! {
     src: current_query_source(path, request)!
-    if (shared4.json_int_field(request, "schema_version") ?? 0) != graph_helpers.QUERY_SCHEMA_VERSION {
-        return Err(graph_helpers.query_error("schema", "Canvas query schema_version must be 1"))
-    }
-    op: shared4.required_query_string(request, "op")!
+    op: edit_actions.edit_req_string(request, "op") ?? return Err(graph_helpers.query_error("bad_request", "missing `op`"))
     if op == {
         "find" | "project_search" -> {
-            query: shared4.required_query_string(request, "query")!
+            query: edit_actions.edit_req_string(request, "query") ?? return Err(graph_helpers.query_error("bad_request", "missing `query`"))
             return shared4.canvas_find(checker, path, src, query)!
         }
         "references" -> {
-            symbol: shared4.required_query_string(request, "symbol")!
+            symbol: edit_actions.edit_req_string(request, "symbol") ?? return Err(graph_helpers.query_error("bad_request", "missing `symbol`"))
             return shared4.canvas_references(checker, path, src, symbol)!
         }
         "source_to_graph" -> {
-            start: shared4.json_int_field(request, "start") ?? 0
-            end: shared4.json_int_field(request, "end") ?? start
+            start: edit_actions.edit_req_int(request, "start") ?? 0
+            end: edit_actions.edit_req_int(request, "end") ?? start
             return shared4.canvas_source_to_graph(checker, path, src, foundation.Span{start: start, end: end})!
         }
         "preview_rename" -> {
-            symbol: shared4.required_query_string(request, "symbol")!
-            to: shared4.required_query_string(request, "to")!
+            symbol: edit_actions.edit_req_string(request, "symbol") ?? return Err(graph_helpers.query_error("bad_request", "missing `symbol`"))
+            to: edit_actions.edit_req_string(request, "to") ?? return Err(graph_helpers.query_error("bad_request", "missing `to`"))
             shared4.validate_query_ident(to)!
             return shared4.canvas_preview_rename(checker, path, src, symbol, to)!
         }
         "actions" | "palette_entries" -> return shared4.canvas_actions(checker, path, src)!
         "core_catalog" | "corelib_catalog" -> {
             context: shared4.open_query_context(checker, path, src)!
-            return shared4.canvas_core_catalog_query(src, context.core_declared, request)
+            return query_actions.canvas_core_catalog(src, context.core_declared, edit_actions.edit_req_string(request, "query") ?? "")
         }
         else -> {}
     }
     Err(graph_helpers.query_error("unsupported", "unknown Canvas query operation"))
+}
+
+core_catalog_json_for_entry: fn(checker: check_mod.Checker, entry: String, query: String) -> String Err! {
+    src: source_model.read_source_without_symlinks(entry) !! return Err(canvas_machine_error("canvas.query", graph_helpers.query_error("io", err.message)))
+    context: shared4.open_query_context(checker, entry, src) !! return Err(canvas_machine_error("canvas.query", err.message))
+    Ok(canvas_machine_success("canvas.query", query_actions.canvas_core_catalog(src, context.core_declared, query)))
 }
 
 query_json_for_entry: fn(checker: check_mod.Checker, entry: String, request: String) -> String Err! {
@@ -266,33 +250,37 @@ query_json_for_entry: fn(checker: check_mod.Checker, entry: String, request: Str
 }
 
 query_json_for_entry_inner: fn(checker: check_mod.Checker, entry: String, request: String) -> String Err! {
-    path: resolve_entry_source_path(entry, shared4.json_string_field(request, "source_id"))!
-    if (shared4.json_int_field(request, "schema_version") ?? 0) != graph_helpers.QUERY_SCHEMA_VERSION {
+    path: resolve_entry_source_path(entry, schema_source_id(request)!)!
+    parsed: protocol_json.parse_protocol_json_with_limit(request, CANVAS_PAYLOAD_LIMIT) ?? return Err(graph_helpers.query_error("bad_request", "invalid Canvas query JSON"))
+    if edit_actions.edit_req_int(parsed, "schema_version") != .Val(graph_helpers.QUERY_SCHEMA_VERSION) {
         return Err(graph_helpers.query_error("schema", "Canvas query schema_version must be 1"))
     }
-    op: shared4.json_string_field(request, "op") ?? ""
-    expected_project_revision: shared4.json_string_field(request, "project_revision")
+    op: edit_actions.edit_req_string(parsed, "op") ?? return Err(graph_helpers.query_error("bad_request", "missing `op`"))
+    expected_project_revision: edit_actions.edit_req_string(parsed, "project_revision")
+    if expected_project_revision == None && edit_actions.edit_req_field(parsed, "project_revision") != None {
+        return Err(graph_helpers.query_error("bad_request", "Canvas project_revision must be a string"))
+    }
     if op == {
         "project_search" -> {
-            src: current_query_source(path, request)!
-            query: shared4.required_query_string(request, "query")!
+            src: current_query_source(path, parsed)!
+            query: edit_actions.edit_req_string(parsed, "query") ?? return Err(graph_helpers.query_error("bad_request", "missing `query`"))
             return shared4.canvas_project_find(checker, entry, path, src, query, expected_project_revision)!
         }
         "references" -> {
-            src: current_query_source(path, request)!
-            symbol: shared4.required_query_string(request, "symbol")!
+            src: current_query_source(path, parsed)!
+            symbol: edit_actions.edit_req_string(parsed, "symbol") ?? return Err(graph_helpers.query_error("bad_request", "missing `symbol`"))
             return shared4.canvas_project_references(checker, entry, path, src, symbol, expected_project_revision)!
         }
         else -> {}
     }
     if op == "preview_rename" && expected_project_revision != None {
-        src: current_query_source(path, request)!
-        symbol: shared4.required_query_string(request, "symbol")!
-        to: shared4.required_query_string(request, "to")!
+        src: current_query_source(path, parsed)!
+        symbol: edit_actions.edit_req_string(parsed, "symbol") ?? return Err(graph_helpers.query_error("bad_request", "missing `symbol`"))
+        to: edit_actions.edit_req_string(parsed, "to") ?? return Err(graph_helpers.query_error("bad_request", "missing `to`"))
         shared4.validate_query_ident(to)!
         return shared4.canvas_project_preview_rename(checker, entry, path, src, symbol, to, expected_project_revision)!
     }
-    query_json_for_file_inner(checker, path, request)!
+    query_json_for_file_inner(checker, path, parsed)!
 }
 
 // The Git text state of one project file.
@@ -361,7 +349,11 @@ proof_payload: fn(checker: check_mod.Checker, entry: String, source_id: String?,
         git = "{{\"truth\":\"git-text\",\"available\":true,\"dirty\":{canvas.json_bool(state.dirty)},\"status\":{canvas.str(state.status)}}}"
     }
     receipt: command_receipt.copy() ?? ""
-    receipt_current: receipt != "" && receipt.contains("\"revision\":\"{revision}\"")
+    ^receipt_current: false
+    if receipt != "" && protocol_json.parse_protocol_json_with_limit(receipt, CANVAS_PAYLOAD_LIMIT) == .Val(parsed) {
+        expected_revision: Val(revision.copy())
+        receipt_current = edit_actions.edit_req_string(parsed, "source_id") == source_id && edit_actions.edit_req_string(parsed, "revision") == expected_revision && edit_actions.edit_req_string(parsed, "checked_revision") == expected_revision
+    }
     command_receipts: if receipt_current { "{{\"state\":\"current\",\"receipt\":{receipt}}}" } else { "{{\"state\":\"missing\",\"reason\":\"no Canvas command authority receipt has run for this source revision\"}}" }
     proof: if receipt_current { "{{\"state\":\"current\",\"stale\":false,\"reasons\":[]}}" } else { "{{\"state\":\"missing\",\"stale\":true,\"reasons\":[\"no check/build/run receipt for this source revision\"]}}" }
     Ok("{{\"protocol\":\"jet.canvas.proof\",\"schema_version\":{PROOF_SCHEMA_VERSION},\"ok\":true,\"source_id\":{canvas.str(source_id ?? path)},\"source_path\":{canvas.str(path)},\"revision\":{canvas.str(revision)},\"check\":{check},\"source_control\":{git},\"debug\":{{\"state\":\"local-only\",\"persistence\":\"local-source-span\"}},\"command_receipts\":{command_receipts},\"proof\":{proof}}}")
@@ -375,7 +367,8 @@ CommandPlan: struct {
     requires_confirmation: Bool,
 }
 
-command_plan: fn(action_id: String, source: String, request: String) -> CommandPlan? {
+command_plan: fn(action_id: String, source: String, request: Dyn) -> CommandPlan? {
+    if source.starts_with("-") { return None }
     ^plan: if action_id == {
         "canvas.command:run" -> CommandPlan{title: "Run program", args: [String]{"run", source}, writes: "none", requires_confirmation: false}
         "canvas.command:check" -> CommandPlan{title: "Check project", args: [String]{"check", source}, writes: "none", requires_confirmation: false}
@@ -387,9 +380,11 @@ command_plan: fn(action_id: String, source: String, request: String) -> CommandP
         }
     }
     if action_id == "canvas.command:run" {
-        output: shared4.json_string_field(request, "output") ?? ""
+        output: edit_actions.edit_req_string(request, "output") ?? ""
+        if output.starts_with("-") { return None }
         if output != "" { plan.args.extend([String]{"--output", output}) }
-        target: shared4.json_string_field(request, "target") ?? ""
+        target: edit_actions.edit_req_string(request, "target") ?? ""
+        if target.starts_with("-") { return None }
         if target != "" { plan.args.extend([String]{"--target", target}) }
     }
     Val(plan)
@@ -411,22 +406,26 @@ command_receipt_json_for_entry: fn(checker: check_mod.Checker, entry: String, re
 }
 
 command_receipt_payload: fn(checker: check_mod.Checker, entry: String, request: String) -> String Err! {
-    source_id: shared4.json_string_field(request, "source_id")
+    parsed: protocol_json.parse_protocol_json_with_limit(request, CANVAS_PAYLOAD_LIMIT) ?? return Err(graph_helpers.query_error("bad_request", "invalid Canvas command JSON"))
+    if edit_actions.edit_req_int(parsed, "schema_version") != .Val(1) {
+        return Err(graph_helpers.query_error("schema", "Canvas command schema_version must be 1"))
+    }
+    source_id: schema_source_id(request)!
     source_path: resolve_entry_source_path(entry, source_id)!
     src: source_model.read_source_without_symlinks(source_path) !! return Err(graph_helpers.query_error("io", err.message))
-    revision: shared4.required_string(request, "revision")!
+    revision: edit_actions.edit_req_required_string(parsed, "revision")!
     if revision != source_model.source_revision(src) {
         return Err(graph_helpers.query_error("conflict", "source changed since this Canvas command was approved"))
     }
-    action_id: shared4.required_string(request, "action_id")!
+    action_id: edit_actions.edit_req_required_string(parsed, "action_id")!
     authority: shared4.canvas_authority_context(source_path)
     source_label: source_id ?? shared4.rel_path(shared4.project_context_for_entry(entry).project_root, source_path)
-    plan: command_plan(action_id, authority.touched_file, request) ?? return Err(graph_helpers.query_error("unsupported", "Canvas command execution only supports run, check, test, build, and service.start receipts"))
-    if plan.requires_confirmation && !(shared4.json_bool_field(request, "confirmed") ?? false) {
+    plan: command_plan(action_id, authority.touched_file, parsed) ?? return Err(graph_helpers.query_error("unsupported", "Canvas command execution only supports run, check, test, build, and service.start receipts"))
+    if plan.requires_confirmation && !(edit_actions.edit_req_bool(parsed, "confirmed") ?? false) {
         return Err(graph_helpers.query_error("confirmation_required", "this Canvas command writes outputs or starts a service and needs confirmed:true"))
     }
     started: schema_time.instant()
-    check_src: shared4.json_string_field(request, "source_text") ?? src
+    check_src: if action_id == "canvas.command:check" { edit_actions.edit_req_string(parsed, "source_text") ?? src } else { src }
     ^outcome: CommandOutcome{success: false, exit_code: None, stdout: "", stderr: "", diagnostics: ""}
     if {
         action_id == "canvas.command:check" -> {
@@ -469,24 +468,29 @@ apply_transaction_json: fn(checker: check_mod.Checker, path: String, request: St
 
 apply_transaction_payload: fn(checker: check_mod.Checker, path: String, request: String) -> String Err! {
     ^target: path
-    if schema_top_string_field(request, "source_id") == .Val(source_id) {
+    if schema_source_id(request)! == .Val(source_id) {
         target = project_path_for_source_id(path, source_id) ?? return Err(shared4.edit_error("not_found", "Canvas source_id must name a projected Jet source file"))
     }
     shared4.apply_edit_transaction(checker, target, request)!
 }
 
-// Top-level string member `key` of a JSON object request; None when the text
-// is not a JSON object or does not carry a string member `key`.
-schema_top_string_field: fn(request: String, key: String) -> String? {
-    value: protocol_json.parse_protocol_json_with_limit(request, CANVAS_PAYLOAD_LIMIT) ?? return None
+// Only omission selects the entry. A malformed selector must not redirect
+// a sibling edit to an entry with identical source bytes.
+schema_source_id: fn(request: String) -> String? Err! {
+    value: protocol_json.parse_protocol_json_with_limit(request, CANVAS_PAYLOAD_LIMIT) ?? return Err(shared4.edit_error("bad_request", "invalid Canvas request JSON"))
+    ^selected: String?{None}
     if value == .Object(fields) {
         loop field in fields {
-            if field.key == key && field.value == .Text(text) {
-                return Val(text.copy())
+            if field.key != "source_id" { skip }
+            if selected != None { return Err(shared4.edit_error("bad_request", "duplicate Canvas source_id")) }
+            if field.value == .Text(text) {
+                selected = Val(text.copy())
+            } else {
+                return Err(shared4.edit_error("bad_request", "Canvas source_id must be a string"))
             }
         }
     }
-    None
+    Ok(selected)
 }
 
 // The answer to the Canvas debug request `request` about `entry`: its

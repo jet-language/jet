@@ -1,0 +1,29 @@
+# Claim: `jet dev --canvas --canvas-host 0.0.0.0 --auth-file FILE` binds cleanly, prints
+# `Canvas: http://0.0.0.0:<port>/canvas` without `?session=` or the token on stdout or stderr.
+# Claim: loopback `jet dev --canvas` also never prints `?session=` on stdout or stderr, writing
+# its secret only to a private token file.
+requires: os-name:linux
+env: NO_COLOR=1
+write: canvas.token = "canvas-share-wildcard-token-0123456789abcdef\n"
+
+session shared raw: jet dev {root}/Examples/Tooling/CanvasBlueprintDemo.jet --canvas --canvas-host 0.0.0.0 --canvas-port 0 --auth-file {work}/canvas.token
+recv shared until ~ "Canvas: http://0.0.0.0:" timeout 60s # shared wildcard listener starts with valid --auth-file
+signal shared: INT
+wait: shared
+exit: any
+stdout: ~ "Canvas: http://0.0.0.0:" # prints page URL without secret
+stdout: !~ "session=" # session secret never logged
+stdout: !~ "canvas-share-wildcard-token" # token contents never printed on stdout
+stderr: !~ "session=" # session secret never logged on stderr
+stderr: !~ "canvas-share-wildcard-token" # token contents never printed on stderr
+
+session loopback raw: jet dev {root}/Examples/Tooling/CanvasBlueprintDemo.jet --canvas --canvas-port 0
+env: JET_CANVAS_BROWSER=/definitely/missing/canvas-browser
+recv loopback until ~ "Canvas token file: " timeout 60s # loopback listener prints page URL and private token file path
+signal loopback: INT
+wait: loopback
+exit: any
+stdout: ~ "Canvas: http://127.0.0.1:" # prints page URL without secret
+stdout: ~ "Canvas token file: " # names private 0600 token file
+stdout: !~ "session=" # loopback secret never logged on stdout
+stderr: !~ "session=" # loopback secret never logged on stderr even on browser launch failure

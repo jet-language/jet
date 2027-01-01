@@ -100,33 +100,10 @@ suppresses_terminator: fn(kind: Int) -> Bool {
 arrow: fn(kind: Int) -> Bool { kind == shared.TOKEN_UNIFIED_ARROW }
 
 newline_between: fn(source: [U8], start: Int, end: Int) -> Bool {
-    if start < 0 || start >= end || end > source.len() { return false }
-    if end - start == 1 { return source[start] == (U8{10}) }
-    ^cursor: start
-    #Raw("0 <= start <= cursor < end <= source.len(), so cursor + 0..7 lies in bounds") {
-        #Unchecked(bounds) {
-            loop cursor + 8 <= end {
-                if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) || source[cursor + 4] == (U8{10}) || source[cursor + 5] == (U8{10}) || source[cursor + 6] == (U8{10}) || source[cursor + 7] == (U8{10}) {
-                    return true
-                }
-                cursor += 8
-            }
-            loop cursor + 4 <= end {
-                if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) {
-                    return true
-                }
-                cursor += 4
-            }
-            loop cursor < end {
-                if source[cursor] == (U8{10}) { return true }
-                cursor += 1
-            }
-        }
-    }
-    false
+    shared.swar_has_lf(source, start, end)
 }
 
-scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
+scope_member_starts_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
     if shared.kind_at(facts, index) != shared.TOKEN_DOT || shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT {
         return false
     }
@@ -134,7 +111,7 @@ scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
     if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE { return true }
     if shared.kind_at(facts, cursor) != shared.TOKEN_LPAREN { return false }
     ^depth: 0
-    loop cursor * 4 < facts.len() {
+    loop cursor < facts.len() {
         kind: shared.kind_at(facts, cursor)
         if kind == shared.TOKEN_LPAREN { depth += 1 }
         if kind == shared.TOKEN_RPAREN {
@@ -150,24 +127,24 @@ scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
     shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE
 }
 
-leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
+leading_dot_variant: fn(facts: [shared.RawFact], index: Int) -> Bool {
     kind: shared.kind_at(facts, index)
     if kind == shared.TOKEN_NULL { return true }
-    kind == shared.TOKEN_IDENT && (facts[index * 4 + 3] & shared.FACT_CASE_NAME_START) != 0
+    kind == shared.TOKEN_IDENT && ((Int{facts[index].kf} >> 8) & shared.FACT_CASE_NAME_START) != 0
 }
 
 // A leading-dot variant (`.Continue`, `.Stop`, `.Ok(v)`) at line start begins
 // a new statement rather than chaining onto the previous line, unless the
 // previous token is a type name (`TypeName\n.Variant`).
-leading_dot_variant_starts_at: fn(facts: [Int], previous: Int, index: Int) -> Bool {
+leading_dot_variant_starts_at: fn(facts: [shared.RawFact], previous: Int, index: Int) -> Bool {
     if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
-    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && (facts[previous * 4 + 3] & shared.FACT_CASE_NAME_START) != 0 {
+    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && ((Int{facts[previous].kf} >> 8) & shared.FACT_CASE_NAME_START) != 0 {
         return false
     }
     leading_dot_variant(facts, skip_comment_tokens(facts, index + 1))
 }
 
-skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
+skip_comment_tokens: fn(facts: [shared.RawFact], index: Int) -> Int {
     ^cursor: index
     loop {
         kind: shared.kind_at(facts, cursor)
@@ -184,7 +161,7 @@ skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
 lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
     facts: shared.raw_token_facts(source, false)
     ^index: 0
-    loop index * 4 < facts.len() {
+    loop index < facts.len() {
         if shared.kind_at(facts, index) == shared.TOKEN_HASH {
             after: shared.kind_at(facts, skip_comment_tokens(facts, index + 1))
             if after == shared.TOKEN_INT || after == shared.TOKEN_FLOAT || after == shared.TOKEN_UNIT_NUMBER {
@@ -196,12 +173,12 @@ lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
     false
 }
 
-dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
+dispatch_arm_starts_at: fn(source: [U8], facts: [shared.RawFact], index: Int) -> Bool {
     if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
     ^cursor: skip_comment_tokens(facts, index + 1)
     if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE {
         ^depth: 0
-        loop cursor * 4 < facts.len() {
+        loop cursor < facts.len() {
             kind: shared.kind_at(facts, cursor)
             if kind == shared.TOKEN_LBRACE { depth += 1 }
             if kind == shared.TOKEN_RBRACE {
@@ -235,7 +212,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
         cursor = skip_comment_tokens(facts, cursor)
         if shared.kind_at(facts, cursor) == shared.TOKEN_LPAREN {
             ^depth: 0
-            loop cursor * 4 < facts.len() {
+            loop cursor < facts.len() {
                 kind: shared.kind_at(facts, cursor)
                 if kind == shared.TOKEN_LPAREN { depth += 1 }
                 if kind == shared.TOKEN_RPAREN {
@@ -269,9 +246,9 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
         else -> false
     }
     if is_boolean_connector {
-        guard_start: facts[cursor * 4 + 1]
+        guard_start: Int{facts[cursor].start}
         ^depth: 0
-        loop cursor * 4 < facts.len() {
+        loop cursor < facts.len() {
             kind: shared.kind_at(facts, cursor)
             is_open_delimiter: if kind == {
                 shared.TOKEN_LPAREN -> true
@@ -291,7 +268,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
                         if depth > 0 { depth -= 1 }
                     }
                     arrow(kind) && depth == 0 -> {
-                        return !newline_between(source, guard_start, facts[cursor * 4 + 1])
+                        return !newline_between(source, guard_start, Int{facts[cursor].start})
                     }
                     else -> {}
                 }
@@ -306,16 +283,16 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
 // The end of an arm's name after its leading `.`: the modules that lead to a
 // type (`geo.`), the variant or type name, and the type arguments that name
 // one instance (`Box<Int, String>`); -1 when no arm name starts at `index`.
-arm_name_end: fn(facts: [Int], index: Int) -> Int {
+arm_name_end: fn(facts: [shared.RawFact], index: Int) -> Int {
     ^cursor: index
-    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && (facts[cursor * 4 + 3] & shared.FACT_CASE_NAME_START) == 0 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
+    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && ((Int{facts[cursor].kf} >> 8) & shared.FACT_CASE_NAME_START) == 0 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
         cursor += 2
     }
     if !leading_dot_variant(facts, cursor) { return -1 }
     cursor += 1
     if shared.kind_at(facts, cursor) != shared.TOKEN_LT { return cursor }
     ^depth: 0
-    loop cursor * 4 < facts.len() {
+    loop cursor < facts.len() {
         kind: shared.kind_at(facts, cursor)
         if kind == shared.TOKEN_EOF || kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_RBRACE || arrow(kind) {
             return -1
@@ -335,27 +312,27 @@ arm_name_end: fn(facts: [Int], index: Int) -> Int {
 // complement `~name` written together. A continued exclusive-or or power line
 // keeps a space after its operator; a line that starts with `&` or `&&`
 // always continues the one above.
-place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool {
+place_mark_starts_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
     mark: shared.kind_at(facts, index)
     if mark != shared.TOKEN_CARET && mark != shared.TOKEN_TILDE { return false }
     name: shared.kind_at(facts, index + 1)
     if name != shared.TOKEN_IDENT && name != shared.TOKEN_SELF && !(mark == shared.TOKEN_CARET && name == shared.TOKEN_FENCE_OPEN) {
         return false
     }
-    facts[index * 4 + 2] == facts[(index + 1) * 4 + 1]
+    facts[index].end == facts[index + 1].start
 }
 
 // `{ member: local, … }: tuple` or `{^lo, hi}: bounds` at line start
 // destructures a record, so it begins a statement rather than continuing the
 // line above.
-tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
+tuple_rename_starts_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
     first: shared.kind_at(facts, index + 1)
     if first != shared.TOKEN_IDENT && !(first == shared.TOKEN_CARET && shared.kind_at(facts, index + 2) == shared.TOKEN_IDENT) {
         return false
     }
     ^depth: 0
     ^at: index
-    loop at * 4 < facts.len() {
+    loop at < facts.len() {
         kind: shared.kind_at(facts, at)
         if kind == shared.TOKEN_EOF { return false }
         if kind == shared.TOKEN_LBRACE { depth += 1 }
@@ -375,13 +352,13 @@ tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
 // begins a statement, such as a body's final value, rather than continuing
 // the line above: a `,` at its own level separates its members and its
 // first member is `name:` or a bare name.
-record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
+record_value_starts_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
     if shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT { return false }
     first: shared.kind_at(facts, index + 2)
     if first != shared.TOKEN_COLON && first != shared.TOKEN_COMMA { return false }
     ^depth: 0
     ^at: index
-    loop at * 4 < facts.len() {
+    loop at < facts.len() {
         kind: shared.kind_at(facts, at)
         if kind == shared.TOKEN_EOF { return false }
         if kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_LPAREN || kind == shared.TOKEN_LBRACKET { depth += 1 }
@@ -398,13 +375,22 @@ record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
 // The token at `index` ends a statement at a line break. A postfix deref
 // `p.*` ends its line like the name it dereferences; any other trailing `*`
 // is a multiplication continued on the next line.
-ends_statement_at: fn(facts: [Int], index: Int) -> Bool {
+ends_statement_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
     kind: shared.kind_at(facts, index)
     if kind == shared.TOKEN_STAR { return index > 0 && shared.kind_at(facts, index - 1) == shared.TOKEN_DOT }
     ends_statement(kind)
 }
 
-line_break_event_known: fn(source: [U8], facts: [Int], previous: Int, previous_kind: Int, index: Int, kind: Int) -> Int {
+// A leading `-` at line start touching its operand (`-1`, `-x`, `-(a)`) begins
+// a new unary expression rather than subtracting from the previous line
+// (`emit2(...)\n-1`). A spaced `- b` keeps multi-line binary subtraction.
+unary_minus_starts_at: fn(facts: [shared.RawFact], index: Int) -> Bool {
+    next: index + 1
+    if next >= facts.len() { return false }
+    facts[index].end == facts[next].start
+}
+
+line_break_event_known: fn(source: [U8], facts: [shared.RawFact], previous: Int, previous_kind: Int, index: Int, kind: Int) -> Int {
     if kind == shared.TOKEN_LBRACE {
         if tuple_rename_starts_at(facts, index) || (previous_kind != shared.TOKEN_RBRACE && record_value_starts_at(facts, index)) {
             return 1
@@ -427,6 +413,9 @@ line_break_event_known: fn(source: [U8], facts: [Int], previous: Int, previous_k
     if (kind == shared.TOKEN_CARET || kind == shared.TOKEN_TILDE) && place_mark_starts_at(facts, index) {
         return 1
     }
+    if kind == shared.TOKEN_MINUS && unary_minus_starts_at(facts, index) {
+        return 1
+    }
     0
 }
 
@@ -435,7 +424,7 @@ line_break_event_known: fn(source: [U8], facts: [Int], previous: Int, previous_k
 // (a `;` lands at the end of `previous`), 2 splits a header from its `->` or
 // `{` (E0986). An authored `;` takes the same decision, so it stands exactly
 // where a line break would end the statement.
-line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+line_break_event: fn(source: [U8], facts: [shared.RawFact], previous: Int, index: Int) -> Int {
     if !ends_statement_at(facts, previous) { return 0 }
     line_break_event_known(source, facts, previous, shared.kind_at(facts, previous), index, shared.kind_at(facts, index))
 }
@@ -448,7 +437,7 @@ line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> I
 // is refused (E0447). The next code token is the first after `index` past
 // comments and further `;`; at the end of the source the `;` ends the
 // statement when a line break would.
-authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+authored_semicolon_event: fn(source: [U8], facts: [shared.RawFact], previous: Int, index: Int) -> Int {
     if previous < 0 { return 4 }
     if shared.kind_at(facts, previous) == shared.TOKEN_SEMI { return 5 }
     ^following: skip_comment_tokens(facts, index + 1)
@@ -456,7 +445,7 @@ authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: I
         following = skip_comment_tokens(facts, following + 1)
     }
     kind: shared.kind_at(facts, following)
-    accepted: if kind == shared.TOKEN_EOF || following * 4 >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
+    accepted: if kind == shared.TOKEN_EOF || following >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
     if accepted { 3 } else { 4 }
 }
 
@@ -470,32 +459,58 @@ split_spelling: fn(kind: Int) -> String {
 
 lex_with_terminators: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> shared.Lexed {
     ^tables: shared.token_tables()
-    ^facts: [Int]{}
-    if source.len() > 16 { facts.try_reserve(source.len() + 16) !! () }
+    ^facts: [shared.RawFact]{}
+    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
     scanned: shared.raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     tables.has_paste = scanned.has_paste
-    events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
-    lexed: shared.lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
+    lexed: shared.lex_payload_from_facts(source, facts, true, config_surface, allow_reserved_identifiers, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
     ^diagnostics: ^^lexed.diagnostics
     diagnostics.extend(terminator_diagnostics)
     shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}
+}
+
+lex_with_terminators_and_lines: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> {lexed: shared.Lexed, line_starts: [Int]} {
+    ^tables: shared.token_tables()
+    ^facts: [shared.RawFact]{}
+    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
+    ^line_starts: [Int]{}
+    scanned: shared.raw_token_facts_range_with_overrides_lines(source, config_surface, 0, source.len(), -1, [foundation.Span]{}, true, ^line_starts, ^facts)
+    tables.has_paste = scanned.has_paste
+    ^terminator_diagnostics: [foundation.Diagnostic]{}
+    lexed: shared.lex_payload_from_facts(source, facts, true, config_surface, allow_reserved_identifiers, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
+    ^diagnostics: ^^lexed.diagnostics
+    diagnostics.extend(terminator_diagnostics)
+    {lexed: shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}, line_starts: ^^line_starts}
 }
 
 lex: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, false, false) }
 
 lex_with_dsl_overrides: fn(source: [U8], dsl_overrides: [foundation.Span]) -> shared.Lexed {
     ^tables: shared.token_tables()
-    ^facts: [Int]{}
-    if source.len() > 16 { facts.try_reserve(source.len() + 16) !! () }
+    ^facts: [shared.RawFact]{}
+    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
     scanned: shared.raw_token_facts_range_with_overrides(source, false, 0, source.len(), -1, dsl_overrides, ^facts)
     tables.has_paste = scanned.has_paste
-    events: shared.terminator_events(source, facts)
     ^terminator_diagnostics: [foundation.Diagnostic]{}
-    lexed: shared.lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
+    lexed: shared.lex_payload_from_facts(source, facts, true, false, false, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
     ^diagnostics: ^^lexed.diagnostics
     diagnostics.extend(terminator_diagnostics)
     shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}
+}
+
+lex_with_dsl_overrides_and_lines: fn(source: [U8], dsl_overrides: [foundation.Span]) -> {lexed: shared.Lexed, line_starts: [Int]} {
+    ^tables: shared.token_tables()
+    ^facts: [shared.RawFact]{}
+    if source.len() > 16 { facts.try_reserve((source.len() >> 2) + 16) !! () }
+    ^line_starts: [Int]{}
+    scanned: shared.raw_token_facts_range_with_overrides_lines(source, false, 0, source.len(), -1, dsl_overrides, true, ^line_starts, ^facts)
+    tables.has_paste = scanned.has_paste
+    ^terminator_diagnostics: [foundation.Diagnostic]{}
+    lexed: shared.lex_payload_from_facts(source, facts, true, false, false, 0, 0, source.len(), scanned.has_non_ascii, scanned.has_gap_issue, ^tables, ^terminator_diagnostics)
+    ^diagnostics: ^^lexed.diagnostics
+    diagnostics.extend(terminator_diagnostics)
+    {lexed: shared.Lexed{tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^diagnostics}, line_starts: ^^line_starts}
 }
 
 lex_config: fn(source: [U8]) -> shared.Lexed { lex_with_terminators(source, true, false) }
@@ -598,31 +613,69 @@ statement_starts: fn(tokens: [shared.Token]) -> [Int] {
 }
 
 shared: module {
-// Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
-// check without a division on every call.
-kind_at: fn(facts: [Int], index: Int) -> Int {
-    if index < 0 || index * 4 >= facts.len() { return 0 }
-    facts[index * 4]
+kind_at: fn(facts: [RawFact], index: Int) -> Int {
+    if index < 0 || index >= facts.len() { return 0 }
+    Int{facts[index].kf & U32{255}}
 }
 
-terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
-    facts_len: facts.len()
+ends_statement_kind: fn(kind: Int) -> Bool {
+    ends_statement(kind)
+}
+
+newline_between_range: fn(source: [U8], start: Int, end: Int) -> Bool {
+    newline_between(source, start, end)
+}
+
+terminator_line_break_known: fn(source: [U8], facts: [RawFact], previous: Int, previous_kind: Int, index: Int, kind: Int) -> Int {
+    line_break_event_known(source, facts, previous, previous_kind, index, kind)
+}
+
+terminator_authored_semicolon: fn(source: [U8], facts: [RawFact], previous: Int, index: Int) -> Int {
+    authored_semicolon_event(source, facts, previous, index)
+}
+
+terminator_push_refused_semi: fn(at: Int, diagnostics: ^[foundation.Diagnostic]) {
+    diagnostics.push(
+        diagnostics_mod.diagnostic_from_registry(
+            "E0447",
+            Val(foundation.Span{start: at, end: at + 1}),
+            "A `;` can't stand here, because a line break here would not end the statement",
+            "A `;` means exactly a line break, so it stands only where a line break would end the statement; here the next line would continue this one, or nothing before it is a statement to end.",
+            "Remove the `;`, or finish the statement before it.",
+        ),
+    )
+}
+
+terminator_push_split_header: fn(kind: Int, start: Int, end: Int, diagnostics: ^[foundation.Diagnostic]) {
+    spelling: split_spelling(kind)
+    diagnostics.push(
+        diagnostics_mod.diagnostic_from_registry(
+            "E0986",
+            Val(foundation.Span{start: start, end: end}),
+            "`{spelling}` must stay on the same line as the closing `)`",
+            "an arrow, effect row, or opening block continues the header on its line",
+            "move `{spelling}` up to the `)` line",
+        ),
+    )
+}
+
+terminator_events: fn(source: [U8], facts: [RawFact]) -> [Int] {
+    fact_count: facts.len()
     ^events: [Int]{}
-    if facts_len > 32 { events.try_reserve(facts_len >> 2) !! () }
+    if fact_count > 8 { events.try_reserve(fact_count) !! () }
     ^last_code: -1
     ^last_code_kind: 0
     ^last_code_end: 0
     ^last_ends: false
     ^saw_ignored_semi: false
     ^index: 0
-    ^base: 0
-    #Raw("base + 4 <= facts_len == facts.len(), and 0 <= kind < 128 for ENDS_STATEMENT_TABLE") {
+    #Raw("index < fact_count == facts.len(), and 0 <= kind < 128 for ENDS_STATEMENT_TABLE") {
         #Unchecked(bounds) {
-            loop base + 4 <= facts_len {
-                kind: facts[base]
+            loop index < fact_count {
+                f: facts[index]
+                kind: Int{f.kf & U32{255}}
                 if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
                     index += 1
-                    base += 4
                     skip
                 }
                 if kind == TOKEN_EOF {
@@ -632,7 +685,6 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
                         events.push(last_code_end)
                     }
                     index += 1
-                    base += 4
                     skip
                 }
                 // Every authored `;` is an event and never lands as itself: an
@@ -641,27 +693,26 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
                     event: authored_semicolon_event(source, facts, last_code, index)
                     events.push(event)
                     events.push(index)
-                    events.push(facts[base + 1])
+                    events.push(Int{f.start})
                     if event == 3 {
                         last_code = index
                         last_code_kind = TOKEN_SEMI
-                        last_code_end = facts[base + 2]
+                        last_code_end = Int{f.end}
                         last_ends = false
                         saw_ignored_semi = false
                     } else {
                         saw_ignored_semi = true
                     }
                     index += 1
-                    base += 4
                     skip
                 }
                 if last_ends {
-                    start: facts[base + 1]
+                    start: Int{f.start}
                     if start > last_code_end {
                         has_nl: if saw_ignored_semi {
                             newline_between(source, start: last_code_end, end: start)
                         } else {
-                            (facts[base + 3] & FACT_AFTER_NEWLINE) != 0
+                            ((Int{f.kf} >> 8) & FACT_AFTER_NEWLINE) != 0
                         }
                         if has_nl {
                             event: line_break_event_known(source, facts, last_code, last_code_kind, index, kind)
@@ -684,14 +735,13 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
                 saw_ignored_semi = false
                 last_code = index
                 last_code_kind = kind
-                last_code_end = facts[base + 2]
+                last_code_end = Int{f.end}
                 last_ends = if kind == TOKEN_STAR {
-                    base >= 4 && facts[base - 4] == TOKEN_DOT
+                    index > 0 && Int{facts[index - 1].kf & U32{255}} == TOKEN_DOT
                 } else {
                     kind >= 0 && kind < 128 && ENDS_STATEMENT_TABLE[kind] != (U8{0})
                 }
                 index += 1
-                base += 4
             }
         }
     }
@@ -715,7 +765,7 @@ terminator_events_take_fact: fn(events: [Int], event_index: Int, raw_index: Int)
 // authored `;` as the same zero-width terminator at its own position), the
 // E0986 diagnostic of a split header, or the E0447 diagnostic of a refused
 // `;`. Returns the index of the first later event.
-terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_index: Int, tokens: ^[Token], diagnostics: ^[foundation.Diagnostic]) -> Int {
+terminator_events_apply: fn(facts: [RawFact], events: [Int], event_index: Int, raw_index: Int, tokens: ^[Token], diagnostics: ^[foundation.Diagnostic]) -> Int {
     ^at_event: event_index
     events_len: events.len()
     ^pos: event_index * 3
@@ -726,31 +776,10 @@ terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_i
             1 -> { tokens.push(token_synthetic(TOKEN_SEMI, foundation.Span{start: at, end: at})) }
             3 -> { tokens.push(token_authored_semicolon(at)) }
             5 -> {}
-            4 -> {
-                diagnostics.push(
-                    diagnostics_mod.diagnostic_from_registry(
-                        "E0447",
-                        Val(foundation.Span{start: at, end: at + 1}),
-                        "A `;` can't stand here, because a line break here would not end the statement",
-                        "A `;` means exactly a line break, so it stands only where a line break would end the statement; here the next line would continue this one, or nothing before it is a statement to end.",
-                        "Remove the `;`, or finish the statement before it.",
-                    ),
-                )
-            }
+            4 -> { terminator_push_refused_semi(at, ^diagnostics) }
             else -> {
-                kind: kind_at(facts, raw_index)
-                start: facts[raw_index * 4 + 1]
-                end: facts[raw_index * 4 + 2]
-                spelling: split_spelling(kind)
-                diagnostics.push(
-                    diagnostics_mod.diagnostic_from_registry(
-                        "E0986",
-                        Val(foundation.Span{start: start, end: end}),
-                        "`{spelling}` must stay on the same line as the closing `)`",
-                        "an arrow, effect row, or opening block continues the header on its line",
-                        "move `{spelling}` up to the `)` line",
-                    ),
-                )
+                f: facts[raw_index]
+                terminator_push_split_header(Int{f.kf & U32{255}}, Int{f.start}, Int{f.end}, ^diagnostics)
             }
         }
         at_event += 1

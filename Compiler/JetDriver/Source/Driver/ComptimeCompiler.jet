@@ -227,21 +227,67 @@ entry_root_sources: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [shared4.A
     held
 }
 
-priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> evaluated_values.CompilerQueryHost {
+priv CompilerPrep: struct {
+    directories: [String:Int],
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    files: shared4.ComptimeFiles,
+    core_sources: [shared4.CoreSource],
+}
+
+priv comptime_compiler_build_directories: fn(authorized_sources: shared4.AuthorizedSourceSnapshot) -> [String:Int] {
     ^directories: [String:Int]{}
-    loop (ri, root) in request.authorized_sources.roots {
+    loop (ri, root) in authorized_sources.roots {
         loop (di, listing) in root.directories {
             if !directories.has_key(listing.path) { directories[listing.path.copy()] = (ri << 32) | di }
+        }
+    }
+    directories
+}
+
+priv comptime_compiler_prepare_parallel: fn(
+    authorized_sources: shared4.AuthorizedSourceSnapshot,
+    core_sources_in: [shared4.CoreSource],
+) -> CompilerPrep {
+    ^directories: [String:Int]{}
+    ^snapshot: shared4.AuthorizedSourceSnapshot{entry_root_identity: "", entry_path: "", roots: [shared4.AuthorizedSourceRoot]{}}
+    ^files: shared4.ComptimeFiles{paths: [String:Int]{}}
+    ^core_sources: [shared4.CoreSource]{}
+    compiler_build_group: #Task(.Group) {
+        snap_task: #Task authorized_sources.copy()
+        files_task: #Task shared4.comptime_files(authorized_sources)
+        dirs_task: #Task comptime_compiler_build_directories(authorized_sources)
+        core_sources = shared4.core_sources_clone(core_sources_in)
+        snapshot = threads.compiler_threads_joined(^^snap_task)
+        files = threads.compiler_threads_joined(^^files_task)
+        directories = threads.compiler_threads_joined(^^dirs_task)
+    }
+    CompilerPrep{
+        directories: ^^directories,
+        snapshot: ^^snapshot,
+        files: ^^files,
+        core_sources: ^^core_sources,
+    }
+}
+
+priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> evaluated_values.CompilerQueryHost {
+    prep: if threads.compiler_threads_limit(request.compiler_threads) >= 2 {
+        comptime_compiler_prepare_parallel(request.authorized_sources, request.core_sources)
+    } else {
+        CompilerPrep{
+            directories: comptime_compiler_build_directories(request.authorized_sources),
+            snapshot: request.authorized_sources.copy(),
+            files: shared4.comptime_files(request.authorized_sources),
+            core_sources: shared4.core_sources_clone(request.core_sources),
         }
     }
     context: Context2{
         root: shared4.entry_root_path(request.authorized_sources),
         facts: Facts{
-            snapshot: request.authorized_sources.copy(),
-            files: shared4.comptime_files(request.authorized_sources),
-            directories: ^^directories,
+            snapshot: ^^prep.snapshot,
+            files: ^^prep.files,
+            directories: ^^prep.directories,
             canonical_effects: request.canonical_effects.copy(),
-            core_sources: shared4.core_sources_clone(request.core_sources),
+            core_sources: ^^prep.core_sources,
             host_facts: request.host_facts.copy(),
             compiler_threads: request.compiler_threads.copy(),
             purposes: purposes,

@@ -1,0 +1,36 @@
+# The same three checked files on each side. Only the leaf changes. Adding
+# a defaulted argument invalidates its direct caller without breaking it.
+mkdir: base
+mkdir: head
+write: base/package.jet = "name: \"review_fixture\"\nversion: \"0.1.0\"\nedition: \"2026\"\n"
+copy: {work}/base/package.jet head/package.jet
+write: base/run.jet = "run: fn() { print(mid()) }\n"
+copy: {work}/base/run.jet head/run.jet
+write: base/mid.jet = "mid: fn() -> Int { leaf() }\n"
+copy: {work}/base/mid.jet head/mid.jet
+write: base/leaf.jet = "leaf: fn() -> Int { 42 }\n"
+write: head/leaf.jet = "leaf: fn() -> Int { 40 + 2 }\n"
+step: jet review {work}/base/run.jet {work}/head/run.jet --json
+exit: 0
+stdout: ~ "\"public_contracts\":{\"declarations\":[]" # no contract delta
+stdout: ~ "\"kind\":\"body_changed\"" # changed implementation
+stdout: ~ "\"checker_work\":[\"fn:leaf.leaf\"]" # no caller invalidation
+stdout: ~ "\"semantic_dependencies\":[\"fn:mid.mid\",\"fn:run.run\"]" # both callers still depend on the meaning
+stdout: ~ "\"runtime_reachability\":\"unknown\"" # never measured
+write: head/leaf.jet = "leaf: fn(value: Int{42}) -> Int { value }\n"
+step: jet review {work}/base/run.jet {work}/head/run.jet --json
+exit: 0
+stdout: ~ "\"kind\":\"signature_changed\"" # signature wins over simultaneous edits to its body
+stdout: ~ "\"checker_work\":[\"fn:leaf.leaf\",\"fn:mid.mid\"]" # only the direct caller needs a contract recheck
+stdout: ~ "\"checked_breaks\":[],\"potentially_affected\":[\"fn:mid.mid\",\"fn:run.run\"]" # no false break for a compatible change
+stdout: ~ "\"runtime_reachability\":\"unknown\"" # not a runtime closure
+write: head/leaf.jet = "leaf: fn() -> Int { // note\n    42\n}\n"
+step: jet review {work}/base/run.jet {work}/head/run.jet --json
+exit: 0
+stdout: ~ "\"semantic_ops\":[]" # comment and whitespace change revision, not meaning
+stdout: ~ "\"checker_work\":[]" # no semantic invalidation
+stdout: ~ "\"receipt_binding\":" # snapshot is still bound to the inputs
+stdout: ~ "\"checked_behavior\":" # behavior stays separate
+stdout: ~ "\"evidence_and_proofs\":" # no proof inferred
+stdout: ~ "\"unknown_and_incomparable\":" # unknown scope survives
+stdout: ~ "\"measured_observations\":" # no measured claims

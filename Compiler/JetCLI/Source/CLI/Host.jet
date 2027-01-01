@@ -232,14 +232,15 @@ compile_core_check: fn(core: String, folder: String, color: Bool, quiet: Bool, t
     scratch: cli_files.temp_dir("jet-check-core") !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't create a scratch directory for the Core entry: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     entry: "{scratch.path}/core.jet"
     cli_files.write(entry, source) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't write the Core entry `{entry}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
-    prepared: if shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true) == {
-        .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
+    snapshotted_core: shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true)
+    prepared: if ^^snapshotted_core == {
+        .Refused(refusal) -> shared5.Prepared.Refused{output: ^^refusal}
         .Held(held) -> {
             // The entry lies outside Core and is compiled alone, so Core's
             // `layers:` table reaches the compile as a workspace's does.
-            ^snapshot: held
+            ^snapshot: ^^held
             snapshot.workspace_manifest = Val(source_documents.SourceDocument{path: manifest, source: manifest_text})
-            shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Check, Val(core), "", None, true)
+            shared5.prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Check, Val(core), "", None, true)
         }
     }
     compiled: shared5.compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", false, true)!
@@ -301,7 +302,7 @@ check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool
         if trace_sink == .Val(sink) { sink.end("sources", shared5.snapshot_file_count(merged)) }
         pending = [Int]{}
         if members.len() == 0 { break }
-        prepared: shared5.prepare_request(merged, color, threads, shared4.CompileMode.Check)
+        prepared: shared5.prepare_request_owned(^^merged, color, threads, shared4.CompileMode.Check)
         compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: finish, release_state_aside: !finish)!
         if ^^compiled == {
             // The request every member shares was refused: it is said once.
@@ -1098,7 +1099,9 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
         sink.end("native.link", input_count)
         sink.progress("counters.native.link.bytes", executable.tail.len(), -1)
     }
+    if trace_sink == .Val(sink) { sink.begin("native.finish", "", -1, -1) }
     if errors.len() > 0 {
+        if trace_sink == .Val(sink) { sink.end("native.finish", -1) }
         if native_unprovided(foreign_link, undefined, errors) == .Val(message) {
             return NativeLinkStatus.Failed{failure: shared5.NativeFailure.Foreign{message: message}}
         }
@@ -1120,6 +1123,7 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
     })
     with_command: shared5.native_with_command(^^executable, result.command_record)
     out_exe = native_with_plugin_parts(^^with_command, has_plugin_load, plugin_needs, plugin_sources)
+    if trace_sink == .Val(sink) { sink.end("native.finish", -1) }
     NativeLinkStatus.Image
 }
 
@@ -1166,13 +1170,13 @@ native_unprovided: fn(facts: shared4.ForeignLinkFacts, undefined: [String], erro
 // package's `authority.needs` ceiling) and `jet.plugin.sources` (the names
 // and SHA-256 digests of the embedded Component inputs in link order).
 native_with_plugin_parts: fn(executable: ^^backend.X64Executable, has_plugin_load: Bool, needs: [String], sources: [String]) -> backend.X64Executable {
+    if !has_plugin_load || executable.image_end != 0 || executable.tail.len() < 64 { return ^^executable }
     ^exe: ^^executable
-    if !has_plugin_load || exe.image_end != 0 || exe.tail.len() < 64 { return exe }
     translator_path: cli_sys.executable()
     needs_text: needs.join("\n")
     // An image that can't take the parts stays as it was linked.
     elf.x64_executable_append_parts(^exe.tail, [String]{"jet.plugin.translator", "jet.plugin.needs", "jet.plugin.sources"}, [[U8]]{translator_path.bytes(), needs_text.bytes(), sources.join("\n").bytes()}) !! ()
-    exe
+    ^^exe
 }
 
 // The symbol store of the package at `root`, where a split link's side
@@ -1554,16 +1558,13 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     }
     ^built: shared5.native_program_kept(result, lowering, harness, options, runtime, ^census, file, root, ^core_kept, fenced: fenced, program_only: closed && log_names.len() == 0, incremental: config)
     if built.failure == .Val(failure) { return native_object_failure(failure) }
-    ^program: ^^built.program
+    if trace_sink == .Val(sink) { sink.begin("native.pre_x64", "", -1, -1) }
+    program: ^^built.program
     built.program = shared3.module_new()
-    // copy: the image's record gains its companions; the caller keeps its own.
-    ^sources: resolve_pending_digests(recorded, pending_digests)
-    unwritten: shared5.write2(root, built.companions, ^sources, result.build_log)
-    if unwritten != "" { return native_object_failure(shared5.NativeFailure.Write{what: unwritten}) }
-    program.debug_sources = ^^sources
     function_count: program.functions.len()
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: shared5.memory_available2()}
     use_x64_inc: !closed && (!program.fast_o0 || config.compare)
+    if trace_sink == .Val(sink) { sink.end("native.pre_x64", function_count) }
     if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
     ^compiled: if !use_x64_inc {
         shared3.x64_compile_module_logged(program, threads, log_names, trace_sink, program_only: log_names.len() == 0, kept: core_kept)
@@ -1578,10 +1579,17 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
         problem: emit_log_report(compiled.log)
         if problem != "" { shared4.record2(^census, "-", "ir.x64", "emit-log", problem) }
     }
+    // Resolve background SHA-256 digests and write companions after `ir.x64`
+    // so digest hashing overlaps `ir.build`, `ir.opt`, and `ir.x64` without
+    // stalling x64 selection. `debug_sources` is only read in `ir.object`.
+    ^sources: resolve_pending_digests(recorded, pending_digests)
+    unwritten: shared5.write2(root, built.companions, ^sources, result.build_log)
+    if unwritten != "" { return native_object_failure(shared5.NativeFailure.Write{what: unwritten}) }
+    compiled.program.debug_sources = ^^sources
     if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
-    hot_missing: x64_module.x64_hot_order(^compiled, hot)
+    hot_missing: x64_module.x64_hot_order(^compiled, hot, trace_sink: trace_sink)
     debug_info: build_options.options_value(options, "debug_info") != "false"
-    object: if direct { x64_module.x64_link_sections(compiled, debug_info) } else { x64_module.x64_object(compiled, debug_info) }
+    object: if direct { x64_module.x64_link_sections(compiled, debug_info, trace_sink: trace_sink) } else { x64_module.x64_object(compiled, debug_info, trace_sink: trace_sink) }
     if trace_sink == .Val(sink) {
         sink.end("ir.object", function_count)
         sink.progress("counters.ir.object.bytes", object.bytes.len(), -1)
@@ -1914,13 +1922,6 @@ compile_release: fn(checked: ^^CheckedTarget) {
     released.detach()
 }
 
-// Offload an owned source snapshot onto a detached release task so teardown
-// never stalls the build's critical path or process exit.
-priv release_snapshot_aside: fn(snapshot: ^^shared4.AuthorizedSourceSnapshot) {
-    released: #Task ^^snapshot { snapshot.roots.len() }
-    released.detach()
-}
-
 // In-flight `source_digests` computation overlapped with `build_input_set`,
 // `ir.build`, and `ir.opt`, materialized once on first consumer demand.
 PendingDigests: struct {
@@ -2054,6 +2055,7 @@ priv source_has_code_on_marker: fn(source: String) -> Bool {
                 skip
             }
         }
+        if b == U8{96} { return true }
         if b == U8{34} {
             if i + 2 < n && bytes[i + 1] == U8{34} && bytes[i + 2] == U8{34} { return true }
             if i > 0 && (bytes[i - 1] == U8{114} || bytes[i - 1] == U8{98}) { return true }
@@ -2080,7 +2082,8 @@ priv source_has_code_on_marker: fn(source: String) -> Bool {
             }
         }
         if b == U8{35} && i + 2 < n && bytes[i + 1] == U8{79} && bytes[i + 2] == U8{110} {
-            return true
+            next_is_ident: i + 3 < n && ((bytes[i + 3] >= U8{65} && bytes[i + 3] <= U8{90}) || (bytes[i + 3] >= U8{97} && bytes[i + 3] <= U8{122}) || (bytes[i + 3] >= U8{48} && bytes[i + 3] <= U8{57}) || bytes[i + 3] == U8{95})
+            if !next_is_ident { return true }
         }
         i += 1
     }
@@ -2098,12 +2101,18 @@ priv fast_moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [tool_
 }
 
 compile_build: fn(file: String, source: String, color: Bool, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: shared5.TraceSink?, finish: Bool{true}, notice: String{""}) -> verbs.VerbOutput Err! {
+    if trace_sink == .Val(sink) { sink.begin("cli.startup", "", -1, -1) }
     members: shared5.build_workspace_members(file, color, options, threads, invocation, options.locked, trace_sink)!
-    if members.exit_code != verbs.EXIT_OK2 { return members }
-    // A workspace index without its own `run: fn` is built once its members are.
-    if shared5.top_level_function_lines(source, "run").len() == 0 && shared5.workspace_index_of(file, color) != None {
+    if members.exit_code != verbs.EXIT_OK2 {
+        if trace_sink == .Val(sink) { sink.end("cli.startup", -1) }
         return members
     }
+    // A workspace index without its own `run: fn` is built once its members are.
+    if shared5.top_level_function_lines(source, "run").len() == 0 && shared5.workspace_index_of(file, color) != None {
+        if trace_sink == .Val(sink) { sink.end("cli.startup", -1) }
+        return members
+    }
+    if trace_sink == .Val(sink) { sink.end("cli.startup", -1) }
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     snapshotted: shared5.prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color)
@@ -2232,17 +2241,16 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             }
         }
     }
-    if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
-    pending: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
-    dw_save_path: if dw_eligible { dev_world.graph_path(inc_dir, target_binary) } else { "" }
-    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
-    if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
     // Fast-skip `#On` that only appear inside comments/strings so cold builds
     // don't serially re-parse huge entry files, and leave `build_core_bound`
     // uncomputed when None so `executable_request` overlaps Core verification
     // with `output_hooked` and `core.jci` header lending in one `#Task(.Group)`.
     cached_moment_hooks: fast_moment_hooks(snapshot)
-    release_snapshot_aside(^^snapshot)
+    if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
+    pending: shared5.prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Program)
+    dw_save_path: if dw_eligible { dev_world.graph_path(inc_dir, target_binary) } else { "" }
+    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
+    if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None }, known_moment_hooks: Val(cached_moment_hooks))!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
@@ -3557,7 +3565,7 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
             inc_dir = shared5.dir2(shared5.root3(held))
             // The cache would reopen the cases file to key the plan.
             if !cases && inc_dir != "" { cache_key = shared5.inc_test_key(compiler_id, file, build_dir, color, verbose, options, held) }
-            shared5.prepare_request(held, color, threads, shared4.CompileMode.Test)
+            shared5.prepare_request_owned(^^held, color, threads, shared4.CompileMode.Test)
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", shared5.prepared_file_count(prepared)) }
@@ -3905,13 +3913,14 @@ compile_core_test: fn(file: String, source: String, path: String, color: Bool, v
         doctests.push(doctest_file)
     }
     ^measure: shared5.Plan3?{None}
-    prepared: if shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true) == {
-        .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
+    snapshotted_core_test: shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true)
+    prepared: if ^^snapshotted_core_test == {
+        .Refused(refusal) -> shared5.Prepared.Refused{output: ^^refusal}
         .Held(snapshot) -> {
             if options.measure {
                 measure = Val(shared5.plan4(snapshot, false, options.profile))
             }
-            shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Test, Val(file), path, tested, true)
+            shared5.prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Test, Val(file), path, tested, true)
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", shared5.prepared_file_count(prepared)) }
@@ -4777,7 +4786,7 @@ plan_allows_attach: fn(plan: shared5.Plan4) -> Bool {
     if plan == {
         .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Output(_, _, _, _) -> false
         .NativeSource(_, _, run, _, _) -> !run
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> true
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> true
     }
 }
 
@@ -5414,7 +5423,7 @@ main2: fn(args: [String]) Err! {
 plan_settles: fn(plan: shared5.Plan4) -[Env]> Bool {
     if plan == {
         .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) -> shared5.runtime_embedded()
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
     }
 }
 
@@ -6114,9 +6123,10 @@ compile_core_file_check: fn(file: String, source: String, path: String, color: B
     scratch: cli_files.temp_dir("jet-check-core") !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't create a scratch directory for the Core entry: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     entry: "{scratch.path}/core_check.jet"
     cli_files.write(entry, core_test_source(file, path)) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't write the Core entry `{entry}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
-    prepared: if prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true) == {
-        .Refused(refusal) -> Prepared.Refused{output: refusal}
-        .Held(snapshot) -> prepare_request(snapshot, color, threads, shared4.CompileMode.Check, Val(file), path, None, true)
+    snapshotted_core_file: prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true)
+    prepared: if ^^snapshotted_core_file == {
+        .Refused(refusal) -> Prepared.Refused{output: ^^refusal}
+        .Held(snapshot) -> prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Check, Val(file), path, None, true)
     }
     compiled: compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", false, false)!
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
@@ -6399,15 +6409,17 @@ runtime_part_file: fn(name: String) -[FS.Read, Env, FFI, State]> loader.X64Image
 core_facts2: fn(facts: [U8]) -> CoreFacts {
     ^read: CoreFacts{sealed: [String]{}, excluded: [String]{}, reasons: [String]{}}
     text: String.from_bytes(facts) !! return read
+    approx: facts.len() /% 64 + 16
+    read.sealed.try_reserve(approx) !! ()
     loop line in text.split("\n") {
-        columns: line.split("\t").to_list()
-        if columns.len() != 2 { skip }
-        if columns[1] == build_core.CORE_SEALED {
-            read.sealed.push(columns[0].copy())
+        cut: line.partition("\t")
+        if cut.sep == "" || cut.tail.contains("\t") { skip }
+        if cut.tail == build_core.CORE_SEALED {
+            read.sealed.push(cut.head.copy())
             skip
         }
-        read.excluded.push(columns[0].copy())
-        read.reasons.push(columns[1].copy())
+        read.excluded.push(cut.head.copy())
+        read.reasons.push(cut.tail.copy())
     }
     read
 }
@@ -6501,9 +6513,10 @@ ice_report: fn(summary: String, census: [shared4.Row]) -[FS, Env, Exec.Args, Sta
 // `.jet_command` section (Docs/Spec/Reference/interactive-tools.md "Command schemas and completions"), which `jet self completions --for`
 // reads without running the program; a compile with no record adds none.
 native_with_command: fn(executable: ^^backend.X64Executable, record: [U8]) -> backend.X64Executable {
+    if record.len() == 0 { return ^^executable }
     ^exe: ^^executable
-    if record.len() > 0 { runtime_pack.x64_executable_add_section(^exe, record_mod.ELF_SECTION, record) }
-    exe
+    runtime_pack.x64_executable_add_section(^exe, record_mod.ELF_SECTION, record)
+    ^^exe
 }
 
 // What native_write_hashed wrote: the failure that stopped it, and the
@@ -6785,6 +6798,7 @@ priv release_lowering_aside: fn(garbage: ^^LoweringGarbage) {
 
 native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, core_kept: ^[shared3_mod.CoreKept], roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
+    if trace_sink == .Val(sink) { sink.begin("native.prepare", "", -1, -1) }
     level: native_level(options)
     ^checked: ^^inputs
     ^checks: native_checks(result, ^checked, options, runtime)
@@ -6845,7 +6859,10 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
             }
         }
     }
-    if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
+    if trace_sink == .Val(sink) {
+        sink.end("native.prepare", checked.functions.len())
+        sink.begin("ir.build", "", -1, -1)
+    }
     ^built: if harness == .Val(plan) {
         build_tests.build_tests(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, plan, checks, result.compiler_threads)
     } else if core_kept.len() > 0 {
@@ -6853,7 +6870,10 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     } else {
         build_mod.program2(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, checked.entry_key ?? "", checks, result.compiler_threads, trace_sink)
     }
-    if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
+    if trace_sink == .Val(sink) {
+        sink.end("ir.build", built.program.functions.len())
+        sink.begin("ir.pre_opt", "", -1, -1)
+    }
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
         ice_trap(^census, ^built.program, failure.key, "ir.build", "unlowered", message)
@@ -6862,6 +6882,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // failed, ir_build_program) leaves nothing to link: its census rows are
     // the report.
     if built.program.functions.len() == 0 && built.failures.len() > 0 {
+        if trace_sink == .Val(sink) { sink.end("ir.pre_opt", 0) }
         return NativeProgram{program: shared3.module_new(), failure: Val(NativeFailure.Faulted)}
     }
     // A `jet build` image places each function a marker made whole in its
@@ -6881,6 +6902,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     guests: plugin_guest_bytes(built.program, root, ^^plugin_bytes)
     ^plugin_sources: [String]{}
     if plugin_verify_literal_guests(built.program, plugin_needs, guests, ^plugin_sources) == .Val(verify_failure) {
+        if trace_sink == .Val(sink) { sink.end("ir.pre_opt", -1) }
         return NativeProgram{program: shared3.module_new(), failure: Val(NativeFailure.Plugin{what: verify_failure})}
     }
     link.link(^built.program, root, plugin_needs, verified: Val(guests))
@@ -6895,6 +6917,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // A runtime call the runtime does not export would fail the whole link;
     // its function fails here instead, like any construct the builder rejects.
     if runtime.failure == .Val(failure) {
+        if trace_sink == .Val(sink) { sink.end("ir.pre_opt", -1) }
         return NativeProgram{program: shared3.module_new(), failure: Val(failure.copy())}
     }
     // Each runtime call the C closure doesn't define, true once the runtime's
@@ -6959,15 +6982,18 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // The memory term is read now: the compile before this holds most of it.
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: memory_available2()}
     opt_options: opt_options2(level, options)
+    if trace_sink == .Val(sink) { sink.end("ir.pre_opt", built.program.functions.len()) }
     before_opt: census.len()
     native_optimize(^built.program, opt_options, threads, ^census, trace_sink, program_only, incremental)
     if census.len() > before_opt {
         return NativeProgram{program: shared3.module_new(), failure: Val(NativeFailure.Faulted)}
     }
+    if trace_sink == .Val(sink) { sink.begin("ir.post_opt", "", -1, -1) }
     // The census of the marked calls this tier's passes left (JetIR
     // OptInline.jet ir_opt_marked_calls): Compiler/test.jet's `inline_census`
     // suite holds every build of Examples, Core and the compiler to 0.
-    if trace_sink == .Val(sink) {
+    // Skip the full IR instruction sweep at O0 unless `--phase-counters` is on.
+    if trace_sink == .Val(sink) && (level > 0 || control_on("phase_counters")) {
         sink.progress("counters.ir.opt.marked_calls", opt_inline.opt_marked_calls(built.program), -1)
     }
     built.program.single_thread = if level <= 0 && !any_unexported { single_thread_called(built.program, called, runtime, closure_symbols) } else { single_thread(built.program, runtime, closure_symbols) }
@@ -6983,6 +7009,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     if incremental.cache_dir != "" && incremental.compiler_identity != "" && !incremental.compare && level <= 0 && harness == None {
         dp_meta = Val(dev_patch.capture_program_meta(built.program))
     }
+    if trace_sink == .Val(sink) { sink.end("ir.post_opt", built.program.functions.len()) }
     program: ^^built.program
     built.program = shared3.module_new()
     NativeProgram{program: ^^program, plugin_sources: ^^plugin_sources, failure: None, companions: ^^companions, dev_patch_meta: ^^dp_meta}
@@ -7550,8 +7577,8 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                 { sender: digest_tx, receiver: digest_rx }: channel<[emission.X64DebugSource]>(capacity: 1)
                 box: Shared{PendingDigests{rx: Val(digest_rx)}}
                 pending_box = Val(box)
-                raw_digest_threads: threads_mod.compiler_threads_limit(result.compiler_threads) /% 4
-                digest_cap: if raw_digest_threads < 1 { 1 } else if raw_digest_threads > 4 { 4 } else { raw_digest_threads }
+                raw_digest_threads: threads_mod.compiler_threads_limit(result.compiler_threads) /% 8
+                digest_cap: if raw_digest_threads < 1 { 1 } else if raw_digest_threads > 2 { 2 } else { raw_digest_threads }
                 digest_threads: threads_mod.CompilerThreads{cap: Val(digest_cap), cores: digest_cap, memory_available: result.compiler_threads.memory_available.copy()}
                 build_digest_group: #Task(.Group) {
                     digest_task: #Task compute_build_digests(snapshot, digest_threads, digest_tx)
@@ -8312,7 +8339,7 @@ write_output: fn(output: verbs.VerbOutput) {
 // The plans whose compile the `--trace` control traces.
 plan_compiles: fn(plan: Plan4) -> Bool {
     if plan == {
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
         .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .LockedBuild(_, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .Jobs(_, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(.Engine(_, _, _)) | .InspectB(.Env(_, _, _, _, _, .None)) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
     }
 }
@@ -8327,7 +8354,7 @@ locked_plan: fn(plan: ^^Plan4) -> Plan4 {
             locked.locked = true
             return Plan4.Build{file: ^^file, source: ^^source, color: color, options: locked, threads: threads, invocation: ^^invocation, notice: ^^notice, json: json, sbom: sbom, quiet: quiet, verbose: verbose}
         }
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan
 }
@@ -8400,9 +8427,9 @@ execute: fn(plan: ^^Plan4, trace_sink: TraceSink?{None}, finish: Bool{true}) -> 
             write_notice(notice)
             output = dev_web_loop(file, color, options, threads, invocation, port, trace_sink)!
         }
-        .DevCanvas(file, _, color, host, port, notice) -> {
+        .DevCanvas(file, _, color, host, port, notice, auth_file) -> {
             write_notice(notice)
-            output = dev_canvas_loop(file, color, host, port)!
+            output = dev_canvas_loop(file, color, host, port, auth_file)!
         }
         .Jobs(file, color, json, notice) -> {
             write_notice(notice)

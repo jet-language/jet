@@ -2,8 +2,10 @@
 // program's constants, and what a record's field gets when a literal leaves it
 // out. JetIR's JoinValues.jet writes their bytes; nothing is generated for them.
 use {
+    comptime_mod: jet_foundation.comptime_mod
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
+    threads_mod: jet_foundation.threads
     types: jet_foundation.types
 }
 
@@ -68,9 +70,18 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
     }
     ^seen: [loop _ in out.ty { false }]
     ^wanted: [Int]{}
-    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted) } }
+    loop pi in 0..<parts.len() {
+        loop bi in 0..<parts[pi].bodies.len() {
+            core_values_named(parts[pi].bodies[bi].body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted)
+        }
+    }
     wanted.sort()
     ^tree_of: [Int:Int]{}
+    ^synth: foundation.ASTTables{}
+    ^synth_tree_idx: -1
+    ^dummy_names: names_mod.name_table()
+    ^pure_cache: CorePureEvalCache{}
+    ^pure_ready: false
     shared5.body_reset(^worker.body, facts.names.texts.len())
     ^next: 0
     loop next < wanted.len() {
@@ -84,10 +95,22 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
             if graph.modules[place.at_module].program.items[place.item] == {
                 .Const(def) -> {
                     if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
-                    if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(facts.program, out.ty[row], numbers) {
-                        out.ran[row] = numbers
-                        out.has_run[row] = true
-                        skip
+                    if landed.get(facts.const_symbol[row].id) == .Val(value) {
+                        if core_value_numbers(value) == .Val(numbers) && core_numbers_fit(facts.program, out.ty[row], numbers) {
+                            out.ran[row] = numbers
+                            out.has_run[row] = true
+                            skip
+                        }
+                        emitted: core_emit_landed_value(^worker.body, ^synth, facts.names, ^dummy_names, false, facts.program, out.ty[row], value, 12)
+                        if emitted >= 0 {
+                            if synth_tree_idx < 0 {
+                                synth_tree_idx = out.trees.len()
+                                out.trees.push(foundation.ASTTables{})
+                            }
+                            out.tree[row] = synth_tree_idx
+                            out.node[row] = emitted
+                            skip
+                        }
                     }
                     if def.resolved_output != None || def.is_comptime { skip }
                     node = Val(Int{def.value.id})
@@ -100,8 +123,9 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
             if p_idx >= 0 && p_idx < param_mod.len() && p_idx < facts.program.param_default.len() {
                 mod_idx = param_mod[p_idx]
                 raw: facts.program.param_default[p_idx]
-                if mod_idx >= 0 && mod_idx < graph.modules.len() && raw != U32{0} && (raw & shared5.DEFAULT_CALLS) == U32{0} {
-                    node = Val(Int{raw})
+                expr_id: raw & ~shared5.DEFAULT_CALLS
+                if mod_idx >= 0 && mod_idx < graph.modules.len() && expr_id != U32{0} {
+                    node = Val(Int{expr_id})
                 }
             }
         }
@@ -114,88 +138,348 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
         }
         first: worker.body.node_kind.len()
         checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[mod_idx], facts.names, graph.modules[mod_idx].program.tables, U32{written}, out.ty[row])
-        if checked < 0 || worker.body.reports.len() > 0 {
-            worker.body.reports.clear()
+        ^needs_pure: checked < 0 || shared5.tells_error(worker.body)
+        if !needs_pure {
+            loop nk_i in first..checked {
+                nk_v: worker.body.node_kind[nk_i]
+                if nk_v == shared5.NODE_CALL || nk_v == shared5.NODE_METHOD || nk_v == shared5.NODE_CALLED || nk_v == shared5.NODE_CHOICE || nk_v == shared5.NODE_FALLBACK {
+                    needs_pure = true
+                    break
+                }
+            }
+        }
+        worker.body.reports.clear()
+        if needs_pure {
+            if !pure_ready {
+                ^c_mod_p: [loop _ in 0..<out.constants { -1 }]
+                ^c_item_p: [loop _ in 0..<out.constants { -1 }]
+                loop ci in 0..<out.constants {
+                    c_mod_p[ci] = at[ci].at_module
+                    c_item_p[ci] = at[ci].item
+                }
+                nf_p: at.len() - out.constants
+                ^f_mod_p: [loop _ in 0..<nf_p { -1 }]
+                ^f_item_p: [loop _ in 0..<nf_p { -1 }]
+                ^f_sub_p: [loop _ in 0..<nf_p { -1 }]
+                loop fi in 0..<nf_p {
+                    f_mod_p[fi] = at[out.constants + fi].at_module
+                    f_item_p[fi] = at[out.constants + fi].item
+                    f_sub_p[fi] = at[out.constants + fi].field
+                }
+                pure_cache = core_pure_eval_cache_new(graph, worker.program, facts.files, facts.names, facts.item_first, facts.item_row, c_mod_p, c_item_p, f_mod_p, f_item_p, f_sub_p)
+                pure_ready = true
+            }
+            if core_eval_pure_expr(graph, worker.program, facts.files, facts.names, facts.func_module, facts.const_symbol, facts.const_settled, facts.const_number, landed, ^pure_cache, mod_idx, U32{written}, out.ty[row]) == .Val(eval_v) {
+                emitted: core_emit_landed_value(^worker.body, ^synth, facts.names, ^dummy_names, false, worker.program, out.ty[row], eval_v, 12)
+                if emitted >= 0 {
+                    if synth_tree_idx < 0 {
+                        synth_tree_idx = out.trees.len()
+                        out.trees.push(foundation.ASTTables{})
+                    }
+                    out.tree[row] = synth_tree_idx
+                    out.node[row] = emitted
+                }
+            }
             skip
         }
         out.tree[row] = tree
         out.node[row] = checked
         core_values_named(worker.body, first, out.constants, out.param_default_base, [Bool]{}, out.ty, ^seen, ^wanted)
     }
+    if synth_tree_idx >= 0 { out.trees[synth_tree_idx] = ^^synth }
     out.program.push(^^worker.program)
     out.body.push(^^worker.body)
     out
 }
 
-// Direct-path variant of `core_values`: moves `facts.program` in place (zero
-// deep-copy of `Program`'s maps/tables) and only initializes `Body` scratch
-// tables when at least one non-settled constant or default needs checking.
-core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart], settled: [Bool]{[Bool]{}}) -> CoreValues {
-    ^at: [CoreValueAt]{}
-    ^fields: [CoreValueAt]{}
-    loop at_module in 0..<graph.modules.len() {
-        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
-        loop i in 0..<graph.modules[at_module].program.items.len() {
-            if graph.modules[at_module].program.items[i] == .Const(_) { at.push(CoreValueAt{at_module: at_module, item: i, field: -1}) }
-            if graph.modules[at_module].program.items[i] == .Struct(def) { loop k in 0..<def.fields.len() { fields.push(CoreValueAt{at_module: at_module, item: i, field: k}) } }
+priv core_values_named_range: fn(parts: [CorePart], constants: Int, param_default_base: Int, settled: [Bool], tys: [U32], from: Int, count: Int, workers: Int) -> [Int] {
+    if count <= 0 { return [Int]{} }
+    if count == 1 || workers <= 1 {
+        ^local_seen: [loop _ in tys { false }]
+        ^local_wanted: [Int]{}
+        loop pi in from..<(from + count) {
+            loop bi in 0..<parts[pi].bodies.len() {
+                core_values_named(parts[pi].bodies[bi].body, 0, constants, param_default_base, settled, tys, ^local_seen, ^local_wanted)
+            }
+        }
+        return local_wanted
+    }
+    mid: count /% 2
+    left_workers: workers /% 2
+    ^left: [Int]{}
+    ^right: [Int]{}
+    values_named_group: #Task(.Group) {
+        head: #Task core_values_named_range(parts, constants, param_default_base, settled, tys, from, mid, left_workers)
+        right = core_values_named_range(parts, constants, param_default_base, settled, tys, from + mid, count - mid, workers - left_workers)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+// Match the recursion budget of Join's static value writer.
+priv CORE_DIRECT_VALUE_DEPTH: 15
+
+// Eval represents an absent option as a clean failure. Adapt only typed
+// option slots on a private copy for the shared landed-value shape check.
+// A reported failure or a failure in a non-option slot must still fail.
+priv core_normalize_absent: fn(program: shared5.Program, names: names_mod.NameTable, ty: U32, value: ^foundation.TComptimeValue, depth: Int) {
+    if depth <= 0 || ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return }
+    kind: program.type_kind[Int{ty}]
+    if kind == shared5.KIND_OPTION {
+        if value == .Failed(.Clean(_)) {
+            value = foundation.TComptimeValue.Enum{type_name: "Option", variant: "None", args: [comptime_mod.TComptimeEnumArg]{}}
+        } else if value == .Present(inner) {
+            ^next_inner: inner.copy()
+            core_normalize_absent(program, names, program.type_row[Int{ty}], ^next_inner, depth - 1)
+            value = foundation.TComptimeValue.Present{value: ^^next_inner}
+        }
+        if value == .Enum(tname, variant, args) && variant == "Val" && args.len() == 1 {
+            ^next_args: args.copy()
+            core_normalize_absent(program, names, program.type_row[Int{ty}], ^next_args[0].value, depth - 1)
+            value = foundation.TComptimeValue.Enum{type_name: tname.copy(), variant: variant.copy(), args: ^^next_args}
+        }
+    } else if kind == shared5.KIND_ENUM {
+        if value == .Enum(tname, variant, args) {
+            name: names_mod.name_find(names, variant) ?? return
+            row: shared5.variant_row(program, ty, name.id)
+            if row < 0 { return }
+            first: Int{program.payload_start[row]}
+            end: Int{program.payload_start[row + 1]}
+            if args.len() != end - first { return }
+            ^next_args: args.copy()
+            loop i in 0..<next_args.len() {
+                ^part: first + i
+                if next_args[i].name == .Val(label) {
+                    key: names_mod.name_find(names, label) ?? return
+                    part = first
+                    loop part < end && program.payload_name[part] != key.id { part += 1 }
+                    if part == end { return }
+                }
+                core_normalize_absent(program, names, program.payload_type[part], ^next_args[i].value, depth - 1)
+            }
+            value = foundation.TComptimeValue.Enum{type_name: tname.copy(), variant: variant.copy(), args: ^^next_args}
+        }
+    } else if kind == shared5.KIND_LIST {
+        if value == .List(items) {
+            ^next_items: items.copy()
+            loop i in 0..<next_items.len() {
+                core_normalize_absent(program, names, program.type_row[Int{ty}], ^next_items[i], depth - 1)
+            }
+            value = foundation.TComptimeValue.List{values: ^^next_items}
+        }
+    } else if kind == shared5.KIND_STRUCT {
+        if value == .Struct(tname, fields) {
+            ^next_fields: fields.copy()
+            loop i in 0..<next_fields.len() {
+                name: names_mod.name_find(names, next_fields[i].name) ?? skip
+                field: shared5.field_row(program, ty, name.id)
+                if field >= 0 { core_normalize_absent(program, names, program.field_type[field], ^next_fields[i].value, depth - 1) }
+            }
+            value = foundation.TComptimeValue.Struct{type_name: tname.copy(), fields: ^^next_fields}
         }
     }
-    if at.len() != facts.program.const_type.len() || fields.len() > facts.program.field_name.len() || fields.len() > facts.program.field_type.len() || at.len() != facts.const_symbol.len() { return CoreValues{} }
+}
+
+// Retry only values named by otherwise eligible bodies. The batch evaluator
+// uses a shallower limit and restricts constant Int fields to tagged words.
+// Join starts at depth 15 and needs one more step to evaluate a numeric leaf.
+priv core_direct_value_ok: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], field: Bool, row: Int, ty: U32, values: ^[Int:foundation.TComptimeValue]) -> Bool {
+    index: facts.value_index
+    key: if field { facts.const_symbol.len() + row } else { row }
+    if field {
+        if row >= facts.value_fields || row >= facts.program.field_type.len() || facts.program.field_type[row] != ty { return false }
+        if row >= index.f_mod.len() || row >= index.f_item.len() || row >= index.f_sub.len() { return false }
+    } else {
+        if row >= facts.const_symbol.len() || row >= facts.program.const_type.len() || facts.program.const_type[row] != ty { return false }
+        if row >= index.c_mod.len() || row >= index.c_item.len() { return false }
+    }
+    if values.has_key(key) { return true }
+    mi: if field { index.f_mod[row] } else { index.c_mod[row] }
+    item: if field { index.f_item[row] } else { index.c_item[row] }
+    if mi < 0 || mi >= graph.modules.len() || item < 0 || item >= graph.modules[mi].program.items.len() { return false }
+    ^expr: U32{0}
+    ^result: foundation.TComptimeValue?{None}
+    if field {
+        if graph.modules[mi].program.items[item] == .Struct(def) {
+            sub: index.f_sub[row]
+            if sub < 0 || sub >= def.fields.len() { return false }
+            init: def.fields[sub].default ?? return false
+            expr = init.id
+        } else { return false }
+    } else if graph.modules[mi].program.items[item] == .Const(def) {
+        if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { return false }
+        result = landed.get(facts.const_symbol[row].id)
+        if result == None && (def.is_comptime || def.resolved_output != None) { return false }
+        expr = def.value.id
+    } else { return false }
+    from_landed: result != None
+    if !from_landed {
+        if index.fn_item.len() == 0 { return false }
+        ^memo: CorePureEvalMemo{}
+        ^env_names: [U32]{}
+        ^env_vals: [foundation.TComptimeValue]{}
+        ^budget: 16384
+        result = core_pure_eval_expr(graph, facts.program, facts.files, facts.names, facts.func_module, facts.const_symbol, facts.const_settled, facts.const_number, landed, index, ^memo, mi, expr, ty, ^env_names, ^env_vals, ^budget, 8)
+    }
+    ^value: result ?? return false
+    ^cache: [U8]{}
+    depth: if from_landed { CORE_DIRECT_VALUE_DEPTH } else { CORE_DIRECT_VALUE_DEPTH - 1 }
+    if !core_landed_fits(facts.program, facts.type_id, facts.names, ty, value, depth, ^cache, true) {
+        core_normalize_absent(facts.program, facts.names, ty, ^value, depth)
+        if !core_landed_fits(facts.program, facts.type_id, facts.names, ty, value, depth, ^cache, true) { return false }
+    }
+    if !from_landed { values[key] = ^^value }
+    true
+}
+
+// Direct-path variant of `core_values`: moves `facts.program` in place (zero
+// deep-copy of `Program`'s maps/tables), reuses pre-evaluated pure defaults
+// from `core_value_gates`, and slims only referenced non-pure module ASTTables
+// once in parallel.
+core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart], settled: [Bool]{[Bool]{}}) -> CoreValues {
+    ^pure_cache: replace(^facts.value_index, CorePureEvalCache{})
+    constants: pure_cache.c_mod.len()
+    fields: facts.value_fields
+    if constants != facts.program.const_type.len() || fields > facts.program.field_name.len() || fields > facts.program.field_type.len() || constants != facts.const_symbol.len() { return CoreValues{} }
     ^prog: replace(^facts.program, shared5.program_empty())
-    ^out: CoreValues{constants: at.len(), param_default_base: fields.len()}
+    ^out: CoreValues{constants: constants, param_default_base: fields}
     out.ty.extend(prog.const_type.copy())
-    out.ty.extend(prog.field_type[0..<fields.len()])
+    out.ty.extend(prog.field_type[0..<fields])
     loop pt in prog.param_type { out.ty.push(pt & shared5.PARAM_TYPE) }
     out.node = [loop _ in out.ty { -1 }]
     out.tree = [loop _ in out.ty { -1 }]
     out.ran = [loop _ in out.ty { [Int]{} }]
     out.has_run = [loop _ in out.ty { false }]
-    at.extend(^^fields)
-    ^param_mod: [loop _ in 0..<prog.param_type.len() { -1 }]
-    loop fn_row in 0..<facts.func_module.len() {
-        m_idx: facts.func_module[fn_row]
-        if m_idx < 0 || fn_row + 1 >= prog.func_start.len() { skip }
-        loop p in Int{prog.func_start[fn_row]}..<Int{prog.func_start[fn_row + 1]} {
-            if p < param_mod.len() { param_mod[p] = m_idx }
-        }
-    }
+    param_start: constants + fields
+    pool_w: if facts.pool_limit > 24 { 24 } else if facts.pool_limit < 1 { 1 } else { facts.pool_limit }
     ^seen: [loop _ in out.ty { false }]
     ^wanted: [Int]{}
-    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted) } }
+    if pool_w > 1 && parts.len() >= 2 {
+        nw: if parts.len() < pool_w { parts.len() } else { pool_w }
+        raw_wanted: core_values_named_range(parts, out.constants, out.param_default_base, settled, out.ty, 0, parts.len(), nw)
+        loop r in raw_wanted {
+            if !seen[r] {
+                seen[r] = true
+                wanted.push(r)
+            }
+        }
+    } else {
+        loop pi in 0..<parts.len() {
+            loop bi in 0..<parts[pi].bodies.len() {
+                core_values_named(parts[pi].bodies[bi].body, 0, out.constants, out.param_default_base, settled, out.ty, ^seen, ^wanted)
+            }
+        }
+    }
     wanted.sort()
-    ^tree_of: [Int:Int]{}
+    ^module_rows: [Int]{}
+    ^synth: foundation.ASTTables{}
+    ^synth_tree_idx: -1
+    empty_ro_names: names_mod.name_table()
+    ^pure_ready: pure_cache.fn_item.len() > 0
     ^body: shared5.body_new()
     ^body_ready: false
     ^next: 0
     loop next < wanted.len() {
         row: wanted[next]
         next += 1
+        // Fast path: reuse values already pure-evaluated in `core_value_gates` without
+        // slimming any module ASTTables or rebuilding `CorePureEvalCache`.
+        ^cached_pure: foundation.TComptimeValue?{None}
+        if row < out.constants {
+            cached_pure = facts.pure_const.get(row)
+        } else if row < param_start {
+            cached_pure = facts.pure_field.get(row - out.constants)
+        } else {
+            cached_pure = facts.pure_param.get(row - param_start)
+        }
+        if cached_pure == .Val(eval_v) {
+            if row < constants && eval_v == .Bytes(bs) {
+                out.ran[row] = [loop byte in bs { Int{byte} }]
+                out.has_run[row] = true
+                skip
+            }
+            if !body_ready {
+                if facts.plain_nominal.len() > 0 {
+                    body.plain_nominal = facts.plain_nominal.copy()
+                } else {
+                    shared5.plain_nominals(^body, prog)
+                }
+                shared5.body_reset(^body, facts.names.texts.len())
+                body_ready = true
+            }
+            emitted: core_emit_landed_value(^body, ^synth, empty_ro_names, ^facts.names, true, prog, out.ty[row], eval_v, CORE_DIRECT_VALUE_DEPTH)
+            if emitted >= 0 {
+                if synth_tree_idx < 0 {
+                    synth_tree_idx = out.trees.len()
+                    out.trees.push(foundation.ASTTables{})
+                }
+                out.tree[row] = synth_tree_idx
+                out.node[row] = emitted
+                skip
+            }
+        }
         ^mod_idx: -1
         ^node: Int?{None}
-        if row < at.len() {
-            place: at[row]
-            mod_idx = place.at_module
-            if graph.modules[place.at_module].program.items[place.item] == {
+        if row < param_start {
+            mod_idx = if row < constants { pure_cache.c_mod[row] } else { pure_cache.f_mod[row - constants] }
+            item: if row < constants { pure_cache.c_item[row] } else { pure_cache.f_item[row - constants] }
+            if mod_idx < 0 || item < 0 { skip }
+            if graph.modules[mod_idx].program.items[item] == {
                 .Const(def) -> {
                     if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
-                    if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(prog, out.ty[row], numbers) {
-                        out.ran[row] = numbers
-                        out.has_run[row] = true
-                        skip
+                    if landed.get(facts.const_symbol[row].id) == .Val(value) {
+                        if value == .Bytes(bs) && prog.type_kind[Int{out.ty[row]}] == shared5.KIND_LIST && prog.type_row[Int{out.ty[row]}] == shared5.TYPE_SIZED {
+                            out.ran[row] = [loop byte in bs { Int{byte} }]
+                            out.has_run[row] = true
+                            skip
+                        }
+                        if core_value_numbers(value) == .Val(numbers) && core_numbers_fit(prog, out.ty[row], numbers) {
+                            out.ran[row] = numbers
+                            out.has_run[row] = true
+                            skip
+                        }
+                        if !body_ready {
+                            if facts.plain_nominal.len() > 0 {
+                                body.plain_nominal = facts.plain_nominal.copy()
+                            } else {
+                                shared5.plain_nominals(^body, prog)
+                            }
+                            shared5.body_reset(^body, facts.names.texts.len())
+                            body_ready = true
+                        }
+                        emitted: core_emit_landed_value(^body, ^synth, empty_ro_names, ^facts.names, true, prog, out.ty[row], value, CORE_DIRECT_VALUE_DEPTH)
+                        if emitted >= 0 {
+                            if synth_tree_idx < 0 {
+                                synth_tree_idx = out.trees.len()
+                                out.trees.push(foundation.ASTTables{})
+                            }
+                            out.tree[row] = synth_tree_idx
+                            out.node[row] = emitted
+                            skip
+                        }
                     }
                     if def.resolved_output != None || def.is_comptime { skip }
                     node = Val(Int{def.value.id})
                 }
-                .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
+                .Struct(def) -> { if def.fields[pure_cache.f_sub[row - constants]].default == .Val(value) { node = Val(Int{value.id}) } }
                 .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         } else {
-            p_idx: row - at.len()
-            if p_idx >= 0 && p_idx < param_mod.len() && p_idx < prog.param_default.len() {
-                mod_idx = param_mod[p_idx]
+            p_idx: row - param_start
+            if p_idx >= 0 && p_idx < prog.param_default.len() {
+                // Only requested defaults need their owning function.
+                ^lo: 0
+                ^hi: facts.func_module.len()
+                loop lo < hi {
+                    mid: (lo + hi) /% 2
+                    if Int{prog.func_start[mid + 1]} <= p_idx { lo = mid + 1 } else { hi = mid }
+                }
+                if lo < facts.func_module.len() { mod_idx = facts.func_module[lo] }
                 raw: prog.param_default[p_idx]
-                if mod_idx >= 0 && mod_idx < graph.modules.len() && raw != U32{0} && (raw & shared5.DEFAULT_CALLS) == U32{0} {
-                    node = Val(Int{raw})
+                expr_id: raw & ~shared5.DEFAULT_CALLS
+                if mod_idx >= 0 && mod_idx < graph.modules.len() && expr_id != U32{0} {
+                    node = Val(Int{expr_id})
                 }
             }
         }
@@ -210,24 +494,353 @@ core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32
             shared5.body_reset(^body, facts.names.texts.len())
             body_ready = true
         }
-        tree: tree_of.get(mod_idx) ?? out.trees.len()
-        if tree == out.trees.len() {
-            tree_of[mod_idx] = tree
-            out.trees.push(core_tables_slim(graph.modules[mod_idx].program.tables))
-        }
+        loop body.name_local.len() < facts.names.texts.len() { body.name_local.push(U32{0}) }
         first: body.node_kind.len()
         checked: shared5.value_checked(^body, ^prog, facts.files[mod_idx], facts.names, graph.modules[mod_idx].program.tables, U32{written}, out.ty[row])
-        if checked < 0 || body.reports.len() > 0 {
-            body.reports.clear()
+        ^needs_pure: checked < 0 || shared5.tells_error(body)
+        if !needs_pure {
+            loop nk_i in first..checked {
+                nk_v: body.node_kind[nk_i]
+                if nk_v == shared5.NODE_CALL || nk_v == shared5.NODE_METHOD || nk_v == shared5.NODE_CALLED || nk_v == shared5.NODE_CHOICE || nk_v == shared5.NODE_FALLBACK {
+                    needs_pure = true
+                    break
+                }
+            }
+        }
+        body.reports.clear()
+        if needs_pure {
+            if !pure_ready {
+                pure_cache = core_pure_eval_cache_new(graph, prog, facts.files, facts.names, facts.item_first, facts.item_row, pure_cache.c_mod, pure_cache.c_item, pure_cache.f_mod, pure_cache.f_item, pure_cache.f_sub, pool_w)
+                pure_ready = true
+            }
+            if core_eval_pure_expr(graph, prog, facts.files, facts.names, facts.func_module, facts.const_symbol, settled, facts.const_number, landed, ^pure_cache, mod_idx, U32{written}, out.ty[row]) == .Val(eval_v) {
+                emitted: core_emit_landed_value(^body, ^synth, empty_ro_names, ^facts.names, true, prog, out.ty[row], eval_v, 12)
+                if emitted >= 0 {
+                    if synth_tree_idx < 0 {
+                        synth_tree_idx = out.trees.len()
+                        out.trees.push(foundation.ASTTables{})
+                    }
+                    out.tree[row] = synth_tree_idx
+                    out.node[row] = emitted
+                }
+            }
             skip
         }
-        out.tree[row] = tree
+        // Keep scalar leaves and empty containers in the synthetic tree.
+        // Copy literal payloads without retaining their entire source module.
+        if checked == first && body.node_type[checked] == out.ty[row] {
+            kind: body.node_kind[checked]
+            a: Int{body.node_a[checked]}
+            b: body.node_b[checked]
+            if kind == shared5.NODE_TEXT && b == U32{0} && core_plain_string_expr(facts.names, graph.modules[mod_idx].program.tables, body.node_expr[checked], false) {
+                erow: core_unwrap_paren_expr(graph.modules[mod_idx].program.tables, body.node_expr[checked])
+                count: graph.modules[mod_idx].program.tables.expr_b[erow]
+                body.node_expr[checked] = synth.expr_base + U32{synth.expr_tag.len()}
+                synth.expr_tag.push(foundation.ASTExprKind.Str)
+                synth.expr_span_start.push(U32{0})
+                synth.expr_span_end.push(U32{0})
+                synth.expr_fact_id.push(0)
+                synth.expr_a.push(U32{synth.list_str_part.len()})
+                synth.expr_b.push(count)
+                if count == U32{1} {
+                    part: Int{graph.modules[mod_idx].program.tables.expr_a[erow]}
+                    synth.list_str_part.push(graph.modules[mod_idx].program.tables.list_str_part[part].copy())
+                }
+                if synth_tree_idx < 0 {
+                    synth_tree_idx = out.trees.len()
+                    out.trees.push(foundation.ASTTables{})
+                }
+                out.tree[row] = synth_tree_idx
+                out.node[row] = checked
+                skip
+            }
+            literal: kind == shared5.NODE_LITERAL && (b & shared5.NUMBER_WIDE) == U32{0} && a < graph.modules[mod_idx].program.tables.ints.len()
+            empty: b == U32{0} && (kind == shared5.NODE_MAP || kind == shared5.NODE_LIST || (kind == shared5.NODE_VALUE && prog.type_kind[Int{out.ty[row]}] == shared5.KIND_OPTION))
+            if literal || empty || kind == shared5.NODE_CHAR || (kind == shared5.NODE_VALUE && out.ty[row] == shared5.TYPE_BOOL && b == U32{0} && a < 2) {
+                if synth_tree_idx < 0 {
+                    synth_tree_idx = out.trees.len()
+                    out.trees.push(foundation.ASTTables{})
+                }
+                if literal {
+                    body.node_a[checked] = U32{synth.ints.len()}
+                    synth.ints.push(graph.modules[mod_idx].program.tables.ints[a])
+                }
+                body.node_expr[checked] = U32{0}
+                out.tree[row] = synth_tree_idx
+                out.node[row] = checked
+                skip
+            }
+        }
+        module_rows.push(row)
+        out.tree[row] = mod_idx
         out.node[row] = checked
         core_values_named(body, first, out.constants, out.param_default_base, [Bool]{}, out.ty, ^seen, ^wanted)
     }
-    out.program.push(prog)
-    out.body.push(body)
+    if synth_tree_idx >= 0 { out.trees[synth_tree_idx] = ^^synth }
+    // Slim only the modules actually referenced by non-pure checked values, once in parallel.
+    ^tree_of: [Int:Int]{}
+    ^needed_mods: [Int]{}
+    base_tree_idx: out.trees.len()
+    // Until remapped, these rows hold a module index. Preserve the old row order.
+    module_rows.sort()
+    loop r in module_rows {
+        m_idx: out.tree[r]
+        t_idx: tree_of.get(m_idx) ?? {
+            made: base_tree_idx + needed_mods.len()
+            tree_of[m_idx] = made
+            needed_mods.push(m_idx)
+            made
+        }
+        out.tree[r] = t_idx
+    }
+    if needed_mods.len() > 0 {
+        slim_w: if pool_w <= 1 || needed_mods.len() < 4 { 1 } else if needed_mods.len() < pool_w { needed_mods.len() } else { pool_w }
+        slimmed: core_values_tables_slim_range(graph.modules, needed_mods, 0, needed_mods.len(), slim_w)
+        out.trees.extend(^^slimmed)
+    }
+    out.program.push(^^prog)
+    out.body.push(^^body)
     out
+}
+
+// Emits synthetic `Body` + `ASTTables` nodes for a landed `#run` `TComptimeValue`
+// (Strings, Floats, Lists, Options, Enums, Structs, empty Maps/Sets) so both
+// `Written.jet` and `Join.jet:join_materialize_values` lower them directly to static data.
+priv core_emit_landed_value: fn(body: ^shared5.Body, synth: ^foundation.ASTTables, ro_names: names_mod.NameTable, mut_names: ^names_mod.NameTable, can_intern: Bool, prog: shared5.Program, ty: U32, val: foundation.TComptimeValue, depth: Int) -> Int {
+    if depth <= 0 || ty == shared5.TYPE_NONE || Int{ty} >= prog.type_kind.len() { return -1 }
+    if ty == shared5.TYPE_STRING {
+        if val == .String(text) {
+            erow: synth.expr_tag.len()
+            if text.len() == 0 {
+                synth.expr_tag.push(foundation.ASTExprKind.Str)
+                synth.expr_span_start.push(U32{0})
+                synth.expr_span_end.push(U32{0})
+                synth.expr_fact_id.push(0)
+                synth.expr_a.push(U32{0})
+                synth.expr_b.push(U32{0})
+                return shared5.node_add(^body, shared5.NODE_TEXT, shared5.TYPE_STRING, U32{0}, U32{0}, synth.expr_base + U32{erow})
+            }
+            nid: if can_intern { names_mod.name_intern(^mut_names, text) } else { names_mod.name_find(ro_names, text) ?? return -1 }
+            part_idx: synth.list_str_part.len()
+            synth.list_str_part.push(foundation.StrPart.Lit{text: nid})
+            synth.expr_tag.push(foundation.ASTExprKind.Str)
+            synth.expr_span_start.push(U32{0})
+            synth.expr_span_end.push(U32{0})
+            synth.expr_fact_id.push(0)
+            synth.expr_a.push(U32{part_idx})
+            synth.expr_b.push(U32{1})
+            return shared5.node_add(^body, shared5.NODE_TEXT, shared5.TYPE_STRING, U32{0}, U32{0}, synth.expr_base + U32{erow})
+        }
+        return -1
+    }
+    if ty == shared5.TYPE_FLOAT {
+        if val == .Float(fv, _) {
+            fidx: synth.floats.len()
+            synth.floats.push(fv)
+            ebase: synth.extra.len()
+            synth.extra.push(U32{fidx})
+            synth.extra.push(U32{0})
+            erow: synth.expr_tag.len()
+            synth.expr_tag.push(foundation.ASTExprKind.Float)
+            synth.expr_span_start.push(U32{0})
+            synth.expr_span_end.push(U32{0})
+            synth.expr_fact_id.push(0)
+            synth.expr_a.push(U32{ebase})
+            synth.expr_b.push(U32{0})
+            return shared5.node_add(^body, shared5.NODE_VALUE, shared5.TYPE_FLOAT, U32{0}, U32{0}, synth.expr_base + U32{erow})
+        }
+        return -1
+    }
+    if ty == shared5.TYPE_BOOL {
+        if val == .Bool(yes) {
+            return shared5.node_add(^body, shared5.NODE_VALUE, shared5.TYPE_BOOL, if yes { U32{1} } else { U32{0} }, U32{0}, U32{0})
+        }
+        return -1
+    }
+    if ty == shared5.TYPE_CHAR {
+        if val == .Char(ch) && ch >= 0 {
+            return shared5.node_add(^body, shared5.NODE_CHAR, shared5.TYPE_CHAR, U32{ch}, U32{0}, U32{0})
+        }
+        return -1
+    }
+    if ty == shared5.TYPE_INT || shared5.type_sized(ty) {
+        if val == .Int(v) {
+            // Join writes magnitudes outside the tagged range through its static data path.
+            if !core_number_in_reach(ty, v) || v <= -9223372036854775807 - 1 || v > 9223372036854775807 { return -1 }
+            neg: v < 0
+            mag: if neg { 0 - v } else { v }
+            iidx: synth.ints.len()
+            synth.ints.push(mag)
+            flags: if neg { shared5.NUMBER_MINUS } else { U32{0} }
+            return shared5.node_add(^body, shared5.NODE_LITERAL, ty, U32{iidx}, flags, U32{0})
+        }
+        return -1
+    }
+    kind: prog.type_kind[Int{ty}]
+    if kind == shared5.KIND_LIST {
+        elem: prog.type_row[Int{ty}]
+        if val == {
+            .Bytes(bs) -> {
+                if elem != shared5.TYPE_SIZED { return -1 }
+                ^child_ids: [U32]{}
+                loop b in bs {
+                    iidx: synth.ints.len()
+                    synth.ints.push(Int{b})
+                    child_ids.push(U32{shared5.node_add(^body, shared5.NODE_LITERAL, elem, U32{iidx}, U32{0}, U32{0})})
+                }
+                list_start: body.list.len()
+                loop cid in child_ids { body.list.push(cid) }
+                return shared5.node_add(^body, shared5.NODE_LIST, ty, U32{list_start}, U32{child_ids.len()}, U32{0})
+            }
+            .List(items) -> {
+                ^child_ids: [U32]{}
+                loop item in items {
+                    c: core_emit_landed_value(^body, ^synth, ro_names, ^mut_names, can_intern, prog, elem, item, depth - 1)
+                    if c < 0 { return -1 }
+                    child_ids.push(U32{c})
+                }
+                list_start: body.list.len()
+                loop cid in child_ids { body.list.push(cid) }
+                return shared5.node_add(^body, shared5.NODE_LIST, ty, U32{list_start}, U32{child_ids.len()}, U32{0})
+            }
+            .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> return -1
+        }
+    }
+    if kind == shared5.KIND_OPTION {
+        inner: prog.type_row[Int{ty}]
+        if val == .Failed(.Clean(_)) {
+            return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{0}, U32{0}, U32{0})
+        }
+        if val == {
+            .Present(inner_v) -> {
+                c: core_emit_landed_value(^body, ^synth, ro_names, ^mut_names, can_intern, prog, inner, inner_v, depth - 1)
+                if c < 0 { return -1 }
+                return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{c}, U32{1}, U32{0})
+            }
+            .Enum(_, vname, args) -> {
+                if vname == "None" && args.len() == 0 {
+                    return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{0}, U32{0}, U32{0})
+                }
+                if vname == "Val" && args.len() == 1 {
+                    c: core_emit_landed_value(^body, ^synth, ro_names, ^mut_names, can_intern, prog, inner, args[0].value, depth - 1)
+                    if c < 0 { return -1 }
+                    return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{c}, U32{1}, U32{0})
+                }
+                return -1
+            }
+            .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Failed(_) | .Unit | .Function(_) -> return -1
+        }
+    }
+    if kind == shared5.KIND_CORE {
+        crow: Int{prog.type_row[Int{ty}]}
+        head: prog.core_head[crow]
+        if head == prog.heads.ordering {
+            if val == .Enum(_, vname, args) && args.len() == 0 {
+                tag: if vname == "Less" { 0 } else if vname == "Equal" { 1 } else if vname == "Greater" { 2 } else { -1 }
+                if tag >= 0 { return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{0}, U32{tag}, U32{0}) }
+            }
+            return -1
+        }
+        if head == prog.heads.map {
+            if val == .Map(entries) && entries.len() == 0 {
+                return shared5.node_add(^body, shared5.NODE_MAP, ty, U32{0}, U32{0}, U32{0})
+            }
+            return -1
+        }
+        if head == prog.heads.set {
+            if val == .List(items) && items.len() == 0 {
+                return shared5.node_add(^body, shared5.NODE_LIST, ty, U32{0}, U32{0}, U32{0})
+            }
+            return -1
+        }
+        return -1
+    }
+    if kind == shared5.KIND_ENUM {
+        if prog.core_home.get(ty) != None { return -1 }
+        if val == .Enum(_, vname, args) {
+            vn: if can_intern { names_mod.name_find(mut_names, vname) } else { names_mod.name_find(ro_names, vname) }
+            vname_id: (vn ?? return -1).id
+            vrow: shared5.variant_row(prog, ty, vname_id)
+            if vrow < 0 { return -1 }
+            p_start: Int{prog.payload_start[vrow]}
+            p_cnt: Int{prog.payload_start[vrow + 1]} - p_start
+            if args.len() != p_cnt { return -1 }
+            if p_cnt == 0 {
+                return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{0}, U32{vrow}, U32{0})
+            }
+            ^ordered: [loop _ in 0..<p_cnt { U32{0} }]
+            ^filled: [loop _ in 0..<p_cnt { false }]
+            loop k in 0..<p_cnt {
+                arg: args[k]
+                ^slot_idx: -1
+                if arg.name == .Val(aname) {
+                    loop j in 0..<p_cnt {
+                        pnid: Int{prog.payload_name[p_start + j]}
+                        matched_p: if can_intern {
+                            pnid > 0 && pnid < mut_names.texts.len() && mut_names.texts[pnid] == aname
+                        } else {
+                            pnid > 0 && pnid < ro_names.texts.len() && ro_names.texts[pnid] == aname
+                        }
+                        if matched_p {
+                            slot_idx = j
+                            break
+                        }
+                    }
+                } else {
+                    if prog.payload_name[p_start + k] != U32{0} { return -1 }
+                    slot_idx = k
+                }
+                if slot_idx < 0 || filled[slot_idx] { return -1 }
+                c: core_emit_landed_value(^body, ^synth, ro_names, ^mut_names, can_intern, prog, prog.payload_type[p_start + slot_idx], arg.value, depth - 1)
+                if c < 0 { return -1 }
+                ordered[slot_idx] = U32{c}
+                filled[slot_idx] = true
+            }
+            loop ok_p in filled { if !ok_p { return -1 } }
+            list_start: body.list.len()
+            loop cid in ordered { body.list.push(cid) }
+            return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{list_start}, U32{vrow}, U32{0})
+        }
+        return -1
+    }
+    if kind == shared5.KIND_STRUCT {
+        if prog.core_home.get(ty) != None { return -1 }
+        if val == .Struct(_, fields) {
+            srow: Int{prog.type_row[Int{ty}]}
+            sfirst: Int{prog.struct_start[srow]}
+            send: Int{prog.struct_start[srow + 1]}
+            fcount: send - sfirst
+            if fields.len() != fcount { return -1 }
+            ^ordered: [loop _ in 0..<fcount { U32{0} }]
+            ^filled: [loop _ in 0..<fcount { false }]
+            loop fld in fields {
+                ^found: -1
+                loop f in sfirst..<send {
+                    fnid: Int{prog.field_name[f]}
+                    matched_f: if can_intern {
+                        fnid < mut_names.texts.len() && mut_names.texts[fnid] == fld.name
+                    } else {
+                        fnid < ro_names.texts.len() && ro_names.texts[fnid] == fld.name
+                    }
+                    if matched_f {
+                        found = f
+                        break
+                    }
+                }
+                if found < 0 || filled[found - sfirst] { return -1 }
+                c: core_emit_landed_value(^body, ^synth, ro_names, ^mut_names, can_intern, prog, prog.field_type[found], fld.value, depth - 1)
+                if c < 0 { return -1 }
+                ordered[found - sfirst] = U32{c}
+                filled[found - sfirst] = true
+            }
+            loop ok_f in filled { if !ok_f { return -1 } }
+            list_start: body.list.len()
+            loop cid in ordered { body.list.push(cid) }
+            return shared5.node_add(^body, shared5.NODE_VALUE, ty, U32{list_start}, U32{fcount}, U32{0})
+        }
+        return -1
+    }
+    -1
 }
 
 // Adds to `wanted` what `body` names from row `first` on. When `settled` is

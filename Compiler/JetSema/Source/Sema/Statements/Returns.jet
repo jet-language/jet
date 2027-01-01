@@ -910,6 +910,19 @@ stmt_check_return_value: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         if check.state.context_borrows.len() > 0 {
             ownership_check_returned_context_borrow_escape(check.context.arena.tree, returned, overlay.ast_over_expr_span(tables, check.tables_own, value), check.state, ^check.diagnostics)
         }
+        if check.state.block_allocators.len() > 0 && !foundation.type_is_none(return_type) && !ownership_state_type_is_copy(^type_delta, program, environment, check.state, return_type) {
+            loop open in check.state.block_allocators {
+                is_local_allocator: loop binding in check.scopes.bindings {
+                    if binding.symbol.id.id == open.id.id {
+                        break binding.symbol.kind == types.SymbolKind.Local
+                    }
+                } ?? false
+                if is_local_allocator {
+                    check.diagnostics.push(error2("E0204", overlay.ast_over_expr_span(tables, check.tables_own, value), "cannot return an allocated value from inside `#Context(allocator: {open.name})`", "`{open.name}` is a local allocator that is destroyed when this function returns, so an owned value allocated inside this block would dangle after returning", "build the return value outside the `#Context(allocator: {open.name})` block, or copy it out after the block ends"))
+                    break
+                }
+            }
+        }
     } else if !poisoned {
         stmt_value_return_mismatch(^type_delta, tables, value, return_type, diagnostic_start, program, environment, ^check)
     }

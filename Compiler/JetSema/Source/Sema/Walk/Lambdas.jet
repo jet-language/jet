@@ -20,7 +20,10 @@ STMT_FN: U8{45}
 
 lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
     row: Int{node - tables.expr_base}
-    if tables.expr_tag[row] != .CallValue { return refuse(^body, 599) }
+    tag: tables.expr_tag[row]
+    if tag == .Pipe { return pipe_expr(^body, ^program, file, names, tables, node, want) }
+    if tag == .Lambda { return lambda_value(^body, ^program, file, names, tables, node, want) }
+    if tag != .CallValue { return refuse(^body, 599) }
     marked: marked_body(tables, node)
     if marked != U32{0} { return marked_value(^body, ^program, file, names, tables, marked, want) }
     base: Int{tables.expr_a[row]}
@@ -33,6 +36,104 @@ lambda_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         .Block(statements) -> if statements.len() == 1 { list_built(^body, ^program, file, names, tables, node, statements[0].id, body.whole_expr == node) } else { refuse(^body, 599) }
         .Expr(_) -> refuse(^body, 599)
     }
+}
+
+// `head |> step1 |> step2`: binds each step's placeholder local with `STMT_LET`
+// and evaluates the final step's expression.
+pipe_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    if body.whole_expr != node { return refuse(^body, 599) }
+    base: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    head: tables.extra[base]
+    start: Int{tables.extra[base + 1]}
+    count: Int{tables.extra[base + 2]}
+    if count == 0 { return refuse(^body, 599) }
+    loop k in 0..<count { if tables.list_pipe_step[start + k].reads <= 0 { return refuse(^body, 599) } }
+    in_place: tables.expr_tag[Int{head - tables.expr_base}] == .Ident && tables.expr_a[Int{head - tables.expr_base}] == tables.list_pipe_step[start].name.id
+    ^saved_id: [U32]{}
+    ^saved_val: [U32]{}
+    body.whole_expr = U32{0}
+    if !in_place {
+        first_val: expr(^body, ^program, file, names, tables, head, TYPE_NONE)
+        if first_val < 0 { return -1 }
+        fty: body.node_type[first_val]
+        if fty == TYPE_UNIT || fty == TYPE_NEVER || fty == TYPE_ABSENT { return refuse(^body, 599) }
+        nm: tables.list_pipe_step[start].name.id
+        saved_id.push(nm)
+        saved_val.push(body.name_local[Int{nm}])
+        body.name_local[Int{nm}] = U32{0}
+        if !local_add(^body, program, file, nm, fty, LOCAL_READ, U32{0}) {
+            pipe_restore(^body, saved_id, saved_val)
+            return -1
+        }
+        own_add(^body, OWN_BIND, 192, U32{first_val}, U32{body.local_name.len() - 1}, body.block)
+        stmt_add(^body, STMT_LET, first_val, body.local_name.len() - 1)
+    }
+    loop k in 1..<count {
+        prev_val: expr(^body, ^program, file, names, tables, tables.list_pipe_step[start + k - 1].value.id, TYPE_NONE)
+        if prev_val < 0 {
+            pipe_restore(^body, saved_id, saved_val)
+            return -1
+        }
+        pty: body.node_type[prev_val]
+        if pty == TYPE_UNIT || pty == TYPE_NEVER || pty == TYPE_ABSENT {
+            pipe_restore(^body, saved_id, saved_val)
+            return refuse(^body, 599)
+        }
+        nm: tables.list_pipe_step[start + k].name.id
+        saved_id.push(nm)
+        saved_val.push(body.name_local[Int{nm}])
+        body.name_local[Int{nm}] = U32{0}
+        if !local_add(^body, program, file, nm, pty, LOCAL_READ, U32{0}) {
+            pipe_restore(^body, saved_id, saved_val)
+            return -1
+        }
+        own_add(^body, OWN_BIND, 192, U32{prev_val}, U32{body.local_name.len() - 1}, body.block)
+        stmt_add(^body, STMT_LET, prev_val, body.local_name.len() - 1)
+    }
+    result: expr(^body, ^program, file, names, tables, tables.list_pipe_step[start + count - 1].value.id, want)
+    pipe_restore(^body, saved_id, saved_val)
+    result
+}
+
+pipe_restore: fn(body: ^Body, ids: [U32], vals: [U32]) {
+    ^i: ids.len()
+    loop i > 0 {
+        i -= 1
+        body.name_local[Int{ids[i]}] = vals[i]
+    }
+}
+
+// Resolve explicit lambda annotations in the same file scope as call type
+// arguments, including qualified names. Restore the caller's resolution mode.
+lambda_annotation: fn(program: ^Program, file: File, names: names_mod.NameTable, written: foundation.Type) -> U32 {
+    if written == .Tuple(parts) && parts.len() == 0 && !name_declared(program, file, names, "Unit") { return TYPE_UNIT }
+    prior: program.resolving
+    program.resolving = true
+    ty: type_written(^program, file, names, written)
+    program.resolving = prior
+    ty
+}
+
+// Standalone `fn(x: T) -> R { ... }` value expression.
+lambda_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    if want != TYPE_NONE && program.type_kind[Int{want}] == KIND_FN { return fn_checked(^body, ^program, file, names, tables, node, want) }
+    at: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    ^taken: [U32]{}
+    ^key: ""
+    loop p in tables.lambdas[at].params {
+        ty: if p.ty == .Val(written) { lambda_annotation(^program, file, names, written) } else { TYPE_NONE }
+        if p.ty == None { return refuse(^body, 59100) }
+        if ty == TYPE_NONE || ty == TYPE_UNIT { return refuse(^body, 59102) }
+        packed: if p.convention == foundation.AccessConvention.Write { ty | PARAM_WRITE } else if p.convention == foundation.AccessConvention.Move { ty | PARAM_TAKE } else { ty }
+        taken.push(packed)
+        key = "{key}{packed},"
+    }
+    ret: if tables.lambdas[at].result == .Val(written) {
+        if written == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { lambda_annotation(^program, file, names, written) }
+    } else { TYPE_UNIT }
+    if tables.lambdas[at].result != None && ret == TYPE_NONE { return refuse(^body, 59103) }
+    sig: fn_made(^program, "{key}>{ret}*", taken, ret)
+    fn_checked(^body, ^program, file, names, tables, node, sig)
 }
 
 // `loop x in xs { … break x … }`, which the parser writes as a lambda run in
@@ -75,7 +176,7 @@ found_break: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     body.whole_expr = U32{0}
     if value < 0 { return -1 }
     ty: body.node_type[value]
-    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || program.type_kind[Int{ty}] == KIND_OPTION { return refuse(^body, 594) }
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || (body.found_label != U32{0} && program.type_kind[Int{ty}] == KIND_OPTION) { return refuse(^body, 594) }
     if body.built_row != 0 && body.node_type[body.built_row - 1] != ty { return refuse(^body, 594) }
     takes(^body, value, 595)
     if body.built_row == 0 { body.built_row = value + 1 }
@@ -120,8 +221,13 @@ list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
             if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH { skip }
             local: place_local(body, Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }})
             if local >= mark { skip }
-            if local < 0 { return refuse(^body, 598) }
-            loop earlier in first..<before { if body.node_kind[earlier] == NODE_LOCAL && Int{body.node_a[earlier]} == local { return refuse(^body, 598) } }
+            if local < 0 { return refuse(^body, 59801) }
+            loop earlier in first..<before {
+                if body.node_kind[earlier] != NODE_LOCAL || Int{body.node_a[earlier]} != local { skip }
+                if builder_other_arm(body, step, earlier) || builder_finished_write(body, program, step, before, earlier) { skip }
+                if builder_finished_read(body, program, before, earlier) { skip }
+                return refuse(^body, 59802)
+            }
         }
         body.first_node = first
     }
@@ -136,34 +242,85 @@ list_built: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     node_add(^body, NODE_BUILT, ty, U32{start}, U32{item}, node)
 }
 
-// The slots of `fn_type` in the program's lists: what a function value takes and
-// gives. Only a parameter that is read, called or handed on has such a type.
-// One with a contract, marks, or a result that lends stays unknown.
+// A direct read argument ends at its call when the result cannot borrow
+// it. The call may itself be nested in a preceding field or choice arm.
+// Each occurrence has its own node, so pending reads are still checked.
+builder_finished_read: fn(body: Body, program: Program, before: Int, earlier: Int) -> Bool {
+    loop call in (earlier + 1)..<before {
+        if body.node_kind[call] != NODE_CALL || body.node_type[call] == TYPE_UNIT { skip }
+        target: body.node_b[call]
+        first: Int{program.func_start[Int{target}]}
+        start: Int{body.node_a[call]}
+        loop at in first..<Int{program.func_start[Int{target} + 1]} {
+            if body.list[start + at - first] != U32{earlier} { skip }
+            if program.param_type[at] & (PARAM_WRITE | PARAM_TAKE) != U32{0} || program.func_views.get(target) != None { return false }
+            return result_without_view(program, body, body.node_type[call]) || program.func_fresh[Int{target}] == FRESH_OWNED
+        }
+    }
+    false
+}
+
+// A preceding field can be a call that already finished writing this
+// local. Only its plain result waits for the builder. Require the call's
+// argument fence and the field's take, with no intervening ownership step.
+builder_finished_write: fn(body: Body, program: Program, step: Int, before: Int, earlier: Int) -> Bool {
+    if step < 2 || before <= earlier + 1 { return false }
+    call: before - 1
+    if body.node_kind[call] != NODE_CALL || !plain_value(body, body.node_type[call]) || body.node_type[call] == TYPE_UNIT { return false }
+    if body.own_op[step - 1] != (OWN_TAKE | (U32{119} << 8)) || Int{body.own_a[step - 1]} != call { return false }
+    if body.own_op[step - 2] & U32{255} != OWN_ARGUMENTS || Int{body.own_a[step - 2]} != call || Int{body.own_b[step - 2]} > earlier { return false }
+    target: Int{body.node_b[call]}
+    if program.func_views.get(U32{target}) != None { return false }
+    start: Int{body.node_a[call]}
+    first: Int{program.func_start[target]}
+    loop at in first..<Int{program.func_start[target + 1]} {
+        if program.param_type[at] & PARAM_WRITE != U32{0} && body.list[start + at - first] == U32{earlier} { return true }
+    }
+    false
+}
+
+// A nested builder can share a step with the values of preceding arms.
+// An earlier read between ENTER and EXIT of a sibling arm cannot run on
+// this path. Keep reads in conditions, joined forks and the current arm.
+builder_other_arm: fn(body: Body, step: Int, earlier: Int) -> Bool {
+    ^at: step
+    ^closed: 0
+    ^entered: false
+    ^end: -1
+    ^sibling: false
+    loop at > 0 {
+        at -= 1
+        op: body.own_op[at] & U32{255}
+        if op == OWN_JOIN { closed += 1 }
+        if op == OWN_FORK {
+            if closed > 0 {
+                closed -= 1
+                skip
+            }
+            if Int{body.own_a[at]} > earlier {
+                entered = false
+                end = -1
+                sibling = false
+                skip
+            }
+            return sibling && body.own_op[at] >> 8 == U32{FRAME_FORK}
+        }
+        if closed != 0 { skip }
+        if op == OWN_EXIT { end = Int{body.own_a[at]} }
+        if op == OWN_ENTER {
+            if entered && earlier >= Int{body.own_a[at]} && earlier < end { sibling = true }
+            entered = end < 0 || entered
+            end = -1
+        }
+    }
+    false
+}
+
+// The callback itself is read. Its parameter modes belong to the canonical
+// function type, just as they do for a nested function annotation.
 fn_type: fn(program: ^Program, file: File, names: names_mod.NameTable, param: foundation.Param) -> U32 {
     if param.convention != foundation.AccessConvention.Read || param.default != None { return TYPE_NONE }
-    if param.ty == .Fn(params, ret, bound, contract, metadata, provenance) {
-        if contract != None || provenance != None { return TYPE_NONE }
-        if metadata == .Val(told) {
-            if told.once || told.unique { return TYPE_NONE }
-            loop given in told.conventions { if given != foundation.AccessConvention.Read { return TYPE_NONE } }
-            loop open in told.variadic { if open { return TYPE_NONE } }
-            loop value in told.defaults { if value != None { return TYPE_NONE } }
-        }
-        ^taken: [U32]{}
-        ^key: ""
-        loop part in params {
-            ty: type_written(^program, file, names, part)
-            if ty == TYPE_NONE || ty == TYPE_UNIT { return TYPE_NONE }
-            taken.push(ty)
-            key = "{key}{ty},"
-        }
-        result: if ret == .Val(written) { type_written(^program, file, names, written) } else { TYPE_UNIT }
-        if result == TYPE_NONE { return TYPE_NONE }
-        key = "{key}>{result}"
-        // Two bounds written alike are one type; the rest is JetSema's to say.
-        if bound == .Val(row) { loop entry in row { key = "{key}[{entry.name}" } } else { key = "{key}*" }
-        return fn_made(^program, key, taken, result)
-    }
+    if param.ty == .Fn(_, _, _, _, _, _) { return lambda_annotation(^program, file, names, param.ty) }
     TYPE_NONE
 }
 
@@ -185,35 +342,149 @@ fn_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
     first: Int{program.fn_start[row]}
     count: tables.calls[at].args.len()
     result: program.fn_result[row]
-    if count != Int{program.fn_start[row + 1]} - first || !(result == TYPE_UNIT || result_without_view(program, body, result)) { return refuse(^body, 138) }
+    success: if program.type_kind[Int{result}] == KIND_RESULT { program.type_row[Int{result}] } else { result }
+    if count != Int{program.fn_start[row + 1]} - first || !(success == TYPE_UNIT || result_without_view(program, body, success)) { return refuse(^body, 138) }
     body.local_flags[local] = body.local_flags[local] | LOCAL_READ
     start: reserve_children(^body, count)
+    before: body.node_kind.len()
+    ^written: false
     loop index in 0..<count {
-        if !argument_plain(tables.calls[at].args[index]) { return refuse(^body, 138) }
-        into: program.fn_param[first + index]
-        value: expr(^body, ^program, file, names, tables, tables.calls[at].args[index].expr.id, into)
+        param: program.fn_param[first + index]
+        if param & PARAM_NAMED != U32{0} || tables.calls[at].args[index].label != None { return refuse(^body, 138) }
+        if param & (PARAM_WRITE | PARAM_TAKE) == U32{0} && !argument_plain(tables.calls[at].args[index]) { return refuse(^body, 138) }
+        argument: checked_argument(^body, tables.calls[at].args[index], param)
+        if argument == U32{0} { return -1 }
+        into: param & PARAM_TYPE
+        from: body.node_kind.len()
+        ^value: expr(^body, ^program, file, names, tables, argument, into)
         if value < 0 { return -1 }
-        if !fits(program, ^body, tables, value, into) { return refuse(^body, 133) }
+        if param & PARAM_WRITE != U32{0} {
+            if value < from || body.node_kind[value] != NODE_LOCAL || body.node_type[value] != into { return refuse(^body, 138) }
+            own_add(^body, OWN_CHANGE, 137, U32{from}, U32{value}, U32{body.first_node})
+            changes(^body, value, 134)
+            written = true
+        } else if param & PARAM_TAKE != U32{0} {
+            marked: tables.calls[at].args[index].mark != None || tables.calls[at].args[index].convention == foundation.AccessConvention.Move
+            if marked && (tables.expr_tag[Int{argument - tables.expr_base}] != .Ident || body.node_kind[value] != NODE_LOCAL) { return refuse(^body, 136) }
+            if moved_name(names, tables, Int{argument - tables.expr_base}) { return refuse(^body, 136) }
+            if !marked { value = lifted(^body, program, tables, value, into) }
+            if value < 0 || !fits(program, ^body, tables, value, into) { return refuse(^body, 1334) }
+            own_add(^body, OWN_TAKE, 136, U32{value}, body.block, if marked { U32{2 * body.first_node + 1} } else { U32{2 * body.first_node} })
+        } else if !seen_as(program, body, value, into) {
+            value = lifted(^body, program, tables, value, into)
+            if value < 0 || !fits(program, ^body, tables, value, into) { return refuse(^body, 1334) }
+        }
         body.list[start + index] = U32{value}
     }
+    if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0}) }
     fact(^body, FACT_OPEN, U32{0}, node)
     node_add(^body, NODE_CALLED, result, U32{start}, U32{local}, node)
 }
 
 // The argument of a parameter of function type `ty`: a `fn(…) {…}` written
-// there, or a parameter of the same type handed on. `last`: no argument after
+// there, a named function, or a parameter handed on. `last`: no argument after
 // it reads anything.
 fn_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, last: Bool) -> Int {
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] == .Lambda {
-        if !last { return refuse(^body, 592) }
-        return fn_written(^body, ^program, file, names, tables, node, ty)
+        if !last && tables.lambdas[Int{tables.expr_a[row]}].write_names.len() > 0 { return refuse(^body, 592) }
+        return fn_checked(^body, ^program, file, names, tables, node, ty)
+    }
+    if tables.expr_tag[row] == .Paren { return fn_given(^body, ^program, file, names, tables, tables.expr_a[row], ty, last) }
+    if tables.expr_tag[row] == .Field {
+        decl: decl_at(program, body, file, tables, node)
+        if decl & U32{7} == DECL_FUNC { return fn_adapter(^body, program, file, names, decl, node, ty) }
+        field: expr(^body, ^program, file, names, tables, node, ty)
+        if field < 0 { return -1 }
+        if body.node_kind[field] != NODE_FIELD || body.node_type[field] != ty { return refuse(^body, 592) }
+        return field
     }
     if tables.expr_tag[row] != .Ident { return refuse(^body, 592) }
     slot: Int{body.name_local[Int{tables.expr_a[row]}]}
-    if slot == 0 || body.local_type[slot - 1] != ty { return refuse(^body, 592) }
+    if slot == 0 { return fn_named(^body, program, file, names, tables.expr_a[row], node, ty) }
+    if body.local_type[slot - 1] != ty { return refuse(^body, 592) }
     body.local_flags[slot - 1] = body.local_flags[slot - 1] | LOCAL_READ
     node_add(^body, NODE_LOCAL, ty, U32{slot - 1}, U32{0}, node)
+}
+
+// A named function in an unbounded callback slot is a closure
+// without captures. Use the same call fact and statement range as an explicit
+// forwarding lambda. No conversions, defaults or effect-bound adoption here.
+fn_named: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, name: U32, node: U32, ty: U32) -> Int {
+    decl: file_decl(program, file, name)
+    if decl & U32{7} != DECL_FUNC || body.fn_mark >= 0 || program.root_names.get(name) != None { return refuse(^body, 592) }
+    fn_adapter(^body, program, file, names, decl, node, ty)
+}
+
+fn_adapter: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, decl: U32, node: U32, ty: U32) -> Int {
+    if body.fn_mark >= 0 { return refuse(^body, 592) }
+    target: Int{decl >> 3}
+    if target >= Int{program.method_first} || program.func_marks[target] & ~(MARK_ROW | MARK_INLINE) != MARK_KNOWN || program.func_pattern.get(U32{target}) != None || program.func_views.get(U32{target}) != None { return refuse(^body, 592) }
+    shape: Int{program.type_row[Int{ty}]}
+    result: program.fn_result[shape]
+    if (result != TYPE_UNIT && !result_without_view(program, body, result)) || program.func_result[target] != result || !fn_unbounded(program, ty) { return refuse(^body, 592) }
+    first: Int{program.func_start[target]}
+    params: Int{program.fn_start[shape]}
+    count: Int{program.fn_start[shape + 1]} - params
+    if Int{program.func_start[target + 1]} - first != count { return refuse(^body, 592) }
+    loop i in 0..<count {
+        pt: program.param_type[first + i]
+        if (pt & PARAM_TYPE) == TYPE_NONE || pt & PARAM_NAMED != U32{0} || pt != program.fn_param[params + i] || program.param_default[first + i] != U32{0} { return refuse(^body, 592) }
+    }
+    if program.func_extended[target] { body.extended_signature = true }
+    mark: body.local_name.len()
+    step: body.first_node
+    start: body.stmt_kind.len()
+    base: body.node_kind.len()
+    loop i in 0..<count {
+        pt: program.fn_param[params + i]
+        flags: if pt & PARAM_WRITE != U32{0} { LOCAL_CHANGEABLE | LOCAL_BORROWED } else if pt & PARAM_TAKE != U32{0} { U8{0} } else { LOCAL_BORROWED }
+        if !loop_name(^body, program, file, names, names_mod.NAME_UNDERSCORE, pt & PARAM_TYPE, flags, U32{0}) { return -1 }
+    }
+    stmt_add(^body, STMT_FN, base, mark)
+    ways_part(^body, FRAME_LOOP, mark)
+    step_end(^body)
+    outer: apart(^body)
+    ways_enter(^body)
+    args: reserve_children(^body, count)
+    ^writes: false
+    loop i in 0..<count {
+        pt: program.fn_param[params + i]
+        arg: node_add(^body, NODE_LOCAL, pt & PARAM_TYPE, U32{mark + i}, U32{0}, node)
+        if pt & PARAM_WRITE != U32{0} {
+            own_add(^body, OWN_CHANGE, 137, U32{arg}, U32{arg}, U32{body.first_node})
+            changes(^body, arg, 134)
+            writes = true
+        }
+        if pt & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{arg}, body.block, U32{2 * body.first_node + 1}) }
+        body.list[args + i] = U32{arg}
+    }
+    if writes { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{base}, U32{0}) }
+    fact(^body, FACT_CALLS, U32{target}, node)
+    value: node_add(^body, NODE_CALL, result, U32{args}, U32{target}, node)
+    loop_depth: body.loop_depth
+    body.loop_depth = 0
+    body.fn_mark = mark
+    if result == TYPE_UNIT { stmt_add(^body, STMT_CALL, value, 0) }
+    leaves: fn_leaves(^body, if result == TYPE_UNIT { -1 } else { value })
+    body.fn_mark = -1
+    body.loop_depth = loop_depth
+    if !leaves { return -1 }
+    ways_exit(^body)
+    body.block = outer
+    locals_end(^body, mark)
+    ways_join(^body, false)
+    stmt_add(^body, STMT_END, 0, 0)
+    body.first_node = step
+    node_add(^body, NODE_FN, ty, U32{base}, U32{start}, node)
+}
+
+// A closed effect row, including an empty one, has a different intern key.
+fn_unbounded: fn(program: Program, ty: U32) -> Bool {
+    row: Int{program.type_row[Int{ty}]}
+    ^key: ""
+    loop i in Int{program.fn_start[row]}..<Int{program.fn_start[row + 1]} { key = "{key}{program.fn_param[i]}," }
+    program.fn_known.get("{key}>{program.fn_result[row]}*") == Val((ty))
 }
 
 // Whether no argument from `from` on reads a name.
@@ -225,29 +496,61 @@ fn_last: fn(tables: foundation.ASTTables, arguments: [foundation.CallArg], from:
     true
 }
 
+// Only the built-in method callbacks may adapt a unary key to a comparator.
+// Ordinary function values must match their expected arity exactly.
+fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32) -> Int {
+    fn_checked(^body, ^program, file, names, tables, node, ty, true)
+}
+
 // `fn(^out, child: Int) {…}` as an argument. The call may run it any number of
 // times, so its body stands in a loop of its own. What it changes, its header
 // lists (E0232), and the call holds that as if it was handed `^out`.
-fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32) -> Int {
+fn_checked: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, method_callback: Bool{false}) -> Int {
     at: Int{tables.expr_a[Int{node - tables.expr_base}]}
     shape: Int{program.type_row[Int{ty}]}
+    expected_result: program.fn_result[shape]
+    ^result: expected_result
     first_param: Int{program.fn_start[shape]}
     count: tables.lambdas[at].params.len()
-    if count != Int{program.fn_start[shape + 1]} - first_param || tables.lambdas[at].take_names.len() > 0 || tables.lambdas[at].effects != None || tables.lambdas[at].result != None { return refuse(^body, 591) }
-    if !tables.lambdas[at].meta.written_header || tables.lambdas[at].meta.bound_write || tables.lambdas[at].meta.value_block != None || tables.lambdas[at].meta.collecting_loop || tables.lambdas[at].meta.result_loop { return refuse(^body, 591) }
+    arity: Int{program.fn_start[shape + 1]} - first_param
+    key_sort: method_callback && count == 1 && arity == 2 && ordering_type(program, result) && program.fn_param[first_param] == program.fn_param[first_param + 1]
+    if count != arity && !key_sort { return refuse(^body, 59104) }
+    if tables.lambdas[at].take_names.len() > 0 { return refuse(^body, 59105) }
+    if tables.lambdas[at].effects != None { return refuse(^body, 59106) }
+    ^lift_success: false
+    ^key_type: TYPE_NONE
+    if tables.lambdas[at].result == .Val(written) {
+        declared: if written == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { lambda_annotation(^program, file, names, written) }
+        if declared == TYPE_NONE { return refuse(^body, 59108) }
+        if key_sort {
+            key_type = declared
+        } else if result == TYPE_NONE {
+            if declared == TYPE_UNIT || declared == TYPE_ABSENT || declared == TYPE_NEVER || program.type_kind[Int{declared}] == KIND_RESULT || program.type_kind[Int{declared}] == KIND_FN || view_inside(program, declared, 8) { return refuse(^body, 59109) }
+            result = declared
+        } else if declared != result {
+            if method_callback || program.type_kind[Int{result}] != KIND_RESULT || program.type_row[Int{result}] != declared || declared == TYPE_UNIT { return refuse(^body, 59110) }
+            lift_success = true
+            result = declared
+        }
+    }
+    if !tables.lambdas[at].meta.written_header { return refuse(^body, 59111) }
+    if tables.lambdas[at].meta.bound_write { return refuse(^body, 59112) }
+    if tables.lambdas[at].meta.value_block != None { return refuse(^body, 59113) }
+    if tables.lambdas[at].meta.collecting_loop { return refuse(^body, 59114) }
+    if tables.lambdas[at].meta.result_loop { return refuse(^body, 59115) }
     listed: tables.lambdas[at].write_names.len()
     // What one inside another changes, both would have to list.
-    if body.fn_mark >= 0 && listed > 0 { return refuse(^body, 591) }
+    if body.fn_mark >= 0 && listed > 0 { return refuse(^body, 59116) }
     step: body.first_node
     first: body.node_kind.len()
     loop index in 0..<listed {
         slot: Int{body.name_local[Int{tables.lambdas[at].write_names[index].name.id}]}
-        if slot == 0 || body.local_flags[slot - 1] & LOCAL_CHANGEABLE == U8{0} { return refuse(^body, 591) }
-        loop before in first..<body.node_kind.len() { if Int{body.node_a[before]} == slot - 1 { return refuse(^body, 591) } }
+        if slot == 0 || body.local_flags[slot - 1] & LOCAL_CHANGEABLE == U8{0} { return refuse(^body, 59117) }
+        loop before in first..<body.node_kind.len() { if Int{body.node_a[before]} == slot - 1 { return refuse(^body, 59118) } }
         // `refined` holds pairs: a name and its wider type.
         ^pair: 0
         loop pair < body.refined.len() {
-            if Int{body.refined[pair]} == slot - 1 { return refuse(^body, 591) }
+            if Int{body.refined[pair]} == slot - 1 { return refuse(^body, 59119) }
             pair += 2
         }
         place: node_add(^body, NODE_LOCAL, body.local_type[slot - 1], U32{slot - 1}, U32{0}, node)
@@ -262,33 +565,45 @@ fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     fn_mark: body.fn_mark
     loop_depth: body.loop_depth
     loop_mark: body.loop_mark
+    loop_base: body.loop_base
     found_depth: body.found_depth
     built_loop: body.built_loop
     whole: body.whole_expr
     parent: body.current_stmt
     table_expr: body.table_expr
     table_row: body.table_row
-    result: program.fn_result[shape]
+    prior_success: body.fn_success
+    body.fn_success = if lift_success { expected_result } else { TYPE_NONE }
     body.returns = result
     body.fails = TYPE_NONE
     body.fn_mark = mark
     body.loop_depth = 0
+    body.loop_base = body.loop_labels.len()
     body.found_depth = 0
     body.built_loop = U32{0}
     body.whole_expr = U32{0}
     loop index in 0..<count {
-        into: program.fn_param[first_param + index]
-        if tables.lambdas[at].params[index].convention != foundation.AccessConvention.Read { return refuse(^body, 591) }
-        if tables.lambdas[at].params[index].ty == .Val(written) { if type_written(^program, file, names, written) != into { return refuse(^body, 591) } }
+        param: program.fn_param[first_param + index]
+        into: param & PARAM_TYPE
+        writes: param & PARAM_WRITE != U32{0}
+        taking: param & PARAM_TAKE != U32{0}
+        if param & PARAM_NAMED != U32{0} || (taking && method_callback) || (writes && (method_callback || listed > 0)) { return refuse(^body, 59120) }
+        expected: if writes { foundation.AccessConvention.Write } else if taking { foundation.AccessConvention.Move } else { foundation.AccessConvention.Read }
+        if tables.lambdas[at].params[index].convention != expected { return refuse(^body, 59120) }
+        if tables.lambdas[at].params[index].ty == .Val(written) { if lambda_annotation(^program, file, names, written) != into { return refuse(^body, 59121) } }
         body.name_at = U32{tables.lambdas[at].params[index].name_span.start}
-        if !loop_name(^body, program, file, names, tables.lambdas[at].params[index].name, into, LOCAL_READ | LOCAL_BORROWED, U32{0}) { return -1 }
+        flags: if writes { LOCAL_CHANGEABLE | LOCAL_BORROWED } else if taking { LOCAL_READ } else { LOCAL_READ | LOCAL_BORROWED }
+        if !loop_name(^body, program, file, names, tables.lambdas[at].params[index].name, into, flags, U32{0}) { return -1 }
     }
+    if key_sort && !loop_name(^body, program, file, names, names_mod.NAME_UNDERSCORE, program.fn_param[first_param + 1], LOCAL_READ | LOCAL_BORROWED, U32{0}) { return -1 }
     stmt_add(^body, STMT_FN, first, mark)
     ways_part(^body, FRAME_LOOP, mark)
     left: if tables.lambdas[at].body == {
-        .Block(statements) -> if result == TYPE_NONE { fn_gives(^body, ^program, file, names, tables, statements, mark) } else { fn_block(^body, ^program, file, names, tables, statements, mark) }
-        .Expr(_) -> refuse(^body, 591)
+        .Block(statements) -> if key_sort { sort_projection(^body, ^program, file, names, tables, statements, mark, key_type) } else if result == TYPE_NONE { fn_gives(^body, ^program, file, names, tables, statements, mark) } else { fn_block(^body, ^program, file, names, tables, statements, mark) }
+        .Expr(expr_node) -> if key_sort { refuse(^body, 59130) } else { fn_expr_body(^body, ^program, file, names, tables, expr_node.id, result, mark) }
     }
+    body.fn_success = prior_success
+    if lift_success { result = expected_result }
     ways_join(^body, false)
     stmt_add(^body, STMT_END, 0, 0)
     // Its one value says what type it gives: that of the STMT_GIVE before.
@@ -298,6 +613,7 @@ fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     body.fn_mark = fn_mark
     body.loop_depth = loop_depth
     body.loop_mark = loop_mark
+    body.loop_base = loop_base
     body.found_depth = found_depth
     body.built_loop = built_loop
     body.whole_expr = whole
@@ -316,27 +632,65 @@ fn_written: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
             break
         } }
     }
-    if changed != listed { return refuse(^body, 591) }
+    if changed != listed { return refuse(^body, 59122) }
     loop op in ops..<body.own_op.len() {
         local: fn_changes(body, op)
         if local >= mark || local == -2 { skip }
         ^named: false
         loop index in 0..<listed { if Int{body.node_a[first + index]} == local { named = true } }
-        if !named { return refuse(^body, 591) }
+        if !named { return refuse(^body, 59123) }
     }
     fact(^body, FACT_OPEN, U32{0}, node)
-    made: if given == result { ty } else {
+    made: if given == expected_result { ty } else {
         taken: [loop index in 0..<count { program.fn_param[first_param + index] }]
         fn_made(^program, "{taken}{given}", taken, given)
     }
     node_add(^body, NODE_FN, made, U32{first}, U32{start}, node)
 }
 
-// `fn(row) { row.size }` where no type is asked of the value: one expression,
-// and no way out but its end.
-fn_gives: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], mark: Int) -> Int {
-    if statements.len() != 1 { return refuse(^body, 588) }
+// Machine sorts by comparing two borrowed items. Only duplicate a plain
+// projection of the item, never a call, capture, conversion or indexing step.
+sort_projection: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], mark: Int, key_type: U32) -> Int {
+    if statements.len() != 1 { return refuse(^body, 59131) }
     row: Int{statements[0].id - tables.stmt_base}
+    if tables.stmt_tag[row] != .Expr { return refuse(^body, 59131) }
+    node: tables.stmt_a[row]
+    ^base: Int{node - tables.expr_base}
+    loop tables.expr_tag[base] == .Field || tables.expr_tag[base] == .Paren {
+        base = Int{tables.expr_a[base] - tables.expr_base}
+    }
+    if tables.expr_tag[base] != .Ident || tables.expr_a[base] != body.local_name[mark] { return refuse(^body, 59132) }
+    step_end(^body)
+    outer: apart(^body)
+    body.depth += 1
+    ways_enter(^body)
+    first: body.node_kind.len()
+    left: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
+    if left < 0 { return -1 }
+    if left < first || body.node_kind[first] != NODE_LOCAL || Int{body.node_a[first]} != mark || left + 1 != body.node_kind.len() { return refuse(^body, 59132) }
+    key: body.node_type[left]
+    if key_type != TYPE_NONE && key != key_type { return refuse(^body, 59107) }
+    if !type_number(key) && key != TYPE_STRING && key != TYPE_BOOL && key != TYPE_CHAR { return refuse(^body, 59133) }
+    ^right: node_add(^body, NODE_LOCAL, body.local_type[mark + 1], U32{mark + 1}, U32{0}, body.node_expr[first])
+    loop part in (first + 1)..<(left + 1) {
+        if body.node_kind[part] != NODE_FIELD || Int{body.node_a[part]} != part - 1 { return refuse(^body, 59132) }
+        right = node_add(^body, NODE_FIELD, body.node_type[part], U32{right}, body.node_b[part], body.node_expr[part])
+    }
+    order: node_add(^body, NODE_BINARY + U8{19}, body.returns, U32{left}, U32{right}, node)
+    if !fn_leaves(^body, order) { return -1 }
+    ways_exit(^body)
+    body.depth -= 1
+    body.block = outer
+    locals_end(^body, mark)
+    1
+}
+
+// `fn(row) { ... row.size }` where no type is asked of the value: one or more
+// statements ending in a value expression, with no early return/give.
+fn_gives: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], mark: Int) -> Int {
+    if statements.len() == 0 { return refuse(^body, 588) }
+    last_idx: statements.len() - 1
+    row: Int{statements[last_idx].id - tables.stmt_base}
     if tables.stmt_tag[row] != .Expr { return refuse(^body, 588) }
     // As `scope` does around the lines of a block.
     step_end(^body)
@@ -345,12 +699,48 @@ fn_gives: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
     before: body.stmt_kind.len()
     body.depth += 1
     ways_enter(^body)
+    if last_idx > 0 {
+        prefix: block(^body, ^program, file, names, tables, statements, 0, last_idx, false)
+        if prefix < 0 { return -1 }
+        if prefix > 0 { return refuse(^body, 588) }
+    }
+    body.whole_expr = tables.stmt_a[row]
     value: expr(^body, ^program, file, names, tables, tables.stmt_a[row], TYPE_NONE)
+    body.whole_expr = U32{0}
     if value < 0 { return -1 }
     loop at in before..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_GIVE { return refuse(^body, 588) } }
     ty: body.node_type[value]
     kind: program.type_kind[Int{ty}]
-    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || kind == KIND_OPTION || kind == KIND_RESULT || kind == KIND_FN || kind == KIND_CORE { return refuse(^body, 588) }
+    if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || kind == KIND_RESULT || kind == KIND_FN || view_inside(program, ty, 8) { return refuse(^body, 588) }
+    if !fn_leaves(^body, value) { return -1 }
+    ways_exit(^body)
+    body.depth -= 1
+    refine_back(^body, refined)
+    body.block = outer
+    locals_end(^body, mark)
+    1
+}
+
+// Single-expression lambda body `fn(x) -> expr`.
+fn_expr_body: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, result: U32, mark: Int) -> Int {
+    step_end(^body)
+    outer: apart(^body)
+    refined: body.refined.len()
+    before: body.stmt_kind.len()
+    body.depth += 1
+    ways_enter(^body)
+    body.whole_expr = node
+    value: expr(^body, ^program, file, names, tables, node, result)
+    body.whole_expr = U32{0}
+    if value < 0 { return -1 }
+    loop at in before..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_GIVE { return refuse(^body, 588) } }
+    ty: body.node_type[value]
+    if result == TYPE_NONE {
+        kind: program.type_kind[Int{ty}]
+        if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER || kind == KIND_RESULT || kind == KIND_FN || view_inside(program, ty, 8) { return refuse(^body, 588) }
+    } else if !fits(program, ^body, tables, value, result) {
+        return refuse(^body, 590)
+    }
     if !fn_leaves(^body, value) { return -1 }
     ways_exit(^body)
     body.depth -= 1
@@ -388,9 +778,19 @@ fn_leaves: fn(body: ^Body, value: Int) -> Bool {
         ^_: refuse(^body, 589)
         return false
     }
-    if value >= 0 { takes(^body, value, 588) }
+    ^given: value
+    if body.fn_success != TYPE_NONE && body.returns != TYPE_NONE {
+        if value < 0 || body.node_type[value] != body.returns {
+            ^_: refuse(^body, 59110)
+            return false
+        }
+        takes(^body, value, 119)
+        given = node_add(^body, NODE_VALUE, body.fn_success, U32{value}, U32{1}, body.node_expr[value])
+        result_settled(^body, given)
+    }
+    if given >= 0 { takes(^body, given, 588) }
     drops(^body, body.fn_mark)
-    stmt_add(^body, STMT_GIVE, value + 1, 0)
+    stmt_add(^body, STMT_GIVE, given + 1, 0)
     way_ends(^body, U32{1})
     true
 }

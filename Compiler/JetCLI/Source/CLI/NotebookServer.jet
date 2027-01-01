@@ -1,0 +1,234 @@
+// One synchronous dispatcher owns the bounded set of private kernels. A
+// request can only address a kernel with its complete reconnect capability.
+use {
+    notebook_http: core.http
+    notebook_net: core.net
+    notebook_files: core.files
+    notebook_term: core.term
+    notebook
+    notebook_page
+    status_mod: status
+    verbs: jet_driver.verbs
+}
+
+NotebookHost: struct {
+    path: String?,
+    address: String,
+    token: String,
+    app: String,
+    shared: Bool,
+    tabs: [notebook.Kernel],
+    next: Int{0},
+}
+
+// Only choose an address actually assigned to this machine. Never turn
+// automatic LAN discovery into a wildcard bind on a multihomed host.
+notebook_lan: fn() -> String? {
+    routes: notebook_files.read("/proc/net/fib_trie") !! return None
+    ^candidate: ""
+    loop line in routes.split("\n") {
+        if line.trim() == "/32 host LOCAL" {
+            if candidate.starts_with("10.") || candidate.starts_with("192.168.") { return Val(candidate) }
+            parts: candidate.split(".").to_list()
+            if parts.len() == 4 && parts[0] == "172" {
+                second: Int.parse(parts[1]) !! 0
+                if second >= 16 && second <= 31 { return Val(candidate) }
+            }
+        }
+        if line.split_once("|-- ") == .Val(pair) { candidate = pair.after.trim() }
+    }
+    None
+}
+
+notebook_listen: fn(path: String?, args: [String]) -> verbs.VerbOutput Err! {
+    share: shared5.option_value(args, "--share") ?? ""
+    app: shared5.option_value(args, "--app") ?? ""
+    auth: shared5.option_value(args, "--auth-file") ?? ""
+    ^bind: shared5.option_value(args, "--bind") ?? "127.0.0.1:0"
+    if args.contains("--auth-file") && auth == "" { return Err("missing access file") }
+    if share != "" && share != "loopback" {
+        if share != "lan" || app == "" || args.contains("--bind") { return Err("choose one LAN app address") }
+        bind = notebook_lan() ?? return Err("no private LAN address found")
+    }
+    if !bind.contains(":") { bind = "{bind}:0" }
+    local: bind.starts_with("127.0.0.1:") || bind.starts_with("[::1]:")
+    ^token: ""
+    if auth != "" {
+        secret: notebook_files.read(auth) !! return Err("cannot read the access file")
+        token = secret.trim().copy()
+        if token == "" || token.contains("\n") || token.contains("\r") { return Err("expected one nonempty access token") }
+    } else if !local {
+        if share != "lan" || !notebook_term.stdout().is_terminal() { return Err("sharing requires a private access file or interactive LAN link") }
+        token = notebook.mint_id()!
+    }
+    listener: notebook_net.tcp_listen(bind) !! return Err("cannot listen on the requested address")
+    address: listener.local_addr() !! return Err("cannot determine listening address")
+    if local && !address.starts_with("127.0.0.1:") && !address.starts_with("[::1]:") { return Err("unexpected non-loopback address") }
+    ^host: NotebookHost{path: path.copy(), address: address.copy(), token: token.copy(), app: app.copy(), shared: !local, tabs: [notebook.Kernel]{}}
+    ^reads: [String]{}
+    if path == .Val(file) { reads.push(file.copy()) }
+    if auth != "" { reads.push(auth.copy()) }
+    shared5.out2("{{\"bind\":{status_mod.json_string(address)},\"sharing\":{notebook.bool2(!local)},\"data_reads\":{notebook.strings_json(reads)},\"trust_grants\":[],\"authenticated\":{notebook.bool2(token != "")}}}\n")
+    if auth == "" && token != "" { shared5.out2("http://{address}/#token={token}\n") }
+    loop {
+        ^stream: listener.accept() !! return Err("listener closed")
+        ^request: notebook_http.HTTPRequest?{None}
+        #Deadline(2s) { request = notebook_request(^stream) }
+        if request == .Val(req) {
+            reply: notebook_route(^host, req)
+            #Deadline(5s) { stream.write(reply).drop("a disconnected tab can reconnect") }
+        }
+        stream.close()
+    }
+}
+
+// One bounded request per connection. Core validates the complete HTTP
+// framing; only Content-Length framing is accepted on this endpoint.
+notebook_request: fn(stream: ^notebook_net.TCPStream) -> notebook_http.HTTPRequest? {
+    ^raw: [U8]{}
+    ^at: 0
+    loop raw.len() <= 16384 {
+        part: stream.read_bytes(8192) !! return None
+        if part.len() == 0 { return None }
+        raw.extend(part)
+        // A TCP segment may end in the middle of a UTF-8 code point.
+        loop at + 3 < raw.len() {
+            if raw[at] == 13 && raw[at + 1] == 10 && raw[at + 2] == 13 && raw[at + 3] == 10 { break }
+            at += 1
+        }
+        if at + 3 >= raw.len() { skip }
+        if at > 16384 { return None }
+        head: String.from_bytes(raw[0..<at]) !! return None
+        ^length: 0
+        loop line in head.split("\r\n") {
+            if line.to_lower().starts_with("transfer-encoding:") { return None }
+            if line.to_lower().starts_with("content-length:") {
+                pair: line.split_once(":") ?? return None
+                length = Int.parse(pair.after.trim()) !! return None
+                if length < 0 || length > 1048576 { return None }
+            }
+        }
+        total: at + 4 + length
+        loop raw.len() < total {
+            chunk: stream.read_bytes(8192) !! return None
+            if chunk.len() == 0 { return None }
+            raw.extend(chunk)
+        }
+        if raw.len() != total { return None }
+        parsed: notebook_http.parse_request(raw) !! return None
+        return Val(parsed)
+    }
+    None
+}
+
+notebook_http_reply: fn(status: String, mime: String, body: String) -> String {
+    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nContent-Length: {body.count_bytes()}\r\n\r\n{body}"
+}
+
+notebook_route: fn(host: ^NotebookHost, req: notebook_http.HTTPRequest) -> String {
+    json: "application/json"
+    denied: notebook_http_reply("403 Forbidden", json, notebook.reply_line(false, notebook.problem3("E2104", "notebook access denied", "authority or session identity does not match", "open the private link for this notebook")))
+    name: req.header("host") ?? ""
+    if !host.shared && name != host.address { return denied }
+    if req.method() == "GET" && req.path() == "/" {
+        return notebook_http_reply("200 OK", "text/html", notebook_page.NOTEBOOK_PAGE)
+    }
+    if host.token != "" && (req.header("authorization") ?? "") != "Bearer {host.token}" { return denied }
+    if req.method() == "GET" && req.path() == "/health" { return notebook_http_reply("200 OK", json, "{{\"ok\":true}}") }
+    if req.method() != "POST" || req.path() != "/kernel" || (req.header("origin") ?? "") != "http://{name}" || (req.header("x-jet-notebook") ?? "") != "1" { return denied }
+    command: req.text() !! return denied
+    session: req.header("x-session") ?? ""
+    ^index: -1
+    if command == "connect" && session == "" {
+        tab: notebook.kernel_new(host.path) !! return notebook_http_reply("400 Bad Request", json, notebook.reply_line(false, err.message))
+        index = host.tabs.len()
+        if index >= 16 {
+            index = host.next
+            host.next = if host.next == 15 { 0 } else { host.next + 1 }
+            notebook_files.remove_all(host.tabs[index].session.dir).drop("evicted private session")
+            host.tabs[index] = tab
+        } else {
+            host.tabs.push(tab)
+        }
+        host.tabs[index].app = host.app.copy()
+        host.tabs[index].authority = notebook.mint_id() !! return denied
+    } else {
+        loop (at, tab) in host.tabs {
+            if tab.session_id == session { index = at }
+        }
+        if index < 0 { return denied }
+        identity: notebook.Identity2{session: session, source: req.header("x-source") ?? "", build: req.header("x-build") ?? "", authority: req.header("x-authority") ?? ""}
+        notebook.reconnect(host.tabs[index], identity) !! return denied
+    }
+    restricted: host.shared || host.app != ""
+    if restricted && command != "connect" && command != "reset" && command != "state" && command != "reconnect" && !command.starts_with("control ") { return denied }
+    if host.app != "" && command.starts_with("control ") && !command.starts_with("control {host.app} ") { return denied }
+    body: notebook_dispatch(^host.tabs[index], command, restricted) !! return notebook_http_reply("409 Conflict", json, notebook.reply_line(false, err.message))
+    notebook_http_reply("200 OK", json, body)
+}
+
+notebook_dispatch: fn(k: ^notebook.Kernel, command: String, restricted: Bool) -> String Err! {
+    ^refresh: command == "connect" || command == "reset"
+    if command == "reset" {
+        if k.path.copy() == .Val(file) && notebook_files.exists(file) {
+            notebook.open2(^k, file.copy())!
+        } else {
+            k.doc = notebook.blank3(k.doc.env)
+            notebook.clear_runtime(^k)
+        }
+    }
+    if !refresh && (restricted || command == "reconnect") && k.path == .Val(file) {
+        present: notebook_files.exists(file)
+        if !present && k.saved_source != "" {
+            return Err(notebook.problem3("E2104", "notebook source missing", "the saved document has disappeared; outputs are stale", "restore the document or open a new tab"))
+        }
+        fresh: if present { notebook.read2(file, k.doc.env)! } else { notebook.blank3(k.doc.env) }
+        revision: if present { notebook.source_hash2(fresh) } else { "" }
+        if revision != k.saved_source {
+            if command == "reconnect" { return Err(notebook.problem3("E2104", "notebook source changed", "the saved source differs from the session", "open a new tab")) }
+            previous: notebook.control_specs(k.doc)
+            k.doc = fresh
+            k.saved_source = revision
+            notebook.reset2(^k)
+            k.notice = Val("Source changed; recomputing outputs with compatible controls")
+            notebook.reconcile(^k, previous)
+            refresh = true
+        }
+    }
+    if refresh { notebook_render_app(^k)! }
+    ^reply: notebook.reply_line(true, "{k.doc.cells.len()} cells")
+    if command != "connect" && command != "reset" && command != "state" && command != "reconnect" { reply = notebook.reply2(^k, command) }
+    "{{\"reply\":{reply},\"restricted\":{notebook.bool2(restricted)},\"app\":{status_mod.json_string(k.app)},\"state\":{notebook.state2(k, restricted)}}}"
+}
+
+notebook_render_app: fn(k: ^notebook.Kernel) Err! {
+    ^ids: [String]{}
+    loop cell in k.doc.cells {
+        if cell.markdown { skip }
+        if k.app != "" && !notebook.facts2(cell.source).declared.contains(k.app) { skip }
+        ids.push(cell.id.copy())
+    }
+    if k.app != "" && ids.len() == 0 { return Err("app function is not declared in the document") }
+    loop id in ids {
+        if k.executed.contains(id) { skip }
+        result: notebook.execute2(^k, id)!
+        if !result.ok {
+            k.notice = Val("Stale output: cell {id} failed; downstream execution stopped")
+            break
+        }
+    }
+}
+
+shared5: module {
+// Entry for the dev dispatcher after its own flag validation.
+notebook_dev_plan: fn(args: [String], argv: [String], color: Bool) -> Plan4 {
+    if args.len() != 2 || !args[1].ends_with(".jetnb") {
+        return fail2("E2104", "a notebook app needs one notebook", why3("E2104"), "name a .jetnb file and its app function", color, verbs.EXIT_USAGE2)
+    }
+    Plan4.Session{mode: SessionMode.Notebook{path: Val(args[1].copy())}, raw: argv.copy(), color: color}
+}
+
+notebook_serve: fn(path: String?, args: [String], color: Bool) -> verbs.VerbOutput Err! {
+    notebook_listen(path, args) !! return report_output("", "E2104", "notebook server refused: {err.message}", why3("E2104"), "use loopback or supply --bind ADDR and a private --auth-file FILE", color, verbs.EXIT_USER_ERROR2)
+}
+}

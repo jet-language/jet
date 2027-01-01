@@ -108,8 +108,23 @@ NODE_CALLED: U8{49}
 // value is new; of a View it is a View, and stands where `xs` stands.
 NODE_SLICE: U8{50}
 
+// Parts of a registered option whose wrapper is interned during the walk.
+ContextOptionParts: struct {
+    value: U32,
+    map_key: U32{TYPE_NONE},
+    shared: Bool{false},
+}
+
 // One worker's workspace; its columns keep their buffers from body to body.
 Body: struct {
+    // Constant rows verified as context keys for this worker's program.
+    context_keys_ready: Bool{false},
+    context_keys: [U32:U32]{[U32:U32]{}},
+    context_option_parts: [U32:ContextOptionParts]{[U32:ContextOptionParts]{}},
+    opaque_display: [U32:Bool]{[U32:Bool]{}},
+    context_symbols: [U32:String]{[U32:String]{}},
+    // Runtime identity by triple offset, retained with this body's tape.
+    context_key_text: [Int:String]{[Int:String]{}},
     // Calculated once for this worker's pinned declarations. Never cleared
     // between bodies. A type interned by the walk cannot be a new nominal.
     plain_nominal: [U8],
@@ -154,6 +169,7 @@ Body: struct {
     own_live: [U8],
     // Reads of LOCAL_TEXT names not yet seen in a place that may hold them.
     own_parts: Int,
+    own_part_rows: [U32]{[U32]{}},
     // Copies made only for some uses (FOR_*, Own.jet) and not yet seen in one:
     // the row, or the `Val` or `Ok` around it.
     own_waits: [U32],
@@ -217,6 +233,7 @@ Body: struct {
     // The first local of the innermost function written in place, -1 for none,
     // and whether a parameter of the body holds a function.
     fn_mark: Int,
+    fn_success: U32{U32{0}},
     fn_names: Bool,
     // Whether a `panic` stands in the body.
     stops: Bool,
@@ -243,6 +260,12 @@ Body: struct {
     group_depth: Int,
     // The first local of the innermost loop's body.
     loop_mark: Int,
+    // Active loop stack for labeled break / skip: label name id (0 if unlabeled),
+    // header statement row, local mark, and base index for the current lambda.
+    loop_labels: [U32]{[U32]{}},
+    loop_heads: [U32]{[U32]{}},
+    loop_marks: [U32]{[U32]{}},
+    loop_base: Int{0},
     returns: U32,
     // The error a function that can fail leaves with, else TYPE_NONE.
     fails: U32,
@@ -363,6 +386,7 @@ own_reset: fn(body: ^Body) {
     body.given_row.clear()
     body.owed.clear()
     body.own_parts = 0
+    body.own_part_rows.clear()
     body.own_waits.clear()
     body.own_wait_for.clear()
     flow_clear(^body.flow)
@@ -413,6 +437,8 @@ body_reset: fn(body: ^Body, names: Int) {
     body.found_depth = 0
     body.found_label = U32{0}
     body.fn_mark = -1
+    body.fn_success = TYPE_NONE
+    body.context_key_text.clear()
     body.fn_names = false
     body.stops = false
     body.current_stmt = U32{0}
@@ -434,6 +460,10 @@ body_reset: fn(body: ^Body, names: Int) {
     body.local_block.clear()
     body.depth = 0
     body.loop_depth = 0
+    body.loop_labels.clear()
+    body.loop_heads.clear()
+    body.loop_marks.clear()
+    body.loop_base = 0
     body.later = 0
     body.group_depth = 0
     body.block = U32{1}
@@ -474,6 +504,23 @@ stmt_add: fn(body: ^Body, kind: U8, value: Int, local: Int) {
     body.stmt_syntax.push(body.current_stmt)
     body.stmt_block.push(body.block)
     if kind == STMT_JUMP { way_ends(^body, if value == 0 { U32{0} } else { U32{1} }) } else if kind == STMT_RETURN { way_ends(^body, U32{2}) }
+}
+
+// A labeled `break` (`kind_val == 0`) or `skip` (`kind_val == 1`) targeting a
+// loop `depth_up` levels above the innermost loop (0 for innermost).
+// `target_local` is the target loop's header statement row plus one.
+stmt_jump: fn(body: ^Body, kind_val: Int, target_local: Int, depth_up: Int) {
+    body.stmt_kind.push(STMT_JUMP)
+    body.stmt_value.push(U32{kind_val})
+    body.stmt_local.push(U32{target_local})
+    body.stmt_syntax.push(body.current_stmt)
+    body.stmt_block.push(body.block)
+    how: if depth_up == 0 {
+        if kind_val == 0 { U32{0} } else { U32{1} }
+    } else {
+        U32{(if kind_val == 0 { 3 } else { 4 }) + (depth_up - 1) * 2}
+    }
+    way_ends(^body, how)
 }
 
 // Leaves the function to the full checker. `why` is one number a place in the
@@ -534,19 +581,21 @@ AT_UNKNOWN: U32{0xffffffff}
 // A new name. `from` is the row it looks into plus one, 0 for none.
 local_add: fn(body: ^Body, program: Program, file: File, name: U32, ty: U32, flags: U8, from: U32) -> Bool {
     row: Int{name}
-    if row == 0 || ty == TYPE_NONE || ty == TYPE_ABSENT || body.name_local[row] != U32{0} {
-        ^_: refuse(^body, 101)
+    if row == 0 || ty == TYPE_NONE || ty == TYPE_ABSENT {
+        ^_: refuse(^body, 1011)
+        return false
+    }
+    if body.name_local[row] != U32{0} {
+        ^_: refuse(^body, 1012)
         return false
     }
     decl: file_decl(program, file, name)
     // Scopes.scope_name_blocks_binding rejects constants before
-    // NameWins runs. Other declared names still need the lint check.
-    if decl & U32{7} == DECL_CONST || decl == DECL_OTHER || decl & U32{7} == DECL_GENERIC {
-        ^_: refuse(^body, 101)
+    // NameWins runs; NameWins emits no L0538 for locals matching a module Type/Trait.
+    if decl & U32{7} == DECL_CONST || decl == DECL_OTHER {
+        ^_: refuse(^body, 1013)
         return false
     }
-    // names_win tells a hidden function or import; nobody here a hidden type.
-    if decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE { lint_due(^body, 101) }
     body.local_name.push(name)
     body.local_type.push(ty)
     body.local_flags.push(flags)
@@ -649,6 +698,7 @@ apart: fn(body: ^Body) -> U32 {
 // takes a sized type it fits, and `None` any option.
 fits: fn(program: Program, body: ^Body, tables: foundation.ASTTables, node: Int, into: U32) -> Bool {
     ty: body.node_type[node]
+    if ty == TYPE_NEVER { return into != TYPE_NONE }
     if ty == into { return ty != TYPE_NONE && ty != TYPE_ABSENT }
     if ty == TYPE_ABSENT && program.type_kind[Int{into}] == KIND_OPTION {
         body.node_type[node] = into

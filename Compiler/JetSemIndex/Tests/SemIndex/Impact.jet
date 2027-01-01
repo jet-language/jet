@@ -1,0 +1,90 @@
+use {
+    build_mod: jet_semindex.build_mod
+    dossier_mod: jet_semindex.dossier
+    foundation: jet_foundation.common
+    graph_mod: jet_semindex.graph
+    impact_mod: jet_semindex.impact
+    queries_test: "Queries.jet"
+    sha256: jet_foundation.sha256
+    types: jet_semindex.types
+}
+
+#Test("doc_graph_keeps_non_text_path_bytes_out_of_the_revision") {
+    source: graph_mod.doc_source(types.SemDocPath{bytes: [U8]{U8{255}}}, "mod.jet", "mod", "generated", "target", "contents")
+    assert_eq(source.path.bytes[0], U8{255})
+    assert_eq(source.digest, sha256.hex2("contents"))
+    ^index: queries_test.query_api_index()
+    index.sources = [types.SemDocSource]{source}
+    revision: graph_mod.revision(index)
+    index.sources[0].path = types.SemDocPath{bytes: "other".bytes()}
+    assert_eq(graph_mod.revision(index).source_snapshot, revision.source_snapshot)
+    index.sources[0].target = "other"
+    assert(graph_mod.revision(index).build_identity != revision.build_identity)
+    index.sources[0].digest = sha256.hex2("edited")
+    assert(graph_mod.revision(index).source_snapshot != revision.source_snapshot)
+}
+
+#Test("views_agree_on_identity_and_transitive_edges_are_not_spelling_matches") {
+    ^index: queries_test.query_api_index()
+    index.calls = [types.SemCall]{
+        queries_test.query_api_call("score", "score", 1),
+        queries_test.query_api_call("run", "score", 3),
+        queries_test.query_api_call("run", "score", 5),
+    }
+    index.calls[0].caller_identity = "const:b.score"
+    index.calls[0].declaration = Val("const:a.score")
+    index.calls[1].caller_identity = "const:a.run"
+    index.calls[1].declaration = Val("const:b.score")
+    index.calls[2].caller_identity = "const:a.run"
+    assert_eq(impact_mod.impact(index, "score", 2).status, "ambiguous")
+    local: impact_mod.impact(index, "a.score", 2)
+    assert_eq(local.identity, "const:a.score")
+    assert_eq(local.call_sites.len(), 1)
+    assert_eq(local.upstream_callers.len(), 2)
+    assert_eq(local.upstream_callers[1].depth, 2)
+    assert_eq(impact_mod.impact(index, "const:a.score", 2).to_json(), local.to_json().replace("\"symbol\":\"a.score\"", "\"symbol\":\"const:a.score\""))
+}
+
+#Test("observation_scope_explicit_when_no_observations_are_available") {
+    index: queries_test.query_api_index()
+    loop mode in [String]{"live", "replay", "unrecognized"} {
+        impact: impact_mod.impact(index, "a.run", 1, mode)
+        assert_eq(impact.scope, mode)
+        assert_eq(impact.status, "unsupported")
+        assert(!impact.found)
+    }
+    static_view: impact_mod.impact(index, "a.run", 1)
+    assert_eq(static_view.scope, "static")
+    assert_eq(static_view.revision.target_scope, "unknown")
+}
+
+#Test("origins_and_exclusions_remain_in_the_checked_view") {
+    ^index: queries_test.query_api_index()
+    loop origin in [String]{"generated", "external", "imported", "unknown"} {
+        index.sources = [types.SemDocSource]{graph_mod.doc_source(types.SemDocPath{bytes: "a".bytes()}, "a", "a", origin, "", "a")}
+        result: impact_mod.impact(index, "a.score", 1)
+        assert_eq(result.origin, origin)
+        assert(result.exclusions.len() > 0)
+    }
+}
+
+#Test("dossier_sorts_members_and_preserves_status_in_both_views") {
+    ^index: queries_test.query_api_index()
+    index.definitions[0].def.kind = types.SemKind.Trait
+    loop name in [String]{"z", "a"} {
+        index.members.push(types.SemMember{owner: "score", name: name, identity: "method:a.score.{name}", kind: "method", origin: "trait_requirement", origin_trait: "score", signature: "()", module_path: "a", span: foundation.Span{start: 0, end: 1}})
+    }
+    dossier: dossier_mod.dossier(index, "a.score")
+    assert_eq(dossier.status, "found")
+    assert_eq(dossier.members[0].name, "a")
+    assert(dossier.to_json().contains("\"status\":\"found\""))
+    assert(dossier.render_text().starts_with("found:"))
+    missing: dossier_mod.dossier(index, "missing")
+    assert(missing.to_json().contains("not_found"))
+    assert(missing.render_text().starts_with("not_found:"))
+}
+
+#Test("review_formatting_noise_does_not_change_literal_contents") {
+    assert_eq(build_mod.normalize_definition("f: fn() {{ // note\n 123 }}"), build_mod.normalize_definition("f:fn(){{123}}"))
+    assert(build_mod.normalize_definition("`a b`") != build_mod.normalize_definition("`ab`"))
+}

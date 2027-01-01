@@ -1,0 +1,31 @@
+// Exercise the loader, not the producer's empty-library diagnostic. Use a
+// sealed, structurally valid artifact. The payload must never be mapped.
+use {
+    diagnostics: jet_foundation.diagnostics
+    lib: jet_foundation.jet_lib
+    process: core.process
+    render: jet_foundation.render
+    shared4: jet_pkg_model.shared4
+}
+
+run: fn() {
+    ^mode: ""
+    loop arg in process.args() { mode = arg.copy() }
+    assert(mode == "version" || mode == "effect")
+    identity: lib.LibIdentity{compiler_version: if mode == "version" { "0.0.1-old" } else { shared4.JET_VERSION }, target: "linux-x86_64", host_max: 2147483647}
+    // Both stamps lack a grant. Compiler identity must be checked first.
+    ^stamp: lib.Stamp.for_library("skyhawk", [lib.Export]{lib.Export.new("tick", lib.Scalar.Int, 1)}, [String]{"Net"}, identity)
+    payload: [U8]{0}
+    stamp.seal_payload(payload)
+    artifact: lib.Artifact{stamp: ^^stamp, payload: payload[0..<payload.len()]}
+    bytes: artifact.encode_bytes()
+    loaded: lib.Artifact.decode_bytes(bytes, identity.host_max, true) !! panic("invalid artifact")
+    if lib.pkg_jetlib_validate_load_metadata(loaded.stamp, identity.target, true) == .Val(problem) { panic(problem.reason) }
+    lib.pkg_jetlib_validate_payload_digest(loaded.stamp, [loop byte in loaded.payload { byte }]) !! panic("payload digest mismatch")
+    refusal: lib.pkg_jetlib_check_before_map(loaded.stamp.library_name, loaded.stamp, [String]{}, shared4.JET_VERSION)
+    assert(refusal.diagnostics.len() == 1)
+    problem: refusal.diagnostics[0]
+    report: diagnostics.diagnostic_from_registry(problem.code, None, problem.what, problem.why, problem.fix)
+    eprint(render.diagnostic_render(report, "", "", false).trim())
+    process.exit(1)
+}

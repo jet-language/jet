@@ -4,6 +4,7 @@
 // through the symlink-refusing source model, and puts back what it already
 // wrote when a later write fails.
 use {
+    core.encoding.[Dyn]
     state_home: jet_foundation.state_root
     textparse: core.text.parse
     tx_files: core.files
@@ -21,10 +22,12 @@ use {
     build_mod: jet_semindex.build_mod
     canvas: jet_canvas.shared
     dependencies: jet_pkg_model.dependencies
+    edit_actions
     fix_engine: jet_driver.fix_engine
     formatter: jet_parser.formatter
     foundation: jet_foundation.common
     manifest_mod: jet_pkg_model.manifest
+    protocol_json: jet_foundation.protocol_json
     render: jet_foundation.render
     sha256: jet_foundation.sha256
     shared4_mod: jet_driver.shared4
@@ -66,14 +69,19 @@ ByteRange: struct {
 
 // The files a transaction request names, each with the revision it was drawn
 // against.
-required_project_touched_files: fn(request: String) -> [shared4.TouchedProjectFile] Err! {
-    files_body: shared4.json_array_body(request, "files") ?? return Err(shared4.project_edit_error("bad_request", "missing `files`"))
+required_project_touched_files: fn(request: Dyn) -> [shared4.TouchedProjectFile] Err! {
+    value: edit_actions.edit_req_field(request, "files") ?? return Err(shared4.project_edit_error("bad_request", "missing `files`"))
     ^files: [shared4.TouchedProjectFile]{}
-    loop object in shared4.json_object_bodies(files_body) {
-        raw_path: shared4.json_string_field(object, "path") ?? return Err(shared4.project_edit_error("bad_request", "touched file missing `path`"))
-        path: shared4.clean_project_rel_path(raw_path)!
-        revision: shared4.json_string_field(object, "revision") ?? return Err(shared4.project_edit_error("bad_request", "touched file missing `revision`"))
-        files.push(shared4.TouchedProjectFile{path: path, revision: revision})
+    if value == .Array(objects) {
+        loop object in objects {
+            raw_path: edit_actions.edit_req_string(object, "path") ?? return Err(shared4.project_edit_error("bad_request", "touched file missing `path`"))
+            path: shared4.clean_project_rel_path(raw_path)!
+            revision: edit_actions.edit_req_string(object, "revision") ?? return Err(shared4.project_edit_error("bad_request", "touched file missing `revision`"))
+            loop file in files {
+                if file.path == path { return Err(shared4.project_edit_error("bad_request", "duplicate touched file `{path}`")) }
+            }
+            files.push(shared4.TouchedProjectFile{path: path, revision: revision})
+        }
     }
     if files.len() == 0 {
         return Err(shared4.project_edit_error("bad_request", "Canvas project transactions must name touched files"))
@@ -1072,7 +1080,12 @@ finish_project_changes_with_audit: fn(checker: check.Checker, ctx: shared4.Proje
         }
         else -> { normalize_and_validate_project_changes(checker, ctx, ^changes)! }
     }
-    preview: (shared4.json_bool_field(request, "preview") ?? false) || op.starts_with("preview_")
+    parsed: protocol_json.json_parse(request) !! return Err(shared4.project_edit_error("bad_request", "invalid project request"))
+    flag: edit_actions.edit_req_field(parsed, "preview") ?? Dyn.Bool(false)
+    if flag != .Bool(true) && flag != .Bool(false) {
+        return Err(shared4.project_edit_error("bad_request", "Canvas project preview must be a boolean"))
+    }
+    preview: flag == .Bool(true) || op.starts_with("preview_")
     ^changed: false
     loop change in changes {
         if change.before != change.after { changed = true }
@@ -1283,19 +1296,20 @@ PROJECT_SCHEMA_VERSION: 1
 // entry at `path`: decodes and validates it, refuses a stale project
 // revision, and runs its one operation.
 apply_project_transaction: fn(checker: check.Checker, path: String, request: String) -> String Err! {
+    parsed: protocol_json.json_parse(request) !! return Err(project_edit_error("bad_request", "Canvas project request is not JSON: {err.message}"))
     ctx: project_context_for_entry(path)
     if ctx.authority_diagnostic == .Val(diagnostic) {
         return Err(project_edit_error("stale", diagnostic.what))
     }
-    if (json_int_field(request, "schema_version") ?? 0) != PROJECT_SCHEMA_VERSION {
+    if (edit_actions.edit_req_int(parsed, "schema_version") ?? 0) != PROJECT_SCHEMA_VERSION {
         return Err(project_edit_error("schema", "Canvas project transaction schema_version must be 1"))
     }
-    project_revision: required_project_string(request, "project_revision")!
+    project_revision: edit_actions.edit_req_string(parsed, "project_revision") ?? return Err(project_edit_error("bad_request", "missing `project_revision`"))
     if project_revision != ctx.project_revision {
         return Err(project_edit_conflict("project changed since this Canvas transaction was drawn", ctx.project_revision))
     }
-    op: required_project_string(request, "op")!
-    touched: required_project_touched_files(request)!
+    op: edit_actions.edit_req_string(parsed, "op") ?? return Err(project_edit_error("bad_request", "missing `op`"))
+    touched: required_project_touched_files(parsed)!
     validate_touched_project_files(ctx, touched)!
     if op == {
         "add_dependency" -> return apply_project_add_dependency(checker, ctx, request, touched)!

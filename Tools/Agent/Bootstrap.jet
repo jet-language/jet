@@ -1,0 +1,191 @@
+#!/usr/bin/env jet
+// Single-command host-tool preflight, SSOT table freshness check, and staged
+// compiler bootstrap for Jet development.
+//
+// Usage:
+//   jet Tools/Agent/Bootstrap.jet --preflight
+//   jet Tools/Agent/Bootstrap.jet --check-ssot [--jet PATH]
+//   jet Tools/Agent/Bootstrap.jet --check-staged [--jet PATH] [TARGET...]
+//   jet Tools/Agent/Bootstrap.jet [--out DIR] [--jet PATH] [--threads N]
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+HOST_TOOLS: [String]{"git", "cc", "objdump", "strings", "node"}
+OPTIONAL_TOOLS: [String]{"bwrap"}
+
+preflight_check: fn() -[IO, FS, Env, Exec, Time]> Int {
+    ^missing: [String]{}
+    loop tool in HOST_TOOLS {
+        if process.which(tool) == None { missing.push(tool.copy()) }
+    }
+    ^optional_missing: [String]{}
+    loop tool in OPTIONAL_TOOLS {
+        if process.which(tool) == None { optional_missing.push(tool.copy()) }
+    }
+    tmp: process.env_get("TMPDIR") ?? (process.env_get("JET_SCRATCH_ROOT") ?? sys.temp_dir())
+    probe: "{tmp}/jet-preflight-probe-{process.current_pid()}"
+    ^tmp_ok: true
+    files.write(probe, "ok") !! { tmp_ok = false }
+    if tmp_ok { files.remove(probe) !! () }
+
+    if missing.len() > 0 || !tmp_ok {
+        if missing.len() > 0 {
+            print("preflight FAIL: missing required host tools on PATH: {missing.join(", ")}")
+        }
+        if !tmp_ok {
+            print("preflight FAIL: temp/scratch root `{tmp}` is not writable (set TMPDIR or JET_SCRATCH_ROOT)")
+        }
+        if optional_missing.len() > 0 {
+            print("preflight note: optional tools absent (sandboxed steps skipped/affected): {optional_missing.join(", ")}")
+        }
+        return 1
+    }
+    print("preflight OK: required host tools present ({HOST_TOOLS.join(", ")}), scratch writable at `{tmp}`")
+    if optional_missing.len() > 0 {
+        print("preflight note: optional tools absent: {optional_missing.join(", ")}")
+    }
+    0
+}
+
+run_step: fn(label: String, argv: [String], cwd: String) -[IO, FS, Env, Exec, Time]> Int {
+    print("[bootstrap] {label}: {argv.join(" ")}")
+    ran: process.cmd(argv).cwd(cwd).stdout(.Inherit).stderr(.Inherit).run() !! {
+        print("[bootstrap] FAIL to start `{label}`: {err:Debug}")
+        return 1
+    }
+    if !ran.success {
+        print("[bootstrap] FAIL `{label}` (rc={ran.code})")
+        return ran.code
+    }
+    0
+}
+
+check_ssot_tables: fn(jet_bin: String, root: String) -[IO, FS, Env, Exec, Time]> Int {
+    ^failures: 0
+    steps: [{label: String, argv: [String]}]{
+        {label: "PreludeRows --check", argv: [String]{jet_bin.copy(), "run", "Compiler/Toolchain/PreludeRows/Main.jet", "--", "--check"}},
+        {label: "OwnedTraitRows --check", argv: [String]{jet_bin.copy(), "run", "Tools/Agent/OwnedTraitRows.jet", "--", "--check"}},
+        {label: "CoreRows --check", argv: [String]{jet_bin.copy(), "run", "Tools/Agent/CoreRows.jet", "--", "--check"}},
+    }
+    loop step in steps {
+        rc: run_step(step.label, step.argv, root)
+        if rc != 0 { failures += 1 }
+    }
+    if failures > 0 {
+        print("[bootstrap] SSOT check FAILED ({failures} stale generated table(s))")
+        return 1
+    }
+    print("[bootstrap] SSOT check OK: PreludeRows, OwnedTraitRows, and Core.rows match source")
+    0
+}
+
+check_staged_index: fn(jet_bin: String, root: String, targets: [String]) -[IO, FS, Env, Exec, Time]> Int {
+    staged_list: process.cmd([String]{"git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! {
+        print("[check-staged] failed to run git diff --cached: {err:Debug}")
+        return 1
+    }
+    if !staged_list.success {
+        print("[check-staged] git diff --cached failed: {staged_list.errors}")
+        return 1
+    }
+    ^staged_jet: [String]{}
+    loop raw in staged_list.output.split("\n").to_list() {
+        trimmed: raw.trim()
+        if trimmed != "" && trimmed.ends_with(".jet") { staged_jet.push(trimmed.copy()) }
+    }
+    if targets.len() == 0 && staged_jet.len() == 0 {
+        print("[check-staged] OK: no staged .jet files to check")
+        return 0
+    }
+    tmp_root: process.env_get("TMPDIR") ?? (process.env_get("JET_SCRATCH_ROOT") ?? sys.temp_dir())
+    snap: "{tmp_root}/jet-staged-{process.current_pid()}-{time.unix_ns()}"
+    files.create_dir_all(snap) !! {
+        print("[check-staged] failed to create snapshot dir `{snap}`: {err:Debug}")
+        return 1
+    }
+    checkout: process.cmd([String]{"git", "checkout-index", "--all", "--prefix={snap}/"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! {
+        files.remove_all(snap) !! ()
+        print("[check-staged] git checkout-index failed: {err:Debug}")
+        return 1
+    }
+    if !checkout.success {
+        files.remove_all(snap) !! ()
+        print("[check-staged] git checkout-index error: {checkout.errors}")
+        return 1
+    }
+    to_check: if targets.len() > 0 { targets.copy() } else { staged_jet }
+    ^rc: 0
+    loop item in to_check {
+        step_rc: run_step("staged check {item}", [String]{jet_bin.copy(), "check", item.copy()}, snap)
+        if step_rc != 0 { rc = step_rc }
+    }
+    files.remove_all(snap) !! ()
+    rc
+}
+
+run_full_bootstrap: fn(jet_bin: String, root: String, out_dir: String, threads: String) -[IO, FS, Env, Exec, Time]> Int {
+    if preflight_check() != 0 { return 1 }
+    files.create_dir_all(out_dir) !! {
+        print("[bootstrap] cannot create `{out_dir}`: {err:Debug}")
+        return 1
+    }
+    stage1_bare: "{out_dir}/jet-stage1-bare"
+    rc1: run_step("stage1 bare compiler", [String]{jet_bin.copy(), "build", "--profile", "release", "--debug-info", "false", "--threads", threads.copy(), "--output-dir", out_dir.copy(), "--output-name", "jet-stage1-bare", "Compiler/JetCLI"}, root)
+    if rc1 != 0 { return rc1 }
+    pack_dir: "{out_dir}/stage1-pkg"
+    files.create_dir_all(pack_dir) !! ()
+    rc2: run_step("stage1 RuntimePack", [String]{jet_bin.copy(), "run", "Compiler/Toolchain/RuntimePack.jet", "--", "--jet", stage1_bare.copy(), "--out", pack_dir.copy()}, root)
+    if rc2 != 0 { return rc2 }
+    stage1_jet: "{pack_dir}/jet"
+    rc3: check_ssot_tables(stage1_jet, root)
+    if rc3 != 0 { return rc3 }
+    rc4: run_step("stage1 verify --version", [String]{stage1_jet.copy(), "--version"}, root)
+    if rc4 != 0 { return rc4 }
+    print("[bootstrap] COMPLETE: packaged compiler ready at `{stage1_jet}`")
+    0
+}
+
+run: fn() -[IO, FS, Env, Exec, Time]> {
+    args: process.args()
+    root: files.cwd() !! "."
+    ^jet_bin: process.env_get("JET") ?? (process.env_get("JET_BIN") ?? sys.executable())
+    ^threads: process.env_get("JET_BUILD_THREADS") ?? "8"
+    tmp_root: process.env_get("TMPDIR") ?? (process.env_get("JET_SCRATCH_ROOT") ?? sys.temp_dir())
+    ^out_dir: "{tmp_root}/jet-bootstrap-{process.current_pid()}"
+    ^mode: "bootstrap"
+    ^extra: [String]{}
+    ^i: 0
+    loop i < args.len() {
+        arg: args[i]
+        if {
+            arg == "--preflight" -> mode = "preflight"
+            arg == "--check-ssot" -> mode = "ssot"
+            arg == "--check-staged" -> mode = "staged"
+            arg == "--jet" && i + 1 < args.len() -> {
+                i += 1
+                jet_bin = args[i].copy()
+            }
+            arg == "--out" && i + 1 < args.len() -> {
+                i += 1
+                out_dir = args[i].copy()
+            }
+            arg == "--threads" && i + 1 < args.len() -> {
+                i += 1
+                threads = args[i].copy()
+            }
+            else -> extra.push(arg.copy())
+        }
+        i += 1
+    }
+    code: if {
+        mode == "preflight" -> preflight_check()
+        mode == "ssot" -> check_ssot_tables(jet_bin, root)
+        mode == "staged" -> check_staged_index(jet_bin, root, extra)
+        else -> run_full_bootstrap(jet_bin, root, out_dir, threads)
+    }
+    if code != 0 { process.exit(code) }
+}

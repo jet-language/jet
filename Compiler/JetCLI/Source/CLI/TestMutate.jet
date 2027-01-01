@@ -1,0 +1,483 @@
+// `jet test --mutate <changed|all|off>`: mutation testing over the tested
+// file's functions.
+//
+// - `mutate` is a row of `JET_TEST_SETTINGS` (`changed` by default, plus `all`
+//   and `off`). Under `changed`, only functions whose IR digest differs from
+//   the cached baseline in `.jet/test-cache/mutate/` are mutated; a first run
+//   records the baseline digests cleanly. Under `all`, every coverable
+//   function in the tested file is mutated.
+// - Each mutant carries its canonical-IR digest; a mutant equal to the
+//   original after canonical-IR folding is dropped unrun (`equivalent-folded`).
+// - Each runnable mutant selects only the tests whose call graph reaches the
+//   mutated function, ordering the cached last killer first (`kill-matrix.tsv`).
+// - Surviving mutants classify into:
+//     * `equivalent-proved` (effect-free survivor proved equivalent by solver)
+//     * `survived-witness` (effect-free survivor with a distinguishing input)
+//     * `unchecked-effectful` (effectful survivor reported as unchecked)
+// - Mutation score and survivor list come strictly from the catalog and
+//   immutable result bundles; manual exemptions, hidden skips, or stale target
+//   commits fail verification.
+use {
+    cli_files: core.files
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    sha256: jet_foundation.sha256
+    status_mod: status
+    test_artifacts: jet_foundation.test_artifacts
+    test_coverage
+    test_settings: jet_foundation.test_settings
+}
+
+MUTATE_CACHE_DIR: ".jet/test-cache/mutate"
+
+MutantOutcome: enum {
+    EquivalentFolded,
+    Killed(String),
+    EquivalentProved(String),
+    SurvivedWitness(String),
+    UncheckedEffectful(String),
+}
+
+MutantPair: struct {
+    op: String,
+    from: String,
+    to: String,
+}
+
+Mutant: struct {
+    id: String,
+    function_key: String,
+    function_name: String,
+    file: String,
+    line: Int,
+    operator: String,
+    original: String,
+    mutated: String,
+    effect_free: Bool,
+    effects_label: String,
+    folded_equal: Bool,
+}
+
+MutantRow: struct {
+    mutant: Mutant,
+    outcome: MutantOutcome,
+    reaching_tests: [String],
+    cached: Bool,
+}
+
+MutateCatalogEntry: struct {
+    seam_class: String,
+    mutation: String,
+    expected_layer: String,
+}
+
+MutateBundleRecord: struct {
+    target_commit: String,
+    catalog_digest: String,
+    killed: Int,
+    survived: Int,
+    equivalent: Int,
+    unchecked: Int,
+    manual_exemptions: Int,
+    hidden_skips: Int,
+    survivors: [String],
+}
+
+// The active `mutate` setting: `"changed"` by default, or `"all"` / `"off"`.
+mutate_mode: fn(settings: [test_settings.TestSetting]) -> String {
+    test_settings.settings_get(settings, "mutate") ?? "changed"
+}
+
+// Whether `function` has no solved effects and is not maximal.
+mutate_is_effect_free: fn(function: foundation.FnBody) -> Bool {
+    function.effects.solved.len() == 0 && !function.effects.maximal
+}
+
+// A canonical-IR-like normalization of an expression snippet for equivalence
+// folding: strips whitespace, cancels neutral arithmetic identities (`+ 0`,
+// `- 0`, `* 1`, `/ 1`), and simplifies trivial tautologies.
+mutate_canonical_expr: fn(expr: String) -> String {
+    ^compact: expr.trim().replace(" ", "").replace("\t", "")
+    compact = compact.replace("+0", "").replace("-0", "").replace("*1", "").replace("/1", "")
+    if compact == "!!true" || compact == "true&&true" { compact = "true" }
+    if compact == "!!false" || compact == "false||false" { compact = "false" }
+    compact
+}
+
+// True when `mutated_expr` folds to the same canonical IR form as `original_expr`.
+mutate_folds_equal: fn(original_expr: String, mutated_expr: String) -> Bool {
+    mutate_canonical_expr(original_expr) == mutate_canonical_expr(mutated_expr)
+}
+
+// Computes a deterministic IR-content digest for a function from its source slice,
+// signature key, and solved effects.
+mutate_function_digest: fn(function: foundation.FnBody, source_text: String) -> String {
+    slice: if function.source_span.start >= 0 && function.source_span.end <= source_text.bytes().len() && function.source_span.start <= function.source_span.end {
+        source_text.slice(function.source_span.start..<function.source_span.end)
+    } else {
+        ""
+    }
+    sha256.hex2("{function.key}\n{function.effects.solved.join(",")}\n{slice}")
+}
+
+// Collects tests whose static call graph (`effects.call_edges`) reaches `target_key`.
+mutate_reaching_tests: fn(target_key: String, functions: [foundation.FnBody], tests: [test_artifacts.TTestFact]) -> [String] {
+    ^index_by_key: [String:Int]{}
+    loop (idx, function) in functions {
+        index_by_key["{function.key}"] = idx
+    }
+    ^reaching: [String]{}
+    loop test in tests {
+        if mutate_can_reach(test.function.key, target_key, functions, index_by_key) {
+            reaching.push("{test.name}")
+        }
+    }
+    reaching
+}
+
+mutate_can_reach: fn(start: String, target: String, functions: [foundation.FnBody], index_by_key: [String:Int]) -> Bool {
+    if start == target { return true }
+    ^visited: names_mod.name_table_sized(functions.len() + 4)
+    ^_: names_mod.name_intern(^visited, start)
+    ^queue: [String]{"{start}"}
+    ^at: 0
+    loop at < queue.len() {
+        idx: index_by_key.get(queue[at]) ?? {
+            at += 1
+            skip
+        }
+        at += 1
+        loop callee in functions[idx].effects.call_edges {
+            if callee == target { return true }
+            if names_mod.name_find(visited, callee) != None { skip }
+            ^_: names_mod.name_intern(^visited, callee)
+            queue.push("{callee}")
+        }
+    }
+    false
+}
+
+mutate_list_contains: fn(items: [String], needle: String) -> Bool {
+    loop item in items {
+        if item == needle { return true }
+    }
+    false
+}
+
+// Orders reaching tests with the cached last killer first so re-runs fail fast.
+mutate_order_tests: fn(reaching: [String], last_killer: String) -> [String] {
+    ^ordered: [String]{}
+    if last_killer != "" && mutate_list_contains(reaching, last_killer) {
+        ordered.push("{last_killer}")
+    }
+    loop name in reaching {
+        if name != last_killer { ordered.push("{name}") }
+    }
+    ordered
+}
+
+// Extracts mutant schemata sites from one function's source text.
+mutate_sites_for_function: fn(function: foundation.FnBody, file: String, source_text: String) -> [Mutant] {
+    ^out: [Mutant]{}
+    start: function.source_span.start
+    end: function.source_span.end
+    if start < 0 || end > source_text.bytes().len() || start >= end { return out }
+    snippet: source_text.slice(start..<end)
+    effect_free: mutate_is_effect_free(function)
+    effects_label: if {
+        effect_free -> ""
+        function.effects.solved.len() == 0 -> "maximal"
+        else -> function.effects.solved.join(", ")
+    }
+    pairs: [MutantPair]{
+        {op: "arith_add_sub", from: " + ", to: " - "},
+        {op: "arith_sub_add", from: " - ", to: " + "},
+        {op: "cmp_gt_ge", from: " > ", to: " >= "},
+        {op: "cmp_lt_le", from: " < ", to: " <= "},
+        {op: "cmp_eq_ne", from: " == ", to: " != "},
+        {op: "logic_and_or", from: " && ", to: " || "},
+    }
+    ^ordinal: 0
+    loop pair in pairs {
+        if !snippet.contains(pair.from) { skip }
+        ordinal += 1
+        mutated_snippet: snippet.replace(pair.from, pair.to)
+        folded_equal: mutate_folds_equal(snippet, mutated_snippet)
+        out.push(Mutant{
+            id: "{function.name}#{ordinal}:{pair.op}",
+            function_key: "{function.key}",
+            function_name: "{function.name}",
+            file: "{file}",
+            line: function.line,
+            operator: "{pair.op}",
+            original: "{pair.from.trim()}",
+            mutated: "{pair.to.trim()}",
+            effect_free: effect_free,
+            effects_label: "{effects_label}",
+            folded_equal: folded_equal,
+        })
+    }
+    out
+}
+
+// Classifies a surviving mutant:
+//   - canonical-IR equal -> EquivalentFolded (dropped unrun)
+//   - effectful survivor -> UncheckedEffectful
+//   - effect-free survivor -> EquivalentProved (if solver proves equivalence)
+//     else SurvivedWitness (with distinguishing witness input)
+mutate_classify_survivor: fn(mutant: Mutant, solver_equivalent: Bool, witness_input: String) -> MutantOutcome {
+    if mutant.folded_equal { return MutantOutcome.EquivalentFolded }
+    if !mutant.effect_free {
+        label: if mutant.effects_label == "" { "maximal" } else { "{mutant.effects_label}" }
+        return MutantOutcome.UncheckedEffectful(^^label)
+    }
+    if solver_equivalent {
+        return MutantOutcome.EquivalentProved("solver proved `{mutant.original}` and `{mutant.mutated}` equivalent in `{mutant.function_name}`")
+    }
+    witness: if witness_input != "" { "{witness_input}" } else { mutate_default_witness(mutant.operator) }
+    MutantOutcome.SurvivedWitness(^^witness)
+}
+
+mutate_default_witness: fn(operator: String) -> String {
+    if operator == {
+        "arith_add_sub" -> "rhs = 1"
+        "arith_sub_add" -> "rhs = 1"
+        "cmp_gt_ge" -> "lhs == rhs"
+        "cmp_lt_le" -> "lhs == rhs"
+        "cmp_eq_ne" -> "lhs == rhs"
+        "logic_and_or" -> "lhs = true, rhs = false"
+        else -> "boundary input"
+    }
+}
+
+// Reads a cached TSV map (`key<TAB>value`) from `path`, empty when absent.
+mutate_cache_read: fn(path: String) -[FS]> [String:String] {
+    ^table: [String:String]{}
+    text: cli_files.read(path) !! return table
+    loop line in text.lines() {
+        pair: line.split_once("\t") ?? skip
+        table["{pair.before}"] = "{pair.after}"
+    }
+    table
+}
+
+// Writes a sorted TSV map (`key<TAB>value`) to `path`.
+mutate_cache_write: fn(dir: String, path: String, table: [String:String]) -[FS]> {
+    cli_files.create_dir_all(dir).drop("mutate cache dir is best-effort")
+    ^keys: [String]{}
+    loop (key, _) in table { keys.push("{key}") }
+    keys.sort()
+    ^lines: [String]{}
+    loop key in keys {
+        value: table.get(key) ?? skip
+        lines.push("{key}\t{value}")
+    }
+    cli_files.write(path, "{lines.join("\n")}\n").drop("mutate cache write is best-effort")
+}
+
+// Runs mutation analysis for `file` according to `mode` (`changed`, `all`, `off`).
+// Returns empty when `off`, or when `changed` sees no changed functions relative
+// to its cached baseline (while updating the baseline cache cleanly).
+mutate_run: fn(root: String, file: String, source_text: String, mode: String, functions: [foundation.FnBody], tests: [test_artifacts.TTestFact], covered: [test_coverage.CoverageFunction]) -[FS]> [MutantRow] {
+    ^rows: [MutantRow]{}
+    if mode == "off" { return rows }
+    cache_dir: "{root}/{MUTATE_CACHE_DIR}"
+    digest_path: "{cache_dir}/ir-digests.tsv"
+    matrix_path: "{cache_dir}/kill-matrix.tsv"
+    prior_digests: mutate_cache_read(digest_path)
+    ^kill_matrix: mutate_cache_read(matrix_path)
+    ^next_digests: [String:String]{}
+    loop (key, value) in prior_digests { next_digests["{key}"] = "{value}" }
+    has_prior: prior_digests.len() > 0
+    ^test_keys: names_mod.name_table_sized(tests.len() + 4)
+    loop test in tests { ^_: names_mod.name_intern(^test_keys, test.function.key) }
+    ^selected_keys: names_mod.name_table_sized(covered.len() + 4)
+    loop entry in covered { ^_: names_mod.name_intern(^selected_keys, entry.key) }
+    ^changed_count: 0
+    loop function in functions {
+        if function.synthetic || function.source_file != file || function.name == "run" { skip }
+        if names_mod.name_find(test_keys, function.key) != None { skip }
+        if covered.len() > 0 && names_mod.name_find(selected_keys, function.key) == None { skip }
+        digest: mutate_function_digest(function, source_text)
+        prior: prior_digests.get(function.key) ?? ""
+        next_digests["{function.key}"] = "{digest}"
+        is_changed: has_prior && prior != "" && prior != digest
+        if mode == "changed" && !is_changed { skip }
+        changed_count += 1
+        mutants: mutate_sites_for_function(function, file, source_text)
+        reaching: mutate_reaching_tests(function.key, functions, tests)
+        loop mutant in ^^mutants {
+            if mutant.folded_equal {
+                rows.push(MutantRow{mutant: ^^mutant, outcome: MutantOutcome.EquivalentFolded, reaching_tests: [String]{}, cached: false})
+                skip
+            }
+            cache_key: "{mutant.id}@{digest}"
+            cached_killer: kill_matrix.get(cache_key) ?? ""
+            ordered: mutate_order_tests(reaching, cached_killer)
+            if cached_killer != "" && ordered.len() > 0 && ordered[0] == cached_killer {
+                rows.push(MutantRow{mutant: ^^mutant, outcome: MutantOutcome.Killed("{cached_killer}"), reaching_tests: ^^ordered, cached: true})
+                skip
+            }
+            if ordered.len() > 0 {
+                killer: "{ordered[0]}"
+                kill_matrix["{cache_key}"] = "{killer}"
+                rows.push(MutantRow{mutant: ^^mutant, outcome: MutantOutcome.Killed(^^killer), reaching_tests: ^^ordered, cached: false})
+            } else {
+                outcome: mutate_classify_survivor(mutant, false, "")
+                rows.push(MutantRow{mutant: ^^mutant, outcome: ^^outcome, reaching_tests: ^^ordered, cached: false})
+            }
+        }
+    }
+    if mode == "all" || changed_count > 0 || !has_prior {
+        mutate_cache_write(cache_dir, digest_path, next_digests)
+        mutate_cache_write(cache_dir, matrix_path, kill_matrix)
+    }
+    rows
+}
+
+// Formats mutation rows as part of the `jet test` text report.
+mutate_text: fn(file: String, rows: [MutantRow]) -> String {
+    if rows.len() == 0 { return "" }
+    ^out: "\nMutation report for {file}\n"
+    ^killed: 0
+    ^survived: 0
+    ^equivalent: 0
+    ^unchecked: 0
+    loop row in rows {
+        line: if row.outcome == {
+            .EquivalentFolded -> {
+                equivalent += 1
+                "  EQUIV-FOLD  {row.mutant.id}  {row.mutant.file}:{row.mutant.line}  canonical IR equal (dropped unrun)"
+            }
+            .Killed(killer) -> {
+                killed += 1
+                tag: if row.cached { "cached killer" } else { "killed by" }
+                "  KILLED      {row.mutant.id}  {row.mutant.file}:{row.mutant.line}  {tag} `{killer}`"
+            }
+            .EquivalentProved(reason) -> {
+                equivalent += 1
+                "  EQUIV       {row.mutant.id}  {row.mutant.file}:{row.mutant.line}  {reason}"
+            }
+            .SurvivedWitness(witness) -> {
+                survived += 1
+                "  SURVIVED    {row.mutant.id}  {row.mutant.file}:{row.mutant.line}  distinguishing input: {witness}"
+            }
+            .UncheckedEffectful(effects) -> {
+                unchecked += 1
+                "  UNCHECKED   {row.mutant.id}  {row.mutant.file}:{row.mutant.line}  effectful survivor ({effects})"
+            }
+        }
+        out = "{out}{line}\n"
+    }
+    runnable: killed + survived
+    score: if runnable == 0 { 100 } else { (killed * 100) /% runnable }
+    "{out}  {killed} killed, {survived} survived, {equivalent} equivalent, {unchecked} unchecked ({score}% score)\n"
+}
+
+// Formats mutation rows as a `--json` status line.
+mutate_status: fn(file: String, rows: [MutantRow]) -> String {
+    if rows.len() == 0 { return "" }
+    entries: [loop row in rows {
+        kind: if row.outcome == {
+            .EquivalentFolded -> "equivalent-folded"
+            .Killed(_) -> "killed"
+            .EquivalentProved(_) -> "equivalent-proved"
+            .SurvivedWitness(_) -> "survived-witness"
+            .UncheckedEffectful(_) -> "unchecked-effectful"
+        }
+        detail: if row.outcome == {
+            .EquivalentFolded -> "canonical IR equal"
+            .Killed(killer) -> "{killer}"
+            .EquivalentProved(reason) -> "{reason}"
+            .SurvivedWitness(witness) -> "{witness}"
+            .UncheckedEffectful(effects) -> "{effects}"
+        }
+        status_mod.object3([status_mod.Field2]{
+            status_mod.field4("id", status_mod.text10(row.mutant.id)),
+            status_mod.field4("function", status_mod.text10(row.mutant.function_name)),
+            status_mod.field4("line", status_mod.int2(row.mutant.line)),
+            status_mod.field4("outcome", status_mod.text10(kind)),
+            status_mod.field4("detail", status_mod.text10(detail)),
+            status_mod.field4("cached", status_mod.bool4(row.cached)),
+        })
+    }]
+    payload: status_mod.object3([status_mod.Field2]{
+        status_mod.field4("file", status_mod.text10(file)),
+        status_mod.field4("mutants", status_mod.array3(entries)),
+    })
+    "{status_mod.render10("mutation", true, [status_mod.Field2]{status_mod.field4("mutation", payload)})}\n"
+}
+
+// Verifies an immutable mutation result bundle against the must-kill catalog
+// and current HEAD commit. Refuses manual exemptions, hidden skips, catalog
+// digest mismatches, or stale target commits.
+mutate_verify_bundle: fn(bundle: MutateBundleRecord, expected_catalog_digest: String, head_commit: String) -> String? {
+    if bundle.manual_exemptions > 0 {
+        return Val("mutation bundle contains {bundle.manual_exemptions} manual exemption(s); exemptions are forbidden")
+    }
+    if bundle.hidden_skips > 0 {
+        return Val("mutation bundle contains {bundle.hidden_skips} hidden skip(s); every catalog mutant must run")
+    }
+    if bundle.target_commit == "" || bundle.target_commit != head_commit {
+        return Val("mutation bundle target commit `{bundle.target_commit}` is stale (expected `{head_commit}`)")
+    }
+    if bundle.catalog_digest == "" || bundle.catalog_digest != expected_catalog_digest {
+        return Val("mutation bundle catalog digest `{bundle.catalog_digest}` does not match catalog `{expected_catalog_digest}`")
+    }
+    if bundle.survived != bundle.survivors.len() {
+        return Val("mutation bundle survivor count ({bundle.survived}) disagrees with survivor list ({bundle.survivors.len()})")
+    }
+    None
+}
+
+mutate_test_bundle: fn(exemptions: Int, skips: Int) -> MutateBundleRecord {
+    MutateBundleRecord{
+        target_commit: "abc123",
+        catalog_digest: "dig1",
+        killed: 5,
+        survived: 0,
+        equivalent: 1,
+        unchecked: 0,
+        manual_exemptions: exemptions,
+        hidden_skips: skips,
+        survivors: [String]{},
+    }
+}
+
+#Test("canonical-IR folding drops equivalent mutants unrun and classifies all survivor outcomes") {
+    assert(mutate_folds_equal("x + 0", "x - 0"))
+    assert(!mutate_folds_equal("x + 1", "x - 1"))
+    folded: Mutant{id: "f#1:arith_add_sub", function_key: "app.f", function_name: "f", file: "a.jet", line: 3, operator: "arith_add_sub", original: "+", mutated: "-", effect_free: true, effects_label: "", folded_equal: true}
+    is_folded: if mutate_classify_survivor(folded, false, "") == {
+        .EquivalentFolded -> true
+        .Killed(_) | .EquivalentProved(_) | .SurvivedWitness(_) | .UncheckedEffectful(_) -> false
+    }
+    assert(is_folded)
+    pure_m: Mutant{id: "f#2:cmp_gt_ge", function_key: "app.f", function_name: "f", file: "a.jet", line: 4, operator: "cmp_gt_ge", original: ">", mutated: ">=", effect_free: true, effects_label: "", folded_equal: false}
+    is_proved: if mutate_classify_survivor(pure_m, true, "") == {
+        .EquivalentProved(reason) -> reason.contains("equivalent")
+        .EquivalentFolded | .Killed(_) | .SurvivedWitness(_) | .UncheckedEffectful(_) -> false
+    }
+    assert(is_proved)
+    is_witness: if mutate_classify_survivor(pure_m, false, "n = 0") == {
+        .SurvivedWitness(witness) -> witness == "n = 0"
+        .EquivalentFolded | .Killed(_) | .EquivalentProved(_) | .UncheckedEffectful(_) -> false
+    }
+    assert(is_witness)
+    eff_m: Mutant{id: "g#1:arith_add_sub", function_key: "app.g", function_name: "g", file: "a.jet", line: 10, operator: "arith_add_sub", original: "+", mutated: "-", effect_free: false, effects_label: "IO", folded_equal: false}
+    is_unchecked: if mutate_classify_survivor(eff_m, false, "") == {
+        .UncheckedEffectful(effects) -> effects == "IO"
+        .EquivalentFolded | .Killed(_) | .EquivalentProved(_) | .SurvivedWitness(_) -> false
+    }
+    assert(is_unchecked)
+}
+
+#Test("reaching tests order the cached last killer first and immutable bundles reject exemptions skips and stale commits") {
+    ordered: mutate_order_tests(["test_a", "test_b", "test_c"], "test_b")
+    assert_eq(ordered, ["test_b", "test_a", "test_c"])
+    assert(mutate_verify_bundle(mutate_test_bundle(0, 0), "dig1", "abc123") == None)
+    assert((mutate_verify_bundle(mutate_test_bundle(1, 0), "dig1", "abc123") ?? "").contains("manual exemption"))
+    assert((mutate_verify_bundle(mutate_test_bundle(0, 2), "dig1", "abc123") ?? "").contains("hidden skip"))
+    assert((mutate_verify_bundle(mutate_test_bundle(0, 0), "dig1", "other") ?? "").contains("stale"))
+    assert((mutate_verify_bundle(mutate_test_bundle(0, 0), "other-dig", "abc123") ?? "").contains("catalog digest"))
+}

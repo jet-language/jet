@@ -6,8 +6,56 @@ use {
 
 shared5: module {
 generic_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
-    if tables.expr_tag[Int{node - tables.expr_base}] == .StructLit { return record_literal(^body, ^program, file, names, tables, node, want) }
+    tag: tables.expr_tag[Int{node - tables.expr_base}]
+    if tag == .StructLit { return record_literal(^body, ^program, file, names, tables, node, want) }
+    if tag == .TupleLit { return tuple_literal(^body, ^program, file, names, tables, node, want) }
     refuse(^body, 598)
+}
+
+// `(a: 1, b: 2)` or `(1, 2)`: anonymous record / tuple literal lowered to `NODE_VALUE` of `KIND_STRUCT`.
+tuple_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    at: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    first: Int{tables.extra[at]}
+    count: Int{tables.extra[at + 1]}
+    if count == 0 || tables.extra[at + 2] != U32{0} { return refuse(^body, 596) }
+    into: if want != TYPE_NONE && program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { want }
+    start: body.list.len()
+    ^_: reserve_children(^body, count)
+    ^labels: [U32]{}
+    ^parts: [U32]{}
+    expected_struct: into != TYPE_NONE && program.type_kind[Int{into}] == KIND_STRUCT
+    srow: if expected_struct { Int{program.type_row[Int{into}]} } else { -1 }
+    sfirst: if expected_struct { Int{program.struct_start[srow]} } else { 0 }
+    scount: if expected_struct { Int{program.struct_start[srow + 1]} - sfirst } else { 0 }
+    loop index in 0..<count {
+        tf: tables.list_tuple_field[first + index]
+        field_want: if expected_struct && scount == count { program.field_type[sfirst + index] } else { TYPE_NONE }
+        value: expr(^body, ^program, file, names, tables, tf.value.id, field_want)
+        if value < 0 { return -1 }
+        if field_want != TYPE_NONE && !fits(program, ^body, tables, value, field_want) { return refuse(^body, 596) }
+        takes(^body, value, 119)
+        body.list[start + index] = U32{value}
+        label_id: if tf.name.id != U32{0} {
+            tf.name.id
+        } else if expected_struct && scount == count {
+            program.field_name[sfirst + index]
+        } else {
+            found: names_mod.name_find(names, "{index}") ?? return refuse(^body, 596)
+            found.id
+        }
+        labels.push(label_id)
+        parts.push(body.node_type[value])
+    }
+    if expected_struct && scount == count {
+        ^same: true
+        loop index in 0..<count {
+            if program.field_name[sfirst + index] != labels[index] || program.field_type[sfirst + index] != parts[index] { same = false }
+        }
+        if same { return node_add(^body, NODE_VALUE, into, U32{start}, U32{count}, node) }
+    }
+    made: type_record(^program, labels, parts)
+    if made == TYPE_NONE { return refuse(^body, 593) }
+    node_add(^body, NODE_VALUE, made, U32{start}, U32{count}, node)
 }
 
 // `{name: value, …}` without a type's name: of the struct or record type its
@@ -62,6 +110,9 @@ generic_signature: fn(program: ^Program, file: File, names: names_mod.NameTable,
         own[param.name.id] = program.param_types[own.len()]
     }
     ^met: [U32:Bool]{}
+    prior: program.type_params.copy()
+    resolving: program.resolving
+    program.resolving = true
     program.type_params = own.copy()
     first: Int{program.func_start[function]}
     loop (index, param) in func.params {
@@ -78,7 +129,8 @@ generic_signature: fn(program: ^Program, file: File, names: names_mod.NameTable,
         }
     }
     result: if func.return_type == .Val(ty) { type_written(^program, file, names, ty) } else { TYPE_UNIT }
-    program.type_params = [U32:U32]{}
+    program.type_params = ^^prior
+    program.resolving = resolving
     generic_met(program, result, ^met)
     if settles && met.len() == own.len() && result != TYPE_NONE { program.func_pattern[U32{function}] = result }
 }
@@ -106,7 +158,16 @@ generic_met: fn(program: Program, ty: U32, met: ^[U32:Bool]) {
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
     if kind == KIND_PARAM { met[ty] = true }
+    if kind == KIND_APPLY { generic_met(program, program.argument[Int{ty}], ^met) }
     if kind == KIND_LIST || kind == KIND_OPTION { generic_met(program, U32{row}, ^met) }
+    if kind == KIND_RESULT {
+        generic_met(program, U32{row}, ^met)
+        generic_met(program, program.argument[Int{ty}], ^met)
+    }
+    if kind == KIND_FN {
+        loop part in Int{program.fn_start[row]}..<Int{program.fn_start[row + 1]} { generic_met(program, program.fn_param[part] & PARAM_TYPE, ^met) }
+        generic_met(program, program.fn_result[row], ^met)
+    }
     if kind == KIND_CORE {
         loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { generic_met(program, program.core_part[part], ^met) }
     }
@@ -128,7 +189,22 @@ generic_bind: fn(program: Program, pattern: U32, ty: U32, bound: ^[U32:U32]) -> 
     }
     if program.type_kind[Int{ty}] != kind { return false }
     other: Int{program.type_row[Int{ty}]}
+    if kind == KIND_APPLY { return row == other && generic_bind(program, program.argument[Int{pattern}], program.argument[Int{ty}], ^bound) }
     if kind == KIND_LIST || kind == KIND_OPTION { return generic_bind(program, U32{row}, U32{other}, ^bound) }
+    if kind == KIND_RESULT { return generic_bind(program, U32{row}, U32{other}, ^bound) && generic_bind(program, program.argument[Int{pattern}], program.argument[Int{ty}], ^bound) }
+    if kind == KIND_FN {
+        start: Int{program.fn_start[row]}
+        count: Int{program.fn_start[row + 1]} - start
+        from: Int{program.fn_start[other]}
+        if Int{program.fn_start[other + 1]} - from != count { return false }
+        if !fn_unbounded(program, pattern) || !fn_unbounded(program, ty) { return false }
+        loop at in 0..<count {
+            expected: program.fn_param[start + at]
+            actual: program.fn_param[from + at]
+            if (expected & ~PARAM_TYPE) != (actual & ~PARAM_TYPE) || !generic_bind(program, expected & PARAM_TYPE, actual & PARAM_TYPE, ^bound) { return false }
+        }
+        return generic_bind(program, program.fn_result[row], program.fn_result[other], ^bound)
+    }
     if kind != KIND_CORE || program.core_head[row] != program.core_head[other] { return false }
     start: Int{program.core_start[row]}
     count: Int{program.core_start[row + 1]} - start
@@ -143,12 +219,49 @@ generic_type: fn(program: ^Program, ty: U32, bound: [U32:U32]) -> U32 {
     kind: program.type_kind[Int{ty}]
     row: Int{program.type_row[Int{ty}]}
     if kind == KIND_PARAM { return bound.get(ty) ?? TYPE_NONE }
+    if kind == KIND_APPLY {
+        inner: generic_type(^program, program.argument[Int{ty}], bound)
+        if inner == TYPE_NONE || inner == TYPE_UNIT { return TYPE_NONE }
+        key: (row << 32) | Int{inner}
+        if program.applications.get(key) == .Val(existing) { return existing }
+        made: type_made(^program, KIND_APPLY, U32{row})
+        program.argument[Int{made}] = inner
+        program.marked_type[Int{made}] = true
+        program.applications[key] = made
+        return made
+    }
     if kind == KIND_LIST || kind == KIND_OPTION {
         inner: generic_type(^program, U32{row}, bound)
         if inner == U32{row} { return ty }
         // An option of an option has no value of its own.
         if inner == TYPE_NONE || (kind == KIND_OPTION && program.type_kind[Int{inner}] == KIND_OPTION) { return TYPE_NONE }
         return if kind == KIND_LIST { type_list(^program, inner) } else { type_option(^program, inner) }
+    }
+    if kind == KIND_RESULT {
+        ok: generic_type(^program, U32{row}, bound)
+        err: generic_type(^program, program.argument[Int{ty}], bound)
+        if ok == TYPE_NONE || err == TYPE_NONE { return TYPE_NONE }
+        return type_result(^program, ok, err)
+    }
+    if kind == KIND_FN {
+        ^parts: [U32]{}
+        ^key: ""
+        ^changed: false
+        loop part in Int{program.fn_start[row]}..<Int{program.fn_start[row + 1]} {
+            param: program.fn_param[part]
+            inner: generic_type(^program, param & PARAM_TYPE, bound)
+            if inner == TYPE_NONE { return TYPE_NONE }
+            settled: inner | (param & ~PARAM_TYPE)
+            if settled != param { changed = true }
+            parts.push(settled)
+            key = "{key}{settled},"
+        }
+        res: generic_type(^program, program.fn_result[row], bound)
+        if res == TYPE_NONE { return TYPE_NONE }
+        if !changed && res == program.fn_result[row] { return ty }
+        // Never erase an effect ceiling while substituting a callback.
+        if !fn_unbounded(program, ty) { return TYPE_NONE }
+        return fn_made(^program, "{key}>{res}*", parts, res)
     }
     if kind != KIND_CORE { return ty }
     ^parts: [U32]{}
@@ -158,6 +271,42 @@ generic_type: fn(program: ^Program, ty: U32, bound: [U32:U32]) -> U32 {
         parts.push(inner)
     }
     type_core(^program, program.core_head[row], parts)
+}
+
+// A registered concrete instance has its own function row. Resolve body
+// annotations in its lexical type environment, leaving the template signature
+// intact for recursive calls. The caller owns bound and specialization checks.
+generic_check_instance: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, func: foundation.Func, arguments: [U32]) -> Bool {
+    if arguments.len() != func.type_params.len() || function < 0 || function >= program.func_result.len() { return false }
+    first: Int{program.func_start[function]}
+    if Int{program.func_start[function + 1]} - first != func.params.len() { return false }
+    ^bindings: [U32:U32]{}
+    loop (index, param) in func.type_params {
+        ty: arguments[index]
+        if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_NEVER || ty == TYPE_ABSENT || Int{ty} >= program.type_kind.len() { return false }
+        ^open: [U32:Bool]{}
+        generic_met(program, ty, ^open)
+        if open.len() != 0 || bindings.get(param.name.id) != None || file_decl(program, file, param.name.id) != U32{0} { return false }
+        bindings[param.name.id] = ty
+    }
+    prior: program.type_params.copy()
+    program.type_params = ^^bindings
+    ^matches: true
+    loop (i, param) in func.params {
+        actual: program.param_type[first + i]
+        expected: lambda_annotation(^program, file, names, param.ty)
+        access: if param.convention == {
+            .Write -> PARAM_WRITE
+            .Move -> PARAM_TAKE
+            .Read -> U32{0}
+        }
+        label: if param.zone == .LabelOnly { PARAM_NAMED } else { U32{0} }
+        if expected == TYPE_NONE || actual != (expected | access | label) { matches = false }
+    }
+    result: if func.return_type == .Val(written) { lambda_annotation(^program, file, names, written) } else { TYPE_UNIT }
+    checked: matches && result != TYPE_NONE && result == program.func_result[function] && check_one(^body, ^program, file, names, tables, function, func)
+    program.type_params = ^^prior
+    checked
 }
 
 // An argument that alone says its type, as a name, a part or a call does.

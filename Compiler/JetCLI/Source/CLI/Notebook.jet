@@ -1,4 +1,4 @@
-// `jet notebook [<file.jetnb>] [--protocol]`: the headless notebook session.
+// `jet notebook [<file.jetnb>]`: browser and headless notebook sessions.
 // A `.jetnb` file holds only source: a `//% jetnb 1` header line, then each
 // cell as a marker line, `//% jet <id>` or `//% markdown <id>` (ending
 // `after <id> ...` for the edges its author wrote), followed by the cell's
@@ -16,6 +16,8 @@
 use source_edit: jet_foundation.source_files
 use {
     nb_files: core.files
+    nb_process: core.process
+    jet_environment_names.[ENV_JET_REPL_FS_ROOT]
     nb_random: core.crypto.random
     nb_term: core.term
     nb_time: core.time
@@ -25,6 +27,7 @@ use {
     parser: jet_parser.shared
     shared4: jet_pkg_model.shared4
     repl_mod: jet_repl
+    repl
 }
 use {
     build_options: jet_foundation.build_options
@@ -226,10 +229,59 @@ Kernel: struct {
     controls: [Control],
     root: String?,
     session_id: String,
+    authority: String{"headless"},
+    saved_source: String{""},
+    app: String{""},
+    reran: [String]{[String]{}},
     checkpoints: [Checkpoint]{[Checkpoint]{}},
 }
 
 // --- `jet notebook` -----------------------------------------------------------
+
+kernel_new: fn(path: String?) -> Kernel Err! {
+    base_dir: if path == .Val(file) { base_dir2(file) } else { "." }
+    env: env2(base_dir)
+    ^doc: blank3(env)
+    if path == .Val(file) {
+        if nb_files.exists(file) {
+            // Remember the disk revision separately from unsaved edits.
+            doc = read2(file, env)!
+        }
+    }
+    session_id: mint_id()!
+    session: shared5.session5(Val(base_dir.copy()), shared5.Options2{}, false) ?? return Err("could not create a private notebook session directory")
+    Kernel{
+        saved_source: if path == .Val(file) && nb_files.exists(file) { source_hash2(doc) } else { "" },
+        doc: doc,
+        path: path.copy(),
+        base_dir: base_dir,
+        notice: None,
+        session: session,
+        count: 0,
+        stdin: [String]{},
+        interrupt: false,
+        debug: false,
+        perf: false,
+        effectful: [String]{},
+        lazy: [String]{},
+        pending: [String]{},
+        executed: [String]{},
+        errors: [CellError]{},
+        controls: [Control]{},
+        root: None,
+        session_id: session_id,
+    }
+}
+
+// JSON envelopes keep multiline cells in a single protocol frame. Decode
+// once here, never interpret a cell's subsequent lines as commands.
+protocol_reply: fn(k: ^Kernel, line: String) -> String {
+    if !line.starts_with("{{") { return reply2(^k, line) }
+    request: protocol_json.json_parse(line) !! return reply_line(false, "invalid notebook request")
+    fields: members2(request) ?? return reply_line(false, "expected a notebook request object")
+    command: text_of(fields, "command") ?? return reply_line(false, "expected a command")
+    reply2(^k, command)
+}
 
 // One command's reply line.
 reply2: fn(k: ^Kernel, line: String) -> String {
@@ -245,6 +297,7 @@ reply_line: fn(ok: Bool, body: String) -> String {
 
 // One command: its reply body, or the error its `err` reply carries.
 handle2: fn(k: ^Kernel, line: String) -> String Err! {
+    if line.trim() == "" { return Err("empty notebook command") }
     words: words5(line)
     command: words[0].copy()  // copy: the word list is read again below.
     rest: after_word(line)
@@ -342,19 +395,22 @@ handle2: fn(k: ^Kernel, line: String) -> String Err! {
             refresh(^doc)!
             k.doc = doc
             k.path = None
+            k.saved_source = ""
             k.notice = Val(IMPORTED)
             clear_runtime(^k)
             "cells={k.doc.cells.len()}; {loss_text(imported.loss)}"
         }
         "export-ipynb" -> {
             exported: export_ipynb(k.doc)
+            if rest != "" { nb_files.write(rest, exported.text) !! return Err(shared5.io_error_text(err)) }
             "ipynb_bytes={exported.text.count_bytes()}; {loss_text(exported.loss)}"
         }
         "export-jet" -> {
             exported: export_jet(k.doc)
+            if rest != "" { nb_files.write(rest, exported.text) !! return Err(shared5.io_error_text(err)) }
             "jet_bytes={exported.text.count_bytes()}; {loss_text(exported.loss)}"
         }
-        "state" -> state2(k)
+        "state" -> state2(k, false)
         "inspect" -> {
             id: if rest == "" { last_id(k, "inspect")! } else { rest.copy() }
             index: index3(k.doc, id) ?? return Err("unknown cell `{id}`")
@@ -375,6 +431,7 @@ handle2: fn(k: ^Kernel, line: String) -> String Err! {
             name: word_at(words, 2) ?? return Err("control needs argument")
             value: after_word(after_word(rest))
             reran: set_control(^k, function, name, value)!
+            if reran.len() == 0 { return Err("control blocked by a failed dependency") }
             ^failed: false
             loop failure in k.errors {
                 if failure.id == reran[0] { failed = true }
@@ -382,7 +439,6 @@ handle2: fn(k: ^Kernel, line: String) -> String Err! {
             shown: if visible2(k.doc, reran[0]) == .Val(bundle) { bundle.text.copy() } else { "" }
             "control={function}.{name}; value={value}; status={if failed { "error" } else { "ok" }}; reran={reran.join(",")}; text={shown.replace("\n", "\\n")}"
         }
-        "grant" | "rerun" -> return Err("`{command}` is not built in the notebook protocol yet (card #6922)")
         else -> return Err("unknown protocol command `{command}`")
     }
     reply
@@ -457,6 +513,7 @@ add: fn(k: ^Kernel, markdown: Bool, source: String) -> String Err! {
 open2: fn(k: ^Kernel, path: String) Err! {
     base_dir: base_dir2(path)
     k.doc = read2(path, env2(base_dir))!
+    k.saved_source = source_hash2(k.doc)
     k.notice = None
     k.path = Val(path.copy())
     k.session.base_dir = base_dir.copy()
@@ -472,6 +529,7 @@ save2: fn(k: ^Kernel, path: String) -> String Err! {
     k.doc.env = env2(base_dir)
     refresh(^k.doc)!
     source_edit.save_source(target, text8(k.doc)!.bytes()) !! return Err("couldn't write `{target}`: {shared5.io_error_text(err)}")
+    k.saved_source = source_hash2(k.doc)
     k.notice = None
     k.path = Val(target.copy())
     k.session.base_dir = base_dir.copy()
@@ -503,6 +561,7 @@ reset2: fn(k: ^Kernel) {
     k.pending = [String]{}
     k.errors = [CellError]{}
     k.root = None
+    k.reran = [String]{}
     k.checkpoints = [Checkpoint]{}
 }
 
@@ -548,6 +607,8 @@ priv notebook_rollback: fn(k: ^Kernel, invalidated: [String]) {
 // stale, and its effectful dependents wait for confirmation when it next runs.
 edit2: fn(k: ^Kernel, id: String, source: String) Err! {
     before_descendants: descendants2(k.doc, id)!
+    specs: control_specs(k.doc)
+    active: k.executed.contains(id)
     if edit_doc(^k.doc, id, source)! {
         after_descendants: descendants2(k.doc, id)!
         ^invalidated: [String]{id.copy()}
@@ -558,22 +619,57 @@ edit2: fn(k: ^Kernel, id: String, source: String) Err! {
             if !invalidated.contains(dep) { invalidated.push(dep.copy()) }
         }
         notebook_rollback(^k, invalidated)
+        k.notice = None
+        reconcile(^k, specs)
+        k.reran = [String]{}
         k.root = Val(id.copy())
+        ^reactive: false
         loop dependent in after_descendants {
-            if k.effectful.contains(dependent) && !k.pending.contains(dependent) { k.pending.push(dependent.copy()) }
+            at: index3(k.doc, dependent) ?? skip
+            if k.doc.cells[at].markdown { skip }
+            if k.effectful.contains(dependent) || k.lazy.contains(dependent) || may_effect(k.doc.cells[at].source) {
+                if !k.pending.contains(dependent) { k.pending.push(dependent.copy()) }
+            } else {
+                reactive = true
+            }
+        }
+        if active && reactive && !k.effectful.contains(id) && !may_effect(source) {
+            _: execute2(^k, id)!
         }
     }
-    if k.doc.conflicts.len() == 0 { k.notice = None }
 }
 
 // Remove a cell; its bindings leave the session and its dependents' outputs
 // go stale. The removed cell and its dependents are returned.
 delete: fn(k: ^Kernel, id: String) -> [String] Err! {
+    specs: control_specs(k.doc)
     removed: remove4(^k.doc, id)!
     k.effectful = without_all(k.effectful, removed)
     k.lazy = without_all(k.lazy, removed)
     reset2(^k)
+    reconcile(^k, specs)
     removed
+}
+
+// Control values belong to a typed signature, not just to a widget's name.
+reconcile: fn(k: ^Kernel, old: [ControlSpec]) {
+    specs: control_specs(k.doc)
+    ^retained: [Control]{}
+    loop control in k.controls {
+        ^compatible: false
+        loop before in old {
+            if before.function != control.function || before.name != control.name { skip }
+            loop spec in specs {
+                if spec.function == before.function && spec.name == before.name && spec.supported && spec.type_text == before.type_text { compatible = true }
+            }
+        }
+        if compatible {
+            retained.push(control.copy())
+        } else {
+            k.notice = Val("Reset {control.function}.{control.name}: argument removed or type changed")
+        }
+    }
+    k.controls = retained
 }
 
 set_lazy: fn(k: ^Kernel, id: String, lazy: Bool) Err! {
@@ -665,6 +761,8 @@ set_control: fn(k: ^Kernel, function: String, name: String, value: String) -> [S
     }
     k.controls[at].value = Val(value.copy())
     k.controls[at].error = None
+    drop_cached(^k.doc, spec.cell)!
+    notebook_rollback(^k, [String]{spec.cell.copy()})
     order: order2(k.doc, spec.cell)!
     loop step in order {
         if step != spec.cell && !k.executed.contains(step) {
@@ -679,6 +777,7 @@ set_control: fn(k: ^Kernel, function: String, name: String, value: String) -> [S
         // `confirm` reruns the effectful dependents held from this change.
         if k.pending.len() > 0 { k.root = Val(spec.cell.copy()) }  // copy: the spec list is dropped with this call.
     }
+    k.reran = reran.copy()
     reran
 }
 
@@ -687,12 +786,13 @@ set_control: fn(k: ^Kernel, function: String, name: String, value: String) -> [S
 // values their types still take. An argument with a default and no value is
 // left out; a function with no control set is not called.
 control_calls: fn(k: Kernel, id: String) -> [String] {
-    if k.controls.len() == 0 { return [String]{} }
+    if k.controls.len() == 0 && k.app == "" { return [String]{} }
     specs: control_specs(k.doc)
     ^calls: [String]{}
     ^done: [String]{}
     loop spec in specs {
         if spec.cell != id || done.contains(spec.function) { skip }
+        if k.app != "" && spec.function != k.app { skip }
         done.push(spec.function.copy())  // copy: the spec is read again below.
         ^args: [String]{}
         ^complete: true
@@ -709,9 +809,32 @@ control_calls: fn(k: Kernel, id: String) -> [String] {
             }
             if argument.required || argument.positional { complete = false }
         }
-        if complete && args.len() > 0 { calls.push("{spec.function}({args.join(", ")})") }
+        if complete && (args.len() > 0 || k.app == spec.function) {
+            calls.push(render_call(k, id, "{spec.function}({args.join(", ")})"))
+        }
+    }
+    if k.app != "" && !done.contains(k.app) {
+        at: index3(k.doc, id) ?? return calls
+        facts: facts2(k.doc.cells[at].source)
+        if facts.declaration && facts.declared.contains(k.app) {
+            calls.push(render_call(k, id, "{k.app}()"))
+        }
     }
     calls
+}
+
+render_call: fn(k: Kernel, id: String, call: String) -> String {
+    at: index3(k.doc, id) ?? return call.copy()
+    if k.app == "" { return call.copy() }
+    parsed: parser.parse_source("{k.doc.cells[at].source.trim()}\n".bytes())
+    loop item in parsed.program.items {
+        if item == .Func(function) && names_mod.ast_name_text(parsed.names, function.name) == k.app {
+            if function.return_type == .Val(result) && foundation.type_name(result) == "UINode" {
+                return "print(\"<div>{{{call}.__html()}}</div>\")"
+            }
+        }
+    }
+    call.copy()
 }
 
 // `value` as a Jet literal of the control type `type_text`, or None when
@@ -728,7 +851,7 @@ control_literal: fn(type_text: String, value: String) -> String? {
             if value.contains(".") || value.contains("e") || value.contains("E") { Val("{value}") } else { Val("{value}.0") }
         }
         "String" -> {
-            escaped: value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("{{", "{{{{").replace("}}", "}}}}")
+            escaped: value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t").replace("{{", "{{{{").replace("}}", "}}}}")
             Val("\"{escaped}\"")
         }
         else -> None
@@ -774,7 +897,7 @@ identity2: fn(k: Kernel) -> Identity2 {
         source: source_hash2(k.doc),
         build: sha256.hex2("jet-notebook-build-v1|{shared4.JET_VERSION}|{k.doc.env}"),
         session: k.session_id.copy(),
-        authority: sha256.hex2("headless"),
+        authority: sha256.hex2(k.authority),
     }
 }
 
@@ -808,6 +931,19 @@ execute2: fn(k: ^Kernel, id: String) -> Exec2 Err! {
     ^result: Exec2?{None}
     loop step in order {
         if step != id && k.executed.contains(step) { skip }
+        // A state read invalidates with its producer but never brings an
+        // unexecuted statement into scope unless explicitly ordered after it.
+        if step != id {
+            at: index3(k.doc, step) ?? skip
+            facts: facts2(k.doc.cells[at].source)
+            if !facts.declaration && !facts.imports_only {
+                ^ordered: false
+                loop cell in k.doc.cells {
+                    if order.contains(cell.id) && cell.after.contains(step) { ordered = true }
+                }
+                if !ordered { skip }
+            }
+        }
         ran: execute_once(^k, step)!
         if step == id {
             result = Val(ran)
@@ -817,7 +953,9 @@ execute2: fn(k: ^Kernel, id: String) -> Exec2 Err! {
     }
     final: result ?? return Err("unknown cell `{id}`")
     if k.root == .Val(current) && current == id && final.ok {
-        _: rerun_dependents(^k, id, false)!
+        dependents: rerun_dependents(^k, id, false)!
+        k.reran = [String]{id.copy()}
+        k.reran.extend(dependents)
         if k.pending.len() == 0 { k.root = None }
     }
     final
@@ -847,9 +985,13 @@ rerun_dependents: fn(k: ^Kernel, root: String, confirmed: Bool) -> [String] Err!
         if blocked.contains(id) { skip }
         index: index3(k.doc, id) ?? skip
         if k.doc.cells[index].markdown { skip }
+        if confirmed && k.executed.contains(id) { skip }
         held: k.lazy.contains(id) || (!confirmed && (k.effectful.contains(id) || may_effect(k.doc.cells[index].source)))
         if held {
             if !k.pending.contains(id) { k.pending.push(id.copy()) }
+            loop child in descendants2(k.doc, id)! {
+                if !blocked.contains(child) { blocked.push(child.copy()) }
+            }
             skip
         }
         before_executed: k.executed.len()
@@ -996,9 +1138,16 @@ run_cell: fn(k: ^Kernel, id: String, source: String) -> Run2 Err! {
 run_statements: fn(k: ^Kernel, label: String, source: String, ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], suppress: Bool, echo: Bool, check_source: String) -> Run2 Err! {
     scope2(^k, "")
     k.session.last_turn_effects = false
+    // Queued input is a pipe, never Jet source or part of a replay.
     before_statements: k.session.statements.len()
     before_bindings: k.session.bindings.len()
-    result: shared5.stmts(^k.session, ast_names, tables, body, suppress, echo, check_source)!
+    result: if k.stdin.len() > 0 {
+        input: k.stdin.join("\n")
+        k.stdin = [String]{}
+        input_turn(^k.session, check_source, input)!
+    } else {
+        shared5.stmts(^k.session, ast_names, tables, body, suppress, echo, check_source)!
+    }
     if result == {
         .Interrupted -> {
             text: "{shared5.INTERRUPTED}\n"
@@ -1230,11 +1379,12 @@ facts2: fn(source: String) -> Facts {
     }
     tokens: terminators.lex(text.bytes()).tokens
     ^declared: [String]{}
-    if declaration {
+    if !imports_only {
         starts: terminators.statement_starts(tokens)
         loop index in 0..<tokens.len() {
             if !starts.contains(tokens[index].span.start) { skip }
             ^at: index
+            if !declaration && at + 1 < tokens.len() && tokens[at].kind != lexer.TOKEN_IDENT { at += 1 }
             loop at + 1 < tokens.len() {
                 if at > index && starts.contains(tokens[at].span.start) { break }
                 if tokens[at].kind == lexer.TOKEN_IDENT && tokens[at + 1].kind == lexer.TOKEN_COLON {
@@ -1242,6 +1392,7 @@ facts2: fn(source: String) -> Facts {
                     if !declared.contains(name) { declared.push(name) }
                     break
                 }
+                if !declaration { break }
                 at += 1
             }
         }
@@ -1297,11 +1448,13 @@ refresh: fn(doc: ^Doc) Err! {
     }
 }
 
-// The declaration cell that gives `name` to the cell at `at`.
+// The declaration cell that gives `name` to the cell at `at`, or an earlier
+// statement cell whose state binding feeds a later statement cell.
 producer3: fn(facts: [Facts], at: Int, name: String) -> Int? {
     ^found: Int?{None}
     loop index in 0..<facts.len() {
-        if index == at || !facts[index].declaration || !facts[index].declared.contains(name) { skip }
+        if index == at || !facts[index].declared.contains(name) { skip }
+        if !facts[index].declaration && (index > at || facts[at].declaration) { skip }
         if index > at && found == None { return Val(index) }
         if index < at { found = Val(index) }
     }
@@ -1640,7 +1793,7 @@ status3: fn(k: Kernel, cell: Cell2) -> String {
 // The session as one JSON object: the document's identity and notice, each
 // cell's status and output projection, each control's type, value and
 // refusal, and the session's turns.
-state2: fn(k: Kernel) -> String {
+state2: fn(k: Kernel, restricted: Bool) -> String {
     ^cells: [String]{}
     loop cell in k.doc.cells {
         ^error: "null"
@@ -1656,10 +1809,12 @@ state2: fn(k: Kernel) -> String {
             loop part in projected.mime { mime.push("{{\"type\":{status_mod.json_string(part.mime)},\"data\":{status_mod.json_string(bounded2(part.data))}}}") }
             output = "{{\"text\":{status_mod.json_string(bounded2(projected.text))},\"quarantined\":{bool2(projected.quarantined)},\"live\":{bool2(live)},\"cache_key\":{text_json(value.cache_key)},\"mime\":[{mime.join(",")}]}}"
         }
-        cells.push("{{\"id\":{status_mod.json_string(cell.id)},\"kind\":{status_mod.json_string(if cell.markdown { "markdown" } else { "jet" })},\"source\":{status_mod.json_string(cell.source)},\"depends_on\":{strings_json(cell.depends_on)},\"status\":{status_mod.json_string(status3(k, cell))},\"effectful\":{bool2(k.effectful.contains(cell.id))},\"lazy\":{bool2(k.lazy.contains(cell.id))},\"pending_confirmation\":{bool2(k.pending.contains(cell.id))},\"error\":{error},\"conflict\":{bool2(conflicted(k.doc, cell.id))},\"output\":{output}}}")
+        source: if restricted && !cell.markdown { "" } else { cell.source.copy() }
+        cells.push("{{\"id\":{status_mod.json_string(cell.id)},\"kind\":{status_mod.json_string(if cell.markdown { "markdown" } else { "jet" })},\"source\":{status_mod.json_string(source)},\"depends_on\":{strings_json(cell.depends_on)},\"status\":{status_mod.json_string(status3(k, cell))},\"effectful\":{bool2(k.effectful.contains(cell.id))},\"lazy\":{bool2(k.lazy.contains(cell.id))},\"pending_confirmation\":{bool2(k.pending.contains(cell.id))},\"error\":{error},\"conflict\":{bool2(conflicted(k.doc, cell.id))},\"output\":{output}}}")
     }
     ^turns: [String]{}
     loop turn in k.session.turns {
+        if restricted { break }
         status: if turn.status == {
             .Ok -> "ok"
             .Error -> "error"
@@ -1669,11 +1824,53 @@ state2: fn(k: Kernel) -> String {
     }
     ^controls: [String]{}
     loop spec in control_specs(k.doc) {
+        if k.app != "" && spec.function != k.app { skip }
         control: control_of(k, spec.function, spec.name) ?? Control{function: "", name: "", value: None, error: None}
         controls.push("{{\"cell\":{status_mod.json_string(spec.cell)},\"function\":{status_mod.json_string(spec.function)},\"name\":{status_mod.json_string(spec.name)},\"type\":{status_mod.json_string(spec.type_text)},\"supported\":{bool2(spec.supported)},\"required\":{bool2(spec.required)},\"value\":{text_json(control.value)},\"error\":{text_json(control.error)}}}")
     }
     identity: identity2(k)
-    "{{\"environment_hash\":{status_mod.json_string(k.doc.env)},\"path\":{text_json(k.path)},\"notice\":{text_json(k.notice)},\"cache_entries\":{k.doc.cache.len()},\"merge_conflicts\":{k.doc.conflicts.len()},\"execution_count\":{k.count},\"debug\":{bool2(k.debug)},\"perf\":{bool2(k.perf)},\"pending_stdin\":{k.stdin.len()},\"identity\":{{\"source\":{status_mod.json_string(identity.source)},\"build\":{status_mod.json_string(identity.build)},\"session\":{status_mod.json_string(identity.session)},\"authority\":{status_mod.json_string(identity.authority)}}},\"cells\":[{cells.join(",")}],\"controls\":[{controls.join(",")}],\"turns\":[{turns.join(",")}]}}"
+    path: if restricted { "null" } else { text_json(k.path) }
+    "{{\"environment_hash\":{status_mod.json_string(k.doc.env)},\"path\":{path},\"notice\":{text_json(k.notice)},\"reran\":{strings_json(k.reran)},\"cache_entries\":{k.doc.cache.len()},\"merge_conflicts\":{k.doc.conflicts.len()},\"execution_count\":{k.count},\"debug\":{bool2(k.debug)},\"perf\":{bool2(k.perf)},\"pending_stdin\":{k.stdin.len()},\"identity\":{{\"source\":{status_mod.json_string(identity.source)},\"build\":{status_mod.json_string(identity.build)},\"session\":{status_mod.json_string(identity.session)},\"authority\":{status_mod.json_string(identity.authority)}}},\"cells\":[{cells.join(",")}],\"controls\":[{controls.join(",")}],\"turns\":[{turns.join(",")}]}}"
+}
+
+// The REPL launcher uses stdin for its own framing. An input-bearing
+// notebook turn instead pipes the queued lines to the checked child itself.
+// Keep the same authority gate, project root and progress/outcome protocol.
+input_turn: fn(session: ^shared5.Session3, source: String, input: String) -> repl.TurnResult Err! {
+    if session.invocation != None { return Err("queued stdin cannot replace a scoped launch") }
+    starts: terminators.statement_starts(terminators.lex(source.bytes()).tokens)
+    program: repl.turn_source(session, source, starts, [shared5.Report]{}, [String]{})
+    built: repl.build4(^session, program, program.statements_at, true)!
+    if built == {
+        .Refused(report) -> repl.TurnResult.Failed{stdout: "", stderr: "", diagnostics: [foundation.Diagnostic]{}, report: report}
+        .Failed(diagnostics, _) -> repl.TurnResult.Failed{stdout: "", stderr: "", diagnostics: diagnostics, report: ""}
+        .NeverReport(_) -> repl.TurnResult.Failed{stdout: "", stderr: "", diagnostics: [foundation.Diagnostic]{}, report: ""}
+        .Checked(binary, _) -> {
+            ^spec: nb_process.cmd([String]{binary.copy()}).cwd(session.base_dir).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture)
+            if session.project_root == .Val(root) { spec = spec.env(ENV_JET_REPL_FS_ROOT, root) }
+            child: spec.spawn() !! {
+                repl.discard2(binary)
+                return Err("notebook input turn failed to start: {err:Debug}")
+            }
+            child.stdin.write_bytes("{input}\n".bytes()).drop("an early exit is reported by the child")
+            child.stdin.close()
+            receipt: child.wait() !! {
+                repl.discard2(binary)
+                return Err("notebook input turn failed: {err:Debug}")
+            }
+            repl.discard2(binary)
+            outcome: repl.parse_outcome(session, receipt.output, receipt.errors, receipt.code, receipt.signal)
+            if outcome == {
+                .Interrupted -> repl.TurnResult.Interrupted
+                .Unstarted(diagnostic) -> repl.TurnResult.Failed{stdout: "", stderr: "", diagnostics: [foundation.Diagnostic]{diagnostic}, report: ""}
+                .Stopped(stdout, report, _, fatal) -> {
+                    notice: if fatal { repl.recover_lost_bindings(^session) } else { "" }
+                    repl.TurnResult.Failed{stdout: stdout, stderr: "", diagnostics: [foundation.Diagnostic]{}, report: "{report}{notice}"}
+                }
+                .Done(stdout, stderr, _) -> repl.TurnResult.Done{stdout: stdout, stderr: stderr, echo: None, shown: ""}
+            }
+        }
+    }
 }
 
 // --- Jupyter and Jet exchange -------------------------------------------------
@@ -1844,12 +2041,14 @@ build_root: fn(notebook: String) -[FS, Env]> String {
 }
 
 shared5: module {
-// `jet notebook [<file.jetnb>] [--protocol|--headless]`: the headless protocol
-// session. The browser client (`--bind`, `--token`) is not built.
+// Both transports use the same document loader, commands and turn engine.
 plan6: fn(jet_argv: [String], args: [String], argv: [String], color: Bool) -> Plan4 {
     if check_flags(jet_argv, "notebook", color) == .Val(refusal) { return refusal }
-    if jet_argv.contains("--bind") { return not_ported2("notebook --bind", color) }
-    if jet_argv.contains("--token") { return not_ported2("notebook --token", color) }
+    if !form_ported("notebook --bind") && jet_argv.contains("--bind") { return not_ported2("notebook --bind", color) }
+    if !form_ported("notebook --token") && jet_argv.contains("--token") { return not_ported2("notebook --token", color) }
+    if (jet_argv.contains("--protocol") || jet_argv.contains("--headless")) && (jet_argv.contains("--bind") || jet_argv.contains("--auth-file")) {
+        return fail2("E2104", "a headless session cannot listen for browser connections", why3("E2104"), "choose the stdin protocol or a browser address", color, verbs.EXIT_USAGE2)
+    }
     if args.len() > 2 {
         return fail2("E2104", "`jet notebook` opens one document", why3("E2104"), "name one `.jetnb` file, as `jet notebook <file.jetnb> --protocol`", color, verbs.EXIT_USAGE2)
     }
@@ -1864,38 +2063,14 @@ plan6: fn(jet_argv: [String], args: [String], argv: [String], color: Bool) -> Pl
 }
 
 // Open the document (a missing file is a new notebook at that path), then
-// answer stdin commands until end of input or `quit`.
+// answer stdin commands until end of input or `quit`, or serve the browser
+// notebook when neither `--protocol` nor `--headless` was requested.
 run12: fn(path: String?, color: Bool) -> verbs.VerbOutput Err! {
-    base_dir: if path == .Val(file) { base_dir2(file) } else { "." }
-    env: env2(base_dir)
-    ^doc: blank3(env)
-    if path == .Val(file) {
-        if nb_files.exists(file) {
-            doc = read2(file, env) !! return report_output("", "E2105", "notebook document failed to open: {err.message}", why3("E2105"), "fix the `.jetnb` document or name another one", color, verbs.EXIT_USER_ERROR2)
-        }
+    args: nb_process.args()
+    if !args.contains("--protocol") && !args.contains("--headless") {
+        return notebook_serve(path, args, color)!
     }
-    session_id: mint_id() !! return report_output("", "E2105", "couldn't start the notebook session: {err.message}", why3("E2105"), "check that the system can supply randomness", color, verbs.EXIT_USER_ERROR2)
-    session: session5(Val(base_dir.copy()), Options2{}, false) ?? return no_session(color)
-    ^kernel: Kernel{
-        doc: doc,
-        path: path.copy(),
-        base_dir: base_dir,
-        notice: None,
-        session: session,
-        count: 0,
-        stdin: [String]{},
-        interrupt: false,
-        debug: false,
-        perf: false,
-        effectful: [String]{},
-        lazy: [String]{},
-        pending: [String]{},
-        executed: [String]{},
-        errors: [CellError]{},
-        controls: [Control]{},
-        root: None,
-        session_id: session_id,
-    }
+    ^kernel: kernel_new(path) !! return report_output("", "E2105", "notebook failed to open: {err.message}", why3("E2105"), "check the document and session directory", color, verbs.EXIT_USER_ERROR2)
     input: nb_term.stdin()
     loop {
         ^line: ""
@@ -1906,7 +2081,7 @@ run12: fn(path: String?, color: Bool) -> verbs.VerbOutput Err! {
         command: line.trim()
         if command == "" || command.starts_with("#") { skip }
         if command == "quit" || command == ":quit" { break }
-        out2(reply2(^kernel, command.copy()))
+        out2(protocol_reply(^kernel, command.copy()))
     }
     nb_files.remove_all(kernel.session.dir).drop("the session directory is private to this notebook")
     verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}

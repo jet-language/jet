@@ -21,6 +21,7 @@ use {
     nodes: jet_foundation.nodes
     parser: jet_parser.shared
     remap: jet_foundation.remap
+    threads_mod: jet_foundation.threads
     views: jet_foundation.views
 }
 
@@ -199,10 +200,10 @@ foreign2: fn(ast_names: names.NameTable, inputs: ^[shared3.RegistrationModuleInp
 
 // The gains of the `impl Trait` blocks of the type body at item `item` of
 // input `position` from traits other modules declare.
-foreign_blocks: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: names.NameTable, table: names.ModuleTable, item: Int, blocks: [foundation.TraitImplBlock], gains: ^[TraitImplForeignGain]) {
+foreign_blocks: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_pos: [[Int]], positions: [Int:Int], default_traits: names.NameTable, default_trait_rows: [U64:Int], local_traits: ^names.NameTable, local_traits_built: ^Bool, table: names.ModuleTable, item: Int, blocks: [foundation.TraitImplBlock], gains: ^[TraitImplForeignGain]) {
     loop (block, written) in blocks {
         if written.delegation_field != names.name_empty() { skip }
-        {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, names.ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
+        {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_pos, positions, default_traits, default_trait_rows, ^local_traits, ^local_traits_built, table, names.ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
         gains.push(TraitImplForeignGain{item: item, block: block, source_position: source_position, methods: ^^methods})
     }
 }
@@ -210,13 +211,20 @@ foreign_blocks: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModu
 // The default methods an impl in input `position` that writes `methods` and
 // names `trait_name` gains from the trait another module declares; None when
 // it gains none.
-foreign_methods: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], default_traits: names.NameTable, table: names.ModuleTable, trait_name: String, methods: [foundation.Func]) -> {source_position: Int, methods: [foundation.Func]}? {
+foreign_methods: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_pos: [[Int]], positions: [Int:Int], default_traits: names.NameTable, default_trait_rows: [U64:Int], local_traits: ^names.NameTable, local_traits_built: ^Bool, table: names.ModuleTable, trait_name: String, methods: [foundation.Func]) -> {source_position: Int, methods: [foundation.Func]}? {
     leaf: if trait_name.split_once(".") == .Val(parts) { parts.after } else { trait_name.copy() }
     if names.name_find(default_traits, leaf) == None { return None }
-    if foundation.owned_trait(trait_name) != None || declared4(ast_names, inputs[position].program.items, trait_name) != None {
-        return None
+    if foundation.owned_trait(trait_name) != None { return None }
+    if !local_traits_built {
+        loop it in inputs[position].program.items {
+            if it == .Trait(definition) {
+                ^_: names.name_intern(^local_traits, names.ast_name_text(ast_names, definition.name))
+            }
+        }
+        local_traits_built = true
     }
-    found: named4(ast_names, inputs, position, edges, edges_by_source, positions, trait_name) ?? return None
+    if names.name_find(local_traits, trait_name) != None { return None }
+    found: named4(ast_names, inputs, position, edges, edges_by_pos, positions, default_traits, default_trait_rows, trait_name) ?? return None
     if inputs[found.position].program.items[found.item] == .Trait(definition) {
         extras: trait_impl_defaults(ast_names, definition.methods, methods, names.module_text(table, inputs[found.position].module_identity))
         if extras.len() == 0 { return None }
@@ -227,23 +235,20 @@ foreign_methods: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationMod
 
 // The trait another module declares that an impl in input `position` names
 // `written` through an explicit import in that file.
-named4: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_source: [Int:[Int]], positions: [Int:Int], written: String) -> TraitImplForeign? {
-    identity: names.module_index(inputs[position].module_identity)
+named4: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], position: Int, edges: [shared3.RegistrationImportEdge], edges_by_pos: [[Int]], positions: [Int:Int], default_traits: names.NameTable, default_trait_rows: [U64:Int], written: String) -> TraitImplForeign? {
     qualified: written.split_once(".")
-    if edges_by_source.get(identity) == .Val(source_edges) {
-        loop edge_index in source_edges {
-            edge: edges[edge_index]
-            if edge.source_scope != "" { skip }
-            target: positions.get(names.module_index(edge.target_module_identity)) ?? skip
-            loop binding in items_mod.import_walk_bindings(ast_names, edge.declaration) {
-                if binding.original == .Val(original) {
-                    if binding.local == written {
-                        return offered3(ast_names, inputs, target, position, original)
-                    }
-                } else if qualified == .Val(parts) {
-                    if binding.local == parts.before {
-                        return offered3(ast_names, inputs, target, position, parts.after)
-                    }
+    loop edge_index in edges_by_pos[position] {
+        edge: edges[edge_index]
+        if edge.source_scope != "" { skip }
+        target: positions.get(names.module_index(edge.target_module_identity)) ?? skip
+        loop binding in items_mod.import_walk_bindings(ast_names, edge.declaration) {
+            if binding.original == .Val(original) {
+                if binding.local == written {
+                    return offered3(default_traits, default_trait_rows, target, position, original)
+                }
+            } else if qualified == .Val(parts) {
+                if binding.local == parts.before {
+                    return offered3(default_traits, default_trait_rows, target, position, parts.after)
                 }
             }
         }
@@ -251,9 +256,67 @@ named4: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput]
     None
 }
 
-offered3: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], target: Int, except: Int, name: String) -> TraitImplForeign? {
+priv TraitImplConsumerGains: struct {
+    position: Int,
+    gains: [TraitImplForeignGain],
+}
+
+priv foreign_scan_range: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_pos: [[Int]], positions: [Int:Int], default_traits: names.NameTable, default_trait_rows: [U64:Int], table: names.ModuleTable, active: [Int], from: Int, to: Int) -> [TraitImplConsumerGains] {
+    ^out: [TraitImplConsumerGains]{}
+    loop idx in from..<to {
+        position: active[idx]
+        ^foreign_gains: [TraitImplForeignGain]{}
+        ^local_traits: names.name_table_sized(4)
+        ^local_traits_built: false
+        loop (index, item) in inputs[position].program.items {
+            if item == {
+                .Impl(definition) -> {
+                    if definition.derive != None { skip }
+                    trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
+                    if definition.delegation_field != names.name_empty() { skip }
+                    {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_pos, positions, default_traits, default_trait_rows, ^local_traits, ^local_traits_built, table, trait_name, definition.methods) ?? skip
+                    foreign_gains.push(TraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: ^^methods})
+                }
+                .Struct(definition) -> {
+                    if definition.trait_impls.len() > 0 {
+                        foreign_blocks(ast_names, inputs, position, edges, edges_by_pos, positions, default_traits, default_trait_rows, ^local_traits, ^local_traits_built, table, index, definition.trait_impls, ^foreign_gains)
+                    }
+                }
+                .Enum(definition) -> {
+                    if definition.trait_impls.len() > 0 {
+                        foreign_blocks(ast_names, inputs, position, edges, edges_by_pos, positions, default_traits, default_trait_rows, ^local_traits, ^local_traits_built, table, index, definition.trait_impls, ^foreign_gains)
+                    }
+                }
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+            }
+        }
+        if foreign_gains.len() > 0 {
+            out.push(TraitImplConsumerGains{position: position, gains: ^^foreign_gains})
+        }
+    }
+    ^^out
+}
+
+priv foreign_scan_parts: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], edges_by_pos: [[Int]], positions: [Int:Int], default_traits: names.NameTable, default_trait_rows: [U64:Int], table: names.ModuleTable, active: [Int], bounds: [Int], at: Int, parts: ^[[TraitImplConsumerGains]?]) {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(foreign_scan_range(ast_names, inputs, edges, edges_by_pos, positions, default_traits, default_trait_rows, table, active, from, to))
+        return
+    }
+    sema_trait_impls_foreign_group: #Task(.Group) {
+        head: #Task foreign_scan_range(ast_names, inputs, edges, edges_by_pos, positions, default_traits, default_trait_rows, table, active, from, to)
+        foreign_scan_parts(ast_names, inputs, edges, edges_by_pos, positions, default_traits, default_trait_rows, table, active, bounds, at + 1, ^parts)
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+offered3: fn(default_traits: names.NameTable, default_trait_rows: [U64:Int], target: Int, except: Int, name: String) -> TraitImplForeign? {
     if target == except { return None }
-    item: declared4(ast_names, inputs[target].program.items, name) ?? return None
+    nid: names.name_find(default_traits, name) ?? return None
+    key: (U64{target} << U64{32}) | U64{nid.id}
+    item: default_trait_rows.get(key) ?? return None
     Val(TraitImplForeign{position: target, item: item})
 }
 
@@ -487,14 +550,21 @@ synthesize: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items
 
 // Image heads may supply imported defaults, but never receive generated
 // methods. Keep both lists in input order, including duplicate identities.
-priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], table: names.ModuleTable, providers: [Int], consumers: [Int]) {
+priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], table: names.ModuleTable, providers: [Int], consumers: [Int], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     if providers.len() == 0 || consumers.len() == 0 { return }
     ^default_traits: names.name_table()
+    ^default_trait_rows: [U64:Int]{}
+    ^provider_has_defaults: [Bool]{}
+    provider_has_defaults.try_reserve(inputs.len()) !! ()
+    loop _ in 0..<inputs.len() { provider_has_defaults.push(false) }
     ^found_defaults: false
     loop provider in providers {
-        loop item in inputs[provider].program.items {
+        loop (item_index, item) in inputs[provider].program.items {
             if item == .Trait(definition) && has_defaults2(definition.methods) {
-                ^_: names.name_intern(^default_traits, names.ast_name_text(ast_names, definition.name))
+                nid: names.name_intern(^default_traits, names.ast_name_text(ast_names, definition.name))
+                key: (U64{provider} << U64{32}) | U64{nid.id}
+                if !default_trait_rows.has_key(key) { default_trait_rows[key] = item_index }
+                provider_has_defaults[provider] = true
                 found_defaults = true
             }
         }
@@ -504,52 +574,67 @@ priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inpu
     }
     ^positions: [Int:Int]{}
     loop (position, input) in inputs { positions[names.module_index(input.module_identity)] = position }
-    ^edges_by_source: [Int:[Int]]{}
+    ^edges_by_pos: [[Int]]{}
+    edges_by_pos.try_reserve(inputs.len()) !! ()
+    loop _ in 0..<inputs.len() { edges_by_pos.push([Int]{}) }
+    ^any_edge: false
     loop (edge_index, edge) in edges {
         if edge.source_scope != "" { skip }
-        src: names.module_index(edge.source_module_identity)
-        if !edges_by_source.has_key(src) { edges_by_source[src] = [Int]{} }
-        edges_by_source[src].push(edge_index)
+        target: positions.get(names.module_index(edge.target_module_identity)) ?? skip
+        if !provider_has_defaults[target] { skip }
+        src_pos: positions.get(names.module_index(edge.source_module_identity)) ?? skip
+        edges_by_pos[src_pos].push(edge_index)
+        any_edge = true
         loop binding in items_mod.import_walk_bindings(ast_names, edge.declaration) {
             if binding.original == .Val(original) && names.name_find(default_traits, original) != None {
                 ^_: names.name_intern(^default_traits, binding.local)
             }
         }
     }
+    if !any_edge { return }
+    ^active: [Int]{}
+    ^weights: [Int]{}
+    ^total_work: 0
     loop position in consumers {
-        ^foreign_gains: [TraitImplForeignGain]{}
-        loop (index, item) in inputs[position].program.items {
-            if item == {
-                .Impl(definition) -> {
-                    if definition.derive != None { skip }
-                    trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
-                    if definition.delegation_field != names.name_empty() { skip }
-                    {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
-                    foreign_gains.push(TraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: ^^methods})
-                }
-                .Struct(definition) -> {
-                    foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
-                }
-                .Enum(definition) -> {
-                    foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
-                }
-                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-            }
+        if edges_by_pos[position].len() == 0 { skip }
+        active.push(position)
+        w: 1 + inputs[position].program.items.len()
+        weights.push(w)
+        total_work += w
+    }
+    if active.len() == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, active.len(), total_work, 64, 0, 0)
+    ^collected: [TraitImplConsumerGains]{}
+    if workers <= 1 {
+        collected = foreign_scan_range(ast_names, inputs, edges, edges_by_pos, positions, default_traits, default_trait_rows, table, active, 0, active.len())
+    } else {
+        ^bounds: [Int]{}
+        schedule: registration_lpt(weights, workers, ^bounds)
+        scheduled: [loop pos in schedule { active[pos] }]
+        ^parts: [[TraitImplConsumerGains]?]{}
+        parts.try_reserve(bounds.len() - 1) !! ()
+        loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+        foreign_scan_parts(ast_names, inputs, edges, edges_by_pos, positions, default_traits, default_trait_rows, table, scheduled, bounds, 0, ^parts)
+        loop p in 0..<parts.len() {
+            chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [TraitImplConsumerGains]?{None}))
+            collected.extend(^^chunk)
         }
-        if foreign_gains.len() > 0 {
-            ^dst_tables: nodes.ast_tables()
-            nodes.ast_tables_swap(^dst_tables, ^inputs[position].program.tables)
-            ^gains: [TraitImplGain]{}
-            loop fg in ^^foreign_gains {
-                item_idx: fg.item
-                block_idx: fg.block
-                src_pos: fg.source_position
-                copied: [loop method in ^^fg.methods { views.ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
-                gains.push(TraitImplGain{item: item_idx, block: block_idx, methods: ^^copied, replace: false})
-            }
-            nodes.ast_tables_swap(^inputs[position].program.tables, ^dst_tables)
-            fill2(^inputs[position].program.items, ^^gains)
+        collected.sort_by(fn(a: TraitImplConsumerGains, b: TraitImplConsumerGains) { a.position <=> b.position })
+    }
+    loop entry_value in ^^collected {
+        position: entry_value.position
+        ^dst_tables: nodes.ast_tables()
+        nodes.ast_tables_swap(^dst_tables, ^inputs[position].program.tables)
+        ^gains: [TraitImplGain]{}
+        loop fg in ^^entry_value.gains {
+            item_idx: fg.item
+            block_idx: fg.block
+            src_pos: fg.source_position
+            copied: [loop method in ^^fg.methods { views.ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
+            gains.push(TraitImplGain{item: item_idx, block: block_idx, methods: ^^copied, replace: false})
         }
+        nodes.ast_tables_swap(^inputs[position].program.tables, ^dst_tables)
+        fill2(^inputs[position].program.items, ^^gains)
     }
 }
 

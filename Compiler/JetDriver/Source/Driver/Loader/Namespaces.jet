@@ -6,6 +6,7 @@ use {
 use {
     foundation: jet_foundation.common
     module_meta: jet_sema.module_meta
+    threads: jet_foundation.threads
 }
 
 // Whether `program` adds to its package more than the top-level names
@@ -146,8 +147,225 @@ build_entry_members: fn(request: CompileRequest, source_units: [SourceUnit], ent
 }
 
 path_leaf: fn(path: String) -> String {
-    ^parts: path.split("/").to_list()
-    parts.pop() ?? path.copy()
+    if path.cut_last("/") == .Val(parts) { parts.after } else { path.copy() }
+}
+
+priv item_matches_name_id: fn(item: foundation.Item, target_id: U32, has_target: Bool) -> foundation.Span? {
+    if !has_target { return None }
+    if item == {
+        .Func(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .Struct(value) -> if value.fact == None && value.name.id == target_id { Val(value.name_span) } else { None }
+        .Enum(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .Distinct(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .TypeAlias(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .Trait(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .Const(value) -> if value.name.id == target_id { Val(value.name_span) } else { None }
+        .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
+    }
+}
+
+priv PackageMemberScanOut: struct {
+    module_index: Int,
+    namespace_private: [String],
+    lib_run_error: foundation.Diagnostic?,
+}
+
+priv PackageMemberFlatTask: struct {
+    pkg_slot: Int,
+    pkg_index: Int,
+    module_index: Int,
+}
+
+priv route_dirs_pkgs_range: fn(
+    ast_names: names_mod.NameTable,
+    modules: [LoadedModule],
+    source_units: [SourceUnit],
+    packages: [PackageInfo],
+    active_pkgs: [Int],
+    members_by_root: [[Int]],
+    snapshot: AuthorizedSourceSnapshot,
+    from: Int,
+    to: Int,
+) -> [[String]] {
+    ^out: [[String]]{}
+    out.try_reserve(to - from) !! ()
+    loop slot in from..<to {
+        root_idx: packages[active_pkgs[slot]].root_index
+        out.push(package_route_directories(ast_names, modules, source_units, members_by_root[root_idx], snapshot, threads.compiler_threads_single()))
+    }
+    ^^out
+}
+
+priv route_dirs_pkgs_parts: fn(
+    ast_names: names_mod.NameTable,
+    modules: [LoadedModule],
+    source_units: [SourceUnit],
+    packages: [PackageInfo],
+    active_pkgs: [Int],
+    members_by_root: [[Int]],
+    snapshot: AuthorizedSourceSnapshot,
+    bounds: [Int],
+    part: Int,
+    parts: ^[[[String]]?],
+) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(route_dirs_pkgs_range(ast_names, modules, source_units, packages, active_pkgs, members_by_root, snapshot, from, to))
+        return
+    }
+    ns_routes_group: #Task(.Group) {
+        head: #Task route_dirs_pkgs_range(ast_names, modules, source_units, packages, active_pkgs, members_by_root, snapshot, from, to)
+        route_dirs_pkgs_parts(ast_names, modules, source_units, packages, active_pkgs, members_by_root, snapshot, bounds, part + 1, ^parts)
+        parts[part] = Val(threads.compiler_threads_joined(head))
+    }
+}
+
+priv record_package_members_range: fn(
+    ast_names: names_mod.NameTable,
+    modules: [LoadedModule],
+    source_units: [SourceUnit],
+    packages: [PackageInfo],
+    tasks: [PackageMemberFlatTask],
+    snapshot: AuthorizedSourceSnapshot,
+    route_dirs_by_slot: [[String]],
+    check_lib_run_by_slot: [Bool],
+    has_run: Bool,
+    run_id: U32,
+    has_build: Bool,
+    build_id: U32,
+    has_dev: Bool,
+    dev_id: U32,
+    has_test: Bool,
+    test_id: U32,
+    has_page: Bool,
+    page_id: U32,
+    from: Int,
+    to: Int,
+) -> [PackageMemberScanOut] {
+    ^out: [PackageMemberScanOut]{}
+    out.try_reserve(to - from) !! ()
+    loop pos in from..<to {
+        task: tasks[pos]
+        module_index: task.module_index
+        package: packages[task.pkg_index]
+        route_directories: route_dirs_by_slot[task.pkg_slot]
+        check_lib_run: check_lib_run_by_slot[task.pkg_slot]
+        u_idx: modules[module_index].source_unit_index
+        named_entry: loop entry_module in package.outputs.entry_modules {
+            if entry_module == source_units[u_idx].module_name {
+                break true
+            }
+        } ?? false
+        role_command: if source_units[u_idx].relative_path == {
+            "run.jet" -> "run"
+            "build.jet" -> "build"
+            "dev.jet" -> "dev"
+            "test.jet" -> "test"
+            else -> ""
+        }
+        route_page: unit_is_route_page(source_units[u_idx], snapshot, route_directories)
+        ^member_private: [String]{}
+        build_entry: if has_build {
+            loop item in modules[module_index].program.items {
+                if item_is_build_entry(ast_names, item) {
+                    break true
+                }
+            } ?? false
+        } else {
+            false
+        }
+        want_run: has_run
+        want_build: has_build && (build_entry || role_command == "build")
+        want_dev: has_dev && role_command == "dev"
+        want_test: has_test && role_command == "test"
+        want_page: has_page && route_page
+        ^lib_err: foundation.Diagnostic?{None}
+        if want_run || want_build || want_dev || want_test || want_page || check_lib_run {
+            first: namespace_first_item(ast_names, modules[module_index])
+            item_count: modules[module_index].program.items.len()
+            loop idx in first..<item_count {
+                if modules[module_index].program.items[idx] == .UnitFamily(value) {
+                    loop member in shared3.registration_unit_family_type_names(ast_names, value) {
+                        if (named_entry && member.name == "run") || member.name == role_command || (build_entry && member.name == "build") || (member.name == "run" && member.span.start == member.span.end) || (route_page && member.name == "page") {
+                            member_private.push(member.name.copy())
+                        }
+                        if check_lib_run && lib_err == None && member.name == "run" {
+                            lib_err = Val(diagnostic_at_source("E0625", Val(member.span), source_units[u_idx].path, 0, "a library package can't declare `run: fn`", "an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none.", "move the program into its own package or a loose file that uses this library, or make this package an executable."))
+                        }
+                    }
+                    skip
+                }
+                if want_run || check_lib_run {
+                    if item_matches_name_id(modules[module_index].program.items[idx], run_id, has_run) == .Val(sp) {
+                        if want_run && (named_entry || role_command == "run" || sp.start == sp.end) {
+                            member_private.push("run")
+                        }
+                        if check_lib_run && lib_err == None {
+                            lib_err = Val(diagnostic_at_source("E0625", Val(sp), source_units[u_idx].path, 0, "a library package can't declare `run: fn`", "an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none.", "move the program into its own package or a loose file that uses this library, or make this package an executable."))
+                        }
+                        skip
+                    }
+                }
+                if want_build && item_matches_name_id(modules[module_index].program.items[idx], build_id, true) != None {
+                    member_private.push("build")
+                    skip
+                }
+                if want_dev && item_matches_name_id(modules[module_index].program.items[idx], dev_id, true) != None {
+                    member_private.push("dev")
+                    skip
+                }
+                if want_test && item_matches_name_id(modules[module_index].program.items[idx], test_id, true) != None {
+                    member_private.push("test")
+                    skip
+                }
+                if want_page && item_matches_name_id(modules[module_index].program.items[idx], page_id, true) != None {
+                    member_private.push("page")
+                    skip
+                }
+            }
+        }
+        out.push(PackageMemberScanOut{module_index: module_index, namespace_private: ^^member_private, lib_run_error: ^^lib_err})
+    }
+    ^^out
+}
+
+priv record_package_members_parts: fn(
+    ast_names: names_mod.NameTable,
+    modules: [LoadedModule],
+    source_units: [SourceUnit],
+    packages: [PackageInfo],
+    tasks: [PackageMemberFlatTask],
+    snapshot: AuthorizedSourceSnapshot,
+    route_dirs_by_slot: [[String]],
+    check_lib_run_by_slot: [Bool],
+    has_run: Bool,
+    run_id: U32,
+    has_build: Bool,
+    build_id: U32,
+    has_dev: Bool,
+    dev_id: U32,
+    has_test: Bool,
+    test_id: U32,
+    has_page: Bool,
+    page_id: U32,
+    bounds: [Int],
+    part: Int,
+    parts: ^[[PackageMemberScanOut]?],
+) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(record_package_members_range(ast_names, modules, source_units, packages, tasks, snapshot, route_dirs_by_slot, check_lib_run_by_slot, has_run, run_id, has_build, build_id, has_dev, dev_id, has_test, test_id, has_page, page_id, from, to))
+        return
+    }
+    ns_members_group: #Task(.Group) {
+        head: #Task record_package_members_range(ast_names, modules, source_units, packages, tasks, snapshot, route_dirs_by_slot, check_lib_run_by_slot, has_run, run_id, has_build, build_id, has_dev, dev_id, has_test, test_id, has_page, page_id, from, to)
+        record_package_members_parts(ast_names, modules, source_units, packages, tasks, snapshot, route_dirs_by_slot, check_lib_run_by_slot, has_run, run_id, has_build, build_id, has_dev, dev_id, has_test, test_id, has_page, page_id, bounds, part + 1, ^parts)
+        parts[part] = Val(threads.compiler_threads_joined(head))
+    }
 }
 
 record_package_members: fn(
@@ -158,71 +376,143 @@ record_package_members: fn(
     request: CompileRequest,
     diagnostics: ^[foundation.Diagnostic],
 ) -> Bool {
-    loop package in packages {
-        ^members: [Int]{}
-        loop module_index in 0..<modules.len() {
-            unit: source_units[modules[module_index].source_unit_index]
-            if unit.root_index == package.root_index && unit_is_namespace_member(unit) {
-                members.push(module_index)
+    // Group namespace member module indices by root once in O(modules).
+    ^max_root: 0
+    loop pkg in packages { if pkg.root_index + 1 > max_root { max_root = pkg.root_index + 1 } }
+    ^members_by_root: [[Int]]{}
+    members_by_root.try_reserve(max_root) !! ()
+    loop _ in 0..<max_root { members_by_root.push([Int]{}) }
+    loop module_index in 0..<modules.len() {
+        u_idx: modules[module_index].source_unit_index
+        root_idx: source_units[u_idx].root_index
+        if root_idx >= 0 && root_idx < max_root && unit_is_namespace_member(source_units[u_idx]) {
+            members_by_root[root_idx].push(module_index)
+        }
+    }
+    run_found: names_mod.name_find(ast_names, "run")
+    build_found: names_mod.name_find(ast_names, "build")
+    dev_found: names_mod.name_find(ast_names, "dev")
+    test_found: names_mod.name_find(ast_names, "test")
+    page_found: names_mod.name_find(ast_names, "page")
+    has_run: run_found != None
+    run_id: if run_found == .Val(n) { n.id } else { U32{0} }
+    has_build: build_found != None
+    build_id: if build_found == .Val(n) { n.id } else { U32{0} }
+    has_dev: dev_found != None
+    dev_id: if dev_found == .Val(n) { n.id } else { U32{0} }
+    has_test: test_found != None
+    test_id: if test_found == .Val(n) { n.id } else { U32{0} }
+    has_page: page_found != None
+    page_id: if page_found == .Val(n) { n.id } else { U32{0} }
+    ^active_pkgs: [Int]{}
+    ^check_lib_run_by_slot: [Bool]{}
+    ^flat_tasks: [PackageMemberFlatTask]{}
+    ^flat_weights: [Int]{}
+    ^slot_ends: [Int]{}
+    ^total_weight: 0
+    loop pkg_index in 0..<packages.len() {
+        root_idx: packages[pkg_index].root_index
+        if root_idx < 0 || root_idx >= max_root { skip }
+        if members_by_root[root_idx].len() == 0 { skip }
+        pkg_slot: active_pkgs.len()
+        active_pkgs.push(pkg_index)
+        check_lib_run_by_slot.push(packages[pkg_index].outputs.library && !packages[pkg_index].outputs.executable && has_run)
+        loop module_index in members_by_root[root_idx] {
+            w: 1 + modules[module_index].program.items.len()
+            flat_tasks.push(PackageMemberFlatTask{pkg_slot: pkg_slot, pkg_index: pkg_index, module_index: module_index})
+            flat_weights.push(w)
+            total_weight += w
+        }
+        slot_ends.push(flat_tasks.len())
+    }
+    if active_pkgs.len() == 0 { return true }
+    ^route_dirs_by_slot: [[String]]{}
+    route_dirs_by_slot.try_reserve(active_pkgs.len()) !! ()
+    if names_mod.name_find(ast_names, "routes") == None {
+        loop _ in 0..<active_pkgs.len() { route_dirs_by_slot.push([String]{}) }
+    } else if active_pkgs.len() == 1 {
+        root_idx: packages[active_pkgs[0]].root_index
+        route_dirs_by_slot.push(package_route_directories(ast_names, modules, source_units, members_by_root[root_idx], request.authorized_sources, request.compiler_threads))
+    } else {
+        ^pkg_weights: [Int]{}
+        pkg_weights.try_reserve(active_pkgs.len()) !! ()
+        ^pkg_members_total: 0
+        loop slot in 0..<active_pkgs.len() {
+            w: members_by_root[packages[active_pkgs[slot]].root_index].len()
+            pkg_weights.push(w)
+            pkg_members_total += w
+        }
+        route_workers: threads.compiler_threads_admit(request.compiler_threads, active_pkgs.len(), pkg_members_total, 16, 0, 0)
+        if route_workers <= 1 {
+            loop slot in 0..<active_pkgs.len() {
+                root_idx: packages[active_pkgs[slot]].root_index
+                route_dirs_by_slot.push(package_route_directories(ast_names, modules, source_units, members_by_root[root_idx], request.authorized_sources, threads.compiler_threads_single()))
+            }
+        } else {
+            r_bounds: threads.compiler_threads_partition(pkg_weights, route_workers)
+            ^r_parts: [[[String]]?]{}
+            r_parts.try_reserve(r_bounds.len() - 1) !! ()
+            loop _ in 0..<(r_bounds.len() - 1) { r_parts.push(None) }
+            route_dirs_pkgs_parts(ast_names, modules, source_units, packages, active_pkgs, members_by_root, request.authorized_sources, r_bounds, 0, ^r_parts)
+            loop p in 0..<r_parts.len() {
+                ^chunk: threads.compiler_threads_slot_taken(replace(^r_parts[p], [[String]]?{None}))
+                chunk.reverse()
+                loop chunk.len() > 0 {
+                    dirs: chunk.pop() ?? break
+                    route_dirs_by_slot.push(^^dirs)
+                }
             }
         }
-        if members.len() == 0 { skip }
-        // One `run: fn` per package, unless the manifest names each entry
-        // (owner ruling B, like Cargo `[[bin]]`): `.Executable{ entry:
-        // tool.run }` keeps `tool.jet`'s `run` its own. A package-root command
-        // home (`run.jet`, `build.jet`, `dev.jet`, `test.jet`) keeps its
-        // command function too, and so does any file's build entry
-        // `build: fn(b: Build)`: the build query reports two of them (E3520).
-        // The `run: fn` an entry file's top-level statements become, whose
-        // name is zero-width, stays its file's own: beside another `run` in
-        // the package it is E0621 (sema_check_script_entries). A page file
-        // under one of the package's `.routes(from:)` roots keeps its
-        // `page: fn` too: file routing gives every such file its own page.
-        route_directories: package_route_directories(ast_names, modules, source_units, members, request.authorized_sources)
-        loop module_index in members {
-            unit: source_units[modules[module_index].source_unit_index]
-            named_entry: loop entry_module in package.outputs.entry_modules {
-                if entry_module == unit.module_name {
-                    break true
-                }
-            } ?? false
-            role_command: if unit.relative_path == {
-                "run.jet" -> "run"
-                "build.jet" -> "build"
-                "dev.jet" -> "dev"
-                "test.jet" -> "test"
-                else -> ""
+    }
+    workers: if flat_tasks.len() >= 32 {
+        threads.compiler_threads_admit(request.compiler_threads, flat_tasks.len(), total_weight, 128, 0, 0)
+    } else {
+        1
+    }
+    ^all_rows: [PackageMemberScanOut]{}
+    if workers <= 1 {
+        all_rows = record_package_members_range(ast_names, modules, source_units, packages, flat_tasks, request.authorized_sources, route_dirs_by_slot, check_lib_run_by_slot, has_run, run_id, has_build, build_id, has_dev, dev_id, has_test, test_id, has_page, page_id, 0, flat_tasks.len())
+    } else {
+        bounds: threads.compiler_threads_partition(flat_weights, workers)
+        ^parts: [[PackageMemberScanOut]?]{}
+        parts.try_reserve(bounds.len() - 1) !! ()
+        loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+        record_package_members_parts(ast_names, modules, source_units, packages, flat_tasks, request.authorized_sources, route_dirs_by_slot, check_lib_run_by_slot, has_run, run_id, has_build, build_id, has_dev, dev_id, has_test, test_id, has_page, page_id, bounds, 0, ^parts)
+        all_rows.try_reserve(flat_tasks.len()) !! ()
+        loop p in 0..<parts.len() {
+            ^chunk: threads.compiler_threads_slot_taken(replace(^parts[p], [PackageMemberScanOut]?{None}))
+            chunk.reverse()
+            loop chunk.len() > 0 {
+                row: chunk.pop() ?? break
+                all_rows.push(^^row)
             }
-            route_page: unit_is_route_page(unit, request.authorized_sources, route_directories)
-            ^member_private: [String]{}
-            build_entry: loop item in modules[module_index].program.items {
-                if item_is_build_entry(ast_names, item) {
-                    break true
-                }
-            } ?? false
-            loop declared in namespace_item_names(ast_names, modules[module_index].program.items, namespace_first_item(ast_names, modules[module_index])) {
-                if (named_entry && declared.name == "run") || declared.name == role_command || (build_entry && declared.name == "build") || (declared.name == "run" && declared.span.start == declared.span.end) || (route_page && declared.name == "page") {
-                    member_private.push(declared.name.copy())
-                    skip
-                }
-            }
-            modules[module_index].namespace_private = member_private
         }
-        // A library package has no `run: fn`, not even in a `run.jet` home.
-        if package.outputs.library && !package.outputs.executable {
-            loop module_index in members {
-                loop declared in namespace_item_names(ast_names, modules[module_index].program.items, namespace_first_item(ast_names, modules[module_index])) {
-                    if declared.name != "run" { skip }
-                    unit: source_units[modules[module_index].source_unit_index]
-                    diagnostics.push(diagnostic_at_source("E0625", Val(declared.span), unit.path, 0, "a library package can't declare `run: fn`", "an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none.", "move the program into its own package or a loose file that uses this library, or make this package an executable."))
-                    return false
+    }
+    ^row_at: 0
+    loop slot in 0..<active_pkgs.len() {
+        slot_end: slot_ends[slot]
+        ^first_lib_err: foundation.Diagnostic?{None}
+        loop pos in row_at..<slot_end {
+            mod_idx: all_rows[pos].module_index
+            modules[mod_idx].namespace_private = replace(^all_rows[pos].namespace_private, [String]{})
+            if first_lib_err == None {
+                err_opt: replace(^all_rows[pos].lib_run_error, foundation.Diagnostic?{None})
+                if ^^err_opt == .Val(d) {
+                    first_lib_err = Val(^^d)
                 }
             }
         }
+        if ^^first_lib_err == .Val(err_diag) {
+            diagnostics.push(^^err_diag)
+            return false
+        }
+        root_idx: packages[active_pkgs[slot]].root_index
+        members: members_by_root[root_idx]
         namespace: source_units[modules[members[0]].source_unit_index].package_identity
         loop position in 0..<members.len() {
             modules[members[position]].namespace = namespace.copy()
         }
+        row_at = slot_end
     }
     true
 }

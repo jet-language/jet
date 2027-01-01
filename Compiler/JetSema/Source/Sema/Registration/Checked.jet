@@ -239,18 +239,20 @@ rename_formats: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables,
     formats
 }
 
-priv checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, type_markers: [foundation.Marker], field: foundation.Field) -> declarations_mod.TShapeFieldNames {
-    style: shared3.rename_case(ast_names, tables, own, type_markers)
+priv checked_stored_field_names_with_style: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, style: String?, field: foundation.Field) -> declarations_mod.TShapeFieldNames {
     rename: shared3.marker_with_hook(ast_names, field.serde_markers, marker_hooks.MarkerHook.Rename)
     written: foundation.ast_over_name_text(ast_names, own, field.name)
     exact: if rename == .Val(marker) { marker_text(ast_names, tables, own, marker) } else { None }
     ^names: shape_names2(exact ?? shared3.wire_case(style, written))
     if rename == .Val(rename_marker) {
+        old_text: replace(^names.text, "")
+        old_args: replace(^names.args, "")
+        old_env: replace(^names.env, "")
         names = declarations_mod.TShapeFieldNames{
-            text: names.text.copy(),
+            text: ^^old_text,
             formats: rename_formats(ast_names, tables, own, rename_marker),
-            args: marker_text_label(ast_names, tables, own, rename_marker, "args") ?? names.args.copy(),
-            env: marker_text_label(ast_names, tables, own, rename_marker, "env") ?? names.env.copy(),
+            args: marker_text_label(ast_names, tables, own, rename_marker, "args") ?? ^^old_args,
+            env: marker_text_label(ast_names, tables, own, rename_marker, "env") ?? ^^old_env,
             db: marker_text_label(ast_names, tables, own, rename_marker, "db"),
             layout: marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
@@ -261,7 +263,12 @@ priv checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foun
         if marker.declaration_module == .Val(id) && !names_mod.module_is_core(id) { skip }
         if marker_text_label(ast_names, tables, own, marker, "env") == .Val(env) { names.env = env }
     }
-    names
+    ^^names
+}
+
+priv checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, type_markers: [foundation.Marker], field: foundation.Field) -> declarations_mod.TShapeFieldNames {
+    style: shared3.rename_case(ast_names, tables, own, type_markers)
+    checked_stored_field_names_with_style(ast_names, tables, own, style, field)
 }
 
 // Keep shared rename metadata. Wire-format options belong to the provider,
@@ -579,6 +586,7 @@ foreign_parameter_type: fn(type_table: foundation.Interner, type_delta: [foundat
 
 foreign_params: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, parameters: [shared3.RegistrationParameter]) -> [ForeignParam] {
     ^result: [ForeignParam]{}
+    if parameters.len() > 0 { result.try_reserve(parameters.len()) !! () }
     loop parameter in parameters {
         ty: shared3.qualify_type(^type_delta, graph, foreign_parameter_type(graph.interner, type_delta, parameter), module_identity)
         result.push(
@@ -596,7 +604,7 @@ foreign_params: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regis
             },
         )
     }
-    result
+    ^^result
 }
 
 foreign_return_type: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, return_type: foundation.TypeID) -> foundation.TypeID {
@@ -1767,7 +1775,12 @@ priv checked_item_types_name_nothing: fn(type_delta: ^[foundation.InternerDelta]
 }
 
 struct_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, definition: foundation.StructDef, generic_params: [foundation.TGenericParam], diagnostics: ^[foundation.Diagnostic]) -> [declarations_mod.TField] {
-    fields: [loop source_index in 0..<definition.fields.len() {
+    fcount: definition.fields.len()
+    if fcount == 0 { return [declarations_mod.TField]{} }
+    style: shared3.rename_case(graph.interner.names, tables, own, definition.serde_markers)
+    ^fields: [declarations_mod.TField]{}
+    fields.try_reserve(fcount) !! ()
+    loop source_index in 0..<fcount {
         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
         if definition.definition_module == "" {
             member_type_names(^type_delta, graph, module_row, ty_id, definition.fields[source_index].ty_span, generic_params, ^diagnostics)
@@ -1783,9 +1796,9 @@ struct_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
             diagnostics.push(shared3.never_as_value(definition.fields[source_index].ty_span))
         }
         validate_struct_field(graph.interner, type_delta, ty_id, graph.interner.names, tables, own, definition, definition.fields[source_index], ^diagnostics)
-        field2(graph.interner.names, tables, own, definition.fields[source_index], ty, shared3.field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
-    }]
-    fields
+        fields.push(field2(graph.interner.names, tables, own, definition.fields[source_index], ty, checked_stored_field_names_with_style(graph.interner.names, tables, own, style, definition.fields[source_index])))
+    }
+    ^^fields
 }
 
 enum_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, definition: foundation.EnumDef, generic_params: [foundation.TGenericParam], diagnostics: ^[foundation.Diagnostic]) -> [declarations_mod.TField] {
@@ -1793,8 +1806,11 @@ enum_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
     if definition.effect_impl != None {
         diagnostics.push(shared3.error2("E0303", definition.fields[0].name_span, "effect enum `{shared3.graph_name_text(graph, definition.name)}` cannot declare shared fields", "an effect enum's cases describe effect operations rather than a shared-field data header", "remove the shared fields from `{shared3.graph_name_text(graph, definition.name)}`"))
     }
+    style: shared3.rename_case(graph.interner.names, tables, own, definition.serde_markers)
     ^seen: [String]{}
+    seen.try_reserve(definition.fields.len()) !! ()
     ^fields: [declarations_mod.TField]{}
+    fields.try_reserve(definition.fields.len()) !! ()
     loop field in definition.fields {
         ^duplicate: false
         loop prior in seen {
@@ -1817,7 +1833,7 @@ enum_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
             diagnostics.push(shared3.never_as_value(field.ty_span))
         }
         checked_validate_field_memo(graph.interner.names, own, field, ^diagnostics)
-        names: checked_stored_field_names(graph.interner.names, tables, own, definition.serde_markers, field)
+        names: checked_stored_field_names_with_style(graph.interner.names, tables, own, style, field)
         fields.push(field2(graph.interner.names, tables, own, field, ty, names))
     }
     loop variant in definition.variants {
@@ -1842,11 +1858,13 @@ enum_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
 }
 
 layout_is_c: fn(layout: foundation.StructLayout?) -> Bool {
-    value: layout.copy() ?? return false
-    if value == {
-        .C | .CAligned(_, _) -> true
-        .Columnar -> false
+    if layout == .Val(value) {
+        if value == {
+            .C | .CAligned(_, _) -> return true
+            .Columnar -> return false
+        }
     }
+    false
 }
 
 type_is_growable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
@@ -2055,22 +2073,41 @@ variant_payload: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regi
 }
 
 variants2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, definition: foundation.EnumDef, generic_params: [foundation.TGenericParam], diagnostics: ^[foundation.Diagnostic]) -> [declarations_mod.TVariant] {
+    vcount: definition.variants.len()
     ^variants: [declarations_mod.TVariant]{}
+    if vcount > 0 { variants.try_reserve(vcount) !! () }
     style: shared3.data_style(graph.interner.names, tables, own, definition.serde_markers)
+    use_maps: vcount > 8
+    ^seen_names: [U32:Bool]{}
+    ^seen_wires: [String:Bool]{}
     loop (index, variant) in definition.variants {
-        duplicate: loop previous in 0..<index {
-            if definition.variants[previous].name == variant.name {
-                break true
-            }
-        } ?? false
+        duplicate: if use_maps {
+            seen_names.has_key(variant.name.id)
+        } else {
+            loop previous in 0..<index {
+                if definition.variants[previous].name == variant.name {
+                    break true
+                }
+            } ?? false
+        }
         if duplicate {
             diagnostics.push(shared3.defined_twice(shared3.graph_name_text(graph, variant.name), "enum variants share one namespace", variant.name_span))
+        } else if use_maps {
+            seen_names[variant.name.id] = true
         }
         wire_name: shared3.variant_wire_name(graph.interner.names, tables, own, variant, style)
-        loop existing in variants {
-            if existing.wire_name == wire_name {
+        if use_maps {
+            if seen_wires.has_key(wire_name) {
                 diagnostics.push(shared3.defined_twice(wire_name, "enum variants must have distinct checked wire names", variant.name_span))
-                break
+            } else {
+                seen_wires[wire_name.copy()] = true
+            }
+        } else {
+            loop existing in variants {
+                if existing.wire_name == wire_name {
+                    diagnostics.push(shared3.defined_twice(wire_name, "enum variants must have distinct checked wire names", variant.name_span))
+                    break
+                }
             }
         }
         if variant.payload == {
@@ -2086,9 +2123,9 @@ variants2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTab
             }
             .Unit -> {}
         }
-        variants.push(declarations_mod.TVariant{name: shared3.graph_name_text(graph, variant.name), wire_name: wire_name, span: variant.name_span, payload: variant_payload(^type_delta, graph, variant.payload, module_row.module_identity, generic_params), discriminant: variant.discriminant.copy()})
+        variants.push(declarations_mod.TVariant{name: shared3.graph_name_text(graph, variant.name), wire_name: ^^wire_name, span: variant.name_span, payload: variant_payload(^type_delta, graph, variant.payload, module_row.module_identity, generic_params), discriminant: variant.discriminant.copy()})
     }
-    variants
+    ^^variants
 }
 
 // Only stored, by-value dependencies participate in a physical cycle.
@@ -2205,6 +2242,12 @@ box_components: fn(box_graph: BoxGraph) -> [Int] {
     ^low: [Int]{}
     ^on_stack: [Bool]{}
     ^component: [Int]{}
+    if count > 0 {
+        order.try_reserve(count) !! ()
+        low.try_reserve(count) !! ()
+        on_stack.try_reserve(count) !! ()
+        component.try_reserve(count) !! ()
+    }
     loop _ in 0..<count {
         order.push(-1)
         low.push(0)
@@ -2214,6 +2257,11 @@ box_components: fn(box_graph: BoxGraph) -> [Int] {
     ^stack: [Int]{}
     ^frame_nodes: [Int]{}
     ^frame_cursors: [Int]{}
+    if count > 0 {
+        stack.try_reserve(count) !! ()
+        frame_nodes.try_reserve(count) !! ()
+        frame_cursors.try_reserve(count) !! ()
+    }
     ^next_order: 0
     ^components: 0
     loop start in 0..<count {
@@ -2282,9 +2330,9 @@ box_select: fn(box_graph: BoxGraph, component: [Int]) -> [U32:[String]] {
         }
         if owner_edges.len() == 0 { skip }
         owner_edges.sort()
-        boxed[box_graph.keys[node]] = owner_edges
+        boxed[box_graph.keys[node]] = ^^owner_edges
     }
-    boxed
+    ^^boxed
 }
 
 generic_params2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, params: [shared3.RegistrationGenericParam], diagnostics: ^[foundation.Diagnostic]) -> [foundation.TGenericParam] {
@@ -2328,6 +2376,7 @@ nominal_methods: fn(graph: shared3.RegistrationGraph, definition: foundation.Ite
     ^keys: [String]{}
     if definition == {
         .Struct(value) -> {
+            if value.methods.len() > 0 { keys.try_reserve(value.methods.len()) !! () }
             loop method in value.methods {
                 loop registered in methods {
                     if registered.declaration.name == method.name {
@@ -2338,6 +2387,7 @@ nominal_methods: fn(graph: shared3.RegistrationGraph, definition: foundation.Ite
             }
         }
         .Enum(value) -> {
+            if value.methods.len() > 0 { keys.try_reserve(value.methods.len()) !! () }
             loop method in value.methods {
                 loop registered in methods {
                     if registered.declaration.name == method.name {
@@ -2349,7 +2399,7 @@ nominal_methods: fn(graph: shared3.RegistrationGraph, definition: foundation.Ite
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
-    keys
+    ^^keys
 }
 
 // Whether `ty` reaches `owner` through strong shared edges. Nominal identity
@@ -2553,30 +2603,30 @@ priv checked_type_def_item: fn(type_delta: ^[foundation.InternerDelta], tables: 
         span: shared3.item_span2(definition),
         public: nominal.symbol.visibility >= 2,
         package_public: nominal.symbol.visibility >= 1,
-        generic_params: generic_params,
-        derives: derives,
+        generic_params: ^^generic_params,
+        derives: ^^derives,
         auto_derive_default: auto_derive_default,
         auto_display: auto_display,
         published_schema: published_schema,
         linear: linear,
         must_use: must_use,
-        layout: layout,
-        c_layout_tag: c_layout_tag,
-        enum_layout: enum_layout,
+        layout: ^^layout,
+        c_layout_tag: ^^c_layout_tag,
+        enum_layout: ^^enum_layout,
         enum_inline_bytes: enum_inline_bytes,
         enum_inline_drop: enum_inline_drop,
         layout_alignment: None,
-        serde: serde,
-        cli_bindings: cli_bindings,
+        serde: ^^serde,
+        cli_bindings: ^^cli_bindings,
         ownership: ownership,
         compiler_builtin: shared3.registration_compiler_builtin_marker(nominal),
         specified: if definition == .Enum(value) { shared3.marker3(graph.interner.names, value.type_markers, "Specified") != None } else { false },
-        boxed_edges: boxed_edges,
-        shown: if leaf == name { "" } else { leaf },
+        boxed_edges: ^^boxed_edges,
+        shown: if leaf == name { "" } else { ^^leaf },
         path: if shared3.comptime_reflection_bare_module(module_row) { "" } else { shared3.comptime_reflection_declared_identity(graph, module_row, name) },
-        enum_fields: enum_fields,
-        predicates: predicates,
-        kind: type_kind,
+        enum_fields: ^^enum_fields,
+        predicates: ^^predicates,
+        kind: ^^type_kind,
     }
 }
 
@@ -3335,9 +3385,10 @@ validate_delegation_field: fn(type_delta: ^[foundation.InternerDelta], graph: sh
 // A generated codec's reserved `__` helper (a decode's `__read`) repeats only
 // with its codec's own method, which reports the repeat, so it is not named.
 member_names: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, diagnostics: ^[foundation.Diagnostic]) {
+    if module_row.nominals.len() == 0 && module_row.impls.len() == 0 { return }
     // (owner, method) pair slot over `names` (name_pair_slot) -> whether its
     // first declaration is an operator hook.
-    ^names: names_mod.name_table_sized(16)
+    ^names: names_mod.name_table_sized(module_row.nominals.len() * 2 + module_row.impls.len() * 2 + 16)
     ^hooks: [Int:Bool]{}
     loop nominal_index in 0..<module_row.nominals.len() {
         owner: types_mod.symbol_table_key(graph.symbols, module_row.nominals[nominal_index].symbol.id)
@@ -3406,6 +3457,7 @@ repeated_trait_methods: fn(graph: shared3.RegistrationGraph, blocks: [foundation
 }
 
 impl_coherence: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, diagnostics: ^[foundation.Diagnostic]) {
+    if module_row.nominals.len() == 0 && module_row.impls.len() == 0 { return }
     member_names(^type_delta, graph, module_row, ^diagnostics)
     ^state: shared3.coherence_state(graph.interner, ^type_delta, graph.interner.names, module_row)
     // Written impls claim their traits first: the top-level ones, then the
@@ -3898,10 +3950,16 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         return declarations_mod.TDeclarationFacts{type_defs: [foundation.TTypeDef]{}, traits: [foundation.TTraitDef]{}, impls: [foundation.TImplDef]{}, constants: [foundation.TConstantDef]{}, core_builtin_owners: [declarations_mod.TCoreBuiltinOwner]{}}
     }
     ^layout_engine: layout_mod.TargetLayoutEngine?{None}
+    nom_count: graph.modules[module_index].nominals.len()
+    impl_count: graph.modules[module_index].impls.len()
+    const_count: graph.modules[module_index].constants.len()
     ^type_defs: [foundation.TTypeDef]{}
+    if nom_count > 0 { type_defs.try_reserve(nom_count) !! () }
     ^traits: [foundation.TTraitDef]{}
     ^impls: [foundation.TImplDef]{}
+    if impl_count > 0 { impls.try_reserve(impl_count) !! () }
     ^constants: [foundation.TConstantDef]{}
+    if const_count > 0 { constants.try_reserve(const_count) !! () }
     core_builtin_owners: shared3.checked_core_builtin_owners(graph, graph.modules[module_index])
     loop nominal in graph.modules[module_index].nominals {
         // Keep the source item borrowed for all registration passes.
@@ -3911,10 +3969,13 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
                     layout_engine = Val(shared3.registration_layout_engine(^type_delta, graph, module_index, boxed))
                 }
             }
-            trait_row: trait_row2(^type_delta, graph, graph.modules[module_index], nominal)
-            if trait_row == .Val(value) { traits.push(value) }
-            definition: checked_type_def_item(^type_delta, tables, tables, graph, boxed, graph.modules[module_index], layout_engine, nominal, item, ^diagnostics)
-            if definition == .Val(value) { type_defs.push(value) }
+            if nominal.kind == shared3.RegistrationNominalKind.Trait {
+                trait_row: trait_row2(^type_delta, graph, graph.modules[module_index], nominal)
+                if ^^trait_row == .Val(value) { traits.push(^^value) }
+            } else {
+                definition: checked_type_def_item(^type_delta, tables, tables, graph, boxed, graph.modules[module_index], layout_engine, nominal, item, ^diagnostics)
+                if ^^definition == .Val(value) { type_defs.push(^^value) }
+            }
             if item == .UnitFamily(value) {
                 standard_unit_defs(graph.interner.names, graph.modules[module_index], names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity), value, ^type_defs)
             }
@@ -3943,7 +4004,7 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     // The module's staged constant values by symbol, first row winning: one
     // pass over the values rather than one per constant.
     ^staged_values: [U32:Int]{}
-    if graph.modules[module_index].constants.len() > 0 {
+    if const_count > 0 {
         loop (index, value) in values {
             if value.kind != shared3.ComptimeItemKind.Constant || value.module_identity != graph.modules[module_index].module_identity {
                 skip
@@ -3955,9 +4016,9 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     loop constant in graph.modules[module_index].constants {
         if shared3.output_metadata_binding(constant.declaration) { skip }
         row: constant_with_values(^type_delta, tables, graph, graph.modules[module_index], constant, values, staged_values.get(constant.symbol.id.id), ^diagnostics) ?? skip
-        constants.push(row)
+        constants.push(^^row)
     }
-    declarations_mod.TDeclarationFacts{type_defs: type_defs, traits: traits, impls: impls, constants: constants, core_builtin_owners: core_builtin_owners}
+    declarations_mod.TDeclarationFacts{type_defs: ^^type_defs, traits: ^^traits, impls: ^^impls, constants: ^^constants, core_builtin_owners: ^^core_builtin_owners}
 }
 
 shared3: module {
@@ -4457,9 +4518,21 @@ money_like_name: fn(name: String) -> Bool {
 // One SCC pass over the complete registration graph. A forwarding node
 // participates in reachability but has no stored edge to wrap.
 program_boxed_edges: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> [U32:[String]] {
+    ^total_nominals: 0
+    loop module_index in 0..<graph.modules.len() {
+        total_nominals += graph.modules[module_index].nominals.len()
+    }
     ^nodes: [U32:Int]{}
     ^rows: [RegistrationRowRef]{}
     ^box_graph: BoxGraph{keys: [U32]{}, edge_starts: [Int]{}, names: [String]{}, target_starts: [Int]{}, targets: [Int]{}}
+    if total_nominals > 0 {
+        rows.try_reserve(total_nominals) !! ()
+        box_graph.keys.try_reserve(total_nominals) !! ()
+        box_graph.edge_starts.try_reserve(total_nominals + 1) !! ()
+        box_graph.names.try_reserve(total_nominals * 2) !! ()
+        box_graph.target_starts.try_reserve(total_nominals * 2 + 1) !! ()
+        box_graph.targets.try_reserve(total_nominals * 2) !! ()
+    }
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].nominals.len() {
             if !box_is_node(graph.modules[module_index].nominals[row]) { skip }
@@ -4631,7 +4704,7 @@ Coherence: struct {
 
 // One pass over the module's items and nominals.
 coherence_state: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, module_row: RegistrationModule) -> Coherence {
-    ^state: Coherence{operator_rhs: [[foundation.TypeID]]{}}
+    ^state: Coherence{pairs: names_mod.name_table_sized(module_row.impls.len() * 2 + 8), operator_rhs: [[foundation.TypeID]]{}}
     loop item_index in 0..<module_row.program.items.len() {
         checked_coherence_item(type_table, ^type_delta, ast_names, ^state, item_index, module_row.program.items[item_index])
     }

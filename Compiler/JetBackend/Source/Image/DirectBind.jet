@@ -276,9 +276,22 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
             if reloc.offset < 0 || reloc.offset % 8 != 0 || reloc.offset > obj_len - 8 {
                 return false
             }
-            if reloc.target.value < 0 || reloc.target.value >= data_count { return false }
-            if data_live && object_mod.x64_object_read_only(program.data[reloc.target.value]) {
-                rodata_live = true
+            if reloc.kind == {
+                .Data -> {
+                    if reloc.target.value < 0 || reloc.target.value >= data_count || !placed[reloc.target.value] { return false }
+                    if data_live && object_mod.x64_object_read_only(program.data[reloc.target.value]) {
+                        rodata_live = true
+                    }
+                }
+                .Function -> {
+                    fn_id: reloc.function.value
+                    if fn_id < -1 || fn_id + 1 >= function_rows.len() || function_rows[fn_id + 1] < 0 {
+                        return false
+                    }
+                }
+                .Runtime -> {
+                    if reloc.symbol == "" { return false }
+                }
             }
         }
     }
@@ -471,9 +484,22 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
         loop index in 0..<data_count {
             if !placed[index] { skip }
             loop reloc in program.data[index].relocs {
-                row: reloc.target.value
-                section: if object_mod.x64_object_read_only(program.data[row]) { rodata_at } else { data_at }
-                common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, section + data_offsets[row] + reloc.addend)
+                if reloc.kind == {
+                    .Data -> {
+                        row: reloc.target.value
+                        section: if object_mod.x64_object_read_only(program.data[row]) { rodata_at } else { data_at }
+                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, section + data_offsets[row] + reloc.addend)
+                    }
+                    .Function -> {
+                        row: function_rows[reloc.function.value + 1]
+                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, code_at + offsets[row] + reloc.addend)
+                    }
+                    .Runtime -> {
+                        target: link_direct_import(c, view, ^names, ^looked, ^import_at, reloc.symbol)
+                        if target < 0 { return false }
+                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, target + reloc.addend)
+                    }
+                }
             }
         }
     }

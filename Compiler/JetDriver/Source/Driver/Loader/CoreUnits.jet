@@ -39,23 +39,36 @@ core_source_unit: fn(module_name: String, relative_path: String, file_index: Int
     }
 }
 
-line_starts_range: fn(texts: [String], start: Int, end: Int) -> [[Int]] {
+priv LineStartsTarget: struct {
+    unit_index: Int,
+    root_index: Int,
+    file_index: Int,
+    fallback_text: String,
+}
+
+priv line_starts_range: fn(sources: shared4.AuthorizedSourceSnapshot, targets: [LineStartsTarget], start: Int, end: Int) -> [[Int]] {
     ^out: [[Int]]{}
     out.try_reserve(end - start) !! ()
-    loop i in start..<end { out.push(parser.line_starts2(texts[i].bytes())) }
+    loop i in start..<end {
+        if targets[i].root_index >= 0 {
+            out.push(parser.line_starts2(sources.roots[targets[i].root_index].files[targets[i].file_index].source.bytes()))
+        } else {
+            out.push(parser.line_starts2(targets[i].fallback_text.bytes()))
+        }
+    }
     out
 }
 
-line_starts_ranges: fn(texts: [String], bounds: [Int], at: Int) -> [[[Int]]] {
+priv line_starts_ranges: fn(sources: shared4.AuthorizedSourceSnapshot, targets: [LineStartsTarget], bounds: [Int], at: Int) -> [[[Int]]] {
     last: bounds.len() - 2
     if at > last { return [[[Int]]]{} }
     if at == last {
-        return [[[Int]]]{line_starts_range(texts, bounds[at], bounds[at + 1])}
+        return [[[Int]]]{line_starts_range(sources, targets, bounds[at], bounds[at + 1])}
     }
     ^done: [[[Int]]]{}
     jet_driver_line_starts_threads: #Task(.Group) {
-        head: #Task line_starts_range(texts, bounds[at], bounds[at + 1])
-        rest: line_starts_ranges(texts, bounds, at + 1)
+        head: #Task line_starts_range(sources, targets, bounds[at], bounds[at + 1])
+        rest: line_starts_ranges(sources, targets, bounds, at + 1)
         done.push(threads.compiler_threads_joined(head))
         done.extend(^^rest)
     }
@@ -100,15 +113,17 @@ core_module_order: fn(ast_names: names_mod.NameTable, modules: [shared4.LoadedMo
     loop (position, loaded) in modules {
         placed.push(false)
         direct.push(false)
-        unit: source_units[loaded.source_unit_index]
-        if !shared4.unit_is_embedded(unit) { skip }
-        if !by_name.has_key(unit.module_name) { by_name[unit.module_name.copy()] = position }
-        if unit.file_index >= 0 && unit.file_index < by_row.len() { by_row[unit.file_index].push(position) }
+        u_idx: loaded.source_unit_index
+        if !shared4.unit_is_embedded(source_units[u_idx]) { skip }
+        if !by_name.has_key(source_units[u_idx].module_name) { by_name[source_units[u_idx].module_name.copy()] = position }
+        f_idx: source_units[u_idx].file_index
+        if f_idx >= 0 && f_idx < by_row.len() { by_row[f_idx].push(position) }
     }
     loop (position, loaded) in modules {
-        unit: source_units[loaded.source_unit_index]
-        if !shared4.unit_is_embedded(unit) || unit.file_index < 0 || unit.file_index >= core_sources.len() { skip }
-        owner: by_name.get(core_sources[unit.file_index].owner) ?? skip
+        u_idx: loaded.source_unit_index
+        f_idx: source_units[u_idx].file_index
+        if !shared4.unit_is_embedded(source_units[u_idx]) || f_idx < 0 || f_idx >= core_sources.len() { skip }
+        owner: by_name.get(core_sources[f_idx].owner) ?? skip
         parts[owner].push(position)
     }
     loop module_row in modules {
@@ -163,6 +178,86 @@ core_module_order: fn(ast_names: names_mod.NameTable, modules: [shared4.LoadedMo
     final_order
 }
 
+priv MetaScanTask: struct {
+    module_index: Int,
+    unit_index: Int,
+    aliases: [module_meta.ModuleImportAlias],
+}
+
+priv MetaScanResult: struct {
+    found_core: Bool,
+    reads: [String],
+}
+
+priv meta_path_leaf: fn(path: String) -> String {
+    if path.cut_last(".") == .Val(parts) { parts.after } else { path.copy() }
+}
+
+priv meta_scan_range: fn(
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    extra_texts: [Int:String],
+    source_units: [shared4.SourceUnit],
+    tasks: [MetaScanTask],
+    core_modules: [String],
+    names: names_mod.NameTable,
+    has_names: Bool,
+    start: Int,
+    end: Int,
+) -> MetaScanResult {
+    ^local_reads: names_mod.name_table_sized(4)
+    loop idx in start..<end {
+        if extra_texts.get(idx) == .Val(extra_text) {
+            if has_names { shared3.value_reads(extra_text, names, ^local_reads) }
+            if tasks[idx].aliases.len() > 0 && shared3.alias_reads(extra_text, tasks[idx].aliases, core_modules, names, ^local_reads).len() > 0 {
+                return MetaScanResult{found_core: true, reads: [String]{}}
+            }
+            skip
+        }
+        u_idx: tasks[idx].unit_index
+        r_idx: source_units[u_idx].root_index
+        if !source_units[u_idx].embedded && source_units[u_idx].source_origin == shared3.SourceOrigin.Snapshot && r_idx >= 0 && r_idx < snapshot.roots.len() {
+            f_idx: source_units[u_idx].file_index
+            if f_idx >= 0 && f_idx < snapshot.roots[r_idx].files.len() {
+                if has_names { shared3.value_reads(snapshot.roots[r_idx].files[f_idx].source, names, ^local_reads) }
+                if tasks[idx].aliases.len() > 0 && shared3.alias_reads(snapshot.roots[r_idx].files[f_idx].source, tasks[idx].aliases, core_modules, names, ^local_reads).len() > 0 {
+                    return MetaScanResult{found_core: true, reads: [String]{}}
+                }
+            }
+        }
+    }
+    ^out_reads: [String]{}
+    if names_mod.name_count(local_reads) > 1 {
+        loop i in 1..<local_reads.texts.len() { out_reads.push(local_reads.texts[i].copy()) }
+    }
+    MetaScanResult{found_core: false, reads: ^^out_reads}
+}
+
+priv meta_scan_parts: fn(
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    extra_texts: [Int:String],
+    source_units: [shared4.SourceUnit],
+    tasks: [MetaScanTask],
+    core_modules: [String],
+    names: names_mod.NameTable,
+    has_names: Bool,
+    bounds: [Int],
+    part: Int,
+    out: ^[MetaScanResult],
+) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        out.push(meta_scan_range(snapshot, extra_texts, source_units, tasks, core_modules, names, has_names, from, to))
+        return
+    }
+    meta_scan_group: #Task(.Group) {
+        head: #Task meta_scan_range(snapshot, extra_texts, source_units, tasks, core_modules, names, has_names, from, to)
+        meta_scan_parts(snapshot, extra_texts, source_units, tasks, core_modules, names, has_names, bounds, part + 1, ^out)
+        out.push(threads.compiler_threads_joined(head))
+    }
+}
+
 shared4: module {
 // Core rows and their captured source files are appended in lockstep. Use
 // the same immutable bytes for interface validation, registration and the
@@ -186,39 +281,51 @@ take_line_starts: fn(segments: ^[shared3.SourceSegment], line_starts: ^^[Int]) {
 // Every unit the load never parsed (or whose parse stopped before lexing)
 // scans its own text for its line table, before anything reads one.
 fill_line_starts: fn(request: CompileRequest, source_units: ^[SourceUnit]) {
-    ^indices: [Int]{}
-    ^texts: [String]{}
+    ^targets: [LineStartsTarget]{}
     ^weights: [Int]{}
     ^total: 0
+    has_generated: request.generated_modules.len() > 0
     loop index in 0..<source_units.len() {
         if source_units[index].source_segments.len() != 1 || source_units[index].source_segments[0].line_starts.len() != 0 {
             skip
         }
-        text: source_unit_text(request, source_units[index])
-        if text == .Val(value) {
-            weight: 1 + value.bytes().len()
-            indices.push(index)
-            texts.push(value)
+        unit: source_units[index]
+        use_snap: !unit.embedded && unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < request.authorized_sources.roots.len() && unit.file_index >= 0 && unit.file_index < request.authorized_sources.roots[unit.root_index].files.len() && (!has_generated || !file_has_replaced(request, request.authorized_sources.roots[unit.root_index].files[unit.file_index].path))
+        if use_snap {
+            weight: 1 + request.authorized_sources.roots[unit.root_index].files[unit.file_index].source.count_bytes()
+            targets.push(LineStartsTarget{unit_index: index, root_index: unit.root_index, file_index: unit.file_index, fallback_text: ""})
+            weights.push(weight)
+            total += weight
+            skip
+        }
+        text: source_unit_text(request, unit)
+        if ^^text == .Val(value) {
+            weight: 1 + value.count_bytes()
+            targets.push(LineStartsTarget{unit_index: index, root_index: -1, file_index: -1, fallback_text: ^^value})
             weights.push(weight)
             total += weight
         } else { source_units[index].source_segments[0].line_starts = [Int]{0} }
     }
-    if indices.len() == 0 {
+    if targets.len() == 0 {
         return
     }
-    workers: threads.compiler_threads_admit(request.compiler_threads, indices.len(), total, 131072, 0, 0)
+    workers: threads.compiler_threads_admit(request.compiler_threads, targets.len(), total, 131072, 0, 0)
     if workers <= 1 {
-        loop (pos, index) in indices {
-            source_units[index].source_segments[0].line_starts = parser.line_starts2(texts[pos].bytes())
+        loop target in targets {
+            source_units[target.unit_index].source_segments[0].line_starts = if target.root_index >= 0 {
+                parser.line_starts2(request.authorized_sources.roots[target.root_index].files[target.file_index].source.bytes())
+            } else {
+                parser.line_starts2(target.fallback_text.bytes())
+            }
         }
         return
     }
     bounds: threads.compiler_threads_partition(weights, workers)
-    parts: line_starts_ranges(texts, bounds, 0)
+    parts: line_starts_ranges(request.authorized_sources, targets, bounds, 0)
     ^pos: 0
     loop part in ^^parts {
         loop starts in ^^part {
-            source_units[indices[pos]].source_segments[0].line_starts = ^^starts
+            source_units[targets[pos].unit_index].source_segments[0].line_starts = ^^starts
             pos += 1
         }
     }
@@ -434,17 +541,70 @@ module_meta_needed: fn(ast_names: names_mod.NameTable, request: CompileRequest, 
         }
         shared3.declared_names2(ast_names, module_row.program.items, module_row.declared_module, ^names)
     }
-    ^reads: names_mod.name_table_sized(2)
-    loop module_row in modules {
-        if unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
-        text: source_unit_text(request, source_units[module_row.source_unit_index]) ?? ""
-        if names_mod.name_count(names) > 1 { shared3.value_reads(text, names, ^reads) }
-        aliases: shared3.import_aliases(ast_names, module_row.program.imports, core_modules)
-        if shared3.alias_reads(text, aliases, core_modules, names, ^reads).len() > 0 {
-            return true
+    has_names: names_mod.name_count(names) > 1
+    // Fast path: if any user module already sets Module record fields directly,
+    // no source-text scan is needed at all.
+    if has_names {
+        empty_reads: names_mod.name_table_sized(2)
+        loop module_row in modules {
+            if unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
+            if module_meta.carries2(ast_names, module_row.program.items, module_row.declared_module, empty_reads) {
+                return true
+            }
         }
     }
-    if names_mod.name_count(names) <= 1 { return false }
+    // Only scan modules that can actually produce a Core read or a declared-module read.
+    ^tasks: [MetaScanTask]{}
+    ^weights: [Int]{}
+    ^total_bytes: 0
+    snapshot: request.authorized_sources
+    loop (mod_idx, module_row) in modules {
+        u_idx: module_row.source_unit_index
+        unit: source_units[u_idx]
+        if unit_is_embedded(unit) { skip }
+        all_aliases: shared3.import_aliases(ast_names, module_row.program.imports, core_modules)
+        ^relevant: [module_meta.ModuleImportAlias]{}
+        loop a in ^^all_aliases {
+            if module_meta.core_path2(a.path) || (has_names && names_mod.name_find(names, meta_path_leaf(a.path)) != None) {
+                relevant.push(a)
+            }
+        }
+        if !has_names && relevant.len() == 0 { skip }
+        ^w: 1
+        if unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < snapshot.roots.len() && unit.file_index >= 0 && unit.file_index < snapshot.roots[unit.root_index].files.len() {
+            w = 1 + snapshot.roots[unit.root_index].files[unit.file_index].source.count_bytes()
+        }
+        tasks.push(MetaScanTask{module_index: mod_idx, unit_index: u_idx, aliases: ^^relevant})
+        weights.push(w)
+        total_bytes += w
+    }
+    if tasks.len() == 0 { return false }
+    ^reads: names_mod.name_table_sized(4)
+    ^extra_texts: [Int:String]{}
+    has_generated: request.generated_modules.len() > 0
+    loop tidx in 0..<tasks.len() {
+        unit: source_units[tasks[tidx].unit_index]
+        use_snap: !unit.embedded && unit.source_origin == shared3.SourceOrigin.Snapshot && unit.root_index >= 0 && unit.root_index < request.authorized_sources.roots.len() && unit.file_index >= 0 && unit.file_index < request.authorized_sources.roots[unit.root_index].files.len() && (!has_generated || !shared4.file_has_replaced(request, request.authorized_sources.roots[unit.root_index].files[unit.file_index].path))
+        if !use_snap {
+            extra_texts[tidx] = shared4.source_unit_text(request, unit) ?? ""
+        }
+    }
+    workers: threads.compiler_threads_admit(request.compiler_threads, tasks.len(), total_bytes, 65536, 0, 0)
+    if workers <= 1 {
+        res: meta_scan_range(request.authorized_sources, extra_texts, source_units, tasks, core_modules, names, has_names, 0, tasks.len())
+        if res.found_core { return true }
+        loop r in res.reads { ^_: names_mod.name_intern(^reads, r) }
+    } else {
+        bounds: threads.compiler_threads_partition(weights, workers)
+        ^parts: [MetaScanResult]{}
+        parts.try_reserve(bounds.len() - 1) !! ()
+        meta_scan_parts(request.authorized_sources, extra_texts, source_units, tasks, core_modules, names, has_names, bounds, 0, ^parts)
+        loop part in ^^parts {
+            if part.found_core { return true }
+            loop r in part.reads { ^_: names_mod.name_intern(^reads, r) }
+        }
+    }
+    if !has_names || names_mod.name_count(reads) <= 1 { return false }
     loop module_row in modules {
         if unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
         if module_meta.carries2(ast_names, module_row.program.items, module_row.declared_module, reads) {

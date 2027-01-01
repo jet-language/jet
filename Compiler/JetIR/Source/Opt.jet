@@ -133,15 +133,21 @@ module_start_kept: fn(m: ^shared3.Module, options: shared3.Options, threads: thr
     // caller's ICE census; panicking here would produce a guest stop.
     if trace_sink == .Val(sink) { sink.begin("ir.opt.verify_own", "", -1, -1) }
     ^has_retained: false
+    ^has_ir_ops: false
+    ^has_marked: false
     loop f in m.functions {
         if f.retained_walk {
             has_retained = true
-            break
+        } else {
+            if f.op.len() > 0 { has_ir_ops = true }
+            if f.inline_always { has_marked = true }
         }
     }
     if has_retained && kept.start == "" {
-        live: [loop f in m.functions { !f.retained_walk }]
-        report.lint = shared3.module4(^m, "ir.build", threads, live)
+        if has_ir_ops {
+            live: [loop f in m.functions { !f.retained_walk }]
+            report.lint = shared3.module4(^m, "ir.build", threads, live)
+        }
     } else {
         report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept)
     }
@@ -152,18 +158,26 @@ module_start_kept: fn(m: ^shared3.Module, options: shared3.Options, threads: thr
     }
     if trace_sink == .Val(sink) { sink.end("ir.opt.verify_own", m.functions.len()) }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.drop_lists", "", -1, -1) }
-    shared3.drop_lists_module(^m, options, threads)
+    if options.level == 0 && !has_ir_ops {
+        m.drop_lists = false
+    } else {
+        shared3.drop_lists_module(^m, options, threads)
+    }
     if trace_sink == .Val(sink) { sink.end("ir.opt.drop_lists", m.functions.len()) }
     dump2(m, dump_names(options), "before", ^report)
     if report.lint.len() > 0 { return report }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.start", "", -1, -1) }
-    if enabled2(options, "retslot") {
+    if enabled2(options, "retslot") && !(options.level == 0 && (!has_ir_ops || has_retained)) {
         if trace_sink == .Val(sink) { sink.begin("ir.opt.retslot", "", -1, -1) }
         ^_: shared3.opt_return_slots(^m, threads)
         if trace_sink == .Val(sink) { sink.end("ir.opt.retslot", m.functions.len()) }
     }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.inline_marked", "", -1, -1) }
-    shared3.marked_module(^m, ^report, threads)
+    if options.level == 0 && (!has_ir_ops || !has_marked) {
+        m.marked_inlined = true
+    } else {
+        shared3.marked_module(^m, ^report, threads)
+    }
     if trace_sink == .Val(sink) { sink.end("ir.opt.inline_marked", m.functions.len()) }
     if trace_sink == .Val(sink) { sink.end("ir.opt.start", m.functions.len()) }
     report
@@ -209,36 +223,6 @@ o0_bodies: fn(m: ^shared3.Module, options: shared3.Options, lint: shared3.Contex
     module_bodies(^m, work, options, lint, pass, threads, ^report, ^found)
     m.dropped_early = true
     dump2(m, dump_names(options), "after", ^report)
-}
-
-// Fast unverified O0 bodies pass: skips SSA construction, range analysis, and
-// IR Lint (O1/O2 run those), running only early String Drops (DropEarly.jet)
-// in one direct or weight-partitioned parallel sweep.
-o0_fast: fn(m: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, report: ^shared3.Report) {
-    if m.dropped_early {
-        return
-    }
-    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -1
-    trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -1
-    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -1
-    ^total: 0
-    loop f in m.functions {
-        if !f.retained_walk { total += 1 + f.op.len() }
-    }
-    workers: threads_mod.compiler_threads_admit(threads, m.functions.len(), total, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    if workers <= 1 {
-        loop id in 0..<m.functions.len() {
-            if m.functions[id].asm || m.functions[id].retained_walk { skip }
-            plan: shared3.drop_plan(m, m.functions[id], poll, trap, turn)
-            if plan.slots.len() > 0 { shared3.drop_apply(^m.functions[id], plan) }
-        }
-        m.dropped_early = true
-        return
-    }
-    work: BodyWork{facts: false, facts_loops_only: false, versions: false, lint: false, drop: true, licm: false, strength: false, strip_mine: false, serial: false, poll: poll, trap: trap, turn: turn, stop_keys: [Bool]{}, safe_routes: [Int]{}, routes: shared3.licm_routes_none()}
-    ^found: [shared3.Finding]{}
-    module_bodies(^m, work, options, shared3.context_none(), "", threads, ^report, ^found)
-    m.dropped_early = true
 }
 
 // `work` over every body of `m` (ir_opt_bodies), reading the module's rows
@@ -3970,6 +3954,7 @@ drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.Compile
         weights.push(w)
         total += w
     }
+    if total == 0 { return }
     workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         loop id in 0..<count {

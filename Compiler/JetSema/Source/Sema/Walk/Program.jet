@@ -311,7 +311,11 @@ result_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty
     if ty == .Tuple(parts) { if parts.len() == 0 { return TYPE_UNIT } }
     if ty == .Named("Unit") && !name_declared(program, file, names, "Unit") { return TYPE_UNIT }
     if ty == .Result(ok, err) {
-        value: if ok == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { type_written(^program, file, names, ok) }
+        ^is_unit_ok: ok == .Named("Unit") && !name_declared(program, file, names, "Unit")
+        if !is_unit_ok {
+            if ok == .Tuple(parts) && parts.len() == 0 && !name_declared(program, file, names, "Unit") { is_unit_ok = true }
+        }
+        value: if is_unit_ok { TYPE_UNIT } else { type_written(^program, file, names, ok) }
         // Only the parser writes this mark, for `Err!` before a body.
         if err == .Named("!") { return type_result(^program, value, TYPE_ERR_INFERRED) }
         if err == .Named("Err") && !name_declared(program, file, names, "Err") { return type_result(^program, value, TYPE_ERR) }
@@ -420,6 +424,29 @@ result_without_view: fn(program: Program, body: Body, ty: U32) -> Bool {
     plain_value(body, inner) || inner == TYPE_STRING
 }
 
+// Only positional access conventions fit the packed function rows.
+// Include the flags in the intern key as well as in fn_param.
+callback_supported: fn(metadata: foundation.FunctionCallMetadata?, arity: Int) -> Bool {
+    if metadata == .Val(told) {
+        if told.once || told.unique || told.conventions.len() != arity { return false }
+        loop label in told.names { if label != "" { return false } }
+        loop open in told.variadic { if open { return false } }
+        loop value in told.defaults { if value != None { return false } }
+    }
+    true
+}
+
+callback_param: fn(ty: U32, metadata: foundation.FunctionCallMetadata?, index: Int) -> U32 {
+    if metadata == .Val(told) {
+        return if told.conventions[index] == {
+            .Read -> ty
+            .Write -> ty | PARAM_WRITE
+            .Move -> ty | PARAM_TAKE
+        }
+    }
+    ty
+}
+
 // The number of a written type, or TYPE_NONE for one the full checker must judge.
 type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type) -> U32 {
     if ty == {
@@ -519,7 +546,20 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
                 if file_decl(program, file, name.id) != U32{0} || file_alias(file, name.id) != U32{0} { return TYPE_NONE }
             }
             part: type_written(^program, file, names, args[0])
-            if text == "Set" && part != TYPE_INT && part != TYPE_STRING && !type_sized(part) { return TYPE_NONE }
+            if text == "Set" && part != TYPE_INT && part != TYPE_STRING && !type_sized(part) {
+                ^small_enum: false
+                if program.resolving && part >= TYPE_USER && program.type_kind[Int{part}] == KIND_ENUM && !program.written_equality && program.denied_equality.get(part) == None {
+                    erow: Int{program.type_row[Int{part}]}
+                    if erow + 1 < program.enum_start.len() {
+                        efirst: Int{program.enum_start[erow]}
+                        eend: Int{program.enum_start[erow + 1]}
+                        if eend > efirst && eend - efirst <= 64 && eend < program.payload_start.len() && program.payload_start[efirst] == program.payload_start[eend] {
+                            small_enum = true
+                        }
+                    }
+                }
+                if !small_enum { return TYPE_NONE }
+            }
             // Only the head of a generic function names a task's handle.
             if text == "Task" && program.type_kind[Int{part}] != KIND_PARAM { return TYPE_NONE }
             head: if text == "Task" { program.heads.task } else if text == "Set" { program.heads.set } else if text == "Iter" { program.heads.iter } else { program.heads.view }
@@ -540,16 +580,55 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             }
             type_record(^program, labels, parts)
         }
-        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
+        .Result(ok, err) -> {
+            if !program.resolving { return TYPE_NONE }
+            ^is_unit_ok: ok == .Named("Unit") && !name_declared(program, file, names, "Unit")
+            if !is_unit_ok {
+                if ok == .Tuple(parts) && parts.len() == 0 && !name_declared(program, file, names, "Unit") { is_unit_ok = true }
+            }
+            value: if is_unit_ok { TYPE_UNIT } else { type_written(^program, file, names, ok) }
+            if value == TYPE_NONE { return TYPE_NONE }
+            if err == .Named("!") { return type_result(^program, value, TYPE_ERR_INFERRED) }
+            if err == .Named("Err") && !name_declared(program, file, names, "Err") { return type_result(^program, value, TYPE_ERR) }
+            error: type_written(^program, file, names, err)
+            if error == TYPE_NONE || program.type_error[Int{error}] == U8{0} { return TYPE_NONE }
+            type_result(^program, value, error)
+        }
+        .Fn(params, ret, bound, contract, metadata, provenance) -> {
+            if !program.resolving || contract != None || provenance != None { return TYPE_NONE }
+            if !callback_supported(metadata, params.len()) { return TYPE_NONE }
+            ^taken: [U32]{}
+            ^key: ""
+            loop part in params {
+                pt: type_written(^program, file, names, part)
+                if pt == TYPE_NONE || pt == TYPE_UNIT { return TYPE_NONE }
+                packed: callback_param(pt, metadata, taken.len())
+                taken.push(packed)
+                key = "{key}{packed},"
+            }
+            result: if ret == .Val(written) {
+                if written == .Named("Unit") && !name_declared(program, file, names, "Unit") { TYPE_UNIT } else { type_written(^program, file, names, written) }
+            } else { TYPE_UNIT }
+            if result == TYPE_NONE { return TYPE_NONE }
+            key = "{key}>{result}"
+            if bound == .Val(row) { loop entry in row { key = "{key}[{entry.name}" } } else { key = "{key}*" }
+            fn_made(^program, key, taken, result)
+        }
+        .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
     }
 }
 
 // What `text`, `Name` or `module.Name`, declares; 0 for nothing known.
 decl_written: fn(program: Program, file: File, names: names_mod.NameTable, text: String) -> U32 {
     if text.split_once(".") == .Val(halves) {
-        module_name: names_mod.name_find(names, halves.before) ?? return U32{0}
-        member: names_mod.name_find(names, halves.after) ?? return U32{0}
-        return decl_member(program, file, module_name.id, member.id)
+        // A lifted declaration can have a dotted spelling of its own.
+        // A real module qualifier always wins, including failed lookups.
+        if names_mod.name_find(names, halves.before) == .Val(base) {
+            if file_alias(file, base.id) != U32{0} || file.file_types.get(base.id) != None {
+                member: names_mod.name_find(names, halves.after) ?? return U32{0}
+                return decl_member(program, file, base.id, member.id)
+            }
+        }
     }
     name: names_mod.name_find(names, text) ?? return U32{0}
     file_decl(program, file, name.id)
@@ -687,7 +766,7 @@ program_strip_for_kept: fn(p: ^Program) -> Program {
     garbage.plain = replace(^p.plain, [U32:Bool]{})
     garbage.copy_start = replace(^p.copy_start, [U32]{})
     garbage.copy_field = replace(^p.copy_field, [U32]{})
-    garbage.inside = replace(^p.inside, [U32:U32]{})
+    // `inside` is read by JetIR `Machine/FromTypes.jet` to resolve fields of applied generic structs.
     garbage.copy_words = replace(^p.copy_words, [String:Bool]{})
     garbage.root_names = replace(^p.root_names, [U32:Bool]{})
     garbage.payload_name = replace(^p.payload_name, [U32]{})
@@ -705,19 +784,14 @@ program_strip_for_kept: fn(p: ^Program) -> Program {
     garbage.applications = replace(^p.applications, [Int:U32]{})
     garbage.results = replace(^p.results, [Int:U32]{})
     garbage.fn_known = replace(^p.fn_known, [String:U32]{})
-    garbage.fn_start = replace(^p.fn_start, [U32]{})
-    garbage.fn_param = replace(^p.fn_param, [U32]{})
-    garbage.fn_result = replace(^p.fn_result, [U32]{})
     garbage.record_start = replace(^p.record_start, [U32]{})
     garbage.record_name = replace(^p.record_name, [U32]{})
     garbage.record_part = replace(^p.record_part, [U32]{})
-    garbage.record_type = replace(^p.record_type, [U32]{})
     garbage.record_core = replace(^p.record_core, [Bool]{})
     garbage.list_of = replace(^p.list_of, [U32]{})
     garbage.option_of = replace(^p.option_of, [U32]{})
     garbage.marked_type = replace(^p.marked_type, [Bool]{})
     garbage.nominal = replace(^p.nominal, [U32]{})
-    garbage.argument = replace(^p.argument, [U32]{})
     garbage.type_error = replace(^p.type_error, [U8]{})
     garbage.diagnostic_sources = replace(^p.diagnostic_sources, [U32]{})
     garbage.type_params = replace(^p.type_params, [U32:U32]{})

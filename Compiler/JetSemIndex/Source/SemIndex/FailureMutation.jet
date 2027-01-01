@@ -1,0 +1,211 @@
+// On-demand advisory over checked bodies. No compiler pass or SemIndex
+// construction invokes it. Facts are independent: an opaque write does not
+// erase a known write, and a rollback is not an escaping mutation.
+use {
+    body_mod: jet_foundation.body
+    build_mod: "Build.jet"
+    foundation: jet_foundation.common
+    json_mod: jet_foundation.json
+    shared4: jet_driver.shared4
+    types
+}
+
+SemExitMutation: struct {
+    may_write: Bool{false},
+    unknown_cause: String?{None},
+    restored_only: Bool{false},
+
+    to_json: fn(self) -> String {
+        reason: if self.unknown_cause == .Val(text) { json_mod.quote2(text) } else { "null" }
+        "{{\"may_write\":{self.may_write},\"unknown_cause\":{reason},\"restored_only\":{self.restored_only}}}"
+    }
+}
+
+SemFailureMutation: struct {
+    function: String,
+    parameter: String,
+    on_typed_failure: SemExitMutation,
+    on_unwind: SemExitMutation,
+
+    to_json: fn(self) -> String {
+        "{{\"function\":{json_mod.quote2(self.function)},\"parameter\":{json_mod.quote2(self.parameter)},\"on_typed_failure\":{self.on_typed_failure.to_json()},\"on_unwind\":{self.on_unwind.to_json()}}}"
+    }
+}
+
+SemMutationWrite: struct {
+    parameter: String,
+    span: foundation.Span,
+    opaque: Bool{false},
+    shared: Bool{false},
+}
+
+mutation_local: fn(tree: foundation.Tree, at: Int) -> foundation.TLocal? {
+    if foundation.node2(tree, at).kind == {
+        .Local(local) -> Val(local.copy())
+        .Field(base, _) | .Index(base, _, _, _, _, _) | .Borrow(base, _) | .Deref(base) -> mutation_local(tree, base)
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> None
+    }
+}
+
+mutation_parameter: fn(function: foundation.FnBody, local: foundation.TLocal) -> String? {
+    loop param in function.params {
+        if param.convention == .Write && param.local.name == local.name && param.local.symbol_id == local.symbol_id { return Val(param.name.copy()) }
+    }
+    None
+}
+
+// Restoring a local snapshot applies only while leaving that transaction.
+// A later exit sees committed writes. Buffered Shared writes never touch the
+// backing cell on abort; ordinary State.Replace is not buffered.
+mutation_exit: fn(function: foundation.FnBody, parameter: String, writes: [SemMutationWrite], exits: [foundation.Span], uncertain: String?) -> SemExitMutation {
+    ^fact: SemExitMutation{unknown_cause: uncertain.copy()}
+    ^restored: false
+    loop write in writes {
+        if write.parameter != parameter { skip }
+        loop site in exits {
+            if write.span.start > site.end || (write.span.start == site.end && !write.opaque) { skip }
+            ^rollback: false
+            ^buffered: false
+            loop stmt_row in 0..<function.tree.stmts.len() {
+                if body_mod.stmt_at(function.tree, stmt_row) == .Transact(snapshots, stm, _, region) {
+                    if region.start > write.span.start || region.end < write.span.end || region.start > site.start || region.end < site.end { skip }
+                    if stm != None && write.shared { buffered = true }
+                    loop snapshot in snapshots {
+                        if snapshot.local.name == parameter { rollback = true }
+                    }
+                }
+            }
+            if buffered { skip }
+            if rollback {
+                restored = true
+                skip
+            }
+            if write.opaque { fact.unknown_cause = Val("mutable call boundary") } else { fact.may_write = true }
+        }
+    }
+    fact.restored_only = restored && !fact.may_write && fact.unknown_cause == None
+    fact
+}
+
+mutation_body: fn(function: foundation.FnBody, name: String) -> [SemFailureMutation] {
+    ^parameters: [String]{}
+    loop param in function.params {
+        if param.convention == .Write { parameters.push(param.name.copy()) }
+    }
+    ^writes: [SemMutationWrite]{}
+    loop write in function.effects.module_state.writes {
+        root: if write.held { write.name.copy() } else { "State({write.name})" }
+        if !parameters.contains(root) { parameters.push(root.copy()) }
+        writes.push(SemMutationWrite{parameter: root, span: write.span, shared: !write.storage})
+    }
+    if function.effects.touches_unknown_write { parameters.push("State(?)") }
+    if function.effects.solved.contains("State.Replace") {
+        loop state in function.effects.touches {
+            root: "State({state})"
+            if !parameters.contains(root) { parameters.push(root) }
+        }
+    }
+    ^facts: [SemFailureMutation]{}
+    if parameters.len() == 0 { return facts }
+    ^failures: [foundation.Span]{}
+    ^stops: [foundation.Span]{}
+    ^complex: false
+    loop stmt_row in 0..<function.tree.stmts.len() {
+        if body_mod.stmt_at(function.tree, stmt_row) == {
+            .Assign(place, _, _, _, span) -> {
+                local: if place == {
+                    .Local(binding) -> Val(binding.copy())
+                    .Expr(at) -> mutation_local(function.tree, at)
+                }
+                binding: local ?? skip
+                root: mutation_parameter(function, binding) ?? skip
+                // The store occurs after evaluating its right-hand side.
+                writes.push(SemMutationWrite{parameter: root, span: foundation.Span{start: span.end, end: span.end}})
+            }
+            .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .While(_, _, _, _) | .Loop(_, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Defer(_, _, _) -> { complex = true }
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+        }
+    }
+    loop node_row in 0..<function.tree.nodes.len() {
+        node: body_mod.node_at(function.tree, node_row)
+        if node.kind == {
+            .Try(_, _, carrier) -> { if carrier == .Result(_, _) { failures.push(node.span) } }
+            .TryWithContext(_, _, _, _, _, _) | .Err(_) -> {
+                if function.failure_carrier == .Result(_, _) { failures.push(node.span) }
+            }
+            .RequireStop(_, _, _) | .Never(_, _) | .InvariantViolation(_, _) | .Index(_, _, _, _, _, _) -> stops.push(node.span)
+            .Borrow(at, access) -> {
+                if access != .Write { skip }
+                binding: mutation_local(function.tree, at) ?? skip
+                root: mutation_parameter(function, binding) ?? skip
+                writes.push(SemMutationWrite{parameter: root, span: node.span, opaque: true})
+            }
+            .Call(_, _, args) | .StaticCall(_, _, _, _, args) | .MethodCall(_, _, _, args) | .IndirectCall(_, _, args, _) -> {
+                loop arg in args {
+                    if !arg.mut_borrow { skip }
+                    binding: mutation_local(function.tree, arg.value) ?? skip
+                    root: mutation_parameter(function, binding) ?? skip
+                    writes.push(SemMutationWrite{parameter: root, span: node.span, opaque: true})
+                }
+                if node.kind == .MethodCall(receiver, _, _, _) {
+                    binding: mutation_local(function.tree, receiver) ?? skip
+                    root: mutation_parameter(function, binding) ?? skip
+                    writes.push(SemMutationWrite{parameter: root, span: node.span, opaque: true})
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) -> {}
+        }
+    }
+    loop parameter in parameters {
+        ^direct: false
+        loop write in writes { if write.parameter == parameter { direct = true } }
+        reason: if {
+            parameter == "State(?)" -> Val("unresolved state write")
+            !direct && parameter.starts_with("State(") -> Val("transitive module state")
+            complex -> Val("loop or deferred control flow")
+            else -> None
+        }
+        ^failure_reason: reason.copy()
+        if function.failure_carrier == .Result(_, _) && failures.len() == 0 { failure_reason = Val("unresolved failure exit") }
+        ^stop_reason: reason.copy()
+        if stops.len() == 0 && function.effects.solved.contains("Panic") { stop_reason = Val("unresolved stop exit") }
+        facts.push(SemFailureMutation{function: name.copy(), parameter: parameter.copy(), on_typed_failure: mutation_exit(function, parameter, writes, failures, failure_reason), on_unwind: mutation_exit(function, parameter, writes, stops, stop_reason)})
+    }
+    facts
+}
+
+// Query-local memoization. The checked key distinguishes methods; a module
+// specialization uses the full instance key, never its short fingerprint.
+failure_mutations: fn(modules: [shared4.DocModule], instances: [types.SemInstance], target: String{""}, selection: foundation.Span?{None}) -> [SemFailureMutation] {
+    ^rows: [SemFailureMutation]{}
+    ^instance_keys: [String:String]{}
+    loop instance in instances {
+        instance_keys["{instance.module_path.len()}:{instance.module_path}{instance.name}"] = instance.full_key_hex.copy()
+    }
+    ^modules_by_id: [String:String]{}
+    loop doc_module in modules { modules_by_id[doc_module.module_identity] = build_mod.module_alias2(doc_module) }
+    ^cache: [String:[SemFailureMutation]]{}
+    loop doc_module in modules {
+        if target != "" && target != doc_module.path { skip }
+        loop function in doc_module.functions {
+            if selection == .Val(span) && (span.start >= function.source_span.end || span.end <= function.source_span.start) { skip }
+            instance: instance_keys.get("{doc_module.path.len()}:{doc_module.path}{function.module_name}") ?? ""
+            key: "{doc_module.module_identity.len()}:{doc_module.module_identity}{instance.len()}:{instance}{function.key}"
+            if cache.has_key(key) { skip }
+            local: if build_mod.shared.function_key(function.key, modules_by_id) == .Val(parts) { parts.local.copy() } else { function.name.copy() }
+            owner: if instance == "" { build_mod.module_alias2(doc_module) } else { "instance:{instance}" }
+            cache[key] = mutation_body(function, "{owner}.{local}")
+        }
+    }
+    loop key in cache.keys() {
+        group: cache.get(key) ?? skip
+        loop row in group { rows.push(row) }
+    }
+    rows.sort_by(fn(left: SemFailureMutation, right: SemFailureMutation) { (left.function <=> right.function).then(left.parameter <=> right.parameter) })
+    rows
+}
+
+failure_mutations_json: fn(rows: [SemFailureMutation]) -> String {
+    items: [loop row in rows { row.to_json() }]
+    "[{items.join(",")}]"
+}

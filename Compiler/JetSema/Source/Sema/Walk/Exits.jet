@@ -7,12 +7,19 @@ use {
 shared5: module {
 // `return value`, or the last value of an arm or the body (`tail`): the value is the function's, and what it moves is no longer read on this way.
 leave_with: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, tail: Bool) -> Bool {
+    // A literal unit has no effects and needs no value row.
+    if body.fn_mark < 0 && body.returns == TYPE_UNIT && body.fails == TYPE_NONE && tables.expr_tag[Int{bare(tables, node) - tables.expr_base}] == .Unit { return leave_empty(^body) }
     value: handed_back(^body, ^program, file, names, tables, node)
     if value < 0 { return false }
     if body.node_type[value] == TYPE_NEVER { body.stops = true }
     if body.fn_mark >= 0 { return fn_leaves(^body, value) }
     // Unit return with row zero would collide with bare return in the tape.
     if body.returns == TYPE_UNIT && value == 0 {
+        // Keep a unit call's effects before the bare return sentinel.
+        if body.fails == TYPE_NONE && body.node_type[value] == TYPE_UNIT && (body.node_kind[value] == NODE_CALL || body.node_kind[value] == NODE_CALLED || body.node_kind[value] == NODE_METHOD) {
+            stmt_add(^body, STMT_CALL, value, 0)
+            return leave_empty(^body)
+        }
         ^_: refuse(^body, 149)
         return false
     }
@@ -42,7 +49,7 @@ exit_return: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     if left { 1 } else { -1 }
 }
 
-// `break` and `skip`.
+// `break` and `skip`, with or without a label.
 exit_jump: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
     base: Int{tables.stmt_a[row]}
     // Out of a loop that is a value only a value breaks.
@@ -50,9 +57,22 @@ exit_jump: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         if tables.extra[base + 2] == U32{0} { return refuse(^body, 172) }
         return found_break(^body, ^program, file, names, tables, tables.extra[base + 2], tables.extra[base + 1])
     }
-    if body.loop_depth == 0 || tables.extra[base + 1] != U32{0} || tables.extra[base + 2] != U32{0} { return refuse(^body, 172) }
-    drops(^body, body.loop_mark)
-    stmt_add(^body, STMT_JUMP, Int{tables.extra[base]}, 0)
+    if body.loop_depth == 0 || tables.extra[base + 2] != U32{0} { return refuse(^body, 172) }
+    label_enc: tables.extra[base + 1]
+    if label_enc == U32{0} {
+        drops(^body, body.loop_mark)
+        stmt_add(^body, STMT_JUMP, Int{tables.extra[base]}, 0)
+        return 1
+    }
+    if body.found_depth != 0 || body.built_loop != U32{0} { return refuse(^body, 172) }
+    label_id: tables.list_named_span[Int{label_enc - U32{1}}].name.id
+    top: body.loop_labels.len()
+    ^at: top - 1
+    loop at >= body.loop_base && body.loop_labels[at] != label_id { at -= 1 }
+    if at < body.loop_base { return refuse(^body, 172) }
+    depth_up: top - 1 - at
+    drops(^body, Int{body.loop_marks[at]})
+    stmt_jump(^body, Int{tables.extra[base]}, Int{body.loop_heads[at]} + 1, depth_up)
     1
 }
 

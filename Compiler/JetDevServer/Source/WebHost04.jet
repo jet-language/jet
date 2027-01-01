@@ -5,6 +5,7 @@ use {
     webhost_files: core.files
     webhost_http: core.http
     webhost_server: core.http.server
+    webhost_text: core.text
     core.http.[HTTPResponse]
     source_model: jet_canvas.source_model
     json: jet_foundation.json
@@ -45,11 +46,11 @@ web_host_static: fn(state: Shared<web_host.HostState>, path: String) -> HTTPResp
     relative: static_relative_path(path) ?? return web_host_text(400, "bad path")
     content_type: content_type_for(relative)
     permit: state.guard_read()
-    if !webhost_is_html(relative) {
+    if permit.value.is_release() || !webhost_is_html(relative) {
         bytes: read_static_file_bounded(permit.value.root, relative, web_host.MAX_STATIC_RESPONSE_BYTES) ?? return web_host_text(404, "not found: {path}")
         return web_host_bytes(200, content_type, bytes)
     }
-    script: live_reload_script(permit.value.nonce, permit.value.secret)
+    script: live_reload_script(permit.value.nonce, permit.value.secret, permit.value.facts.accepted(), permit.value.facts.reload)
     if !html_script_fits_budget(script.len()) {
         return web_host_text(500, "live-reload script exceeds the response budget")
     }
@@ -58,16 +59,16 @@ web_host_static: fn(state: Shared<web_host.HostState>, path: String) -> HTTPResp
     web_host_bytes(200, content_type, inject_live_reload_with_script(text, script).bytes())
 }
 
-// The output-root file a request path names: `/` is `index.html`; a path
-// with an empty, `.` or `..` segment, a backslash, or a drive-like first
-// segment names none.
+// Reject native separators, drive prefixes, NTFS streams and Windows
+// normalization aliases in every segment, even on a Unix development host.
 static_relative_path: fn(path: String) -> String? {
     if path == "/" || path == "" { return Val("index.html") }
     if !path.starts_with("/") || path.contains("\\") { return None }
     relative: path.slice(1, path.len())
-    loop (index, segment) in relative.split("/").to_list() {
-        if segment == "" || segment == "." || segment == ".." { return None }
-        if index == 0 && segment.contains(":") { return None }
+    loop segment in relative.split("/") {
+        if segment == "" || segment.ends_with(".") || segment.ends_with(" ") { return None }
+        if segment.contains(":") || webhost_text.has_control(segment) { return None }
+        if segment.to_ascii_lower().starts_with(".jet-web-publication") { return None }
     }
     Val(relative)
 }
@@ -175,7 +176,8 @@ live_reload_perf_script: fn(nonce: String) -> String {
 }
 
 #Allow(Jet.RawMultilineHtml, "the dev server splices this script into the served page as text; its holes are a JSON-escaped secret and a script it builds itself")
-live_reload_script: fn(nonce: String, secret: String) -> String {
+live_reload_script: fn(nonce: String, secret: String, accepted: Int?, reload: Int) -> String {
+    initial: web_host.int_json(accepted)
     perf_script: if nonce == "" { "" } else { live_reload_perf_script(nonce) }
     session_secret: json.escape2(secret)
     poll_ms: web_host.LIVE_RELOAD_POLL_MS
@@ -185,7 +187,7 @@ live_reload_script: fn(nonce: String, secret: String) -> String {
       var jetDevSession = "{session_secret}";
       self.__jetDevSession = jetDevSession;
     {perf_script}
-      var jetDevVersion = null, reconnectAttempt = 0;
+      var jetDevVersion = {initial}, jetDevReload = {reload};
       var ui = null, lastStatus = null;
       var dismissedDiagnostic = null, errorFace = false, autoOpened = false;
       var jetDevClient = null;
@@ -409,41 +411,26 @@ live_reload_script: fn(nonce: String, secret: String) -> String {
         }}
         renderFaces();
       }}
-      function notifyWebSwap() {{
-        var snapshot = typeof globalThis.__jetWebSwapSnapshot === "function"
-          ? globalThis.__jetWebSwapSnapshot() : null;
-        var publish = snapshot
-          ? fetch("/__jet_devtools/swap?session=" + encodeURIComponent(jetDevSession), {{
-              method: "POST", cache: "no-store", headers: {{"content-type":"application/json"}}, body: JSON.stringify(snapshot)
-            }})
-          : Promise.resolve(null);
-        publish
-          .then(function (r) {{ if (r && !r.ok) throw new Error("web DOM snapshot rejected"); }})
-          .then(function () {{ return fetch("/__jet_devtools/swap?session=" + encodeURIComponent(jetDevSession), {{ cache: "no-store" }}); }})
-          .then(function (r) {{ if (!r.ok) throw new Error("web swap rejected"); return r.json(); }})
-          .then(function (swap) {{
-            dispatchEvent(new CustomEvent("jet:web-swap", {{ detail: swap }}));
-            document.dispatchEvent(new CustomEvent("jet:web-swap", {{ detail: swap }}));
-          }})
-          .catch(function () {{}});
-      }}
       function poll() {{
         fetch("/__jet_dev_status?client=" + encodeURIComponent(jetDevClient) + "&session=" + encodeURIComponent(jetDevSession), {{ cache: "no-store" }})
-          .then(function (r) {{ return r.json(); }})
+          .then(function (r) {{
+            if (r.status === 409) {{ location.reload(); return null; }}
+            if (!r.ok) throw new Error("dev status unavailable");
+            return r.json();
+          }})
           .then(function (s) {{
-            var recoveredConnection = reconnectAttempt > 0;
-            reconnectAttempt = 0;
+            if (!s) return;
             renderStatus(s);
-            var v = String(s.version || "");
-            if (jetDevVersion === null) {{
-              jetDevVersion = v;
-              if (recoveredConnection) notifyWebSwap();
-              return;
-            }}
-            if (recoveredConnection || v !== jetDevVersion) {{ jetDevVersion = v; notifyWebSwap(); }}
+            if (s.state !== "ready" || s.accepted_revision == null) return;
+            if (s.reload !== jetDevReload) {{ location.reload(); return; }}
+            if (s.accepted_revision === jetDevVersion) return;
+            jetDevVersion = s.accepted_revision;
+            // A runtime that can install the update cancels the default
+            // navigation. Without one, never leave a stale page running.
+            var swap = new CustomEvent("jet:web-swap", {{ detail: s, bubbles: true, cancelable: true }});
+            if (document.dispatchEvent(swap)) location.reload();
           }})
           .catch(function () {{
-            reconnectAttempt += 1;
             renderStatus({{ state: "reconnecting", message: "reconnecting · waiting for connection" }});
           }})
           .finally(function () {{ setTimeout(poll, {poll_ms}); }});

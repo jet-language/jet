@@ -4,6 +4,7 @@
 // its landed value fans out to every matching call site.
 use foundation: jet_foundation.common
 use {
+    comptime_mod: jet_foundation.comptime_mod
     names_mod: jet_foundation.names
     recorded
 }
@@ -21,6 +22,8 @@ RunDefaultCache: struct {
     rows: [Int]{names_mod.name_column()},
     primaries: [RunDefaultPrimary]{[RunDefaultPrimary]{}},
     texts: [String]{[String]{}},
+    source_files: [String:[Int]]{[String:[Int]]{}},
+    source_files_built: Bool{false},
 }
 
 run_default_cache_get: fn(cache: RunDefaultCache, key: String) -> RunDefaultPrimary? {
@@ -360,11 +363,164 @@ run_default_collect_typed_lit: fn(type_table: foundation.Interner, type_delta: ^
     }
 }
 
+// Fast collision-free structural key for `TComptimeKey` (avoids `:Debug`).
+priv run_default_append_key: fn(key: comptime_mod.TComptimeKey, parts: ^[String]) {
+    if key == {
+        .Int(value) -> parts.push("i{value};")
+        .BigInt(decimal) -> parts.push("I{decimal.count_bytes()}:{decimal};")
+        .String(value) -> parts.push("s{value.count_bytes()}:{value}")
+        .Bool(value) -> parts.push(if value { "b1;" } else { "b0;" })
+        .Char(value) -> parts.push("c{value};")
+        .Tuple(fields) -> {
+            parts.push("t{fields.len()}(")
+            loop field in fields {
+                parts.push("{field.name.count_bytes()}:{field.name}=")
+                run_default_append_key(field.key, ^parts)
+            }
+            parts.push(")")
+        }
+        .Struct(type_name, fields) -> {
+            parts.push("r{type_name.count_bytes()}:{type_name}{fields.len()}(")
+            loop field in fields {
+                parts.push("{field.name.count_bytes()}:{field.name}=")
+                run_default_append_key(field.key, ^parts)
+            }
+            parts.push(")")
+        }
+        .Enum(type_name, variant) -> {
+            parts.push("e{type_name.count_bytes()}:{type_name}.{variant.count_bytes()}:{variant};")
+        }
+    }
+}
+
+// Fast collision-free structural key for `TComptimeValue` (avoids reflective
+// `:Debug` formatting and repeated intermediate string allocations).
+priv run_default_append_value: fn(value: foundation.TComptimeValue, parts: ^[String]) {
+    if value == {
+        .Int(number) -> parts.push("i{number};")
+        .Float(number, bits) -> {
+            text: if number != number {
+                "NaN"
+            } else if number == 0.0 {
+                if (1.0 / number) < 0.0 { "-0.0" } else { "0.0" }
+            } else {
+                "{number}"
+            }
+            parts.push("f{bits}:{text};")
+        }
+        .Bool(flag) -> parts.push(if flag { "t;" } else { "F;" })
+        .Char(code) -> parts.push("c{code};")
+        .String(text) -> parts.push("s{text.count_bytes()}:{text}")
+        .BigInt(decimal) -> parts.push("B{decimal.count_bytes()}:{decimal};")
+        .Bytes(bytes) -> {
+            parts.push("y{bytes.len()}:")
+            loop b in bytes { parts.push("{Int{b}},") }
+            parts.push(";")
+        }
+        .List(items) -> {
+            parts.push("L{items.len()}(")
+            loop item in items { run_default_append_value(item, ^parts) }
+            parts.push(")")
+        }
+        .Map(entries) -> {
+            parts.push("M{entries.len()}(")
+            loop entry in entries {
+                run_default_append_key(entry.key, ^parts)
+                parts.push("=")
+                run_default_append_value(entry.value, ^parts)
+            }
+            parts.push(")")
+        }
+        .Struct(type_name, fields) -> {
+            parts.push("S{type_name.count_bytes()}:{type_name}{fields.len()}(")
+            loop field in fields {
+                parts.push("{field.name.count_bytes()}:{field.name}=")
+                run_default_append_value(field.value, ^parts)
+            }
+            parts.push(")")
+        }
+        .Enum(type_name, variant, args) -> {
+            parts.push("E{type_name.count_bytes()}:{type_name}.{variant.count_bytes()}:{variant}{args.len()}(")
+            loop arg in args {
+                if arg.name == .Val(label) {
+                    parts.push("n{label.count_bytes()}:{label}=")
+                } else {
+                    parts.push("p=")
+                }
+                run_default_append_value(arg.value, ^parts)
+            }
+            parts.push(")")
+        }
+        .Present(inner) -> {
+            parts.push("P(")
+            run_default_append_value(inner, ^parts)
+            parts.push(")")
+        }
+        .Failed(report) -> {
+            if report == {
+                .Clean(ty) -> parts.push("Xc{ty.id};")
+                .Told(inner) -> {
+                    parts.push("Xt(")
+                    run_default_append_value(inner, ^parts)
+                    parts.push(")")
+                }
+            }
+        }
+        .Unit -> parts.push("U;")
+        .Function(key) -> parts.push("fn{key.count_bytes()}:{key}")
+    }
+}
+
+priv run_default_value_key: fn(value: foundation.TComptimeValue) -> String {
+    ^parts: [String]{}
+    run_default_append_value(value, ^parts)
+    parts.join("")
+}
+
+priv run_default_expr_key_at_module: fn(graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, source: shared3.ComptimeBodySource) -> String? {
+    idx: shared3.registration_module_index2(graph, module_identity) ?? return None
+    if graph.modules[idx].source_file != source.source_file { return None }
+    if shared3.stmt_source_text(graph.modules[idx].source_bytes, source.span) == .Val(text) {
+        return Val("text:{text.trim()}")
+    }
+    None
+}
+
+priv run_default_ensure_source_files: fn(graph: shared3.RegistrationGraph, cache: ^RunDefaultCache) {
+    if cache.source_files_built { return }
+    cache.source_files_built = true
+    loop idx in 0..<graph.modules.len() {
+        sf: graph.modules[idx].source_file
+        if !cache.source_files.has_key(sf) { cache.source_files[sf.copy()] = [Int]{} }
+        cache.source_files[sf].push(idx)
+    }
+}
+
+priv run_default_expr_key_indexed: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource, cache: ^RunDefaultCache) -> String {
+    if source.eval_module == .Val(eval_mod) {
+        if run_default_expr_key_at_module(graph, eval_mod, source) == .Val(hit) { return hit }
+    }
+    if run_default_expr_key_at_module(graph, source.module_identity, source) == .Val(hit) { return hit }
+    run_default_ensure_source_files(graph, ^cache)
+    if cache.source_files.get(source.source_file) == .Val(indices) {
+        loop idx in indices {
+            if shared3.stmt_source_text(graph.modules[idx].source_bytes, source.span) == .Val(text) {
+                return "text:{text.trim()}"
+            }
+        }
+    }
+    "span:{source.source_file}:{source.span.start}:{source.span.end}"
+}
+
 // Canonical source key for a `#run` default expression: uses the normalized
 // default source text when the declaring file is registered in `graph`, so
 // wrapper functions forwarding the exact same `#run` default share one key
 // with their callee, and falls back to `(source_file, span)` otherwise.
 run_default_expr_key: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String {
+    if source.eval_module == .Val(eval_mod) {
+        if run_default_expr_key_at_module(graph, eval_mod, source) == .Val(hit) { return hit }
+    }
+    if run_default_expr_key_at_module(graph, source.module_identity, source) == .Val(hit) { return hit }
     loop mod in graph.modules {
         if mod.source_file == source.source_file {
             if shared3.stmt_source_text(mod.source_bytes, source.span) == .Val(text) {
@@ -375,12 +531,41 @@ run_default_expr_key: fn(graph: shared3.RegistrationGraph, source: shared3.Compt
     "span:{source.source_file}:{source.span.start}:{source.span.end}"
 }
 
+priv run_default_callable_module: fn(graph: shared3.RegistrationGraph, key: String) -> Int? {
+    row: shared3.registration_callable_row(graph, key) ?? return None
+    if row == {
+        .Function(mod_idx, _) -> Val(mod_idx)
+        .Foreign(mod_idx, _) -> Val(mod_idx)
+        .NominalMethod(mod_idx, _, _) -> Val(mod_idx)
+        .ImplMethod(mod_idx, _, _) -> Val(mod_idx)
+    }
+}
+
+priv run_default_apply_lists: fn(local: ^shared3.ComptimePreparedLocal, lists: ^^recorded.Lists) {
+    owned: ^^lists
+    if local.value.in_place() == .Struct(_, fields) {
+        recorded.field_put(^fields, "recorded", ^^owned.recorded)
+        recorded.field_put(^fields, "returns", ^^owned.returns)
+    }
+}
+
 // Fill `recorded` and `returns` on any `FunctionInfo` prepared local of a
 // `#run` default from the checked modules before deduplication.
 run_default_prepare_source: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: ^shared3.ComptimeBodySource, modules: [shared3.GraphModuleResult]) {
     if source.name != "default" || source.rule != None { return }
     loop index in 0..<source.prepared.len() {
-        if source.prepared[index].function_source != None {
+        if source.prepared[index].function_source == .Val(fn_source) {
+            if run_default_callable_module(graph, fn_source.key) == .Val(mod_idx) {
+                if mod_idx >= 0 && mod_idx < modules.len() && modules[mod_idx].module_identity == graph.modules[mod_idx].module_identity {
+                    if modules[mod_idx].recorded_calls.len() > 0 {
+                        lists: recorded.lists2(modules[mod_idx].recorded_calls, fn_source)
+                        if lists.recorded.len() > 0 {
+                            run_default_apply_lists(^source.prepared[index], ^^lists)
+                        }
+                    }
+                    skip
+                }
+            }
             run_default_fill_local(^source.prepared[index], modules)
         }
     }
@@ -390,6 +575,7 @@ run_default_fill_local: fn(local: ^shared3.ComptimePreparedLocal, modules: [shar
     ^found: recorded.Lists?{None}
     if local.function_source == .Val(fn_source) {
         loop checked in modules {
+            if checked.recorded_calls.len() == 0 { skip }
             lists: recorded.lists2(checked.recorded_calls, fn_source)
             if lists.recorded.len() > 0 {
                 found = Val(^^lists)
@@ -398,16 +584,11 @@ run_default_fill_local: fn(local: ^shared3.ComptimePreparedLocal, modules: [shar
         }
     }
     if ^^found == .Val(lists) {
-        if local.value.in_place() == .Struct(_, fields) {
-            recorded.field_put(^fields, "recorded", ^^lists.recorded)
-            recorded.field_put(^fields, "returns", ^^lists.returns)
-        }
+        run_default_apply_lists(^local, ^^lists)
     }
 }
 
-// Deduplication key for a pure `#run` parameter default site, or None when the
-// site is not a pure `#run` default or may depend on a run-time local.
-run_default_cache_key: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String? {
+priv run_default_cache_key_core: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource, expr_key: String) -> String? {
     if source.name != "default" || source.rule != None || source.impure || source.local_value || source.local_binding {
         return None
     }
@@ -426,11 +607,28 @@ run_default_cache_key: fn(type_delta: ^[foundation.InternerDelta], graph: shared
     ^bound: [String]{}
     loop local in source.prepared {
         if exact && !referenced.contains(local.name) { skip }
-        bound.push("{local.name}\t{local.ty:Debug}\t{local.value:Debug}")
+        bound.push("{local.name}\t{local.ty.id}\t{run_default_value_key(local.value)}")
     }
     bound.sort()
+    Val("{names_mod.module_index(eval_mod)}\n{expr_key}\n{source.expected_type.id}\n{bound.join("\n")}")
+}
+
+priv run_default_cache_key_indexed: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource, cache: ^RunDefaultCache) -> String? {
+    if source.name != "default" || source.rule != None || source.impure || source.local_value || source.local_binding {
+        return None
+    }
+    expr_key: run_default_expr_key_indexed(graph, source, ^cache)
+    run_default_cache_key_core(^type_delta, graph, source, expr_key)
+}
+
+// Deduplication key for a pure `#run` parameter default site, or None when the
+// site is not a pure `#run` default or may depend on a run-time local.
+run_default_cache_key: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: shared3.ComptimeBodySource) -> String? {
+    if source.name != "default" || source.rule != None || source.impure || source.local_value || source.local_binding {
+        return None
+    }
     expr_key: run_default_expr_key(graph, source)
-    Val("{names_mod.module_index(eval_mod)}\n{expr_key}\n{source.expected_type:Debug}\n{bound.join("\n")}")
+    run_default_cache_key_core(^type_delta, graph, source, expr_key)
 }
 
 // Record `source` for body-comptime staging: always registers `(module, key)`
@@ -446,12 +644,12 @@ run_default_dedup_add: fn(type_delta: ^[foundation.InternerDelta],
     body_sources: ^[shared3.ComptimeItemSource],
     run_sources: ^[shared3.ComptimeItemSource],
     aliases: ^[RunDefaultAlias],
+    record_body: Bool{true},
 ) {
-    item: shared3.comptime_body_item_source(source)
-    if !shared3.comptime_key_set_add(^known, item.module_identity, item.key) {
+    if !shared3.comptime_key_set_add(^known, source.module_identity, source.key) {
         return
     }
-    if run_default_cache_key(^type_delta, graph, source) == .Val(cache_key) {
+    if run_default_cache_key_indexed(^type_delta, graph, source, ^batch_primaries) == .Val(cache_key) {
         ^existing: run_default_cache_get(default_cache, cache_key)
         if existing == None { existing = run_default_cache_get(batch_primaries, cache_key) }
         if existing == .Val(primary) {
@@ -463,7 +661,7 @@ run_default_dedup_add: fn(type_delta: ^[foundation.InternerDelta],
                 destination_key: "{source.destination_key}",
                 place: shared3.comptime_body_source_place(source),
             })
-            body_sources.push(item)
+            if record_body { body_sources.push(shared3.comptime_body_item_source(source)) }
             return
         }
         if source.eval_module == .Val(eval_mod) && eval_mod != source.module_identity {
@@ -480,12 +678,12 @@ run_default_dedup_add: fn(type_delta: ^[foundation.InternerDelta],
                 destination_key: "{source.destination_key}",
                 place: shared3.comptime_body_source_place(source),
             })
+            if record_body { body_sources.push(shared3.comptime_body_item_source(source)) }
             ^run_item: shared3.comptime_body_item_source(source)
             run_item.module_identity = eval_mod
             run_item.key = primary_key
             run_item.place = None
-            body_sources.push(item)
-            run_sources.push(run_item)
+            run_sources.push(^^run_item)
             return
         }
         run_default_cache_set(^batch_primaries, cache_key, RunDefaultPrimary{
@@ -503,15 +701,15 @@ run_default_dedup_add: fn(type_delta: ^[foundation.InternerDelta],
             destination_key: "{source.destination_key}",
             place: shared3.comptime_body_source_place(source),
         })
+        if record_body { body_sources.push(shared3.comptime_body_item_source(source)) }
         ^run_item: shared3.comptime_body_item_source(source)
         run_item.module_identity = eval_mod
         run_item.key = primary_key
         run_item.place = None
-        body_sources.push(item)
-        run_sources.push(run_item)
+        run_sources.push(^^run_item)
         return
     }
-    body_sources.push(item)
+    if record_body { body_sources.push(shared3.comptime_body_item_source(source)) }
     run_sources.push(shared3.comptime_body_item_source(source))
 }
 
@@ -519,26 +717,39 @@ run_default_dedup_add: fn(type_delta: ^[foundation.InternerDelta],
 // deduplicated `#run` default alias recorded in `aliases`.
 run_default_aliases_land: fn(aliases: [RunDefaultAlias], values: ^[shared3.ComptimeItemValue]) -> Int {
     if aliases.len() == 0 { return 0 }
-    ^landed: 0
     existing_count: values.len()
+    if existing_count == 0 { return 0 }
+    ^needed_mods: [Int:Bool]{}
+    ^needed_keys: [String:Bool]{}
     loop alias in aliases {
-        loop index in 0..<existing_count {
-            // `values` grows below, so binding a row would copy its value.
-            if names_mod.module_index(values[index].module_identity) == names_mod.module_index(alias.primary_module) && values[index].key == alias.primary_key {
-                values.push(shared3.ComptimeItemValue{
-                    module_identity: alias.module_identity,
-                    key: "{alias.key}",
-                    destination_key: "{alias.destination_key}",
-                    kind: shared3.ComptimeItemKind.BodyExpression,
-                    value: values[index].value.copy(),
-                    ty: values[index].ty,
-                    place: Val(alias.place.copy()),
-                    reads: values[index].reads,
-                })
-                landed += 1
-                break
-            }
+        needed_mods[names_mod.module_index(alias.primary_module)] = true
+        needed_keys[alias.primary_key.copy()] = true
+    }
+    ^by_key: [Int:[String:Int]]{}
+    loop index in 0..<existing_count {
+        mod_idx: names_mod.module_index(values[index].module_identity)
+        if !needed_mods.has_key(mod_idx) || !needed_keys.has_key(values[index].key) { skip }
+        if !by_key.has_key(mod_idx) { by_key[mod_idx] = [String:Int]{} }
+        if !by_key[mod_idx].has_key(values[index].key) {
+            by_key[mod_idx][values[index].key.copy()] = index
         }
+    }
+    ^landed: 0
+    loop alias in aliases {
+        mod_idx: names_mod.module_index(alias.primary_module)
+        if !by_key.has_key(mod_idx) { skip }
+        index: by_key[mod_idx].get(alias.primary_key) ?? skip
+        values.push(shared3.ComptimeItemValue{
+            module_identity: alias.module_identity,
+            key: "{alias.key}",
+            destination_key: "{alias.destination_key}",
+            kind: shared3.ComptimeItemKind.BodyExpression,
+            value: values[index].value.copy(),
+            ty: values[index].ty,
+            place: Val(alias.place.copy()),
+            reads: values[index].reads,
+        })
+        landed += 1
     }
     landed
 }

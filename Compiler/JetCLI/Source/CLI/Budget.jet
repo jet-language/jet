@@ -698,16 +698,20 @@ budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_optio
     prefix: join(root, "")
     // A build that names no profile is measured as the default one.
     profile: if options.profile == "" { build_options.JET_BUILD_DEFAULT_PROFILE } else { "{options.profile}" }
+    ^spec_paths: [String:Bool]{}
+    loop row in budgets.specs {
+        spec_paths[row.source_path.removeprefix(prefix)] = true
+    }
     ^declared: false
-    ^identity: [String]{"{compiler_id2()}\n{profile}\n{snapshot.entry_path}"}
     loop held in snapshot.roots {
         if held.identity != snapshot.entry_root_identity { skip }
         loop file in held.files {
-            loop row in budgets.specs {
-                if row.source_path.removeprefix(prefix) == file.path.removeprefix(prefix) { declared = true }
+            if spec_paths.has_key(file.path.removeprefix(prefix)) {
+                declared = true
+                break
             }
-            identity.push("{file.path} {budget_crypto.sha256(file.source.bytes()).hex()}")
         }
+        if declared { break }
     }
     if !declared { return passed }
     ^active: [pipeline.BudgetSpec2]{}
@@ -715,6 +719,13 @@ budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_optio
         if applies2(row.spec, profile) { active.push(row) }
     }
     if active.len() == 0 { return passed }
+    ^identity: [String]{"{compiler_id2()}\n{profile}\n{snapshot.entry_path}"}
+    loop held in snapshot.roots {
+        if held.identity != snapshot.entry_root_identity { skip }
+        loop file in held.files {
+            identity.push("{file.path} {budget_crypto.sha256(file.source.bytes()).hex()}")
+        }
+    }
     measuring: active.len()
     if trace_sink == .Val(sink) { sink.begin("cli.budget", "", -1, -1) }
     artifact: budget_artifact(binary) !! {

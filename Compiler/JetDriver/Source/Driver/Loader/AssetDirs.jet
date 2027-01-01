@@ -39,6 +39,7 @@ use {
     names_mod: jet_foundation.names
     nodes: jet_foundation.nodes
     spellings: jet_foundation.spellings
+    threads: jet_foundation.threads
     views: jet_foundation.views
 }
 
@@ -322,30 +323,69 @@ asset_roots: fn(snapshot: AuthorizedSourceSnapshot) -> [AssetRoot] {
     roots
 }
 
+priv asset_dir_scan_range: fn(modules: [LoadedModule], source_units: [SourceUnit], snapshot: AuthorizedSourceSnapshot, root_count: Int, dir_id: U32, from: Int, to: Int) -> [Int] {
+    ^hits: [Int]{}
+    loop index in from..<to {
+        unit_index: modules[index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() { skip }
+        root_index: source_units[unit_index].root_index
+        if root_index < 0 || root_index >= root_count { skip }
+        file_index: source_units[unit_index].file_index
+        if file_index < 0 || file_index >= snapshot.roots[root_index].files.len() { skip }
+        has_tainted: loop tag in modules[index].program.tables.expr_tag {
+            if tag == .Tainted { break true }
+        } ?? false
+        if !has_tainted { skip }
+        sites: nodes.ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted)
+        has_dir: loop site in sites {
+            if foundation.ast_expr_tainted(modules[index].program.tables, site).tag.id == dir_id { break true }
+        } ?? false
+        if has_dir { hits.push(index) }
+    }
+    ^^hits
+}
+
+priv asset_dir_scan_parts: fn(modules: [LoadedModule], source_units: [SourceUnit], snapshot: AuthorizedSourceSnapshot, root_count: Int, dir_id: U32, bounds: [Int], part: Int, parts: ^[[Int]?]) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(asset_dir_scan_range(modules, source_units, snapshot, root_count, dir_id, from, to))
+        return
+    }
+    asset_dir_scan_group: #Task(.Group) {
+        head: #Task asset_dir_scan_range(modules, source_units, snapshot, root_count, dir_id, from, to)
+        asset_dir_scan_parts(modules, source_units, snapshot, root_count, dir_id, bounds, part + 1, ^parts)
+        parts[part] = Val(threads.compiler_threads_joined(head))
+    }
+}
+
 // Expands every `#Dir` of the loaded program files; false when one was
 // refused and reported.
 expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], source_units: [SourceUnit], request: CompileRequest, diagnostics: ^[foundation.Diagnostic]) -[FS.Read]> Bool {
-    snapshot: request.authorized_sources
+    dir_name: names_mod.name_find(names, marker_names.MARKER_DIR) ?? return true
+    dir_id: dir_name.id
+    root_count: request.authorized_sources.roots.len()
+    mod_count: modules.len()
+    matched: asset_dir_scan_range(modules, source_units, request.authorized_sources, root_count, dir_id, 0, mod_count)
+    if matched.len() == 0 { return true }
     ^clean: true
-    loop index in 0..<modules.len() {
+    loop index in matched {
         unit_index: modules[index].source_unit_index
-        if unit_index < 0 || unit_index >= source_units.len() { skip }
-        unit: source_units[unit_index]
-        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
-        root: snapshot.roots[unit.root_index]
-        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
+        root_index: source_units[unit_index].root_index
+        file_index: source_units[unit_index].file_index
         sites: nodes.ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted)
         if sites.len() == 0 { skip }
         inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? skip
-        base_dir: parent_path(comptime_physical_file(request, unit.path))
+        base_dir: parent_path(comptime_physical_file(request, source_units[unit_index].path))
         loop site in sites {
             tag: foundation.ast_expr_tainted(modules[index].program.tables, site).tag
-            if names_mod.ast_name_text(names, tag) != marker_names.MARKER_DIR { skip }
+            if tag.id != dir_id { skip }
             ^home: AssetHome{
-                directory: parent_path(root.files[unit.file_index].relative_path),
-                shipped: asset_root_name(snapshot, unit.root_index),
-                source: asset_root_source(entry_root_path(snapshot), root.canonical_path),
-                depth: path_segments(snapshot.entry_path.removeprefix("{entry_root_path(snapshot)}/")).len() - 1,
+                directory: parent_path(request.authorized_sources.roots[root_index].files[file_index].relative_path),
+                shipped: asset_root_name(request.authorized_sources, root_index),
+                source: asset_root_source(entry_root_path(request.authorized_sources), request.authorized_sources.roots[root_index].canonical_path),
+                depth: path_segments(request.authorized_sources.entry_path.removeprefix("{entry_root_path(request.authorized_sources)}/")).len() - 1,
             }
             ^problems: [foundation.Diagnostic]{}
             ^skips: [String]{}
@@ -354,7 +394,7 @@ expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], sou
             if problems.len() == 0 { skip }
             clean = false
             nodes.ast_retag_expr(^modules[index].program.tables, site, names_mod.name_intern(^names, expressions.AST_TAG_DIR_REFUSED))
-            loop problem in ^^problems { diagnostics.push(diagnostic.with_source_path(problem, unit.path, 0)) }
+            loop problem in ^^problems { diagnostics.push(diagnostic.with_source_path(problem, source_units[unit_index].path, 0)) }
         }
     }
     clean

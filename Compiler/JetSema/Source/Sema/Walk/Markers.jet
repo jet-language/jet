@@ -4,9 +4,70 @@ use {
     items_mod: jet_foundation.items
     names_mod: jet_foundation.names
     runtime_c_exports: jet_foundation.runtime_c_exports
+    types: jet_foundation.types
+}
+
+shared3: module {
+// Walk names alone cannot distinguish a typed constant from a context key.
+// Match the registered declaration by symbol, including imported keys.
+core_context_keys: fn(body: ^shared5.Body, graph: RegistrationGraph, facts: CoreFacts) {
+    if body.context_keys_ready { return }
+    core_opaque_display(^body, graph, facts)
+    ^symbols: [U32:foundation.TypeID]{}
+    loop module_row in graph.modules {
+        loop constant in module_row.constants {
+            if !constant.declaration.mutable && !constant.declaration.is_persist && context_key_declared(graph.interner.names, constant.declaration) {
+                if !foundation.type_is_none(constant.symbol.ty) { symbols[constant.symbol.id.id] = constant.symbol.ty }
+            }
+        }
+    }
+    if symbols.len() > 0 {
+        // Module defaults need not be landed constants. Use the registered
+        // type when its canonical walk row is available.
+        ^types_by_id: [U32:U32]{}
+        loop (row, ty) in facts.type_id {
+            if foundation.type_is_none(ty) || U32{row} == shared5.TYPE_ERR_INFERRED { skip }
+            if types_by_id.get(ty.id) == None { types_by_id[ty.id] = U32{row} }
+        }
+        loop (row, symbol) in facts.const_symbol {
+            tid: symbols.get(symbol.id) ?? skip
+            if types_by_id.get(tid.id) == .Val(ty) {
+                body.context_keys[U32{row}] = ty
+            } else {
+                // An option used only by a key default may have no signature
+                // row. Save the registered parts, never a worker-local type.
+                parts: core_context_option_parts(graph.interner, tid, types_by_id) ?? skip
+                body.context_option_parts[U32{row}] = parts
+            }
+            body.context_symbols[U32{row}] = types.symbol_table_key(graph.symbols, symbol)
+        }
+    }
+    body.context_keys_ready = true
+}
+
+core_context_option_parts: fn(table: foundation.Interner, tid: foundation.TypeID, rows: [U32:U32]) -> shared5.ContextOptionParts? {
+    delta: [foundation.InternerDelta]{}
+    if foundation.types_view(table, delta, tid) == .Option(inner) {
+        if rows.get(inner.id) == .Val(part) { return Val(shared5.ContextOptionParts{value: part, map_key: shared5.TYPE_NONE}) }
+        if foundation.types_view(table, delta, inner) == .Shared(held) {
+            if rows.get(held.id) == .Val(part) { return Val(shared5.ContextOptionParts{value: part, map_key: shared5.TYPE_NONE, shared: true}) }
+            // Map key source spans do not participate in Walk type identity.
+            if foundation.types_view(table, delta, held) == .Map(key, _, value) {
+                k: rows.get(key.id) ?? return None
+                v: rows.get(value.id) ?? return None
+                if k == shared5.TYPE_INT || k == shared5.TYPE_STRING || shared5.type_sized(k) { return Val(shared5.ContextOptionParts{value: v, map_key: k, shared: true}) }
+            }
+        }
+    }
+    None
+}
 }
 
 shared5: module {
+// stmt_value indexes contiguous (kind, key name, operand) triples in list.
+// stmt_local counts guards. Only scratch has no operand.
+STMT_CONTEXT: U8{50}
+
 // What a function's head says, one bit each (`Program.func_marks`). 0 is a head
 // with nothing on it.
 MARK_KNOWN: U32{1}
@@ -56,10 +117,14 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
     if !marker_plain(func) { return MARK_REFUSED }
     ^marks: MARK_KNOWN
     ^contracts: 0
+    ^non_allow: 0
     loop marker in func.markers {
         // `#!Name`, a marker line inside the body, `#run` arguments, a shadowed name.
         if marker.negated || marker.inside || marker.required.len() > 0 || marker_hidden(program, file, marker.name.id) || file_alias(file, marker.name.id) != U32{0} { return MARK_REFUSED }
-        bit: if names_mod.name_text(names, marker.name) == {
+        mname: names_mod.name_text(names, marker.name)
+        if mname != "Allow" && mname != "Cold" { non_allow += 1 }
+        bit: if mname == {
+            "Allow" | "Cold" -> MARK_KNOWN
             "Inline" -> if func.is_inline_always && marker.args.len() == 1 && marker.arg_labels[0] == None { MARK_INLINE } else if func.is_inline && marker.args.len() == 0 { MARK_KNOWN } else { return MARK_REFUSED }
             "Export" -> {
                 // Bare #Export is legal. Keep the same narrow signature check,
@@ -76,11 +141,11 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
             }
             else -> return MARK_REFUSED
         }
-        // Only a condition may be written twice.
+        // Only a condition or lint suppression may be written twice.
         if bit != MARK_KNOWN && bit != MARK_CONTRACT && marks & bit != U32{0} { return MARK_REFUSED }
         marks = marks | bit
     }
-    if contracts != func.pre.len() + func.post.len() || (func.is_inline && func.markers.len() > 1) || (func.is_unsafe && marks & MARK_RAW == U32{0}) { return MARK_REFUSED }
+    if contracts != func.pre.len() + func.post.len() || (func.is_inline && non_allow > 1) || (func.is_unsafe && marks & MARK_RAW == U32{0}) { return MARK_REFUSED }
     if marks & MARK_INLINE != U32{0} && marks & MARK_EXPORT != U32{0} { return MARK_REFUSED }
     if func.declared_effects == .Val(row) {
         loop entry in row {
@@ -113,7 +178,7 @@ marker_hidden: fn(program: Program, file: File, name: U32) -> Bool {
 marker_plain: fn(func: foundation.Func) -> Bool { func.inline_foreign == None && marker_plain_beside(func) }
 
 marker_plain_beside: fn(func: foundation.Func) -> Bool {
-    !func.is_comptime && !func.compiler_generated && !func.is_must_use && !func.is_reactive && func.reactive_upgrades.len() == 0 && func.maturity == None && func.web_marker == None && func.meta == None && func.undo == None && func.max_depth == 0 && !func.is_cold && !func.toolchain_entry && !func.marker_check && func.module_caps.len() == 0 && func.definition_module == "" && func.state_types.len() == 0 && func.scrub_tag == names_mod.name_empty()
+    !func.is_comptime && !func.compiler_generated && !func.is_must_use && !func.is_reactive && func.reactive_upgrades.len() == 0 && func.maturity == None && func.web_marker == None && func.meta == None && func.undo == None && func.max_depth == 0 && !func.toolchain_entry && !func.marker_check && func.module_caps.len() == 0 && func.definition_module == "" && func.state_types.len() == 0 && func.scrub_tag == names_mod.name_empty()
 }
 
 // A declared machine effect, bare. Denials, scopes, open rows, a package's own
@@ -129,6 +194,15 @@ marker_names_c: fn(tables: foundation.ASTTables, argument: foundation.MarkerCall
     if argument == .Expr(value) {
         row: Int{value.id - tables.expr_base}
         return tables.expr_tag[row] == .Ident && tables.expr_a[row] == names_mod.NAME_C.id
+    }
+    false
+}
+
+marker_names_bounds: fn(tables: foundation.ASTTables, names: names_mod.NameTable, marker: foundation.Marker) -> Bool {
+    if marker.args.len() != 1 || marker.arg_labels[0] != None { return false }
+    if marker.args[0] == .Expr(value) {
+        row: Int{value.id - tables.expr_base}
+        return tables.expr_tag[row] == .Ident && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "bounds"
     }
     false
 }
@@ -174,6 +248,20 @@ marker_raw: fn(kind: foundation.MarkedKind) -> Bool {
     false
 }
 
+// Static-only block markers that execute as a plain lexical block (`STMT_RAW`..`STMT_END`)
+// without granting unsafe/raw call authority.
+marker_transparent: fn(program: Program, file: File, names: names_mod.NameTable, kind: foundation.MarkedKind) -> Bool {
+    if kind == {
+        .Impure(_, _) | .Region(_, _) | .AssumeDet(_, _) -> true
+        .Switched(marker) -> {
+            if marker.negated || marker.required.len() > 0 || marker_hidden(program, file, marker.name.id) || file_alias(file, marker.name.id) != U32{0} { return false }
+            mname: names_mod.name_text(names, marker.name)
+            mname == "Allow" || (mname == "Unchecked" && marker.args.len() == 1 && marker.arg_labels[0] == None)
+        }
+        .Unsafe(_, _) | .Reactive | .Shield | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .Transact(_) -> false
+    }
+}
+
 // The places in a file where a marker changes something the tree doesn't show
 // at that place, in source order: a function holding one is the full checker's.
 // A marker written before a value or a statement leaves no trace but its row in
@@ -182,12 +270,23 @@ marker_spots: fn(program_facts: Program, names: names_mod.NameTable, file: File,
     program: source.parsed.program
     tables: program.tables
     if program.no_prelude || program.file_cap != None || program.policy_declarations.len() > 0 || program.web_target_ceiling != None || program.default_target != None { return [U32]{0} }
-    // The `#Raw("…") { … }` statements: the walk sees these itself.
+    // The `#Raw("…") { … }` and static-only marked statements: the walk sees these itself.
     ^seen: [U32:Bool]{}
+    ^deferred: [U32:Bool]{}
+    ^contexts: [U32:Bool]{}
     loop row in 0..<tables.stmt_tag.len() {
         if tables.stmt_tag[row] == .Marked {
             base: Int{tables.stmt_a[row]}
-            if marker_raw(tables.marked_kinds[Int{tables.extra[base + 1]}]) { seen[tables.extra[base + 4]] = true }
+            mk: tables.marked_kinds[Int{tables.extra[base + 1]}]
+            if mk == .ContextBlock(_) { contexts[tables.extra[base + 4]] = true }
+            if marker_raw(mk) || marker_transparent(program_facts, file, names, mk) { seen[tables.extra[base + 4]] = true }
+        } else if tables.stmt_tag[row] == .Defer {
+            // The parser records both a block rule and a dedicated statement.
+            // Only task_statement may schedule the cleanup and check captures.
+            deferred[tables.extra[Int{tables.stmt_a[row]} + 9]] = true
+        } else if tables.stmt_tag[row] == .AuthorityScope {
+            base: Int{tables.stmt_a[row]}
+            if tables.extra[base + 4] == U32{0} && tables.extra[base + 6] != U32{0} { seen[tables.extra[base + 7]] = true }
         }
     }
     // And `#Raw("…") { value }`, a value (marked_value).
@@ -200,7 +299,11 @@ marker_spots: fn(program_facts: Program, names: names_mod.NameTable, file: File,
     loop application in program.rule_facts {
         target: application.target ?? return [U32]{0}
         shadowed: file_decl(program_facts, file, application.marker.name.id) != U32{0} || file_alias(file, application.marker.name.id) != U32{0}
-        if application.site == Val(items_mod.RuleSite.Block) && !shadowed && !application.marker.negated && seen.get(U32{target.start}) != None && marker_reason(tables, names, application.marker) { skip }
+        mname: names_mod.name_text(names, application.marker.name)
+        if mname == "Context" && !shadowed && !application.marker.negated && application.marker.required.len() == 0 && application.site == Val(items_mod.RuleSite.Block) && contexts.get(U32{target.start}) != None { skip }
+        if mname == "Defer" && !shadowed && !application.marker.negated && application.marker.required.len() == 0 && application.marker.args.len() == 0 && application.site == Val(items_mod.RuleSite.Block) && deferred.get(U32{target.start}) != None { skip }
+        if !shadowed && !application.marker.negated && (mname == "Allow" || (mname == "CatchAll" && application.site == Val(items_mod.RuleSite.Arm) && application.marker.args.len() == 0)) { skip }
+        if application.site == Val(items_mod.RuleSite.Block) && !shadowed && !application.marker.negated && seen.get(U32{target.start}) != None && (marker_reason(tables, names, application.marker) || mname == "Region" || mname == "Impure" || mname == "AssumeDet" || mname == "FX" || (mname == "Unchecked" && marker_names_bounds(tables, names, application.marker))) { skip }
         spots.push(U32{application.marker.span.start})
     }
     spots.sort()
@@ -303,22 +406,110 @@ marker_quiet: fn(tables: foundation.ASTTables, node: U32) -> Bool {
     }
 }
 
-// `#Raw("why") { … }`. Every other marked statement is the full checker's.
-marker_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool) -> Int {
-    if tables.stmt_tag[row] != .Marked { return refuse(^body, 430) }
-    base: Int{tables.stmt_a[row]}
-    if tables.extra[base] != U32{0} || tables.extra[base + 3] == U32{0} { return refuse(^body, 431) }
-    // The reason was read by `marker_spots`.
-    if !marker_raw(tables.marked_kinds[Int{tables.extra[base + 1]}]) { return refuse(^body, 432) }
-    stmt_add(^body, STMT_RAW, row, body.local_name.len())
-    body.raw_depth += 1
+// Resolve the intrinsic before walking its operand. Scratch has no runtime
+// expression: BuildScopes installs the current task's arena directly.
+context_is_scratch: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{bare(tables, node) - tables.expr_base}
+    if tables.expr_tag[row] != .Field || names_mod.name_text(names, names_mod.Name{id: tables.expr_b[row]}) != "scratch" { return false }
+    base: Int{tables.expr_a[row] - tables.expr_base}
+    if tables.expr_tag[base] != .Ident { return false }
+    name: tables.expr_a[base]
+    names_mod.name_text(names, names_mod.Name{id: name}) == "context" && body.name_local[Int{name}] == U32{0} && file_decl(program, file, name) == U32{0} && file_alias(file, name) == U32{0}
+}
+
+context_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, fields: [foundation.ContextField], base: Int, tail: Bool) -> Int {
+    if fields.len() == 0 { return refuse(^body, 432) }
+    start: reserve_children(^body, 3 * fields.len())
+    loop (i, field) in fields {
+        key: field.name.id
+        slot: start + 3 * i
+        if field.borrowed || key == U32{0} { return refuse(^body, 432) }
+        loop prior in 0..<i { if fields[prior].name.id == key { return refuse(^body, 432) } }
+        body.list[slot + 1] = key
+        allocator: names_mod.name_text(names, field.name) == "allocator"
+        if allocator && context_is_scratch(body, program, file, names, tables, field.value.id) {
+            body.list[slot] = U32{2}
+            skip
+        }
+        ^want: TYPE_NONE
+        if !allocator {
+            decl: file_decl(program, file, key)
+            if decl & U32{7} != DECL_CONST || body.name_local[Int{key}] != U32{0} { return refuse(^body, 432) }
+            if body.context_keys.get(decl >> 3) == .Val(known) {
+                want = known
+            } else {
+                parts: body.context_option_parts.get(decl >> 3) ?? return refuse(^body, 432)
+                ^inner: parts.value
+                if parts.shared {
+                    if parts.map_key != TYPE_NONE {
+                        map_head: program.heads.map
+                        inner = type_core(^program, map_head, [U32]{parts.map_key, inner})
+                    }
+                    shared_head: program.heads.shared
+                    inner = type_core(^program, shared_head, [U32]{inner})
+                }
+                want = type_option(^program, inner)
+            }
+            identity: body.context_symbols.get(decl >> 3) ?? return refuse(^body, 432)
+            body.context_key_text[slot] = identity.copy()
+            if want == TYPE_NONE || want == TYPE_UNIT || guard_type(program, want) || view_inside(program, want, 8) { return refuse(^body, 432) }
+        }
+        value: expr(^body, ^program, file, names, tables, field.value.id, want)
+        if value < 0 { return -1 }
+        ty: body.node_type[value]
+        if allocator {
+            head: program.core_home.get(ty) ?? return refuse(^body, 432)
+            text: names_mod.name_text(names, names_mod.Name{id: head})
+            if text == core_head_text("core.mem", "Arena") {
+                body.list[slot] = U32{1}
+            } else if text == core_head_text("core.mem", "Bump") || text == core_head_text("core.mem", "Pool") || text == core_head_text("core.mem", "Fixed") {
+                body.list[slot] = U32{3}
+            } else { return refuse(^body, 432) }
+        } else {
+            if !fits(program, ^body, tables, value, want) || text_window(body, program, value) { return refuse(^body, 432) }
+            takes(^body, value, 119)
+        }
+        body.list[slot + 2] = U32{value}
+    }
+    stmt_add(^body, STMT_CONTEXT, start, fields.len())
     left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 2]}, Int{tables.extra[base + 3]}, tail, body.local_name.len())
-    body.raw_depth -= 1
     if left >= 0 { stmt_add(^body, STMT_END, 0, 0) }
     left
 }
 
-// The one value in the braces of `#Raw("…") { value }`, 0 for anything else.
+// `#Raw("why") { … }`, `#Unsafe("why") { … }`, `#Allow(...) { … }`, `#Impure`,
+// `#Region`, `#AssumeDet`, and plain `#FX(Cap) { … }`. Blocks with runtime
+// handlers (`#Shield`, `#Live`, `#Transact`) stay refused for Pass 3.
+marker_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool) -> Int {
+    if tables.stmt_tag[row] == .AuthorityScope {
+        base: Int{tables.stmt_a[row]}
+        // Only plain capability ceiling scopes without a binding (`#FX(Cap) { ... }`).
+        if tables.extra[base + 4] != U32{0} || tables.extra[base + 6] == U32{0} { return refuse(^body, 431) }
+        stmt_add(^body, STMT_RAW, row, body.local_name.len())
+        left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 5]}, Int{tables.extra[base + 6]}, tail, body.local_name.len())
+        if left >= 0 { stmt_add(^body, STMT_END, 0, 0) }
+        return left
+    }
+    if tables.stmt_tag[row] != .Marked { return refuse(^body, 430) }
+    base: Int{tables.stmt_a[row]}
+    if tables.extra[base] != U32{0} || tables.extra[base + 3] == U32{0} { return refuse(^body, 431) }
+    // The reason was read by `marker_spots`.
+    mk: tables.marked_kinds[Int{tables.extra[base + 1]}]
+    if mk == .ContextBlock(fields) { return context_statement(^body, ^program, file, names, tables, fields, base, tail) }
+    is_raw: marker_raw(mk)
+    if !is_raw && !marker_transparent(program, file, names, mk) { return refuse(^body, 432) }
+    if mk == .Switched(marker) && names_mod.name_text(names, marker.name) == "Unchecked" {
+        if body.raw_depth == 0 || !marker_names_bounds(tables, names, marker) { return refuse(^body, 432) }
+    }
+    stmt_add(^body, STMT_RAW, row, body.local_name.len())
+    if is_raw { body.raw_depth += 1 }
+    left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 2]}, Int{tables.extra[base + 3]}, tail, body.local_name.len())
+    if is_raw { body.raw_depth -= 1 }
+    if left >= 0 { stmt_add(^body, STMT_END, 0, 0) }
+    left
+}
+
+// The one value in the braces of `#Raw("…") { value }` or `#Unsafe("…") { value }`, 0 for anything else.
 // The parser writes the braces as a lambda run in place.
 marked_body: fn(tables: foundation.ASTTables, node: U32) -> U32 {
     row: Int{node - tables.expr_base}
@@ -327,7 +518,8 @@ marked_body: fn(tables: foundation.ASTTables, node: U32) -> U32 {
     callee: Int{tables.extra[base] - tables.expr_base}
     if tables.extra[base + 2] != U32{0} || tables.expr_tag[callee] != .Lambda { return U32{0} }
     at: Int{tables.expr_a[callee]}
-    if tables.lambdas[at].meta.value_block != Val("Raw") || tables.lambdas[at].params.len() != 0 { return U32{0} }
+    vb: tables.lambdas[at].meta.value_block
+    if (vb != Val("Raw") && vb != Val("Unsafe")) || tables.lambdas[at].params.len() != 0 { return U32{0} }
     if tables.lambdas[at].body == .Block(statements) {
         if statements.len() == 1 && tables.stmt_tag[Int{statements[0].id - tables.stmt_base}] == .Expr { return tables.stmt_a[Int{statements[0].id - tables.stmt_base}] }
     }

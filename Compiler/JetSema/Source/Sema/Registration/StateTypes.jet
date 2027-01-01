@@ -8,6 +8,7 @@
 // pass reports it.
 use names: jet_foundation.names
 use foundation: jet_foundation.common
+use threads_mod: jet_foundation.threads
 
 // One owner's list: its states, and each group with its members.
 StateTypeOwner: struct {
@@ -66,14 +67,43 @@ group_put: fn(groups: ^[StateTypeGroup], name: String, members: [String]) {
     groups.push(StateTypeGroup{name: name.copy(), members: members.copy()})
 }
 
+priv state_types_split_syntax: fn(ty: foundation.Type, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
+    if ty == .Named(name) {
+        cut: name.cut_last(".") ?? return None
+        if cut.before == "" { return None }
+        owner: state_types_visible_owner(local, global, cut.before) ?? return None
+        ^states: [String]{}
+        expand4(owner, cut.after, ^states)
+        return Val(StateTypeFound{owner: cut.before.copy(), states: states})
+    }
+    if ty == .Union(members) {
+        if members.len() == 0 { return None }
+        ^owner_name: ""
+        ^states: [String]{}
+        loop member in members {
+            found: state_types_split_syntax(member, local, global) ?? return None
+            if owner_name != "" && owner_name != found.owner { return None }
+            owner_name = found.owner.copy()
+            loop state in found.states {
+                if !states.contains(state) { states.push(state) }
+            }
+        }
+        return Val(StateTypeFound{owner: owner_name, states: states})
+    }
+    None
+}
+
+priv state_types_split_return_syntax: fn(ty: foundation.Type, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
+    if ty == .Result(ok, _) { return state_types_split_syntax(ok, local, global) }
+    state_types_split_syntax(ty, local, global)
+}
+
 fn_names_owner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], function: foundation.Func, local: StateTypeOwners, global: StateTypeOwners) -> Bool {
     loop param in function.params {
-        interned_ty_4: foundation.types_intern_syntax(type_table, ^type_delta, param.ty)
-        if state_types_split_visible(type_table, type_delta, interned_ty_4, local, global) != None { return true }
+        if state_types_split_syntax(param.ty, local, global) != None { return true }
     }
     if function.return_type == .Val(ty) {
-        interned_ty_3: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-        return state_types_split_return(type_table, type_delta, interned_ty_3, local, global) != None
+        return state_types_split_return_syntax(ty, local, global) != None
     }
     false
 }
@@ -88,33 +118,24 @@ rewrite_fn: fn(type_table: foundation.Interner, type_delta: ^[foundation.Interne
     ^params: [foundation.Param]{}
     loop position in 0..<function.params.len() {
         ^param: function.params[position].copy()
-        interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, param.ty)
-        if state_types_split_visible(type_table, type_delta, interned_ty_2, local, global) == .Val(found) {
+        if state_types_split_syntax(param.ty, local, global) == .Val(found) {
             interned_name_226_0: names.name_intern(^ast_names, found.owner)
             updated.state_types.push(foundation.StateTypeUse{position: position, owner: interned_name_226_0, states: found.states.copy(), span: param.ty_span.copy()})
-            made_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: found.owner.copy()})
-            param.ty = foundation.types_syntax(type_table, type_delta, made_ty)
+            param.ty = foundation.Type.Named{name: found.owner.copy()}
         }
         params.push(param)
     }
     updated.params = ^^params
     if function.return_type == .Val(ty) {
-        interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-        if state_types_split_return(type_table, type_delta, interned_ty, local, global) == .Val(found) {
+        if state_types_split_return_syntax(ty, local, global) == .Val(found) {
             span: function.return_type_span.copy() ?? function.name_span
             interned_name_235_0: names.name_intern(^ast_names, found.owner)
             updated.state_types.push(foundation.StateTypeUse{position: -1, owner: interned_name_235_0, states: found.states.copy(), span: span})
-            plain: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: found.owner.copy()})
-            updated.return_type = Val(if ty == .Result(_, err) { foundation.Type.Result{ok: foundation.types_syntax(type_table, type_delta, plain), err: err.copy()} } else { foundation.types_syntax(type_table, type_delta, plain) })
+            plain: foundation.Type.Named{name: found.owner.copy()}
+            updated.return_type = Val(if ty == .Result(_, err) { foundation.Type.Result{ok: plain, err: err.copy()} } else { plain })
         }
     }
     updated
-}
-
-// The success type of a result: `Order.Draft` in `Order.Draft E!`.
-priv state_types_split_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
-    if foundation.types_view(type_table, type_delta, ty) == .Result(ok, _) { return state_types_split_visible(type_table, type_delta, ok, local, global) }
-    state_types_split_visible(type_table, type_delta, ty, local, global)
 }
 
 // The owner and states a state type names.
@@ -169,9 +190,145 @@ expand4: fn(owner: StateTypeOwner, name: String, states: ^[String]) {
     if !states.contains(name) { states.push(name.copy()) }
 }
 
+priv state_types_scan_range: fn(inputs: [shared3.RegistrationModuleInput], local_slot: [Int], locals: [StateTypeOwners], global: StateTypeOwners, has_global: Bool, candidates: [Int], from: Int, to: Int) -> [Int] {
+    empty_owners: StateTypeOwners{names: names.name_table_sized(2), owners: [StateTypeOwner?]{None}}
+    empty_it: foundation.interner()
+    ^empty_td: [foundation.InternerDelta]{}
+    ^matched: [Int]{}
+    loop pos in from..<to {
+        index: candidates[pos]
+        lslot: local_slot[index]
+        if lslot < 0 && !has_global { skip }
+        if lslot >= 0 {
+            if shared3.items_name_owner(empty_it, ^empty_td, inputs[index].program.items, locals[lslot], global) {
+                matched.push(index)
+            }
+        } else {
+            if shared3.items_name_owner(empty_it, ^empty_td, inputs[index].program.items, empty_owners, global) {
+                matched.push(index)
+            }
+        }
+    }
+    ^^matched
+}
+
+priv state_types_scan_parts: fn(inputs: [shared3.RegistrationModuleInput], local_slot: [Int], locals: [StateTypeOwners], global: StateTypeOwners, has_global: Bool, candidates: [Int], bounds: [Int], at: Int, parts: ^[[Int]?]) Err! {
+    if at + 1 >= bounds.len() { return }
+    from: bounds[at]
+    to: bounds[at + 1]
+    if at + 2 >= bounds.len() {
+        parts[at] = Val(state_types_scan_range(inputs, local_slot, locals, global, has_global, candidates, from, to))
+        return
+    }
+    sema_state_types_scan_group: #Task(.Group) {
+        head: #Task state_types_scan_range(inputs, local_slot, locals, global, has_global, candidates, from, to)
+        state_types_scan_parts(inputs, local_slot, locals, global, has_global, candidates, bounds, at + 1, ^parts)!
+        parts[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 shared3: module {
 owners3: fn() -> StateTypeOwners {
     StateTypeOwners{names: names.name_table_sized(16), owners: [StateTypeOwner?]{None}}
+}
+
+// Parallel state-type rewrite: scans all live inputs concurrently to find the
+// sparse subset that actually names a state owner, then rewrites only those
+// modules in exact ascending module order (`T1 == T20` identical).
+priv(package) rewrite_inputs_parallel: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, inputs: ^[RegistrationModuleInput], jci_entries: [CoreJCIEntry?], threads: threads_mod.CompilerThreads) Err! {
+    empty_owners: StateTypeOwners{names: names.name_table_sized(2), owners: [StateTypeOwner?]{None}}
+    ^local_slot: [Int]{}
+    local_slot.try_reserve(inputs.len()) !! ()
+    ^locals: [StateTypeOwners]{}
+    loop index in 0..<inputs.len() {
+        ^has_state: false
+        loop item in inputs[index].program.items {
+            if item == .Struct(d) && d.state != None {
+                has_state = true
+                break
+            }
+            if item == .Enum(d) && d.state != None {
+                has_state = true
+                break
+            }
+        }
+        if has_state {
+            ^owners: owners3()
+            collect4(ast_names, inputs[index].program.items, ^owners)
+            local_slot.push(locals.len())
+            locals.push(^^owners)
+        } else {
+            local_slot.push(-1)
+        }
+    }
+    if locals.len() == 0 { return }
+    ^global: owners3()
+    ^repeated: [Bool]{}
+    loop module_owners in locals {
+        loop id in 1..<module_owners.owners.len() {
+            owner: module_owners.owners[id] ?? skip
+            global_id: owner_id2(^global, names.name_text(module_owners.names, names.Name{id: U32{id}}))
+            loop repeated.len() <= global_id { repeated.push(false) }
+            if global.owners[global_id] != None {
+                repeated[global_id] = true
+                skip
+            }
+            global.owners[global_id] = Val(owner.copy())
+        }
+    }
+    if repeated.len() == 0 { return }
+    ^has_global: false
+    loop id in 0..<repeated.len() {
+        if repeated[id] { global.owners[id] = None } else if id < global.owners.len() && global.owners[id] != None { has_global = true }
+    }
+    ^candidates: [Int]{}
+    ^weights: [Int]{}
+    ^total_work: 0
+    has_jci: jci_entries.len() == inputs.len()
+    loop index in 0..<inputs.len() {
+        if has_jci && jci_entries[index] != None { skip }
+        if local_slot[index] < 0 && !has_global { skip }
+        candidates.push(index)
+        w: 1 + inputs[index].program.items.len()
+        weights.push(w)
+        total_work += w
+    }
+    if candidates.len() == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, candidates.len(), total_work, 64, 0, 0)
+    if workers <= 1 {
+        loop index in candidates {
+            lslot: local_slot[index]
+            if lslot >= 0 {
+                if !items_name_owner(type_table, ^type_delta, inputs[index].program.items, locals[lslot], global) { skip }
+                rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, locals[lslot], global)
+            } else {
+                if !items_name_owner(type_table, ^type_delta, inputs[index].program.items, empty_owners, global) { skip }
+                rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, empty_owners, global)
+            }
+        }
+        return
+    }
+    ^bounds: [Int]{}
+    schedule: registration_lpt(weights, workers, ^bounds)
+    scheduled: [loop pos in schedule { candidates[pos] }]
+    ^parts: [[Int]?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    state_types_scan_parts(inputs, local_slot, locals, global, has_global, scheduled, bounds, 0, ^parts)!
+    ^matched: [Int]{}
+    loop p in 0..<parts.len() {
+        chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [Int]?{None}))
+        matched.extend(^^chunk)
+    }
+    if matched.len() > 1 { matched.sort_by(fn(a: Int, b: Int) { a <=> b }) }
+    loop index in matched {
+        lslot: local_slot[index]
+        if lslot >= 0 {
+            rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, locals[lslot], global)
+        } else {
+            rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, empty_owners, global)
+        }
+    }
 }
 
 // Rewrites state types in every module input in place. The owner a name
@@ -179,16 +336,37 @@ owners3: fn() -> StateTypeOwners {
 // that name across all modules. Inputs whose items name no owner are left
 // untouched.
 rewrite_inputs: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, inputs: ^[RegistrationModuleInput]) {
-    local: [loop index in 0..<inputs.len() {
-        ^owners: owners3()
-        collect4(ast_names, inputs[index].program.items, ^owners)
-        ^^owners
-    }]
+    empty_owners: StateTypeOwners{names: names.name_table_sized(2), owners: [StateTypeOwner?]{None}}
+    ^local_slot: [Int]{}
+    local_slot.try_reserve(inputs.len()) !! ()
+    ^locals: [StateTypeOwners]{}
+    loop index in 0..<inputs.len() {
+        ^has_state: false
+        loop item in inputs[index].program.items {
+            if item == .Struct(d) && d.state != None {
+                has_state = true
+                break
+            }
+            if item == .Enum(d) && d.state != None {
+                has_state = true
+                break
+            }
+        }
+        if has_state {
+            ^owners: owners3()
+            collect4(ast_names, inputs[index].program.items, ^owners)
+            local_slot.push(locals.len())
+            locals.push(^^owners)
+        } else {
+            local_slot.push(-1)
+        }
+    }
+    if locals.len() == 0 { return }
     // The one owner of each name across all modules; a name more than one
     // module declares has none.
     ^global: owners3()
     ^repeated: [Bool]{}
-    loop module_owners in local {
+    loop module_owners in locals {
         loop id in 1..<module_owners.owners.len() {
             owner: module_owners.owners[id] ?? skip
             global_id: owner_id2(^global, names.name_text(module_owners.names, names.Name{id: U32{id}}))
@@ -203,12 +381,20 @@ rewrite_inputs: fn(type_table: foundation.Interner, type_delta: ^[foundation.Int
     if repeated.len() == 0 {
         return
     }
+    ^has_global: false
     loop id in 0..<repeated.len() {
-        if repeated[id] { global.owners[id] = None }
+        if repeated[id] { global.owners[id] = None } else if id < global.owners.len() && global.owners[id] != None { has_global = true }
     }
     loop index in 0..<inputs.len() {
-        if !items_name_owner(type_table, ^type_delta, inputs[index].program.items, local[index], global) { skip }
-        rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, local[index], global)
+        lslot: local_slot[index]
+        if lslot < 0 && !has_global { skip }
+        if lslot >= 0 {
+            if !items_name_owner(type_table, ^type_delta, inputs[index].program.items, locals[lslot], global) { skip }
+            rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, locals[lslot], global)
+        } else {
+            if !items_name_owner(type_table, ^type_delta, inputs[index].program.items, empty_owners, global) { skip }
+            rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, empty_owners, global)
+        }
     }
 }
 

@@ -494,6 +494,7 @@
     return fetch(txUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       .then((r) => r.json().then((j) => ({ ok: r.ok, json: canvasPayload(j) })))
       .then((result) => {
+        if (!latestDoc || latestDoc.revision !== body.revision || currentCanvasSourceId() !== sourceId || window.__jetCanvasLastTx !== body) return { ok: false };
         window.__jetCanvasLastTxResult = result.json;
         if (!result.ok) {
           if (!acceptDiagnosticsPayload(result.json, "Reorder")) {
@@ -509,7 +510,8 @@
         }
         window.__jetCanvasExecReorderPreview = {
           revision: request.revision,
-          request,
+          sourceId,
+          request: { ...body, op: "reorder_statements", after_revision: result.json.after_revision },
           diff: String(result.json.diff || ""),
           after_revision: result.json.after_revision || null
         };
@@ -526,7 +528,7 @@
 
   function renderExecReorderPreview() {
     const preview = window.__jetCanvasExecReorderPreview;
-    if (!preview || !latestDoc || preview.revision !== latestDoc.revision) {
+    if (!preview || !latestDoc || preview.revision !== latestDoc.revision || preview.sourceId !== currentCanvasSourceId()) {
       if (preview) window.__jetCanvasExecReorderPreview = null;
       return;
     }
@@ -543,6 +545,11 @@
     setDrawer("details");
     const apply = document.getElementById("apply-exec-reorder");
     if (apply) apply.addEventListener("click", () => {
+      if (preview !== window.__jetCanvasExecReorderPreview || !latestDoc || preview.revision !== latestDoc.revision ||
+          preview.sourceId !== currentCanvasSourceId() || !preview.after_revision) {
+        showToast("Reorder preview is stale. Preview the move again.", { isError: true });
+        return;
+      }
       window.__jetCanvasExecReorderPreview = null;
       postTransaction(preview.request);
     });

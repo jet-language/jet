@@ -107,6 +107,12 @@ OWN_FRAME_IF: 2
 // Minimum instruction weight to fan verification across worker threads.
 MIN_INSTRUCTIONS_PER_THREAD3: 4000
 
+// Lower instruction/byte thresholds for `module_cached` (comptime batches),
+// where only the uncached subset of functions is verified.
+priv VERIFY_OWN_CACHED_MIN_OPS: 1024
+
+priv VERIFY_OWN_CACHED_MIN_BYTES: 262144
+
 // Per-worker scratch estimate for VerifyOwn admission: at least 1 MiB,
 // scaling with average slot count (~256 bytes per slot; `SlotFacts` is 208B),
 // while charging the single widest function once as `parallel_scratch`.
@@ -1143,6 +1149,473 @@ priv verify_own_fast_workers: fn(m: shared3.Module, context: Context3, pass: Str
         verify_own_fast_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, ^out)
         out.extend(threads_mod.compiler_threads_joined(head))
     }
+}
+
+// Fast 128-bit streaming content hasher for `module_cached` (in-memory
+// cross-batch cache): hashes every IR fact that `VerifyOwn` reads for a single
+// function directly in place without full-module `function_store.kept_rows`
+// passes or per-worker `KeptScratch` tables.
+priv MemOwnHash: struct {
+    a: I64{I64{-3750763034362895579}},
+    b: I64{I64{7809847782465536322}},
+}
+
+priv verify_own_mhash_i64: fn(h: ^MemOwnHash, v: I64) {
+    a: wrapping((h.a ~ v) * I64{-7046029254386353131})
+    h.a = a ~ ((a >> I64{29}) & I64{34359738367})
+    b: wrapping((h.b ~ v) * I64{-4417276706812531889})
+    h.b = b ~ ((b >> I64{32}) & I64{4294967295})
+}
+
+priv verify_own_mhash_int: fn(h: ^MemOwnHash, v: Int) {
+    verify_own_mhash_i64(^h, I64{v})
+}
+
+priv verify_own_mhash_str: fn(h: ^MemOwnHash, text: String) {
+    bytes: text.bytes()
+    verify_own_mhash_int(^h, bytes.len())
+    ^at: 0
+    loop at + 8 <= bytes.len() {
+        w: I64{bytes[at]} | (I64{bytes[at + 1]} << I64{8}) | (I64{bytes[at + 2]} << I64{16}) | (I64{bytes[at + 3]} << I64{24}) | (I64{bytes[at + 4]} << I64{32}) | (I64{bytes[at + 5]} << I64{40}) | (I64{bytes[at + 6]} << I64{48}) | (I64{bytes[at + 7]} << I64{56})
+        verify_own_mhash_i64(^h, w)
+        at += 8
+    }
+    if at < bytes.len() {
+        ^tail: I64{0}
+        ^pos: bytes.len()
+        loop pos > at {
+            pos -= 1
+            tail = (tail << I64{8}) | I64{bytes[pos]}
+        }
+        verify_own_mhash_i64(^h, tail)
+    }
+}
+
+priv verify_own_mhash_name: fn(h: ^MemOwnHash, m: shared3.Module, name_id: Int) {
+    if name_id < 0 || name_id >= m.names.texts.len() {
+        verify_own_mhash_int(^h, -1)
+        return
+    }
+    verify_own_mhash_int(^h, m.names.hashes[name_id])
+    verify_own_mhash_str(^h, m.names.texts[name_id])
+}
+
+priv verify_own_mhash_type: fn(h: ^MemOwnHash, m: shared3.Module, context: Context3, tr: Int) {
+    if tr < 0 || tr >= m.types.len() {
+        verify_own_mhash_int(^h, -1)
+        return
+    }
+    ty: m.types[tr]
+    flags: (if context.owned_types[tr] { 1 } else { 0 }) | (if context.int_clone_types[tr] { 2 } else { 0 }) | (if context.clone_shares[tr] { 4 } else { 0 }) | (if context.option_inline_types[tr] { 8 } else { 0 }) | (if context.is_aggregate[tr] { 16 } else { 0 })
+    verify_own_mhash_int(^h, flags)
+    verify_own_mhash_int(^h, incremental_x64.x64_type_kind_tag(ty.kind))
+    verify_own_mhash_int(^h, ty.size)
+    verify_own_mhash_name(^h, m, Int{ty.drop.id})
+    verify_own_mhash_name(^h, m, Int{ty.clone.id})
+    if tr < context.struct_drop_masks.len() {
+        verify_own_mhash_i64(^h, context.struct_drop_masks[tr])
+        s0: context.struct_drop_start[tr]
+        s1: context.struct_drop_start[tr + 1]
+        verify_own_mhash_int(^h, s1 - s0)
+        loop at in s0..<s1 {
+            verify_own_mhash_int(^h, context.struct_drop_offsets[at])
+        }
+    }
+    if tr < context.drop_glue_fn.len() {
+        gid: context.drop_glue_fn[tr]
+        if gid >= 0 && gid < m.functions.len() {
+            verify_own_mhash_name(^h, m, Int{m.functions[gid].key.id})
+        } else {
+            verify_own_mhash_int(^h, -2)
+        }
+    }
+}
+
+priv verify_own_mhash_ints: fn(h: ^MemOwnHash, xs: [Int]) {
+    verify_own_mhash_int(^h, xs.len())
+    loop x in xs { verify_own_mhash_int(^h, x) }
+}
+
+priv verify_own_mhash_finish: fn(h: MemOwnHash) -> String {
+    ^a: h.a ~ ((h.a >> I64{33}) & I64{2147483647})
+    a = wrapping(a * I64{-49064778989728563})
+    a ~= (a >> I64{33}) & I64{2147483647}
+    ^b: h.b ~ ((h.b >> I64{33}) & I64{2147483647})
+    b = wrapping(b * I64{-49064778989728563})
+    b ~= (b >> I64{33}) & I64{2147483647}
+    la: Int{a & I64{4611686018427387903}}
+    lb: Int{b & I64{4611686018427387903}}
+    "m{la}-{lb}"
+}
+
+priv MemHashTables: struct {
+    type_a: [I64],
+    type_b: [I64],
+    callee_a: [I64],
+    callee_b: [I64],
+    callee_ready: [Bool],
+}
+
+priv verify_own_mhash_callee_raw: fn(h: ^MemOwnHash, m: shared3.Module, context: Context3, callee: Int) {
+    cf: m.functions[callee]
+    verify_own_mhash_name(^h, m, Int{cf.key.id})
+    cflags: (if context.stop_call_polls[callee] { 1 } else { 0 }) | (if context.copy_functions[callee] { 2 } else { 0 }) | (if context.table_copy_functions[callee] { 4 } else { 0 }) | (if context.close_functions[callee] { 8 } else { 0 }) | (if context.unique_functions[callee] { 16 } else { 0 })
+    verify_own_mhash_int(^h, cflags)
+    cp0: context.param_consumed_start[callee]
+    cp1: context.param_consumed_start[callee + 1]
+    verify_own_mhash_int(^h, cp1 - cp0)
+    loop pi in cp0..<cp1 { verify_own_mhash_int(^h, if context.param_consumed[pi] { 1 } else { 0 }) }
+}
+
+priv verify_own_mem_tables: fn(m: shared3.Module, context: Context3, live: [Bool], used_types: [Bool]) -> MemHashTables {
+    tcount: m.types.len()
+    fcount: m.functions.len()
+    has_live: live.len() == fcount
+    has_used: used_types.len() == tcount
+    ^type_a: [I64]{}
+    ^type_b: [I64]{}
+    type_a.try_reserve(tcount) !! ()
+    type_b.try_reserve(tcount) !! ()
+    loop tr in 0..<tcount {
+        if has_used && !used_types[tr] {
+            type_a.push(I64{0})
+            type_b.push(I64{0})
+            skip
+        }
+        ^th: MemOwnHash{}
+        verify_own_mhash_type(^th, m, context, tr)
+        type_a.push(th.a)
+        type_b.push(th.b)
+    }
+    ^callee_a: [I64]{}
+    ^callee_b: [I64]{}
+    ^callee_ready: [Bool]{}
+    callee_a.try_reserve(fcount) !! ()
+    callee_b.try_reserve(fcount) !! ()
+    callee_ready.try_reserve(fcount) !! ()
+    loop row in 0..<fcount {
+        if has_live && !live[row] && !m.functions[row].retained_walk {
+            callee_a.push(I64{0})
+            callee_b.push(I64{0})
+            callee_ready.push(false)
+            skip
+        }
+        ^ch: MemOwnHash{}
+        verify_own_mhash_callee_raw(^ch, m, context, row)
+        callee_a.push(ch.a)
+        callee_b.push(ch.b)
+        callee_ready.push(true)
+    }
+    MemHashTables{
+        type_a: ^^type_a,
+        type_b: ^^type_b,
+        callee_a: ^^callee_a,
+        callee_b: ^^callee_b,
+        callee_ready: ^^callee_ready,
+    }
+}
+
+priv verify_own_mem_key: fn(m: shared3.Module, context: Context3, tables: MemHashTables, f: shared3.Function, row: Int, pass: String) -> String {
+    ^h: MemOwnHash{}
+    verify_own_mhash_str(^h, pass)
+    verify_own_mhash_name(^h, m, Int{f.key.id})
+    verify_own_mhash_int(^h, f.param_count)
+    verify_own_mhash_int(^h, (if f.unsafe_fn { 1 } else { 0 }) | (if f.effect_dispatch { 2 } else { 0 }) | (if f.inline_always { 4 } else { 0 }))
+    tcount: tables.type_a.len()
+    if f.result >= 0 && f.result < tcount {
+        verify_own_mhash_i64(^h, tables.type_a[f.result])
+        verify_own_mhash_i64(^h, tables.type_b[f.result])
+    } else {
+        verify_own_mhash_int(^h, -1)
+    }
+    sc: f.slot_type.len()
+    verify_own_mhash_int(^h, sc)
+    loop s in 0..<sc {
+        sk: if f.slot_kind[s] == {
+            .Param -> 1
+            .Local -> 2
+            .Temp -> 3
+        }
+        verify_own_mhash_int(^h, sk | (if s < f.slot_fixed.len() && f.slot_fixed[s] { 8 } else { 0 }))
+        tr: f.slot_type[s]
+        if tr >= 0 && tr < tcount {
+            verify_own_mhash_i64(^h, tables.type_a[tr])
+            verify_own_mhash_i64(^h, tables.type_b[tr])
+        } else {
+            verify_own_mhash_int(^h, -1)
+        }
+    }
+    verify_own_mhash_int(^h, f.param_moved.len())
+    loop mv in f.param_moved { verify_own_mhash_int(^h, if mv { 1 } else { 0 }) }
+    verify_own_mhash_ints(^h, f.unsafe_ranges)
+    verify_own_mhash_ints(^h, f.borrow_moves)
+    verify_own_mhash_ints(^h, f.owned_loads)
+    verify_own_mhash_ints(^h, f.call_move_masks)
+    verify_own_mhash_ints(^h, f.transfer_copies)
+    verify_own_mhash_ints(^h, f.prefill_copies)
+    verify_own_mhash_ints(^h, f.borrow_copies)
+    verify_own_mhash_ints(^h, f.retire_stores)
+    if row >= 0 && row + 1 < context.param_consumed_start.len() {
+        p0: context.param_consumed_start[row]
+        p1: context.param_consumed_start[row + 1]
+        verify_own_mhash_int(^h, p1 - p0)
+        loop pi in p0..<p1 { verify_own_mhash_int(^h, if context.param_consumed[pi] { 1 } else { 0 }) }
+    }
+    fcount: m.functions.len()
+    ncount: m.names.texts.len()
+    dcount: m.data_len.len()
+    op_count: f.op.len()
+    verify_own_mhash_int(^h, op_count)
+    loop at in 0..<op_count {
+        op: f.op[at]
+        verify_own_mhash_int(^h, incremental_x64.x64_op_tag(op))
+        verify_own_mhash_int(^h, f.dst[at])
+        verify_own_mhash_int(^h, f.c[at])
+        if op == .Call || op == .FunctionAddress {
+            callee: f.a[at]
+            verify_own_mhash_int(^h, f.b[at])
+            if callee >= 0 && callee < fcount {
+                if tables.callee_ready[callee] {
+                    verify_own_mhash_i64(^h, tables.callee_a[callee])
+                    verify_own_mhash_i64(^h, tables.callee_b[callee])
+                } else {
+                    ^ch: MemOwnHash{}
+                    verify_own_mhash_callee_raw(^ch, m, context, callee)
+                    verify_own_mhash_i64(^h, ch.a)
+                    verify_own_mhash_i64(^h, ch.b)
+                }
+            } else {
+                verify_own_mhash_int(^h, -3)
+            }
+        } else if op == .CallRuntime || op == .ConstBigInt {
+            nid: f.a[at]
+            verify_own_mhash_name(^h, m, nid)
+            if nid >= 0 && nid < context.free_arg0_names.len() {
+                verify_own_mhash_int(^h, if context.free_arg0_names[nid] { 1 } else { 0 })
+            }
+            verify_own_mhash_int(^h, f.b[at])
+        } else if op == .Close {
+            verify_own_mhash_int(^h, f.a[at])
+            nid: f.b[at]
+            verify_own_mhash_name(^h, m, nid)
+            if nid >= 0 && nid < ncount && nid < context.free_arg0_names.len() {
+                verify_own_mhash_int(^h, if context.free_arg0_names[nid] { 1 } else { 0 })
+            }
+        } else if op == .ConstText || op == .DataAddress {
+            d: f.a[at]
+            verify_own_mhash_int(^h, if d >= 0 && d < dcount { m.data_len[d] } else { -1 })
+            verify_own_mhash_int(^h, f.b[at])
+        } else {
+            verify_own_mhash_int(^h, f.a[at])
+            verify_own_mhash_int(^h, f.b[at])
+        }
+    }
+    verify_own_mhash_ints(^h, f.args)
+    verify_own_mhash_finish(h)
+}
+
+priv verify_own_mem_hash_range: fn(m: shared3.Module, context: Context3, tables: MemHashTables, pass: String, target_rows: [Int], from: Int, to: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(to - from) !! ()
+    loop idx in from..<to {
+        row: target_rows[idx]
+        out.push(verify_own_mem_key(m, context, tables, m.functions[row], row, pass))
+    }
+    out
+}
+
+priv verify_own_mem_hash_parts: fn(m: shared3.Module, context: Context3, tables: MemHashTables, pass: String, target_rows: [Int], from: Int, to: Int, workers: Int) -> [String] {
+    if workers <= 1 || to - from < 8 {
+        return verify_own_mem_hash_range(m, context, tables, pass, target_rows, from, to)
+    }
+    left: workers /% 2
+    mid: from + (to - from) * left /% workers
+    ^out: [String]{}
+    verify_own_mhash_group: #Task(.Group) {
+        head: #Task verify_own_mem_hash_parts(m, context, tables, pass, target_rows, from, mid, left)
+        tail: verify_own_mem_hash_parts(m, context, tables, pass, target_rows, mid, to, workers - left)
+        first: threads_mod.compiler_threads_joined(head)
+        out.try_reserve(first.len() + tail.len()) !! ()
+        out.extend(^^first)
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv verify_own_module_cached: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], fresh_roots: [Int], clean: ^[String:Bool]) -> [shared3.Finding] {
+    ^out: [shared3.Finding]{}
+    fcount: m.functions.len()
+    tcount: m.types.len()
+    if fcount == 0 { return out }
+    has_live: live.len() == fcount
+    ^type_owned: [Bool]{}
+    type_owned.try_reserve(tcount) !! ()
+    loop ty in m.types {
+        type_owned.push(ty.drop.id != U32{0})
+    }
+    // Single cheap pass over live functions: skip every function with zero
+    // owned slots before building `Context3` or hashing anything.
+    ^owned_live: [Int]{}
+    loop row in 0..<fcount {
+        if has_live && !live[row] { skip }
+        f: m.functions[row]
+        if f.retained_walk || f.asm || f.op.len() == 0 || f.slot_type.len() == 0 { skip }
+        ^any_owned: false
+        loop tr in f.slot_type {
+            if tr >= 0 && tr < tcount && type_owned[tr] {
+                any_owned = true
+                break
+            }
+        }
+        if any_owned { owned_live.push(row) }
+    }
+    if owned_live.len() == 0 { return out }
+    ^used_types: [loop _ in 0..<tcount { false }]
+    loop row in owned_live {
+        f: m.functions[row]
+        if f.result >= 0 && f.result < tcount { used_types[f.result] = true }
+        loop tr in f.slot_type {
+            if tr >= 0 && tr < tcount { used_types[tr] = true }
+        }
+    }
+    context: shared3.context3_parallel(m, threads, live, used_types)
+    ^is_fresh: [Bool]{}
+    if fresh_roots.len() > 0 {
+        is_fresh.try_reserve(fcount) !! ()
+        loop _ in 0..<fcount { is_fresh.push(false) }
+        loop r in fresh_roots {
+            if r >= 0 && r < fcount { is_fresh[r] = true }
+        }
+    }
+    ^always_rows: [Int]{}
+    ^cache_rows: [Int]{}
+    loop row in owned_live {
+        f: m.functions[row]
+        fresh: row < is_fresh.len() && is_fresh[row]
+        is_glue: row < context.is_runtime_glue.len() && context.is_runtime_glue[row]
+        if fresh || f.unsafe_fn || is_glue {
+            always_rows.push(row)
+        } else {
+            cache_rows.push(row)
+        }
+    }
+    thread_limit: threads_mod.compiler_threads_limit(threads)
+    ^work_candidates: [Int]{}
+    ^miss_keys: [Int:String]{}
+    have_cache: clean.len() > 0
+    if have_cache && cache_rows.len() > 0 {
+        tables: verify_own_mem_tables(m, context, live, used_types)
+        hash_workers: if cache_rows.len() >= 16 && thread_limit > 1 {
+            hw: cache_rows.len() /% 8
+            if hw > thread_limit { thread_limit } else { hw }
+        } else { 1 }
+        keys: verify_own_mem_hash_parts(m, context, tables, pass, cache_rows, 0, cache_rows.len(), hash_workers)
+        work_candidates.try_reserve(always_rows.len() + cache_rows.len()) !! ()
+        loop row in always_rows { work_candidates.push(row) }
+        loop idx in 0..<cache_rows.len() {
+            k: keys[idx]
+            if clean.has_key(k) { skip }
+            row: cache_rows[idx]
+            work_candidates.push(row)
+            miss_keys[row] = k.copy()
+        }
+    } else {
+        work_candidates.try_reserve(owned_live.len()) !! ()
+        loop row in always_rows { work_candidates.push(row) }
+        loop row in cache_rows { work_candidates.push(row) }
+    }
+    if work_candidates.len() == 0 { return out }
+    // Admit parallel workers strictly over the uncached / newly lowered subset.
+    ^total: 0
+    ^total_slots: 0
+    ^max_slots: 0
+    loop row in work_candidates {
+        f: m.functions[row]
+        total += 1 + f.op.len()
+        sc: f.slot_type.len()
+        total_slots += sc
+        if sc > max_slots { max_slots = sc }
+    }
+    avg_slots: total_slots /% work_candidates.len()
+    ^per_worker_bytes: avg_slots * VERIFY_OWN_BYTES_PER_SLOT
+    if per_worker_bytes < VERIFY_OWN_CACHED_MIN_BYTES {
+        per_worker_bytes = VERIFY_OWN_CACHED_MIN_BYTES
+    }
+    parallel_scratch: max_slots * VERIFY_OWN_BYTES_PER_SLOT
+    workers: threads_mod.compiler_threads_admit(threads, work_candidates.len(), total, VERIFY_OWN_CACHED_MIN_OPS, per_worker_bytes, parallel_scratch)
+    if workers <= 1 {
+        ^vscratch: verify_own_scratch_new()
+        ^newly_clean: [Int]{}
+        loop row in work_candidates {
+            f: m.functions[row]
+            fresh: row < is_fresh.len() && is_fresh[row]
+            before: out.len()
+            ^cacheable: false
+            opened: verify_own_function_checked(m, context, f, row, pass, ^vscratch, ^out, ^cacheable)
+            if !fresh && cacheable && !opened && out.len() == before {
+                if have_cache {
+                    if miss_keys.get(row) == .Val(k) { clean[k.copy()] = true }
+                } else {
+                    newly_clean.push(row)
+                }
+            }
+        }
+        if !have_cache && out.len() == 0 && newly_clean.len() > 0 {
+            tables: verify_own_mem_tables(m, context, live, used_types)
+            hash_workers: if newly_clean.len() >= 16 && thread_limit > 1 {
+                hw: newly_clean.len() /% 8
+                if hw > thread_limit { thread_limit } else { hw }
+            } else { 1 }
+            keys: verify_own_mem_hash_parts(m, context, tables, pass, newly_clean, 0, newly_clean.len(), hash_workers)
+            loop k in ^^keys { clean[k] = true }
+        }
+        return out
+    }
+    // Order only `work_candidates` heaviest-first without capturing `m`.
+    ^ranked: [{row: Int, ops: Int}]{}
+    ranked.try_reserve(work_candidates.len()) !! ()
+    loop row in work_candidates {
+        ranked.push({row: row, ops: m.functions[row].op.len()})
+    }
+    ranked.sort_by(fn(left: {row: Int, ops: Int}, right: {row: Int, ops: Int}) {
+        (right.ops <=> left.ops).then(left.row <=> right.row)
+    })
+    ^work_rows: [Int]{}
+    work_rows.try_reserve(ranked.len()) !! ()
+    ^heavy_end: 0
+    loop item in ranked {
+        if 1 + item.ops >= 1024 { heavy_end += 1 }
+        work_rows.push(item.row)
+    }
+    actual_workers: if work_rows.len() < workers { work_rows.len() } else { workers }
+    cursor: VerifyCursor{}
+    ^found: [RowFindings]{}
+    ^clean_rows: [Int]{}
+    loop part in verify_own_defer_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, is_fresh) {
+        ^share: part
+        found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
+        clean_rows.extend(foundation.compiler_take_rows<Int>(^share.clean_rows))
+    }
+    if found.len() == 0 && clean_rows.len() > 0 {
+        if have_cache {
+            loop row in clean_rows {
+                if miss_keys.get(row) == .Val(k) { clean[k.copy()] = true }
+            }
+        } else {
+            tables: verify_own_mem_tables(m, context, live, used_types)
+            hash_workers: if clean_rows.len() >= 16 && thread_limit > 1 {
+                hw: clean_rows.len() /% 8
+                if hw > thread_limit { thread_limit } else { hw }
+            } else { 1 }
+            keys: verify_own_mem_hash_parts(m, context, tables, pass, clean_rows, 0, clean_rows.len(), hash_workers)
+            loop k in ^^keys { clean[k] = true }
+        }
+    }
+    found.sort_by(fn(item) { item.row })
+    loop item in ^^found {
+        loop finding in ^^item.found { out.push(finding) }
+    }
+    out
 }
 
 priv verify_own_defer_worker: fn(m: shared3.Module, context: Context3, pass: String, work_rows: [Int], heavy_end: Int, cursor: VerifyCursor, is_fresh: [Bool]) -> DeferShare {
@@ -6704,6 +7177,7 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool], live: [Bool]) -> Ve
     unique_functions.try_reserve(fcount) !! ()
     param_consumed_start.try_reserve(fcount + 1) !! ()
     owned_len: owned_types.len()
+    ntexts: m.names.texts.len()
     loop (row, f) in m.functions {
         if f.retained_walk {
             stop_call_polls.push(false)
@@ -6733,17 +7207,29 @@ priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool], live: [Bool]) -> Ve
             skip
         }
         key_id: Int{f.key.id}
-        key: if key_id >= 0 && key_id < m.names.texts.len() { m.names.texts[key_id].copy() } else { "" }
-        stop_call_polls.push(key == STOP_POLL_KEY || key == STOP_TRAP_KEY)
-        is_runtime_glue.push(verify_own_is_runtime_glue(m, f, key))
         table_copy: name_is(m, f.name, "__table_slots_copy")
-        copy_functions.push(table_copy || verify_own_is_copy_helper(key))
-        table_copy_functions.push(table_copy)
-        close_functions.push(verify_own_is_close_helper(key))
-        unique_functions.push(key.starts_with("#box.unique<"))
-        param_consumed_start.push(param_consumed.len())
-        loop p in 0..<f.param_count {
-            param_consumed.push(verify_own_is_param_consumed(owned_types, key, f, p))
+        if key_id >= 0 && key_id < ntexts {
+            stop_call_polls.push(m.names.texts[key_id] == STOP_POLL_KEY || m.names.texts[key_id] == STOP_TRAP_KEY)
+            is_runtime_glue.push(verify_own_is_runtime_glue(m, f, m.names.texts[key_id]))
+            copy_functions.push(table_copy || verify_own_is_copy_helper(m.names.texts[key_id]))
+            table_copy_functions.push(table_copy)
+            close_functions.push(verify_own_is_close_helper(m.names.texts[key_id]))
+            unique_functions.push(m.names.texts[key_id].starts_with("#box.unique<"))
+            param_consumed_start.push(param_consumed.len())
+            loop p in 0..<f.param_count {
+                param_consumed.push(verify_own_is_param_consumed(owned_types, m.names.texts[key_id], f, p))
+            }
+        } else {
+            stop_call_polls.push(false)
+            is_runtime_glue.push(verify_own_is_runtime_glue(m, f, ""))
+            copy_functions.push(table_copy)
+            table_copy_functions.push(table_copy)
+            close_functions.push(false)
+            unique_functions.push(false)
+            param_consumed_start.push(param_consumed.len())
+            loop p in 0..<f.param_count {
+                param_consumed.push(verify_own_is_param_consumed(owned_types, "", f, p))
+            }
         }
     }
     param_consumed_start.push(param_consumed.len())
@@ -6766,7 +7252,7 @@ priv StructDropPart: struct {
     masks: [I64],
 }
 
-priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], start: Int, end: Int) -> StructDropPart {
+priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], used_types: [Bool], start: Int, end: Int) -> StructDropPart {
     n: end - start
     ^drop_glue_fn: [Int]{}
     ^offset_counts: [Int]{}
@@ -6776,7 +7262,15 @@ priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_fre
     offset_counts.try_reserve(n) !! ()
     masks.try_reserve(n) !! ()
     fcount: m.functions.len()
+    ntexts: m.names.texts.len()
+    has_used: used_types.len() == m.types.len()
     loop r in start..<end {
+        if has_used && !used_types[r] {
+            drop_glue_fn.push(-1)
+            offset_counts.push(0)
+            masks.push(I64{0})
+            skip
+        }
         before: offsets.len()
         ^mask: I64{0}
         ty: m.types[r]
@@ -6784,9 +7278,10 @@ priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_fre
         drop_glue_fn.push(g_id)
         if owned_types[r] && ty.kind == .Aggregate && g_id >= 0 && g_id < fcount {
             drop_id: Int{ty.drop.id}
-            drop_key: if drop_id >= 0 && drop_id < m.names.texts.len() { m.names.texts[drop_id].copy() } else { "" }
-            if drop_key.starts_with("#drop<") && !drop_key.starts_with("#drop<enum:") {
-                mask = verify_own_collect_struct_drop(m, m.functions[g_id], is_raw_free_names, ^offsets)
+            if drop_id >= 0 && drop_id < ntexts {
+                if m.names.texts[drop_id].starts_with("#drop<") && !m.names.texts[drop_id].starts_with("#drop<enum:") {
+                    mask = verify_own_collect_struct_drop(m, m.functions[g_id], is_raw_free_names, ^offsets)
+                }
             }
         }
         offset_counts.push(offsets.len() - before)
@@ -6800,21 +7295,87 @@ priv verify_own_struct_drop_range: fn(m: Module, owned_types: [Bool], is_raw_fre
     }
 }
 
-priv verify_own_struct_drop_parts: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], start: Int, end: Int, workers: Int, out: ^[StructDropPart]) {
+priv verify_own_struct_drop_parts: fn(m: Module, owned_types: [Bool], is_raw_free_names: [Bool], used_types: [Bool], start: Int, end: Int, workers: Int, out: ^[StructDropPart]) {
     if workers <= 1 || end - start < 128 {
-        out.push(verify_own_struct_drop_range(m, owned_types, is_raw_free_names, start, end))
+        out.push(verify_own_struct_drop_range(m, owned_types, is_raw_free_names, used_types, start, end))
         return
     }
     mid: start + (end - start) /% workers
     verify_own_drop_group: #Task(.Group) {
-        head: #Task verify_own_struct_drop_range(m, owned_types, is_raw_free_names, start, mid)
-        verify_own_struct_drop_parts(m, owned_types, is_raw_free_names, mid, end, workers - 1, ^out)
+        head: #Task verify_own_struct_drop_range(m, owned_types, is_raw_free_names, used_types, start, mid)
+        verify_own_struct_drop_parts(m, owned_types, is_raw_free_names, used_types, mid, end, workers - 1, ^out)
         out.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
+priv verify_own_name_facts_push: fn(
+    text: String,
+    frame_into_names: ^[Bool],
+    immortal_into_names: ^[Bool],
+    init_into_names: ^[Bool],
+    clone_into_names: ^[Bool],
+    borrow_return_names: ^[Bool],
+    free_arg0_names: ^[Bool],
+    is_raw_free_names: ^[Bool],
+    panic_stop_names: ^[Bool],
+    alloc_names: ^[Bool],
+    stop_owned_names: ^[Bool],
+) {
+    bytes: text.bytes()
+    blen: bytes.len()
+    if blen < 5 {
+        frame_into_names.push(false)
+        immortal_into_names.push(false)
+        init_into_names.push(false)
+        clone_into_names.push(false)
+        borrow_return_names.push(false)
+        free_arg0_names.push(false)
+        is_raw_free_names.push(false)
+        panic_stop_names.push(false)
+        alloc_names.push(false)
+        stop_owned_names.push(false)
+        return
+    }
+    starts_jet: bytes[0] == U8{106} && bytes[1] == U8{101} && bytes[2] == U8{116} && bytes[3] == U8{95}
+    ends_into: bytes[blen - 5] == U8{95} && bytes[blen - 4] == U8{105} && bytes[blen - 3] == U8{110} && bytes[blen - 2] == U8{116} && bytes[blen - 1] == U8{111}
+    if !starts_jet && !ends_into {
+        frame_into_names.push(false)
+        immortal_into_names.push(false)
+        init_into_names.push(false)
+        clone_into_names.push(false)
+        borrow_return_names.push(false)
+        free_arg0_names.push(false)
+        is_raw_free_names.push(false)
+        panic_stop_names.push(false)
+        alloc_names.push(false)
+        stop_owned_names.push(false)
+        return
+    }
+    is_frame: ends_into && text.ends_with("_frame_into")
+    is_immortal: starts_jet && ends_into && text == "jet_rt_string_from_static_into"
+    frame_into_names.push(is_frame)
+    immortal_into_names.push(is_immortal)
+    init_into_names.push(verify_own_is_init_into(text, is_frame, is_immortal))
+    clone_into_names.push(ends_into && text.ends_with("_clone_into"))
+    if starts_jet {
+        borrow_return_names.push(verify_own_is_borrow_return(text))
+        free_arg0_names.push(verify_own_is_free_arg0(text))
+        is_raw_free_names.push(text == "jet_rt_free" || text == "jet_rt_free_8")
+        panic_stop_names.push(verify_own_is_panic_stop(text))
+        alloc_names.push(text.starts_with("jet_rt_alloc"))
+        stop_owned_names.push(verify_own_is_stop_owned(text))
+    } else {
+        borrow_return_names.push(false)
+        free_arg0_names.push(false)
+        is_raw_free_names.push(false)
+        panic_stop_names.push(false)
+        alloc_names.push(false)
+        stop_owned_names.push(false)
+    }
+}
+
 priv verify_own_name_facts: fn(m: Module) -> VerifyOwnNameFacts {
-    name_total: names.name_count(m.names)
+    name_total: m.names.texts.len()
     ^init_into_names: [Bool]{}
     ^frame_into_names: [Bool]{}
     ^immortal_into_names: [Bool]{}
@@ -6836,19 +7397,19 @@ priv verify_own_name_facts: fn(m: Module) -> VerifyOwnNameFacts {
     alloc_names.try_reserve(name_total) !! ()
     stop_owned_names.try_reserve(name_total) !! ()
     loop id in 0..<name_total {
-        text: name_at(m, id)
-        is_frame: text.ends_with("_frame_into")
-        is_immortal: text == "jet_rt_string_from_static_into"
-        frame_into_names.push(is_frame)
-        immortal_into_names.push(is_immortal)
-        init_into_names.push(verify_own_is_init_into(text, is_frame, is_immortal))
-        clone_into_names.push(text.ends_with("_clone_into"))
-        borrow_return_names.push(verify_own_is_borrow_return(text))
-        free_arg0_names.push(verify_own_is_free_arg0(text))
-        is_raw_free_names.push(text == "jet_rt_free" || text == "jet_rt_free_8")
-        panic_stop_names.push(verify_own_is_panic_stop(text))
-        alloc_names.push(text.starts_with("jet_rt_alloc"))
-        stop_owned_names.push(verify_own_is_stop_owned(text))
+        verify_own_name_facts_push(
+            m.names.texts[id],
+            ^frame_into_names,
+            ^immortal_into_names,
+            ^init_into_names,
+            ^clone_into_names,
+            ^borrow_return_names,
+            ^free_arg0_names,
+            ^is_raw_free_names,
+            ^panic_stop_names,
+            ^alloc_names,
+            ^stop_owned_names,
+        )
     }
     loop ty in m.types {
         if ty.drop.id != U32{0} { free_arg0_names[Int{ty.drop.id}] = true }
@@ -6867,7 +7428,7 @@ priv verify_own_name_facts: fn(m: Module) -> VerifyOwnNameFacts {
     }
 }
 
-context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bool]{[Bool]{}}) -> Context3 {
+context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bool]{[Bool]{}}, used_types: [Bool]{[Bool]{}}) -> Context3 {
     ^owned_types: [Bool]{}
     ^type_kinds: [TypeKind2]{}
     ^int_clone_types: [Bool]{}
@@ -6892,7 +7453,7 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bo
     ^fn_box: [VerifyOwnFnFacts]{}
     ^name_box: [VerifyOwnNameFacts]{}
     thread_limit: threads_mod.compiler_threads_limit(threads)
-    if thread_limit >= 2 && m.functions.len() >= 1024 {
+    if thread_limit >= 2 && (m.functions.len() >= 128 || m.names.texts.len() >= 2048) {
         verify_own_ctx_group: #Task(.Group) {
             fn_task: #Task verify_own_fn_facts(m, owned_types, live)
             name_box.push(verify_own_name_facts(m))
@@ -6919,13 +7480,20 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bo
     drop_glue_fn.try_reserve(tcount) !! ()
     struct_drop_start.try_reserve(tcount + 1) !! ()
     struct_drop_masks.try_reserve(tcount) !! ()
-    drop_workers: if thread_limit >= 2 && tcount >= 256 {
-        dw: tcount /% 128
+    active_drop_types: if used_types.len() == tcount {
+        ^uc: 0
+        loop tr in 0..<tcount {
+            if used_types[tr] && owned_types[tr] { uc += 1 }
+        }
+        uc
+    } else { tcount }
+    drop_workers: if thread_limit >= 2 && active_drop_types >= 256 {
+        dw: active_drop_types /% 128
         if dw > thread_limit { thread_limit } else { dw }
     } else { 1 }
     if drop_workers > 1 {
         ^parts: [StructDropPart]{}
-        verify_own_struct_drop_parts(m, owned_types, name_facts.is_raw_free_names, 0, tcount, drop_workers, ^parts)
+        verify_own_struct_drop_parts(m, owned_types, name_facts.is_raw_free_names, used_types, 0, tcount, drop_workers, ^parts)
         // `verify_own_struct_drop_parts` pushes suffix first and prefix last,
         // so popping from the back restores exact `0..<tcount` order.
         ^off_cursor: 0
@@ -6940,7 +7508,7 @@ context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads, live: [Bo
             struct_drop_offsets.extend(foundation.compiler_take_rows<Int>(^part.offsets))
         }
     } else {
-        ^part: verify_own_struct_drop_range(m, owned_types, name_facts.is_raw_free_names, 0, tcount)
+        ^part: verify_own_struct_drop_range(m, owned_types, name_facts.is_raw_free_names, used_types, 0, tcount)
         drop_glue_fn = foundation.compiler_take_rows<Int>(^part.drop_glue_fn)
         struct_drop_masks = foundation.compiler_take_rows<I64>(^part.masks)
         struct_drop_offsets = foundation.compiler_take_rows<Int>(^part.offsets)
@@ -7022,8 +7590,7 @@ module_kept: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, 
 // content key is already in `clean` and recording newly-proven clean helpers
 // there. Functions in `fresh_roots` are always verified freshly.
 module_cached: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], fresh_roots: [Int], clean: ^[String:Bool]) -> [Finding] {
-    ^kept: function_store.KeptFunctions{start: "mem:{pass}"}
-    verify_own_module_read(m, pass, threads, live, ^kept, true, fresh_roots, ^clean)
+    verify_own_module_cached(m, pass, threads, live, fresh_roots, ^clean)
 }
 
 // Checks a single function body. As built, only a Drop may free a value: a

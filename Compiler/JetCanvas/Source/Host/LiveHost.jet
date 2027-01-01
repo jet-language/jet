@@ -57,13 +57,19 @@ Client: struct {
 }
 
 // A new session for `entry`, listening on `host`; its port is set once the
-// listener is bound (canvas_host_bound).
-new: fn(entry: String, source_id: String, host: String) -[Env, Rand]> Shared<common.HostState> Error! {
-    secret: host_random.token_hex(SECRET_BYTES) !! return Err(Error{message: "couldn't make the Canvas session secret: {err:Debug}"})
+// listener is bound (canvas_host_bound). `token` is the access token a shared
+// listener reads from its `--auth-file`; without one the session makes its
+// own secret.
+new: fn(entry: String, source_id: String, host: String, token: String?{None}) -[Env, Rand]> Shared<common.HostState> Error! {
+    secret_value: if token == .Val(given) {
+        "{given}"
+    } else {
+        host_random.token_hex(SECRET_BYTES) !! return Err(Error{message: "couldn't make the Canvas session secret: {err:Debug}"})
+    }
     Ok(
         Shared{common.HostState{
             id: "jet-session-{host_sys.pid()}-1",
-            secret: secret,
+            secret: secret_value,
             entry: entry.copy(),
             source_id: source_id.copy(),
             host: host.copy(),
@@ -92,10 +98,32 @@ host_bound: fn(state: Shared<common.HostState>, port: Int) {
     permit.value.port = port
 }
 
-// The page address `jet dev` prints, secret included.
+// The authenticated Canvas URL used inside a private 0600 browser launch file;
+// never printed to stdout/stderr or passed on a browser command line.
 url: fn(state: Shared<common.HostState>) -> String {
+    page: page_url(state)
     permit: state.guard_read()
-    "http://{url_host(permit.value.host)}:{permit.value.port}/canvas?session={permit.value.secret}"
+    "{page}?session={permit.value.secret}"
+}
+
+// The page address without the secret: what `jet dev --canvas` prints on every
+// listener (loopback and shared alike).
+page_url: fn(state: Shared<common.HostState>) -> String {
+    permit: state.guard_read()
+    "http://{url_host(permit.value.host)}:{permit.value.port}/canvas"
+}
+
+// The session secret, written only to a private 0600 file on loopback.
+secret: fn(state: Shared<common.HostState>) -> String {
+    permit: state.guard_read()
+    "{permit.value.secret}"
+}
+
+// Private local launch HTML that opens the Canvas session without placing
+// `?session=SECRET` on the browser command line or in logs.
+launch_html: fn(state: Shared<common.HostState>) -> String {
+    target: url(state)
+    "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Opening Jet Canvas</title>\n<script>window.location.replace(\"{target}\");</script>\n"
 }
 
 // A good projection of the entry at `revision`: `graph_json` is the graph
@@ -156,11 +184,12 @@ host_app: fn(state: Shared<common.HostState>, edits: Sender<common.HostEdit>) -[
     mux: host_web.app()
     reads: state.copy()  // copy: each route's handler holds its own handle on the one session
     posts: state.copy()  // copy: each route's handler holds its own handle on the one session
+    read_requests: edits.copy()  // copy: non-entry reads use the same serialized compiler loop
     // The handlers route on the request's own path; `rest` only satisfies
     // the catch-all's one typed input. A failed answer routes through the HTTP
     // boundary so callers receive only public() while operators get detail().
     mux.get("/*rest", fn(request: HTTPRequest, rest: String) -> HTTPResponse HTTPError! {
-        answer: host_answer(reads, request, None) !! return Err(host_http.HTTPError.IO{operation: err.debug()})
+        answer: host_answer(reads, request, Val(read_requests)) !! return Err(host_http.HTTPError.IO{operation: err.debug()})
         Ok(answer)
     })
     mux.post("/*rest", fn(request: HTTPRequest, rest: String) -> HTTPResponse HTTPError! {
@@ -178,7 +207,7 @@ host_answer: fn(state: Shared<common.HostState>, request: HTTPRequest, edits: Se
     authorized: host_authorized(state, request, route, path, query)
     status: if route == {
         .Status -> true
-        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Version | .Unbuilt | .Unknown -> false
+        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .SourceControl | .CoreCatalog | .Proof | .Command | .Query | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Version | .Unbuilt | .Unknown -> false
     }
     if !status && !authorized {
         return common.response(401, common.TEXT, "devserver session, host, or origin rejected")
@@ -192,8 +221,8 @@ host_answer: fn(state: Shared<common.HostState>, request: HTTPRequest, edits: Se
     if route == {
         .Unbuilt -> return common.response(501, common.TEXT, "`{path}` is not served by this jet's Canvas yet")
         .Unknown -> return common.response(404, common.TEXT, "404 Not Found")
-        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Status | .Version -> {}
-        .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview -> {
+        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .SourceControl | .CoreCatalog | .Proof | .Status | .Version -> {}
+        .Command | .Query | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview -> {
             if edits == .Val(sender) && request.method == "POST" {
                 return common.host_transaction(state, request, sender, route)!
             }
@@ -203,12 +232,22 @@ host_answer: fn(state: Shared<common.HostState>, request: HTTPRequest, edits: Se
     if request.method != "GET" {
         return common.response(405, common.TEXT, "method not allowed")
     }
+    if route == .Graph || route == .Source {
+        if host_query(query, "source_id") == .Val(wanted) && wanted != common.host_entry_source(state) {
+            if edits == .Val(sender) { return common.host_exchange(state, sender, route, wanted, "project source request")! }
+        }
+    }
     if route == {
         .Page(base) -> common.response(200, "text/html; charset=utf-8", with_secret(state, html_mod.for2(base)))
         .PanelPage -> common.response(200, "text/html; charset=utf-8", with_secret(state, html_mod.query3()))
         .App -> common.response(200, "application/javascript; charset=utf-8", javascript.js())
         .Session -> common.response(200, common.JSON, "{{\"protocol\":\"jet.canvas.session\",\"schema_version\":1,\"session\":{host_session_json(state)}}}")
         .Project -> common.host_project(state)
+        .SourceControl | .CoreCatalog | .Proof -> {
+            sender: edits.copy() ?? return common.response(503, common.TEXT, "Canvas dev loop unavailable")
+            selected: if route == .CoreCatalog { host_query(query, "query") } else { host_query(query, "source_id") }
+            common.host_exchange(state, sender, route, selected ?? "", "project query")!
+        }
         .Graph -> host_graph(state, host_query(query, "source_id"))
         .Source -> host_source(state, host_query(query, "source_id"))
         .Status -> {
@@ -220,7 +259,7 @@ host_answer: fn(state: Shared<common.HostState>, request: HTTPRequest, edits: Se
             common.response(200, common.JSON, status_json(state))
         }
         .Version -> common.response(200, common.TEXT, "{version(state)}")
-        .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Unbuilt | .Unknown -> common.response(404, common.TEXT, "404 Not Found")
+        .Command | .Query | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Unbuilt | .Unknown -> common.response(404, common.TEXT, "404 Not Found")
     }
 }
 
@@ -255,7 +294,12 @@ host_route: fn(path: String, query: String) -> common.Route {
         "/debug" -> .Debug
         "/profile" -> .Profile
         "/preview" -> .Preview
-        "/live" | "/source-control" | "/core-catalog" | "/proof" | "/command" | "/query" | "/devtools" -> .Unbuilt
+        "/query" -> .Query
+        "/source-control" -> .SourceControl
+        "/core-catalog" -> .CoreCatalog
+        "/proof" -> .Proof
+        "/command" -> .Command
+        "/live" | "/devtools" -> .Unbuilt
         else -> .Unknown
     }
 }
@@ -303,7 +347,7 @@ host_authorized: fn(state: Shared<common.HostState>, request: HTTPRequest, route
     if !single_security_headers(request) { return false }
     if route == {
         .Unknown -> return false
-        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Status | .Version | .Unbuilt -> {}
+        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .SourceControl | .CoreCatalog | .Proof | .Command | .Query | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Status | .Version | .Unbuilt -> {}
     }
     host_header: request.header("host") ?? return false
     permit: state.guard_read()
@@ -313,7 +357,10 @@ host_authorized: fn(state: Shared<common.HostState>, request: HTTPRequest, route
     same_origin: (request.header("sec-fetch-site") ?? "").to_ascii_lower() == "same-origin"
     if request.header("origin") == {
         .Val(origin) -> {
-            if !origin_allowed(origin, permit.value.host, permit.value.port) {
+            // A wildcard listener answers on every address of the machine, so
+            // its page's origin is the address the request named.
+            from_host: wildcard(permit.value.host) && origin.trim().to_ascii_lower() == "http://{host_header.trim().to_ascii_lower()}"
+            if !from_host && !origin_allowed(origin, permit.value.host, permit.value.port) {
                 return false
             }
         }
@@ -361,9 +408,17 @@ single_security_headers: fn(request: HTTPRequest) -> Bool {
     true
 }
 
+// The Host a request may name: the bound host and port; on a loopback listener
+// also localhost, 127.0.0.1 and [::1]; on a wildcard listener (0.0.0.0, ::),
+// which a token always guards (JetCLI CanvasDev.jet), any one host name or
+// address with the bound port.
 host_allowed: fn(value: String, bind_host: String, port: Int) -> Bool {
     wanted: value.trim().to_ascii_lower()
     if wanted == "{url_host(bind_host)}:{port}".to_ascii_lower() { return true }
+    if wildcard(bind_host) {
+        suffix: ":{port}"
+        return wanted.ends_with(suffix) && wanted.len() > suffix.len() && !wanted.contains("/") && !wanted.contains("@") && !wanted.contains(" ")
+    }
     if !loopback(bind_host) { return false }
     wanted == ("localhost:{port}") || wanted == ("127.0.0.1:{port}") || wanted == ("[::1]:{port}")
 }
@@ -375,9 +430,23 @@ origin_allowed: fn(value: String, bind_host: String, port: Int) -> Bool {
     wanted == ("http://localhost:{port}") || wanted == ("http://127.0.0.1:{port}") || wanted == ("http://[::1]:{port}")
 }
 
+// A loopback host answers only this machine: localhost, ::1, or an IPv4
+// literal in 127.0.0.0/8. Every other host, 0.0.0.0 and a name that only
+// starts with `127.` included, is reachable from the network.
 loopback: fn(host: String) -> Bool {
     lowered: host.to_ascii_lower()
-    lowered == "localhost" || lowered == "::1" || lowered.starts_with("127.")
+    if lowered == "localhost" || lowered == "::1" { return true }
+    if !lowered.starts_with("127.") { return false }
+    loop byte in lowered.bytes() {
+        digit: Int{byte}
+        if digit != 46 && (digit < 48 || digit > 57) { return false }
+    }
+    true
+}
+
+// A wildcard host listens on every address of the machine.
+wildcard: fn(host: String) -> Bool {
+    host == "0.0.0.0" || host == "::"
 }
 
 // An IPv6 literal is bracketed in a URL.
@@ -599,6 +668,11 @@ Route: enum {
     Source,
     Transaction,
     ProjectTransaction,
+    Query,
+    SourceControl,
+    CoreCatalog,
+    Proof,
+    Command,
     Debug,
     Profile,
     Preview,

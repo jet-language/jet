@@ -997,13 +997,15 @@ effect_value_literal: fn(state: ^shared.State, base: String, field: String) -> S
 // follows it; before the end of a line or a list it is a record type only
 // when each member's type starts as a type does, so a one-line body
 // `{ x: count }` stays a body.
-result_type_follows_arrow: fn(state: ^shared.State) -> Bool {
+// Parses the return type once and keeps it when it ends at a valid result
+// boundary, rewinding only on mismatch.
+try_parse_result_type_after_arrow: fn(state: ^shared.State) -> shared.ParsedType? {
     record: shared.current_kind(^state) == lexer.TOKEN_LBRACE
     if record {
-        end: shared.record_type_end_at(^state, 0) ?? return false
+        end: shared.record_type_end_at(^state, 0) ?? return None
         follower: shared.kind_at(^state, end)
         line_end: follower == lexer.TOKEN_SEMI || follower == lexer.TOKEN_EOF || follower == lexer.TOKEN_RBRACE || follower == lexer.TOKEN_COMMA || follower == lexer.TOKEN_RPAREN || follower == lexer.TOKEN_RBRACKET
-        if line_end && !shared.record_type_members_typed_at(^state, 0) { return false }
+        if line_end && !shared.record_type_members_typed_at(^state, 0) { return None }
     }
     saved_position: state.position
     saved_diagnostics: state.diagnostics.len()
@@ -1011,18 +1013,21 @@ result_type_follows_arrow: fn(state: ^shared.State) -> Bool {
     saved_else_arms: state.else_arms.len()
     saved_type_gt: state.pending_type_gt
     saved_type_gt_span: foundation.Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.end}
-    ^_: shared.parse_type(^state, 0)
+    parsed: shared.parse_type(^state, 0)
     clean: !record || state.diagnostics.len() == saved_diagnostics
     failed: shared.aborting(^state) && state.abort_mark > saved_diagnostics
     next: shared.current2(^state)
     kind: next.kind
     // `-> T -[E]>` also ends the result: a second (effect) arrow. A one-line
     // trait slot ends at the enclosing `}`.
-    boundary: kind == lexer.TOKEN_COLON || kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_COMMA || kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_LBRACE || (kind == lexer.TOKEN_IDENT && shared.value2(state, next) == "from") || (kind == lexer.TOKEN_MINUS && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACKET) || kind == lexer.TOKEN_RBRACE
+    boundary: kind == lexer.TOKEN_COLON || kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_COMMA || kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_LBRACE || (kind == lexer.TOKEN_IDENT && shared.decoded_first_byte(state, next) == 102 && shared.name_byte_len(state, next.decoded) == 4 && shared.value2(state, next) == "from") || (kind == lexer.TOKEN_MINUS && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACKET) || kind == lexer.TOKEN_RBRACE
+    if clean && !failed && boundary {
+        return Val(parsed)
+    }
     shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     state.pending_type_gt = saved_type_gt
     state.pending_type_gt_span = saved_type_gt_span
-    clean && !failed && boundary
+    None
 }
 
 // The marker that opens a recovered one-line function body. A `->` here is
@@ -1550,7 +1555,7 @@ parse_trait_impl_block: fn(state: ^shared.State, above: [foundation.Marker]) -> 
             if shared.parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if shared.member_ahead(^state) {
+        if shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE && shared.member_ahead(^state) {
             _: shared.refuse_states_member(^state, "impl")
             skip
         }
@@ -1764,7 +1769,7 @@ parse_trait: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers) -> 
             if shared.parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if shared.member_ahead(^state) {
+        if shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE && shared.member_ahead(^state) {
             _: shared.refuse_states_member(^state, "trait")
             skip
         }
@@ -2004,83 +2009,15 @@ ParsedItemModifiers: struct {
 parse_item_or_import: fn(state: ^State) -> ParsedItemOrImport {
     // Foreign module heads own their markers; do not replay them as ordinary
     // item/file rules before the dedicated C-module parser sees the head.
-    if c_module_ahead_at(^state, 0) {
+    if current_kind(^state) == lexer.TOKEN_HASH && c_module_ahead_at(^state, 0) {
         value: parse_c_module(^state)
         return ParsedItemOrImport{item: Val(value), handled: true}
     }
     modifiers: parse_item_modifiers(^state, true)
     report_head_keyword_slip(^state)
-    if {
-        module_ahead(^state) -> {
-            value: parse_module(^state, modifiers)
-            return ParsedItemOrImport{item: Val(value), handled: true}
-        }
-        test_ahead(^state) -> {
-            value: parse_test(^state, modifiers.markers)
-            return ParsedItemOrImport{item: Val(value), handled: true}
-        }
-        unit_family_ahead(^state) -> {
-            value: parse_unit_family(^state, modifiers)
-            return ParsedItemOrImport{item: Val(value), handled: true}
-        }
-        distinct_ahead(^state) -> {
-            value: parse_distinct(^state, modifiers)
-            return ParsedItemOrImport{item: Val(value), handled: true}
-        }
-        type_alias_ahead_at(^state, 0) -> {
-            value: parse_type_alias(^state, modifiers)
-            return ParsedItemOrImport{item: Val(foundation.Item.TypeAlias{value: value}), handled: true}
-        }
-        member_ahead(^state) -> {
-            _: refuse_states_member(^state, "module")
-            return ParsedItemOrImport{item: None, handled: true}
-        }
-        current_kind(^state) == lexer.TOKEN_KW_USE -> {
-            return ParsedItemOrImport{item: None, imports: parse_import(^state, None), handled: true}
-        }
-        prep_verb_ahead(^state, 0, lexer.TOKEN_KW_USE) -> {
-            head: bump(^state)
-            return ParsedItemOrImport{item: None, imports: parse_import(^state, Val(head.span)), handled: true}
-        }
-    }
     token: current2(^state)
-    if {
-        output_ahead_at(^state, 0) -> {
-            value: parse_output(^state, modifiers)
-            return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
-        }
-        output_defaults_ahead_at(^state, 0) -> {
-            value: parse_output_defaults(^state)
-            return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
-        }
-        template_loop_ahead(^state) -> {
-            value: parse_template_loop(^state)
-            return ParsedItemOrImport{item: Val(foundation.Item.Comptime{value: value}), handled: true}
-        }
-        error_decl_ahead(^state) -> {
-            report_error_decl(^state)
-            return ParsedItemOrImport{item: None, handled: true}
-        }
-        misplaced_generics_decl_ahead(^state) -> {
-            report_misplaced_generics_decl(^state)
-            return ParsedItemOrImport{item: None, handled: true}
-        }
-        // `^name: value` in an inline or generic module body is a module
-        // variable, as at file scope; `#Persist` above it keeps it across a
-        // `jet dev` reload.
-        changeable_name_ahead(^state, 0) -> {
-            value: parse_module_variable(^state, modifiers) ?? return ParsedItemOrImport{item: None, handled: true}
-            return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
-        }
-        // `NAME: value` in an inline module body is a module constant, and so
-        // is `Name: path` until sema reads what the path names; casing checks
-        // the name like any module binding. File scope routes both as module
-        // bindings before reaching here.
-        (token.kind == lexer.TOKEN_IDENT && kind_at(^state, 1) == lexer.TOKEN_COLON) || path_binding_ahead_at(^state, 0) -> {
-            value: parse_const(^state, modifiers)
-            return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
-        }
-        token.kind == lexer.TOKEN_KW_FN -> {
+    if token.kind == {
+        lexer.TOKEN_KW_FN -> {
             saved_position: state.position
             saved_diagnostics: state.diagnostics.len()
             saved_blocks: state.block_spans.len()
@@ -2099,7 +2036,7 @@ parse_item_or_import: fn(state: ^State) -> ParsedItemOrImport {
             }
             return ParsedItemOrImport{item: Val(foundation.Item.Func{value: parsed.value.copy()}), handled: true}
         }
-        token.kind == lexer.TOKEN_KW_STRUCT -> {
+        lexer.TOKEN_KW_STRUCT -> {
             ^value: parse_struct(^state, modifiers)
             // A fact plane's struct declares the plane alone, and a value
             // tag's struct the tag alone.
@@ -2118,19 +2055,101 @@ parse_item_or_import: fn(state: ^State) -> ParsedItemOrImport {
             }
             return ParsedItemOrImport{item: Val(foundation.Item.Struct{value: value}), handled: true}
         }
-        token.kind == lexer.TOKEN_KW_ENUM -> {
+        lexer.TOKEN_KW_ENUM -> {
             value: parse_enum(^state, modifiers)
             return ParsedItemOrImport{item: Val(foundation.Item.Enum{value: value}), handled: true}
         }
-        token.kind == lexer.TOKEN_KW_TRAIT -> {
+        lexer.TOKEN_KW_USE -> {
+            return ParsedItemOrImport{item: None, imports: parse_import(^state, None), handled: true}
+        }
+        lexer.TOKEN_KW_IMPL -> {
+            if derive_impl_ahead(^state) {
+                return ParsedItemOrImport{item: Val(foundation.Item.Impl{value: parse_derive_impl(^state, modifiers)}), handled: true}
+            }
+            return ParsedItemOrImport{item: Val(parse_impl(^state, modifiers)), handled: true}
+        }
+        lexer.TOKEN_KW_TRAIT -> {
             value: parse_trait(^state, modifiers)
             return ParsedItemOrImport{item: Val(foundation.Item.Trait{value: value}), handled: true}
         }
-        derive_impl_ahead(^state) -> {
-            return ParsedItemOrImport{item: Val(foundation.Item.Impl{value: parse_derive_impl(^state, modifiers)}), handled: true}
+        lexer.TOKEN_KW_MODULE -> {
+            value: parse_module(^state, modifiers)
+            return ParsedItemOrImport{item: Val(value), handled: true}
         }
-        token.kind == lexer.TOKEN_KW_IMPL -> return ParsedItemOrImport{item: Val(parse_impl(^state, modifiers)), handled: true}
-        token.kind == lexer.TOKEN_KW_MODULE -> return ParsedItemOrImport{item: Val(parse_module(^state, modifiers)), handled: true}
+        lexer.TOKEN_IDENT -> {
+            if {
+                distinct_ahead(^state) -> {
+                    value: parse_distinct(^state, modifiers)
+                    return ParsedItemOrImport{item: Val(value), handled: true}
+                }
+                type_alias_ahead_at(^state, 0) -> {
+                    value: parse_type_alias(^state, modifiers)
+                    return ParsedItemOrImport{item: Val(foundation.Item.TypeAlias{value: value}), handled: true}
+                }
+                kind_at(^state, 1) == lexer.TOKEN_LBRACE && member_ahead(^state) -> {
+                    _: refuse_states_member(^state, "module")
+                    return ParsedItemOrImport{item: None, handled: true}
+                }
+                output_ahead_at(^state, 0) -> {
+                    value: parse_output(^state, modifiers)
+                    return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
+                }
+                output_defaults_ahead_at(^state, 0) -> {
+                    value: parse_output_defaults(^state)
+                    return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
+                }
+                error_decl_ahead(^state) -> {
+                    report_error_decl(^state)
+                    return ParsedItemOrImport{item: None, handled: true}
+                }
+                misplaced_generics_decl_ahead(^state) -> {
+                    report_misplaced_generics_decl(^state)
+                    return ParsedItemOrImport{item: None, handled: true}
+                }
+                // `NAME: value` in an inline module body is a module constant, and so
+                // is `Name: path` until sema reads what the path names; casing checks
+                // the name like any module binding. File scope routes both as module
+                // bindings before reaching here.
+                kind_at(^state, 1) == lexer.TOKEN_COLON || path_binding_ahead_at(^state, 0) -> {
+                    value: parse_const(^state, modifiers)
+                    return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
+                }
+            }
+        }
+        lexer.TOKEN_HASH -> {
+            if {
+                test_ahead(^state) -> {
+                    value: parse_test(^state, modifiers.markers)
+                    return ParsedItemOrImport{item: Val(value), handled: true}
+                }
+                unit_family_ahead(^state) -> {
+                    value: parse_unit_family(^state, modifiers)
+                    return ParsedItemOrImport{item: Val(value), handled: true}
+                }
+            }
+        }
+        lexer.TOKEN_PREP -> {
+            if {
+                prep_verb_ahead(^state, 0, lexer.TOKEN_KW_USE) -> {
+                    head: bump(^state)
+                    return ParsedItemOrImport{item: None, imports: parse_import(^state, Val(head.span)), handled: true}
+                }
+                template_loop_ahead(^state) -> {
+                    value: parse_template_loop(^state)
+                    return ParsedItemOrImport{item: Val(foundation.Item.Comptime{value: value}), handled: true}
+                }
+            }
+        }
+        lexer.TOKEN_CARET -> {
+            // `^name: value` in an inline or generic module body is a module
+            // variable, as at file scope; `#Persist` above it keeps it across a
+            // `jet dev` reload.
+            if changeable_name_ahead(^state, 0) {
+                value: parse_module_variable(^state, modifiers) ?? return ParsedItemOrImport{item: None, handled: true}
+                return ParsedItemOrImport{item: Val(foundation.Item.Const{value: value}), handled: true}
+            }
+        }
+        else -> {}
     }
     ParsedItemOrImport{item: None, handled: false}
 }
@@ -2565,15 +2584,16 @@ parse_param_list: fn(state: ^State) -> [foundation.Param] {
 parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required: Bool) -> ParsedFunction {
     start: bump(^state)
     name: expect_name(^state, "after `fn`")
-    ^func_name: value2(state, name)
+    ^func_sym: name.decoded.copy()
     ^func_name_span: name.span.copy()
     if current_kind(^state) == lexer.TOKEN_DOT {
         bump(^state)
         method: expect_name(^state, "after `.` in a method name")
-        owner_name: func_name
-        func_name = value2(state, method)
+        owner_name: value2(state, name)
+        method_name: value2(state, method)
+        func_sym = method.decoded.copy()
         func_name_span = method.span.copy()
-        add_error_code(^state, "E0003", cover(name.span, method.span), "`{owner_name}.{func_name}: fn` is not valid method syntax", "methods are declared inside the type's body or in an `impl {owner_name} {{ … }}` block", "write `impl {owner_name} {{ {func_name}: fn(...) {{ ... }} }}` or move `{func_name}` into `{owner_name}`'s body")
+        add_error_code(^state, "E0003", cover(name.span, method.span), "`{owner_name}.{method_name}: fn` is not valid method syntax", "methods are declared inside the type's body or in an `impl {owner_name} {{ … }}` block", "write `impl {owner_name} {{ {method_name}: fn(...) {{ ... }} }}` or move `{method_name}` into `{owner_name}`'s body")
     }
     type_params: parse_type_params(^state)
     // S83: one bare variant head, `Circle(r: Float)` or `Empty()`, in place
@@ -2582,8 +2602,21 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     // and reports the missing type, not a variant head.
     ^head_pattern: foundation.PatternNode?{None}
     ^params: [foundation.Param]{}
+    head_is_variant: if current_kind(^state) == lexer.TOKEN_LPAREN && kind_at(^state, 1) == lexer.TOKEN_IDENT {
+        if kind_at(^state, 2) == lexer.TOKEN_LPAREN {
+            true
+        } else if kind_at(^state, 2) == lexer.TOKEN_RPAREN {
+            t1: lookahead(^state, 1)
+            fb1: decoded_first_byte(state, t1)
+            fb1 >= 65 && fb1 <= 90
+        } else {
+            false
+        }
+    } else {
+        false
+    }
     if {
-        current_kind(^state) == lexer.TOKEN_LPAREN && kind_at(^state, 1) == lexer.TOKEN_IDENT && (kind_at(^state, 2) == lexer.TOKEN_LPAREN || (kind_at(^state, 2) == lexer.TOKEN_RPAREN && pascal_name(value_at(^state, 1)))) -> {
+        head_is_variant -> {
             bump(^state)
             variant: expect_name(^state, "for a multi-head variant")
             ^pattern_end: variant.span.end
@@ -2598,9 +2631,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
                     bindings.push(foundation.PatSlot.Bind{name: param.name.copy(), span: param.name_span.copy()})
                 }
             }
-            variant_variant: value2(state, variant)
-            interned_name_1354_0: intern(^state, variant_variant)
-            head_pattern = Val(views.ast_add_pattern_variant(^state.ast[0], interned_name_1354_0, bindings, false, foundation.Span{start: variant.span.start, end: pattern_end}))
+            head_pattern = Val(views.ast_add_pattern_variant(^state.ast[0], variant.decoded.copy(), bindings, false, foundation.Span{start: variant.span.start, end: pattern_end}))
         }
         else -> { params = parse_param_list(^state) }
     }
@@ -2608,8 +2639,11 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     // method may not take either name (E0436); a module function keeps it
     // (`files.move(from, to)`). `place.in_place()` is the compiler's own write
     // window, so no method or function may be named `in_place`.
-    in_place: func_name == "in_place"
-    if in_place || ((func_name == "copy" || func_name == "move") && params.len() > 0 && params[0].name == names_mod.NAME_SELF) {
+    func_fb: name_first_byte(state, func_sym)
+    func_len: name_byte_len(state, func_sym)
+    in_place: func_fb == 105 && func_len == 8 && name_is(state, func_sym, "in_place")
+    if in_place || (func_len == 4 && (func_fb == 99 || func_fb == 109) && params.len() > 0 && params[0].name == names_mod.NAME_SELF && (name_is(state, func_sym, "copy") || name_is(state, func_sym, "move"))) {
+        func_name: name_text2(state, func_sym)
         kind: if in_place { "function" } else { "method" }
         verb: if func_name == {
             "copy" -> "copy of"
@@ -2623,7 +2657,16 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     ^return_type: signature.return_type.copy()
     ^return_type_span: signature.return_type_span.copy()
     declared_effects: signature.effects
-    declared_return_view: parse_opt_declared_view_from(^state, view_owner_names(state, params))
+    declared_return_view: if current_kind(^state) == lexer.TOKEN_IDENT {
+        cur_tok: current2(^state)
+        if decoded_first_byte(state, cur_tok) == 102 && name_byte_len(state, cur_tok.decoded) == 4 {
+            parse_opt_declared_view_from(^state, view_owner_names(state, params))
+        } else {
+            None
+        }
+    } else {
+        None
+    }
     // An effect row comes right after the parameters; one after the result
     // is not a signature form, so it gets the generic parse error.
     if declared_effects == None && !signature.plain_arrow && func_effect_starts_here(^state) {
@@ -2643,21 +2686,16 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
             return_type_span = Val(parsed.span.copy())
         }
     }
-    guest_import: loop applied in modifiers.markers {
-        if marker_is_c_guest_import(state, applied) {
-            break true
+    ^guest_import: false
+    ^service_import: false
+    ^is_ffi: false
+    if modifiers.markers.len() > 0 {
+        loop applied in modifiers.markers {
+            if !guest_import && marker_is_c_guest_import(state, applied) { guest_import = true }
+            if !service_import && marker_spells_service_import(state.ast[0], state.ast[0], applied) && marker_hook(state, applied) != None { service_import = true }
+            if !is_ffi && marker_is_hook(state, applied, marker_hooks.MarkerHook.FFI) { is_ffi = true }
         }
-    } ?? false
-    service_import: loop applied in modifiers.markers {
-        if marker_spells_service_import(state.ast[0], state.ast[0], applied) && marker_hook(state, applied) != None {
-            break true
-        }
-    } ?? false
-    is_ffi: loop applied in modifiers.markers {
-        if marker_is_hook(state, applied, marker_hooks.MarkerHook.FFI) {
-            break true
-        }
-    } ?? false
+    }
     // (card #4512): a named function has one arrow, before its result, and a
     // braced body. A body `->` after the result, or an expression right after
     // the arrow, is E0080 and recovers to the same body. An `#FFI` function's
@@ -2684,6 +2722,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
         if {
             function_body_missing(^state) -> {
                 missing: current2(^state).span
+                func_name: name_text2(state, func_sym)
                 add_error_code(^state, "E0081", missing, "`{func_name}: fn` has no body", "Jet functions are defined, not declared: a signature without `{{ … }}` is not a complete function. Host and FFI cells use `#Import` / `#FFI` with their required body form.", "Add a `{{ … }}` block.")
             }
             else -> {
@@ -2699,7 +2738,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
         }
     }
     ^signature_end: lookahead(^state, -1).span
-    ^func: items_mod.ast_func(intern(^state, func_name), func_name_span, start.span)
+    ^func: items_mod.ast_func(func_sym.copy(), func_name_span, start.span)
     func.is_pub = modifiers.is_pub
     func.is_package_pub = modifiers.is_package_pub
     func.is_comptime = modifiers.is_comptime
@@ -2731,22 +2770,28 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
             outer_depth: state.inbody_marker_depth
             outer_len: state.inbody_markers.len()
             state.inbody_marker_depth = state.block_depth + 1
-            body: parse_callable_body(^state, return_type_has_value(return_type), return_type_has_value(return_type))
+            has_ret_val: return_type_has_value(return_type)
+            body: parse_callable_body(^state, has_ret_val, has_ret_val)
             state.inbody_marker_depth = outer_depth
-            ^reversed_inside: [foundation.Marker]{}
-            loop state.inbody_markers.len() > outer_len {
-                marker: state.inbody_markers.pop() ?? break
-                reversed_inside.push(marker)
-            }
-            ^inside: [foundation.Marker]{}
-            loop reversed_inside.len() > 0 {
-                marker: reversed_inside.pop() ?? break
-                inside.push(marker)
-            }
             func.body = body.statements.copy()
             func.span = cover(modifiers.start_span, body.span)
-            merged: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, body.span.end - 1, "function `{func_name}`")
-            func.markers = drop_body_shaping_lines(^state, merged)
+            if state.inbody_markers.len() > outer_len {
+                ^reversed_inside: [foundation.Marker]{}
+                loop state.inbody_markers.len() > outer_len {
+                    marker: state.inbody_markers.pop() ?? break
+                    reversed_inside.push(marker)
+                }
+                ^inside: [foundation.Marker]{}
+                loop reversed_inside.len() > 0 {
+                    marker: reversed_inside.pop() ?? break
+                    inside.push(marker)
+                }
+                func_name: name_text2(state, func_sym)
+                merged: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, body.span.end - 1, "function `{func_name}`")
+                func.markers = drop_body_shaping_lines(^state, merged)
+            } else if modifiers.markers.len() > 0 {
+                func.markers = drop_body_shaping_lines(^state, modifiers.markers.copy())
+            }
             has_body = true
         }
         else -> {
@@ -2756,6 +2801,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
             }
             if body_required && !has_body && !value_body && !service_import {
                 body_span: current2(^state).span
+                func_name: name_text2(state, func_sym)
                 add_error_code(^state, "E0081", body_span, "`{func_name}: fn` has no body", "Jet functions are defined, not declared: a signature without `{{ … }}` is not a complete function. Host and FFI cells use `#Import` / `#FFI` with their required body form.", "Add a `{{ … }}` block.")
             }
             if current_kind(^state) == lexer.TOKEN_SEMI { signature_end = bump(^state).span }
@@ -2768,9 +2814,11 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
         inferred: written_err_inferred(func.return_type)
         if inferred != None { func.return_type = inferred }
     }
-    // copy: the markers are read while the function they mark is updated.
-    markers: func.markers.copy()
-    apply_function_markers(^state, ^func, markers)
+    if func.markers.len() > 0 {
+        // copy: the markers are read while the function they mark is updated.
+        markers: func.markers.copy()
+        apply_function_markers(^state, ^func, markers)
+    }
     if guest_import && !is_ffi { bind_guest_import_symbol(^state, ^func) }
     if service_import { bind_service_import_symbol(^state, ^func, has_body || value_body) }
     ParsedFunction{value: func, has_body: has_body}
@@ -2890,17 +2938,19 @@ parse_callable_result: fn(state: ^State) -> ParsedCallableResult {
     ^effect_edit_replaces_arrow: false
     if {
         effects.effects != None -> {
-            result = if result_type_follows_arrow(^state) { Val(parse_type(^state, 0)) } else { parse_unit_fallible_return(^state) }
+            parsed_ret: try_parse_result_type_after_arrow(^state)
+            result = if parsed_ret == .Val(rt) { Val(rt.copy()) } else { parse_unit_fallible_return(^state) }
         }
         at_unified_arrow(^state) -> {
             before: state.position
             arrow_tok: bump(^state)
+            parsed_ret: try_parse_result_type_after_arrow(^state)
             if {
-                result_type_follows_arrow(^state) -> {
+                parsed_ret == .Val(rt) -> {
                     plain_arrow = true
                     effect_edit_span = Val(arrow_tok.span.copy())
                     effect_edit_replaces_arrow = true
-                    result = Val(parse_type(^state, 0))
+                    result = Val(rt.copy())
                 }
                 else -> {
                     result = parse_unit_fallible_return(^state)
@@ -3194,7 +3244,7 @@ parse_struct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.St
         }
         member_start: state.position
         ^member_modifiers: parse_item_modifiers(^state, false)
-        if member_ahead(^state) {
+        if kind_at(^state, 1) == lexer.TOKEN_LBRACE && member_ahead(^state) {
             type_name_value: value2(state, name)
             member: parse_states_member(^state, type_name_value, name.span)
             if value.state == {
@@ -3250,13 +3300,21 @@ parse_struct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.St
     }
     close: expect(^state, lexer.TOKEN_RBRACE, "`}}` after struct fields")
     value.span = cover(modifiers.start_span, close.span)
-    interp_name_2615_0: name_text2(state, value.name)
-    markers: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "struct `{interp_name_2615_0}`")
-    value.cap = type_fx_cap(^state, markers, name_text2(state, value.name), "type")
+    markers: if inside.len() > 0 {
+        interp_name_2615_0: name_text2(state, value.name)
+        merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "struct `{interp_name_2615_0}`")
+    } else {
+        modifiers.markers.copy()
+    }
+    if markers.len() > 0 {
+        value.cap = type_fx_cap(^state, markers, name_text2(state, value.name), "type")
+    }
     apply_struct_markers(^state, ^value, markers, modifiers.grouped_markers)
     finish_marker_struct(^state, ^value)
     finish_fact_struct(^state, ^value)
-    value.effect_impl = finish_effect_type(^state, name_text2(state, value.name), value.name_span, value.effect_impl, [foundation.Variant]{})
+    if value.effect_impl != None {
+        value.effect_impl = finish_effect_type(^state, name_text2(state, value.name), value.name_span, value.effect_impl, [foundation.Variant]{})
+    }
     value
 }
 
@@ -3291,7 +3349,7 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
             if parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if member_ahead(^state) {
+        if kind_at(^state, 1) == lexer.TOKEN_LBRACE && member_ahead(^state) {
             member: parse_states_member(^state, name_text2(state, value.name), value.name_span)
             if value.state == {
                 .None -> { value.state = Val(member) }
@@ -3391,12 +3449,20 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
     // Attach type markers, as for structs: markers, derives, serde markers,
     // the package auto-derive default and Linear/MustUse, applied once the
     // body (and every marker line in it) is read.
-    interp_name_2747_0: name_text2(state, value.name)
-    markers: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "enum `{interp_name_2747_0}`")
-    value.cap = type_fx_cap(^state, markers, name_text2(state, value.name), "type")
-    ^_: layout_marker_fact(^state, markers, modifiers.grouped_markers, true)
+    markers: if inside.len() > 0 {
+        interp_name_2747_0: name_text2(state, value.name)
+        merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "enum `{interp_name_2747_0}`")
+    } else {
+        modifiers.markers.copy()
+    }
+    if markers.len() > 0 {
+        value.cap = type_fx_cap(^state, markers, name_text2(state, value.name), "type")
+        ^_: layout_marker_fact(^state, markers, modifiers.grouped_markers, true)
+    }
     apply_enum_type_markers(^state, ^value, markers)
-    value.effect_impl = finish_effect_type(^state, name_text2(state, value.name), value.name_span, value.effect_impl, value.variants)
+    if value.effect_impl != None {
+        value.effect_impl = finish_effect_type(^state, name_text2(state, value.name), value.name_span, value.effect_impl, value.variants)
+    }
     value
 }
 
@@ -3849,7 +3915,7 @@ parse_impl: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Item
             if parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if member_ahead(^state) {
+        if kind_at(^state, 1) == lexer.TOKEN_LBRACE && member_ahead(^state) {
             _: refuse_states_member(^state, "impl")
             skip
         }

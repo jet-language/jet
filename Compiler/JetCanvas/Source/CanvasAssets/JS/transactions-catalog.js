@@ -241,6 +241,7 @@
     }
     const projectRename = ["rename_binding", "rename_function"].includes(body.op)
       && latestProject
+      && latestProject.mode !== "single_file"
       && latestProject.project_revision;
     const beforeSource = latestDoc && latestDoc.source_text;
     const request = Object.assign({}, body);
@@ -295,7 +296,11 @@
           }
           return { ok: false, json: result.json };
         }
-        if (result.json.protocol === "jet.canvas.action") {
+        if (sourceId !== currentCanvasSourceId()) {
+          window.__jetCanvasLastTxResult = result.json;
+          return result;
+        }
+        if (result.json.protocol === "jet.canvas.action" || result.json.protocol === "jet.canvas.preview" || result.json.preview === true) {
           window.__jetCanvasLastTxResult = result.json;
           searchState.results = [];
           searchState.spans = [];
@@ -345,7 +350,7 @@
           }
           latestDoc = Object.assign({}, latestDoc, {
             revision: result.json.revision,
-            source_text: result.json.source_text || latestDoc.source_text
+            source_text: result.json.source_text ?? latestDoc.source_text
           });
         }
         if (body.op === "replace_source" && body.source_edit) setSourceEditMode(false);
@@ -370,6 +375,10 @@
 
   function restoreSource(source, redoEntry, undoEntry, action) {
     if (!latestDoc || typeof source !== "string") return;
+    if ((redoEntry && redoEntry.after !== latestDoc.source_text) || (undoEntry && undoEntry.before !== latestDoc.source_text)) {
+      showToast("History belongs to a different revision. Reload before retrying.", { isError: true });
+      return { ok: false, kind: "conflict" };
+    }
     const txUrl = window.__JET_CANVAS_TX__ || ((window.__JET_CANVAS_BASE__ || "/canvas") + "/transaction");
     const request = { schema_version: 1, op: "replace_source", revision: latestDoc.revision, source, undo_restore: action || "restore" };
     if (typeof canvasClientId === "function") request.client_id = canvasClientId();
@@ -377,14 +386,12 @@
     if (sourceId) request.source_id = sourceId;
     window.__jetCanvasLastTx = request;
     window.__jetCanvasLastTxResult = null;
+    let accepted = false;
     return fetch(txUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request) })
       .then((r) => r.json().then((j) => ({ ok: r.ok, json: canvasPayload(j) })))
       .then((result) => {
         window.__jetCanvasLastTxResult = result.json;
         if (!result.ok) {
-          if (redoEntry) pushHistory(undoStack, redoEntry);
-          if (undoEntry) pushHistory(redoStack, undoEntry);
-          persistHistory();
           if (!acceptDiagnosticsPayload(result.json, action || "Restore")) {
             const message = String(result.json && result.json.message || ((action || "Restore") + " rejected"));
             const stale = result.json && result.json.kind === "conflict";
@@ -398,6 +405,13 @@
           }
           return { ok: false, json: result.json };
         }
+        accepted = true;
+        if (sourceId !== currentCanvasSourceId() || !latestDoc || request.revision !== latestDoc.revision) return result;
+        // Move the cursor only after acceptance. A failed reprojection is
+        // not a failed save and must not enqueue the entry a second time.
+        if (redoEntry) pushHistory(redoStack, undoStack.pop());
+        if (undoEntry) pushHistory(undoStack, redoStack.pop());
+        persistHistory();
         if (latestDoc && result.json.revision) {
           if (result.json.revision !== latestDoc.revision) {
             releaseDebugSession(debugSessionSnapshot());
@@ -406,7 +420,7 @@
           }
           latestDoc = Object.assign({}, latestDoc, {
             revision: result.json.revision,
-            source_text: result.json.source_text || latestDoc.source_text
+            source_text: result.json.source_text ?? source
           });
         }
         clearSourceDraft();
@@ -414,9 +428,6 @@
         renderSearchResults();
         pasteRenameChips = [];
         pasteRenameChipsExpanded = false;
-        if (redoEntry) pushHistory(redoStack, redoEntry);
-        if (undoEntry) pushHistory(undoStack, undoEntry);
-        persistHistory();
         clearDiagnosticsForRevision(result.json.revision);
         showToast((action || "Restore") + ": " + ((redoEntry || undoEntry || {}).label || "source"));
         loadSourceControl();
@@ -425,9 +436,10 @@
         });
       })
       .catch((e) => {
-        if (redoEntry) pushHistory(undoStack, redoEntry);
-        if (undoEntry) pushHistory(redoStack, undoEntry);
-        persistHistory();
+        if (accepted) {
+          showToast("Source restored; reload to refresh the graph", { isError: true });
+          return { ok: true, refreshError: e };
+        }
         const failure = { ok: false, kind: "io", message: String(e) };
         window.__jetCanvasLastTxResult = failure;
         setCanvasState(navigator.onLine === false ? "offline" : "error", navigator.onLine === false ? "Offline" : "Restore failed", "Jet source was not changed. Undo history was preserved. Retry when the connection is ready.", [
@@ -443,7 +455,7 @@
 
   function undoTransaction() {
     if (historyRequest) return historyRequest;
-    const entry = undoStack.pop();
+    const entry = undoStack.at(-1);
     if (!entry) return showToast("Nothing to undo");
     historyRequest = Promise.resolve(restoreSource(entry.before, entry, null, "Undo"))
       .finally(() => { historyRequest = null; });
@@ -452,7 +464,7 @@
 
   function redoTransaction() {
     if (historyRequest) return historyRequest;
-    const entry = redoStack.pop();
+    const entry = redoStack.at(-1);
     if (!entry) return showToast("Nothing to redo");
     historyRequest = Promise.resolve(restoreSource(entry.after, null, entry, "Redo"))
       .finally(() => { historyRequest = null; });
@@ -753,6 +765,7 @@
           source: action.source || "",
           command: action.command || [],
           authority: action.authority || [],
+          touched_files: action.touched_files || [],
           writes: action.writes || "none",
           requires_confirmation: !!action.requires_confirmation,
           available: action.available !== false,

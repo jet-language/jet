@@ -1,0 +1,228 @@
+package: {
+    name: "core.plan"
+    version: "0.0.1"
+    edition: "2026"
+    description: "Recorded effects, dependencies and undo reach of a program run."
+    license: "MIT"
+    outputs: {
+        plan: .Library{ entry: preview }
+    }
+}
+
+use {
+    crypto: core.crypto
+    json: core.encoding.json
+}
+
+/// How a captured operation changes its target. A missing target is not an
+/// empty regular file; its fingerprint has `exists` false.
+#Codable
+ChangeKind: enum {
+    Create,
+    Replace,
+    Append,
+    Delete,
+    Rename,
+    MakeDir,
+    RemoveDir,
+    Link,
+    SetMode,
+    ToolchainSwitch,
+}
+
+/// A no-follow observation. `digest` is lowercase hexadecimal; an empty
+/// digest denotes an identity-only observation, never a wildcard for bytes.
+#Codable
+Fingerprint: struct {
+    exists: Bool,
+    kind: String,
+    device: Int,
+    inode: Int,
+    modified_ns: Int,
+    mode: Int,
+    size: Int,
+    digest: String,
+}
+
+/// A read dependency, including the source and held parent directories.
+#Codable
+Premise: struct {
+    effect: String,
+    target: String,
+    observed: Fingerprint,
+}
+
+/// One net change per absolute target. Blob names are relative to the
+/// private plan blob directory. Payloads never appear in the public plan.
+#Codable
+PlanChange: struct {
+    target: String,
+    kind: ChangeKind,
+    before: Fingerprint,
+    after: Fingerprint,
+    blob: String?,
+    steps: [Int],
+}
+
+/// `change` indexes Plan.changes. Turns are ordered, not necessarily
+/// consecutive: other recorded inputs and synchronization take turns too.
+#Codable
+PlanStep: struct {
+    turn: Int,
+    effect: String,
+    leaf: String,
+    call_path: [String],
+    change: Int,
+}
+
+/// The first operation which could not be recorded. Even an otherwise
+/// useful partial trace with a stop can never be applied.
+#Codable
+PlanStop: struct {
+    effect: String,
+    leaf: String,
+    target: String,
+    reason: String,
+    call_path: [String],
+}
+
+/// `irreversible` indexes steps, not changes. The static rights and tool
+/// annotations describe possible effects, distinct from the observed steps.
+#Codable
+PlanReach: struct {
+    irreversible: [Int],
+    adds: [String],
+    replaces: [String],
+    tool_annotations: [String:Bool],
+}
+
+/// Version 1 `.jetplan` is canonical UTF-8 JSON. Its digest is SHA-256 of
+/// the same encoding with `digest` empty. This detects corruption, not
+/// authority: the invoker still authorizes every change independently.
+#Codable
+Plan: struct {
+    format: Int,
+    hash: String,
+    digest: String,
+    command: String,
+    build: String,
+    argv: [String],
+    cwd: String,
+    confined: Bool,
+    steps: [PlanStep],
+    changes: [PlanChange],
+    premises: [Premise],
+    stop: PlanStop?,
+    reach: PlanReach,
+}
+
+priv canonical: fn(value: Plan) -> String Err! {
+    text: json.to_string(value.encode()) !! return Err("plan cannot be encoded")
+    Ok(text)
+}
+
+/// Validate references before any consumer follows a step or blob index.
+validate: fn(value: Plan) -> Bool Err! {
+    if value.format != 1 { return Err("unknown plan format {value.format}") }
+    if value.hash != "sha256" { return Err("unknown plan hash {value.hash}") }
+    if value.command.is_empty() || value.build.is_empty() || value.cwd.is_empty() { return Err("missing program identity") }
+    if value.stop == .Val(stop) {
+        if stop.effect.is_empty() || stop.leaf.is_empty() || stop.call_path.len() == 0 || stop.reason.is_empty() {
+            return Err("incomplete stop description")
+        }
+    }
+    ^targets: [String:Bool]{}
+    ^seen: [Bool]{}
+    ^last: -1
+    loop (i, step) in value.steps {
+        if step.turn <= last || step.change < 0 || step.change >= value.changes.len() { return Err("invalid turn or change at step {i}") }
+        if step.effect.is_empty() || step.leaf.is_empty() || step.call_path.len() == 0 { return Err("missing effect or call path at step {i}") }
+        last = step.turn
+        seen.push(false)
+    }
+    loop (i, change) in value.changes {
+        if change.target.is_empty() || targets.get(change.target) != None || change.steps.len() == 0 { return Err("missing or duplicate change: {change.target}") }
+        targets[change.target.copy()] = true
+        if change.blob == .Val(name) {
+            if name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") { return Err("invalid blob name for {change.target}") }
+        }
+        loop index in change.steps {
+            if index < 0 || index >= seen.len() || seen[index] || value.steps[index].change != i { return Err("invalid step for {change.target}") }
+            seen[index] = true
+        }
+    }
+    if seen.contains(false) { return Err("unclaimed plan step") }
+    loop index in value.reach.irreversible {
+        if index < 0 || index >= seen.len() { return Err("invalid undo reach") }
+    }
+    Ok(true)
+}
+
+/// Seal a complete or stopped trace without running the target or writing files.
+seal: fn(value: Plan) -> String Err! {
+    _: validate(value)!
+    ^copy: value.copy()
+    copy.digest = ""
+    body: canonical(copy)!
+    copy.digest = crypto.sha256(body.bytes()).hex()
+    if body.bytes().len() > 16777216 - 64 { return Err("plan exceeds 16 MiB") }
+    Ok(canonical(copy)!)
+}
+
+/// Read only the sealed representation, including the exact field set.
+open: fn(text: String) -> Plan Err! {
+    if text.bytes().len() > 16777216 { return Err("plan exceeds 16 MiB") }
+    value: json.decode<Plan>(text) !! return Err("invalid plan JSON")
+    expected: seal(value)!
+    if expected != text { return Err("plan digest or encoding mismatch") }
+    Ok(value)
+}
+
+/// A pure, ordered preview for humans and tool runners.
+preview: fn(value: Plan) -> String Err! {
+    _: validate(value)!
+    ^lines: [String]{}
+    loop (i, step) in value.steps {
+        target: value.changes[step.change].target
+        undo: if value.reach.irreversible.contains(i) { " (cannot undo)" } else { "" }
+        lines.push("{step.turn} {step.effect} {step.leaf} {target}{undo} via {step.call_path.join(" -> ")}")
+    }
+    if value.stop == .Val(stop) {
+        lines.push("incomplete: {stop.effect} {stop.leaf} {stop.target}: {stop.reason} via {stop.call_path.join(" -> ")}")
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Apply consumes recorded bytes, never argv or a fresh execution.
+require_complete: fn(value: Plan, command: String) -> Bool Err! {
+    _: validate(value)!
+    if value.command != command { return Err("plan is for {value.command}, not {command}") }
+    if value.stop == .Val(stop) { return Err("incomplete plan: {stop.effect} {stop.leaf} {stop.target}: {stop.reason}") }
+    if !value.confined { return Err("unconfined recording cannot be applied") }
+    Ok(true)
+}
+
+#Test("run_plan_roundtrip") {
+    before: Fingerprint{exists: true, kind: "file", device: 1, inode: 2, modified_ns: 42, mode: 420, size: 1, digest: crypto.sha256("a".bytes()).hex()}
+    ^after: before.copy()
+    after.digest = crypto.sha256("b".bytes()).hex()
+    change: PlanChange{target: "/project/data", kind: .Replace, before: before, after: after, blob: Val("data"), steps: [Int]{0}}
+    step: PlanStep{turn: 3, effect: "FS.Replace", leaf: "write", call_path: [String]{"run main.jet:2"}, change: 0}
+    reach: PlanReach{irreversible: [Int]{0}, adds: [String]{}, replaces: [String]{"data"}, tool_annotations: [String:Bool]{}}
+    ^plan: Plan{format: 1, hash: "sha256", digest: "", command: "run", build: "tool", argv: [String]{}, cwd: "/project", confined: true, steps: [PlanStep]{step}, changes: [PlanChange]{change}, premises: [Premise]{}, stop: None, reach: reach}
+    text: seal(plan) !! panic("{err}")
+    decoded: open(text) !! panic("{err}")
+    assert_eq(preview(decoded) !! panic("{err}"), "3 FS.Replace write /project/data (cannot undo) via run main.jet:2")
+    assert(require_complete(decoded, "run") !! panic("{err}"))
+    assert(require_complete(decoded, "fix") == .Err(_))
+    assert(open(text.replace("data", "other")) == .Err(_))
+    plan.stop = Val(PlanStop{effect: "Exec", leaf: "spawn", target: "tool", reason: "not replayable", call_path: [String]{"run main.jet:3"}})
+    stopped: open(seal(plan) !! panic("{err}")) !! panic("{err}")
+    assert(require_complete(stopped, "run") == .Err(_))
+    assert((preview(stopped) !! panic("{err}")).contains("not replayable"))
+    plan.changes[0].blob = Val("../escape")
+    assert(seal(plan) == .Err(_))
+    plan.changes[0].blob = Val("data")
+    plan.steps[0].change = 1
+    assert(seal(plan) == .Err(_))
+}

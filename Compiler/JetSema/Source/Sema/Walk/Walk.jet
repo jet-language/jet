@@ -36,13 +36,31 @@ expr_here: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] == {
         .Ident -> {
+            if tables.expr_a[row] == names_mod.NAME_INTERNAL_TABLE_SUBJECT.id && body.table_expr != U32{0} { return Int{body.table_row} }
             name: Int{tables.expr_a[row]}
             slot: Int{body.name_local[name]}
             if slot == 0 {
                 decl: file_decl(program, file, U32{name})
                 if decl & U32{7} == DECL_CONST { return node_const(^body, program, decl, node) }
-                if decl == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "None" { return node_add(^body, NODE_VALUE, TYPE_ABSENT, U32{0}, U32{0}, node) }
-                return refuse(^body, 15)
+                if decl == U32{0} {
+                    text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]})
+                    if text == "None" { return node_add(^body, NODE_VALUE, TYPE_ABSENT, U32{0}, U32{0}, node) }
+                    // Generated identifiers can carry a qualified constant as one name.
+                    if text.split_once(".") == .Val(parts) {
+                        base: names_mod.name_find(names, parts.before) ?? return refuse(^body, 1501)
+                        if body.name_local[Int{base.id}] != U32{0} { return refuse(^body, 1502) }
+                        if parts.after.split_once(".") == .Val(tail) {
+                            owner: decl_written(program, file, names, "{parts.before}.{tail.before}")
+                            case_name: names_mod.name_find(names, tail.after) ?? return refuse(^body, 1503)
+                            return ident_case(^body, program, owner, case_name.id, node)
+                        }
+                        member: names_mod.name_find(names, parts.after) ?? return refuse(^body, 1504)
+                        qualified: constant_member(program, file, base.id, member.id)
+                        if qualified & U32{7} == DECL_CONST { return node_const(^body, program, qualified, node) }
+                        if qualified == U32{0} { return ident_case(^body, program, file_decl(program, file, base.id), member.id, node) }
+                    }
+                }
+                return refuse(^body, 15050 + Int{decl & U32{7}})
             }
             flags: body.local_flags[slot - 1]
             if flags & LOCAL_OPTION_TESTED != U8{0} {
@@ -52,7 +70,7 @@ expr_here: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             // A function is only called or handed on (fn_given).
             if body.fn_names && program.type_kind[Int{body.local_type[slot - 1]}] == KIND_FN { return refuse(^body, 592) }
             // An error whose type only the whole program tells (Errors.jet, caught).
-            if body.local_type[slot - 1] == TYPE_ERR_INFERRED { return refuse(^body, 493) }
+            if body.local_type[slot - 1] == TYPE_ERR_INFERRED { return refuse(^body, if flags & LOCAL_BORROWED != U8{0} { 49301 } else { 49302 }) }
             body.local_flags[slot - 1] = flags | LOCAL_READ
             return node_add(^body, NODE_LOCAL, body.local_type[slot - 1], U32{slot - 1}, U32{0}, node)
         }
@@ -83,11 +101,46 @@ expr_here: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
             if body.node_type[operand] != TYPE_BOOL { return refuse(^body, 17) }
             return node_add(^body, NODE_VALUE, TYPE_BOOL, U32{operand}, U32{1}, node)
         }
-        .Binary -> { return expr_binary(^body, ^program, file, names, tables, row, node, want) }
+        .Binary -> {
+            // Both tests borrow from the same local. The second pattern must
+            // bind the same names and types in order, including text payloads.
+            // Only a whole guard makes them visible to the guarded scope.
+            base: Int{tables.expr_a[row]}
+            last: body.stmt_kind.len() - 1
+            if tables.extra[base] == OP_OR && last >= 0 && body.stmt_kind[last] == STMT_IF && bare(tables, body.stmt_value[last]) == node {
+                lhs: tables.extra[base + 1]
+                rhs: tables.extra[base + 2]
+                l: Int{lhs - tables.expr_base}
+                r: Int{rhs - tables.expr_base}
+                if tables.expr_tag[l] == .PatternTest && tables.expr_tag[r] == .PatternTest {
+                    a: Int{tables.expr_a[l] - tables.expr_base}
+                    b: Int{tables.expr_a[r] - tables.expr_base}
+                    if tables.expr_tag[a] == .Ident && tables.expr_tag[b] == .Ident && tables.expr_a[a] == tables.expr_a[b] && body.name_local[Int{tables.expr_a[a]}] != U32{0} {
+                        mark: body.local_name.len()
+                        left: pattern_value(^body, ^program, file, names, tables, lhs)
+                        if left < 0 { return -1 }
+                        loop slot in mark..<body.local_name.len() {
+                            if !plain_value(body, body.local_type[slot]) && body.local_type[slot] != TYPE_STRING { return refuse(^body, 37) }
+                        }
+                        outer: apart(^body)
+                        body.same_next = mark
+                        right: pattern_value(^body, ^program, file, names, tables, rhs)
+                        matched: body.same_next == body.local_name.len()
+                        body.same_next = -1
+                        body.block = outer
+                        if right < 0 { return -1 }
+                        if !matched { return refuse(^body, 155) }
+                        body.node_b[right] = U32{mark}
+                        return node_add(^body, NODE_BINARY + U8{21}, TYPE_BOOL, U32{left}, U32{right}, node)
+                    }
+                }
+            }
+            return expr_binary(^body, ^program, file, names, tables, row, node, want)
+        }
         .Field -> { return field_read(^body, ^program, file, names, tables, row, node) }
         .Index -> { return item_read(^body, ^program, file, names, tables, node) }
         .Call -> { return expr_call(^body, ^program, file, names, tables, row, node, want) }
-        .MethodCall -> { return expr_method(^body, ^program, file, names, tables, row, node) }
+        .MethodCall -> { return expr_method(^body, ^program, file, names, tables, row, node, want) }
         .EnumLit -> { return expr_case(^body, ^program, file, names, tables, row, node, want) }
         .Present -> {
             inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
@@ -114,29 +167,54 @@ expr_here: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         .Unit -> { return refuse(^body, 6) }
         .Copy -> { return refuse(^body, 23) }
         .Place -> {
-            if foundation.ast_dec_place_access(tables.expr_b[row]) != foundation.PlaceAccess.Take { return refuse(^body, 24) }
-            inner: tables.expr_a[row]
+            access: foundation.ast_dec_place_access(tables.expr_b[row])
+            if access == foundation.PlaceAccess.Write && node == body.binding_expr && want == TYPE_NONE {
+                // A read-only use of a field window can use the ordinary
+                // borrowed field binding. Keep the exclusive window check.
+                binding: Int{tables.stmt_a[Int{body.current_stmt - tables.stmt_base}]}
+                if tables.bindings[binding].name == names_mod.NAME_UNDERSCORE { return refuse(^body, 2401) }
+                field: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
+                if field < 0 { return -1 }
+                if body.node_kind[field] != NODE_FIELD || plain_value(body, body.node_type[field]) { return refuse(^body, 2401) }
+                ^root: field
+                loop body.node_kind[root] == NODE_FIELD { root = Int{body.node_a[root]} }
+                if body.node_kind[root] != NODE_LOCAL { return refuse(^body, 2401) }
+                changes(^body, field, 134)
+                body.windows.push(U32{body.local_name.len()})
+                body.windows.push(U32{field})
+                return field
+            }
+            if access != foundation.PlaceAccess.Take { return refuse(^body, 2401) }
+            inner: bare(tables, tables.expr_a[row])
             inner_tag: tables.expr_tag[Int{inner - tables.expr_base}]
-            if inner_tag != .Ident && inner_tag != .Field { return refuse(^body, 304) }
+            if inner_tag != .Ident && inner_tag != .Field { return refuse(^body, 3041) }
             place: expr(^body, ^program, file, names, tables, inner, want)
             if place < 0 { return -1 }
             ty: body.node_type[place]
-            kind: program.type_kind[Int{ty}]
-            ^base: place
-            loop body.node_kind[base] == NODE_FIELD { base = Int{body.node_a[base]} }
-            if body.node_kind[base] != NODE_LOCAL || ty == TYPE_ABSENT || kind == KIND_OPAQUE || kind == KIND_APPLY { return refuse(^body, 304) }
+            if ty == TYPE_ABSENT { return refuse(^body, 3041) }
             if plain_value(body, ty) {
                 body.extended_literal = true
                 return place
             }
+            ^base: place
+            loop body.node_kind[base] == NODE_FIELD { base = Int{body.node_a[base]} }
+            if body.node_kind[base] != NODE_LOCAL { return refuse(^body, 3041) }
             function: Int{body.function}
             param: Int{program.func_start[function]} + Int{body.node_a[base]}
-            if param < Int{program.func_start[function + 1]} && program.param_type[param] & PARAM_TAKE == U32{0} { return refuse(^body, 304) }
+            if param < Int{program.func_start[function + 1]} && program.param_type[param] & PARAM_TAKE == U32{0} { return refuse(^body, 3041) }
             takes(^body, place, 303)
             return node_add(^body, NODE_MOVE, ty, U32{place}, U32{0}, node)
         }
         .NoElse -> { return refuse(^body, 60) }
     }
+}
+
+// Same payload-free case as field_read, with the whole generated span.
+ident_case: fn(body: ^Body, program: Program, owner: U32, member: U32, node: U32) -> Int {
+    if owner & U32{7} != DECL_TYPE { return refuse(^body, 1506) }
+    variant: variant_row(program, owner >> 3, member)
+    if variant < 0 || program.payload_start[variant] != program.payload_start[variant + 1] { return refuse(^body, 1507) }
+    node_add(^body, NODE_VALUE, owner >> 3, U32{0}, U32{variant}, node)
 }
 
 // Reserve a contiguous slice before nested expressions can append children.
@@ -165,7 +243,11 @@ handed_at: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if given < 0 { return false }
     value: lifted(^body, program, tables, given, into)
     if value < 0 {
-        ^_: refuse(^body, 118)
+        // Trace both type families without depending on program-local type IDs.
+        from: body.node_type[given]
+        from_kind: if from < TYPE_USER { Int{from} } else { Int{TYPE_USER} + Int{program.type_kind[Int{from}]} }
+        into_kind: if into < TYPE_USER { Int{into} } else { Int{TYPE_USER} + Int{program.type_kind[Int{into}]} }
+        ^_: refuse(^body, 1180000 + 100 * from_kind + into_kind)
         return false
     }
     takes(^body, value, 119)
@@ -194,7 +276,7 @@ check: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable
     if left < 0 { return false }
     guards_told(^body, file, names, tables, statements, 0, statements.len(), U32{0})
     if body.windows.len() > 0 || body.opened.contains(WINDOW_BROKEN) {
-        ^_: refuse(^body, 24)
+        ^_: refuse(^body, if body.windows.len() > 0 { 2402 } else { 2403 })
         return false
     }
     if body.returns != TYPE_UNIT && left == 0 {
@@ -216,8 +298,18 @@ block: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable
         parent: body.current_stmt
         start: step_mark(body)
         body.current_stmt = list[index].id
-        ^left: statement(^body, ^program, file, names, tables, Int{list[index].id - tables.stmt_base}, tail && last, last)
+        row: Int{list[index].id - tables.stmt_base}
+        pending: body.pending_lint
+        ^left: statement(^body, ^program, file, names, tables, row, tail && last, last)
         body.current_stmt = parent
+        // L0534 needs an indexed store later in this same block. Only
+        // discharge this binding's own candidate, never a nested statement's.
+        if left == 0 && pending == 0 && body.pending_lint == 162 && tables.stmt_tag[row] == .Val && body.stmt_kind.len() == start.stmts + 1 && body.stmt_kind[start.stmts] == STMT_LET {
+            binding: Int{tables.stmt_a[row]}
+            if tables.bindings[binding].mutable && got_or(tables, Int{tables.bindings[binding].init.id - tables.expr_base}) && (!group_store_possible(tables, list, index + 1, first + count, tables.bindings[binding].name.id) || group_local_push(body, program, names, tables, list, index, first + count)) {
+                body.pending_lint = 0
+            }
+        }
         if left < 0 {
             if !body.silent || body.why != 0 { return -1 }
             step_back(^body, ^program, file, names, tables, Int{list[index].id - tables.stmt_base}, start)
@@ -233,6 +325,58 @@ block: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable
         if left > 0 { return if last || (tail && index + 2 == first + count && !body.stops && dead_value(names, tables, list[index], list[index + 1])) { 1 } else { refuse(^body, 161) } }
     }
     0
+}
+
+// A local map, immutable key and final push/store sequence meet the
+// full checker's stmt_map_group_moved exemption. No later read is possible.
+group_local_push: fn(body: Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], index: Int, end: Int) -> Bool {
+    if index + 3 != end { return false }
+    binding: Int{tables.stmt_a[Int{list[index].id - tables.stmt_base}]}
+    name: tables.bindings[binding].name.id
+    init: Int{tables.bindings[binding].init.id - tables.expr_base}
+    lookup: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: tables.extra[Int{tables.expr_a[init]}]})
+    if lookup.args.len() != 1 { return false }
+    map_row: Int{lookup.receiver.id - tables.expr_base}
+    key: Int{lookup.args[0].expr.id - tables.expr_base}
+    if tables.expr_tag[map_row] != .Ident || tables.expr_tag[key] != .Ident { return false }
+    map_slot: Int{body.name_local[Int{tables.expr_a[map_row]}]} - 1
+    key_slot: Int{body.name_local[Int{tables.expr_a[key]}]} - 1
+    func: Int{body.function}
+    if map_slot < Int{program.func_start[func + 1] - program.func_start[func]} || key_slot < 0 || body.local_flags[key_slot] & LOCAL_CHANGEABLE != U8{0} { return false }
+    map_ty: Int{body.local_type[map_slot]}
+    if program.type_kind[map_ty] != KIND_CORE || program.core_head[Int{program.type_row[map_ty]}] != program.heads.map { return false }
+    write: Int{list[index + 1].id - tables.stmt_base}
+    store: Int{list[index + 2].id - tables.stmt_base}
+    if tables.stmt_tag[write] != .Expr || tables.stmt_tag[store] != .Assign { return false }
+    if tables.expr_tag[Int{tables.stmt_a[write] - tables.expr_base}] != .MethodCall { return false }
+    call: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: tables.stmt_a[write]})
+    recv: Int{call.receiver.id - tables.expr_base}
+    if tables.expr_tag[recv] != .Ident || tables.expr_a[recv] != name || names_mod.name_text(names, call.method) != "push" || call.args.len() != 1 { return false }
+    arg: Int{call.args[0].expr.id - tables.expr_base}
+    if tables.expr_tag[arg] != .Ident || tables.expr_a[arg] == tables.expr_a[map_row] { return false }
+    base: Int{tables.stmt_a[store]}
+    target: Int{tables.extra[base] - tables.expr_base}
+    value: Int{tables.extra[base + 4] - tables.expr_base}
+    if tables.extra[base + 1] != U32{0} || tables.expr_tag[target] != .Index || tables.expr_tag[value] != .Place || foundation.ast_dec_place_access(tables.expr_b[value]) != foundation.PlaceAccess.Take { return false }
+    item: Int{tables.expr_a[value] - tables.expr_base}
+    at: Int{tables.expr_a[target]}
+    dest: Int{tables.extra[at] - tables.expr_base}
+    sub: Int{tables.extra[at + 1] - tables.expr_base}
+    tables.expr_tag[item] == .Ident && tables.expr_a[item] == name && tables.expr_tag[dest] == .Ident && tables.expr_a[dest] == tables.expr_a[map_row] && tables.expr_tag[sub] == .Ident && tables.expr_a[sub] == tables.expr_a[key]
+}
+
+// A necessary condition for stmt_map_group_store in Statements/Refutable.
+// Leave key, receiver and intervening writes to the full lint.
+group_store_possible: fn(tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, end: Int, name: U32) -> Bool {
+    loop index in first..<end {
+        row: Int{list[index].id - tables.stmt_base}
+        if tables.stmt_tag[row] != .Assign { skip }
+        base: Int{tables.stmt_a[row]}
+        if tables.extra[base + 1] != U32{0} || tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] != .Index { skip }
+        value: Int{tables.extra[base + 4] - tables.expr_base}
+        if tables.expr_tag[value] != .Ident || tables.expr_a[value] == name { return true }
+    }
+    false
 }
 
 // Where every column stands before a step, to take the step back.
@@ -341,6 +485,13 @@ step_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     changeable: if tables.bindings[binding].mutable { LOCAL_CHANGEABLE } else { U8{0} }
     if tables.bindings[binding].pattern != None {
         if tables.bindings[binding].pattern == .Val(.Tuple(elements, _)) {
+            loop element in elements {
+                name: if element.rename == .Val(rename) { rename.name.id } else { element.name.id }
+                if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if element.mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }
+            }
+            return
+        }
+        if tables.bindings[binding].pattern == .Val(.Struct(_, _, elements, _, _)) {
             loop element in elements {
                 name: if element.rename == .Val(rename) { rename.name.id } else { element.name.id }
                 if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if element.mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }

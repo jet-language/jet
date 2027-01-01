@@ -20,6 +20,7 @@ use {
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
     threads_mod: jet_foundation.threads
+    type_i_ds: jet_foundation.type_i_ds
 }
 
 WRITER_MIN_NODES_PER_THREAD: 1024
@@ -217,13 +218,19 @@ priv writer_task_scan_parts: fn(modules: [shared3.GraphModuleResult], inputs: [s
     out
 }
 
+// Whether parameter `param` of `node` is marked in `facts.task_params`, safe
+// when `facts.task_params[node]` was left empty for a skipped function.
+writer_param_is_set: fn(facts: WriterTaskFacts, node: Int, param: Int) -> Bool {
+    node >= 0 && node < facts.task_params.len() && param >= 0 && param < facts.task_params[node].len() && facts.task_params[node][param]
+}
+
 priv writer_task_report_site: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, site: WriterTaskSite, calls: shared3.EffectCallIndex, node_count: Int, row_fix: String, found: ^[foundation.Diagnostic], reported: ^[WriterTaskSite]) {
     ^param: ""
     if site.local >= 0 {
         if !writer_local_param_tasks(modules, facts, function, site.local, site.to_param, calls, node_count) { return }
         param = writer_local_param_name(function.tree, site.local, site.to_param)
     } else {
-        if !facts.task_params[site.to][site.to_param] { return }
+        if !writer_param_is_set(facts, site.to, site.to_param) { return }
         param = modules[facts.module_rows[site.to]].functions[facts.function_rows[site.to]].params[site.to_param].name.copy()
     }
     lambda_index: shared3.effect_pass_node_index(function.tree, site.value)
@@ -409,7 +416,7 @@ writer_task_param_index: fn(modules: [shared3.GraphModuleResult], facts: WriterT
     if module_index < 0 { return None }
     fn_row: facts.function_rows[node]
     param_count: modules[module_index].functions[fn_row].params.len()
-    if facts.task_params[node].len() != param_count { return None }
+    if facts.task_params.len() > 0 && facts.task_params[node].len() > 0 && facts.task_params[node].len() != param_count { return None }
     if arg.label == .Val(label) {
         loop (index, param) in modules[module_index].functions[fn_row].params {
             if param.public_label == label || param.name == label { return Val(index) }
@@ -428,8 +435,8 @@ writer_task_param_index: fn(modules: [shared3.GraphModuleResult], facts: WriterT
 // keeps, which no task may run however the local is passed.
 writer_bound_lambdas: fn(tree: foundation.Tree, confined: Bool) -> [WriterBound] {
     ^bound: [WriterBound]{}
-    loop statement in tree.stmts {
-        if statement == .Wide(slot) && tree.wide_stmts[slot] == .Let(local, _, init, _) {
+    loop wide_stmt in tree.wide_stmts {
+        if wide_stmt == .Let(local, _, init, _) {
             if local.mutable { skip }
             symbol: local.symbol_id ?? skip
             init_idx: shared3.effect_pass_node_index(tree, init)
@@ -496,8 +503,8 @@ writer_bound_at: fn(tree: foundation.Tree, writers: [WriterBound], id: Int) -> I
 // reads an immutable local bound to a lambda written in this body.
 writer_local_function: fn(tree: foundation.Tree, id: Int) -> Int? {
     read_symbol: writer_read_symbol(tree, id) ?? return None
-    loop statement in tree.stmts {
-        if statement == .Wide(slot) && tree.wide_stmts[slot] == .Let(local, _, init, _) {
+    loop wide_stmt in tree.wide_stmts {
+        if wide_stmt == .Let(local, _, init, _) {
             if local.mutable { skip }
             if local.symbol_id == .Val(bound_symbol) {
                 if bound_symbol != read_symbol { skip }
@@ -609,7 +616,7 @@ writer_local_param_tasks: fn(modules: [shared3.GraphModuleResult], facts: Writer
                 read_symbol: writer_read_symbol(function.tree, arg.value) ?? skip
                 if read_symbol != symbol { skip }
                 target: writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
-                if facts.task_params[callee.node][target] { return true }
+                if writer_param_is_set(facts, callee.node, target) { return true }
             }
         }
     }
@@ -651,7 +658,7 @@ writer_local_param_kept: fn(modules: [shared3.GraphModuleResult], facts: WriterT
                 read_symbol: writer_read_symbol(function.tree, arg.value) ?? skip
                 if read_symbol != symbol { skip }
                 target: writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
-                if facts.task_params[callee.node][target] { return true }
+                if writer_param_is_set(facts, callee.node, target) { return true }
                 shared3.effect_pass_mark_chain(function.tree, arg.value, ^safe)
             }
         }
@@ -786,7 +793,7 @@ priv writer_escape_report_site: fn(modules: [shared3.GraphModuleResult], facts: 
         if !writer_local_param_kept(modules, facts, function, site.local, site.to_param, calls, node_count) { return }
         param = writer_local_param_name(function.tree, site.local, site.to_param)
     } else {
-        if !facts.task_params[site.to][site.to_param] && !writer_via_kept(modules, facts, vias, function, site, calls, node_count) { return }
+        if !writer_param_is_set(facts, site.to, site.to_param) && !writer_via_kept(modules, facts, vias, function, site, calls, node_count) { return }
         param = modules[facts.module_rows[site.to]].functions[facts.function_rows[site.to]].params[site.to_param].name.copy()
     }
     lambda_idx: writer_escape_lambda_index(function.tree, site.value)
@@ -1034,8 +1041,10 @@ writer_via_kept: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts
             if writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) == Val(via.through) { passed = arg.value }
         }
         target: writer_named_fn_node(function.tree, passed, calls) ?? return true
-        if target >= node_count || via.position >= facts.task_params[target].len() { return true }
-        if facts.task_params[target][via.position] || writer_via_open(vias, target, via.position) { return true }
+        if target >= node_count || facts.module_rows[target] < 0 { return true }
+        target_params: modules[facts.module_rows[target]].functions[facts.function_rows[target]].params.len()
+        if via.position >= target_params { return true }
+        if writer_param_is_set(facts, target, via.position) || writer_via_open(vias, target, via.position) { return true }
     }
     false
 }
@@ -1135,7 +1144,669 @@ writer_escape_core_lambda: fn(kind: foundation.CoreClosureKind) -> foundation.La
     }
 }
 
+priv writer_param_can_be_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], node: shared3.EffectNode, ty: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(ty) { return true }
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Fn | .TraitObject -> true
+        .Option | .Tagged -> writer_param_can_be_fn(type_table, type_delta, node, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Union -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if writer_param_can_be_fn(type_table, type_delta, node, type_i_ds.types_child_type(type_table, type_delta, ty, i)) {
+                    return true
+                }
+            }
+            false
+        }
+        .Named -> {
+            if node.type_params.len() == 0 && node.owner_params.len() == 0 { return false }
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+            node.type_params.contains(name) || node.owner_params.contains(name)
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Result | .Never | .Apply | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Case | .Quantity | .Measure -> false
+    }
+}
+
+priv writer_task_direct_range_fast: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, from: Int, to: Int) -> WriterTaskDirectPart {
+    ^any: false
+    ^node_indices: [Int]{}
+    ^module_rows: [Int]{}
+    ^function_rows: [Int]{}
+    ^marks_list: [[Bool]]{}
+    loop input_index in from..<to {
+        module_index: inputs[input_index].module_index
+        loop (function_index, function) in modules[module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count { skip }
+            ^marks: [Bool]{}
+            flags: if node_index < nodes.len() { nodes[node_index].scan_flags } else { 0 }
+            may_have_task: (flags & shared3.EFFECT_SCAN_READY) == 0 || (flags & (shared3.EFFECT_SCAN_SPAWN | shared3.EFFECT_SCAN_PARA)) != 0
+            if may_have_task {
+                loop node_row in 0..<function.tree.nodes.len() {
+                    if !writer_task_node(function.tree, node_row) { skip }
+                    any = true
+                    if marks.len() == 0 && function.params.len() > 0 {
+                        marks.try_reserve(function.params.len()) !! ()
+                        loop _ in function.params { marks.push(false) }
+                    }
+                    if marks.len() > 0 {
+                        writer_task_mark_direct(function, node_row, ^marks)
+                    }
+                }
+            }
+            node_indices.push(node_index)
+            module_rows.push(module_index)
+            function_rows.push(function_index)
+            marks_list.push(^^marks)
+        }
+    }
+    WriterTaskDirectPart{any: any, node_indices: ^^node_indices, module_rows: ^^module_rows, function_rows: ^^function_rows, marks: ^^marks_list}
+}
+
+priv writer_task_direct_parts_fast: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, bounds: [Int], part: Int) -> [WriterTaskDirectPart] {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        return [writer_task_direct_range_fast(modules, inputs, function_nodes, nodes, node_count, from, to)]
+    }
+    ^out: [WriterTaskDirectPart]{}
+    sema_writer_direct_wave: #Task(.Group) {
+        head: #Task writer_task_direct_range_fast(modules, inputs, function_nodes, nodes, node_count, from, to)
+        rest: writer_task_direct_parts_fast(modules, inputs, function_nodes, nodes, node_count, bounds, part + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        out.extend(rest)
+    }
+    out
+}
+
+priv writer_task_args_matter_fast: fn(function: foundation.FnBody, writers: [WriterBound], fn_params: [Bool], has_fn_param: Bool, has_lambda: Bool, args: [foundation.CallArg2]) -> Bool {
+    loop arg in args {
+        if writers.len() > 0 && writer_bound_at(function.tree, writers, arg.value) != None { return true }
+        val_idx: shared3.effect_pass_node_index(function.tree, arg.value)
+        if val_idx < 0 { skip }
+        slot: if function.tree.nodes[val_idx].kind == .Wide(wide) { wide } else { skip }
+        row_kind: function.tree.wide_nodes[slot]
+        if has_lambda && row_kind == .Lambda(lambda) {
+            if writer_task_lambda_matters(lambda) { return true }
+        } else if has_fn_param && row_kind == .Local(local) {
+            loop (param_index, param) in function.params {
+                if fn_params[param_index] && param.name == local.name { return true }
+            }
+        }
+    }
+    false
+}
+
+priv writer_task_note_args_fast: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], fn_params: [Bool], has_fn_param: Bool, has_lambda: Bool, node_index: Int, node_count: Int, callee: WriterTaskCallee, args: [foundation.CallArg2], at: WriterTaskSite, edges: ^[WriterTaskEdge], sites: ^[WriterTaskSite]) {
+    loop (position, arg) in args {
+        target: writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
+        val_idx: shared3.effect_pass_node_index(function.tree, arg.value)
+        if val_idx < 0 { skip }
+        if writers.len() > 0 && writer_bound_at(function.tree, writers, arg.value) == .Val(bound_lambda) {
+            sites.push(WriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: bound_lambda, span: function.tree.nodes[val_idx].span.copy(), to: callee.node, to_param: target})
+            skip
+        }
+        slot: if function.tree.nodes[val_idx].kind == .Wide(wide) { wide } else { skip }
+        row_kind: function.tree.wide_nodes[slot]
+        if has_lambda && row_kind == .Lambda(lambda) {
+            if writer_task_lambda_matters(lambda) {
+                sites.push(WriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: arg.value, span: function.tree.nodes[val_idx].span.copy(), to: callee.node, to_param: target})
+            }
+        } else if has_fn_param && row_kind == .Local(local) {
+            if node_index < 0 || node_index >= node_count { skip }
+            loop (param_index, param) in function.params {
+                if fn_params[param_index] && param.name == local.name {
+                    edges.push(WriterTaskEdge{from: node_index, from_param: param_index, to: callee.node, to_param: target})
+                }
+            }
+        }
+    }
+}
+
+priv writer_task_scan_call_fast: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], fn_params: [Bool], has_fn_param: Bool, has_lambda: Bool, node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, at: WriterTaskSite, edges: ^[WriterTaskEdge], sites: ^[WriterTaskSite]) {
+    if !writer_task_args_matter_fast(function, writers, fn_params, has_fn_param, has_lambda, args) { return }
+    callee: writer_callee_of(kind, calls) ?? return
+    if callee.node >= node_count { return }
+    writer_task_note_args_fast(modules, facts, function, writers, fn_params, has_fn_param, has_lambda, node_index, node_count, callee, args, at, ^edges, ^sites)
+}
+
+priv writer_task_scan_range_fast: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterTaskScanPart {
+    ^edges: [WriterTaskEdge]{}
+    ^sites: [WriterTaskSite]{}
+    loop input_index in from..<to {
+        module_index: inputs[input_index].module_index
+        loop (function_index, function) in modules[module_index].functions {
+            if function.tree.nodes.len() == 0 { skip }
+            node_index: function_nodes[input_index][function_index]
+            flags: if node_index >= 0 && node_index < nodes.len() { nodes[node_index].scan_flags } else { 0 }
+            has_lambda: (flags & shared3.EFFECT_SCAN_READY) == 0 || (flags & (shared3.EFFECT_SCAN_TASK_LAMBDA | shared3.EFFECT_SCAN_LENT_LAMBDA)) != 0
+            ^fn_params: [Bool]{}
+            ^has_fn_param: false
+            if function.params.len() > 0 {
+                if node_index >= 0 && node_index < nodes.len() {
+                    fn_params.try_reserve(function.params.len()) !! ()
+                    loop param in function.params {
+                        is_fn: writer_param_can_be_fn(type_table, type_delta, nodes[node_index], param.ty)
+                        if is_fn { has_fn_param = true }
+                        fn_params.push(is_fn)
+                    }
+                } else {
+                    has_fn_param = true
+                    fn_params = [loop _ in function.params { true }]
+                }
+            }
+            if !has_lambda && !has_fn_param { skip }
+            at: WriterTaskSite{input: input_index, module_row: module_index, function_row: function_index, value: -1, span: foundation.Span{start: 0, end: 0}, to: -1, to_param: -1}
+            writers: if has_lambda { writer_bound_lambdas(function.tree, true) } else { [WriterBound]{} }
+            loop wide_kind in function.tree.wide_nodes {
+                if wide_kind == .IndirectCall(local_callee, _, local_args, _) {
+                    if has_lambda { writer_note_local_call(function, writers, local_callee, local_args, true, at, ^sites) }
+                } else if wide_kind == .Call(_, _, args) {
+                    writer_task_scan_call_fast(modules, facts, function, writers, fn_params, has_fn_param, has_lambda, node_index, node_count, wide_kind, args, calls, at, ^edges, ^sites)
+                } else if wide_kind == .MethodCall(_, _, _, args) {
+                    writer_task_scan_call_fast(modules, facts, function, writers, fn_params, has_fn_param, has_lambda, node_index, node_count, wide_kind, args, calls, at, ^edges, ^sites)
+                } else if wide_kind == .StaticCall(_, _, _, _, args) {
+                    writer_task_scan_call_fast(modules, facts, function, writers, fn_params, has_fn_param, has_lambda, node_index, node_count, wide_kind, args, calls, at, ^edges, ^sites)
+                }
+            }
+        }
+    }
+    WriterTaskScanPart{edges: ^^edges, sites: ^^sites}
+}
+
+priv writer_task_scan_parts_fast: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterTaskScanPart] {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        return [writer_task_scan_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)]
+    }
+    ^out: [WriterTaskScanPart]{}
+    sema_writer_scan_wave: #Task(.Group) {
+        head: #Task writer_task_scan_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)
+        rest: writer_task_scan_parts_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, part + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        out.extend(rest)
+    }
+    out
+}
+
+priv writer_facts_lazy: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int) -> WriterTaskFacts {
+    ^facts: WriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
+    facts.module_rows.try_reserve(node_count) !! ()
+    facts.function_rows.try_reserve(node_count) !! ()
+    loop _ in 0..<node_count {
+        facts.module_rows.push(-1)
+        facts.function_rows.push(-1)
+    }
+    loop (input_index, module_row) in inputs {
+        loop (function_index, _) in modules[module_row.module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count { skip }
+            facts.module_rows[node_index] = module_row.module_index
+            facts.function_rows[node_index] = function_index
+        }
+    }
+    facts
+}
+
+priv writer_escape_sites_range_fast: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeSitesPart {
+    ^sites: [WriterTaskSite]{}
+    ^diagnostics: [foundation.Diagnostic]{}
+    loop input_index in from..<to {
+        module_index: inputs[input_index].module_index
+        ^unlent: [foundation.Diagnostic]{}
+        loop (function_index, function) in modules[module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index >= 0 && node_index < nodes.len() && (nodes[node_index].scan_flags & shared3.EFFECT_SCAN_READY) != 0 && (nodes[node_index].scan_flags & shared3.EFFECT_SCAN_LENT_LAMBDA) == 0 {
+                skip
+            }
+            has_lent: loop wn in function.tree.wide_nodes {
+                if wn == .Lambda(lambda) && writer_lent(lambda) { break true }
+            } ?? false
+            if !has_lent { skip }
+            writers: writer_bound_lambdas(function.tree, false)
+            writer_bound_unlent_reads(function, writers, calls, node_count, ^unlent)
+            at: WriterTaskSite{input: input_index, module_row: module_index, function_row: function_index, value: -1, span: foundation.Span{start: 0, end: 0}, to: -1, to_param: -1}
+            loop (call_index, node) in function.tree.nodes {
+                slot: if node.kind == .Wide(wide) { wide } else { skip }
+                kind: function.tree.wide_nodes[slot]
+                if kind == .IndirectCall(local_callee, _, local_args, _) {
+                    writer_note_local_call(function, writers, local_callee, local_args, false, at, ^sites)
+                } else if kind == .Call(_, _, args) {
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                } else if kind == .MethodCall(_, _, _, args) {
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                } else if kind == .StaticCall(_, _, _, _, args) {
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                }
+            }
+        }
+        if unlent.len() > 0 {
+            shared3.effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, unlent)
+        }
+    }
+    WriterEscapeSitesPart{sites: ^^sites, diagnostics: ^^diagnostics}
+}
+
+priv writer_escape_sites_parts_fast: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeSitesPart] {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        return [writer_escape_sites_range_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)]
+    }
+    ^out: [WriterEscapeSitesPart]{}
+    sema_writer_escape_sites_wave: #Task(.Group) {
+        head: #Task writer_escape_sites_range_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)
+        rest: writer_escape_sites_parts_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, part + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        out.extend(rest)
+    }
+    out
+}
+
+priv writer_escape_kept_call_args_fast: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], fn_params: [Bool], node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, safe: ^[Bool], edges: ^[WriterTaskEdge]) {
+    if args.len() == 0 { return }
+    ^any_candidate: false
+    loop arg in args {
+        ^passed: arg.value
+        if writers.len() > 0 && writer_bound_at(function.tree, writers, arg.value) == .Val(bound_lambda) { passed = bound_lambda }
+        if writer_lent_param_at(function, passed) == .Val(param) {
+            if param < fn_params.len() && fn_params[param] {
+                any_candidate = true
+                break
+            }
+        } else if writer_escape_lambda_index(function.tree, passed) >= 0 {
+            any_candidate = true
+            break
+        }
+    }
+    if !any_candidate { return }
+    callee: writer_callee_of(kind, calls) ?? return
+    if callee.node >= node_count { return }
+    loop (position, arg) in args {
+        ^passed: arg.value
+        if writers.len() > 0 && writer_bound_at(function.tree, writers, arg.value) == .Val(bound_lambda) { passed = bound_lambda }
+        if writer_lent_param_at(function, passed) == .Val(param) {
+            if param >= fn_params.len() || !fn_params[param] { skip }
+            target: writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
+            writer_mark_lent(function.tree, passed, ^safe)
+            edges.push(WriterTaskEdge{from: node_index, from_param: param, to: callee.node, to_param: target})
+        } else {
+            lambda_idx: writer_escape_lambda_index(function.tree, passed)
+            if lambda_idx >= 0 && function.tree.nodes[lambda_idx].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Lambda(lambda) {
+                if lambda.capture_facts.escapes { skip }
+                if lambda.captures.len() == 0 { skip }
+                target: writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
+                loop capture in lambda.captures {
+                    loop (param, parameter) in function.params {
+                        if fn_params[param] && parameter.name == capture.source {
+                            edges.push(WriterTaskEdge{from: node_index, from_param: param, to: callee.node, to_param: target})
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+writer_escape_kept_params_fast: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, fn_params: [Bool], flags: Int, node_index: Int, node_count: Int, calls: shared3.EffectCallIndex, edges: ^[WriterTaskEdge], vias: ^[WriterVia]) -> [Bool] {
+    ^kept: [loop _ in function.params { false }]
+    ^safe: [loop _ in function.tree.nodes { false }]
+    has_lent: (flags & shared3.EFFECT_SCAN_READY) == 0 || (flags & shared3.EFFECT_SCAN_LENT_LAMBDA) != 0
+    writers: if has_lent { writer_bound_lambdas(function.tree, false) } else { [WriterBound]{} }
+    loop node in function.tree.nodes {
+        if node.kind == .ClosureMethod(_, _, closure_args) {
+            loop arg in closure_args { shared3.effect_pass_mark_chain(function.tree, arg, ^safe) }
+        }
+        slot: if node.kind == .Wide(wide) { wide } else { skip }
+        row_kind: function.tree.wide_nodes[slot]
+        if row_kind == .IndirectCall(callee, _, indirect_args, _) {
+            shared3.effect_pass_mark_chain(function.tree, callee, ^safe)
+            if writer_escape_param_at(function, callee) == .Val(through) {
+                loop (position, arg) in indirect_args {
+                    lent: writer_lent_param_at(function, arg.value) ?? skip
+                    if lent < fn_params.len() && fn_params[lent] {
+                        writer_mark_lent(function.tree, arg.value, ^safe)
+                        vias.push(WriterVia{node: node_index, param: lent, through: through, position: position})
+                    }
+                }
+            }
+        } else if row_kind == .FnValue(kind) {
+            if kind == .Call(callee, _) { shared3.effect_pass_mark_chain(function.tree, callee, ^safe) }
+        } else if row_kind == .Lambda(lambda) {
+            if lambda.capture_facts.escapes { writer_escape_mark_captures(function, lambda, ^kept) }
+        } else if row_kind == .CoreClosureCall(kind) {
+            executable: writer_escape_core_lambda(kind)
+            if executable.capture_facts.escapes { writer_escape_mark_captures(function, executable, ^kept) }
+        } else if row_kind == .Call(_, _, args) {
+            writer_escape_kept_call_args_fast(modules, facts, function, writers, fn_params, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+        } else if row_kind == .MethodCall(_, _, _, args) {
+            writer_escape_kept_call_args_fast(modules, facts, function, writers, fn_params, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+        } else if row_kind == .StaticCall(_, _, _, _, args) {
+            writer_escape_kept_call_args_fast(modules, facts, function, writers, fn_params, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+        }
+    }
+    loop index in 0..<function.tree.nodes.len() {
+        if safe[index] { skip }
+        if function.tree.nodes[index].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Local(local) {
+            read_symbol: local.symbol_id ?? skip
+            loop (param, parameter) in function.params {
+                if fn_params[param] && parameter.local.symbol_id == .Val(param_symbol) {
+                    if param_symbol == read_symbol { kept[param] = true }
+                }
+            }
+        }
+    }
+    kept
+}
+
+writer_escape_kept_range_fast: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeKeptPart {
+    ^node_indices: [Int]{}
+    ^kept: [[Bool]]{}
+    ^edges: [WriterTaskEdge]{}
+    ^vias: [WriterVia]{}
+    loop input_index in from..<to {
+        module_index: inputs[input_index].module_index
+        loop (function_index, function) in modules[module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count || function.params.len() == 0 { skip }
+            ^fn_params: [Bool]{}
+            ^has_fn_param: false
+            if node_index < nodes.len() {
+                fn_params.try_reserve(function.params.len()) !! ()
+                loop param in function.params {
+                    is_fn: writer_param_can_be_fn(type_table, type_delta, nodes[node_index], param.ty)
+                    if is_fn { has_fn_param = true }
+                    fn_params.push(is_fn)
+                }
+            } else {
+                has_fn_param = true
+                fn_params = [loop _ in function.params { true }]
+            }
+            if !has_fn_param { skip }
+            flags: if node_index < nodes.len() { nodes[node_index].scan_flags } else { 0 }
+            node_indices.push(node_index)
+            kept.push(writer_escape_kept_params_fast(modules, facts, function, fn_params, flags, node_index, node_count, calls, ^edges, ^vias))
+        }
+    }
+    WriterEscapeKeptPart{node_indices: ^^node_indices, kept: ^^kept, edges: ^^edges, vias: ^^vias}
+}
+
+writer_escape_kept_parts_fast: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeKeptPart] {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        return [writer_escape_kept_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)]
+    }
+    ^out: [WriterEscapeKeptPart]{}
+    sema_writer_escape_kept_fast_wave: #Task(.Group) {
+        head: #Task writer_escape_kept_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, from, to)
+        rest: writer_escape_kept_parts_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, part + 1)
+        out.push(threads_mod.compiler_threads_joined(head))
+        out.extend(rest)
+    }
+    out
+}
+
 shared3: module {
+// Optimized writer-task check using pre-scanned node flags and type-filtered
+// function-parameter edges.
+effect_check_writer_tasks_with: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [GraphModuleResult], inputs: [EffectModuleInput], function_nodes: [[Int]], nodes: [EffectNode], calls: EffectCallIndex, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [WriterTaskSite] {
+    node_count: nodes.len()
+    ^facts: WriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
+    facts.task_params.try_reserve(node_count) !! ()
+    facts.module_rows.try_reserve(node_count) !! ()
+    facts.function_rows.try_reserve(node_count) !! ()
+    loop _ in 0..<node_count {
+        facts.task_params.push([Bool]{})
+        facts.module_rows.push(-1)
+        facts.function_rows.push(-1)
+    }
+    weights: writer_input_weights(modules, inputs)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
+    ^any: false
+    if workers <= 1 {
+        done: writer_task_direct_range_fast(modules, inputs, function_nodes, nodes, node_count, 0, inputs.len())
+        if done.any { any = true }
+        ^marks_rows: ^^done.marks
+        marks_rows.reverse()
+        loop row in 0..<done.node_indices.len() {
+            node_index: done.node_indices[row]
+            facts.module_rows[node_index] = done.module_rows[row]
+            facts.function_rows[node_index] = done.function_rows[row]
+            facts.task_params[node_index] = marks_rows.pop() ?? [Bool]{}
+        }
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_task_direct_parts_fast(modules, inputs, function_nodes, nodes, node_count, bounds, 0)
+        loop part in ^^parts {
+            if part.any { any = true }
+            ^marks_rows: ^^part.marks
+            marks_rows.reverse()
+            loop row in 0..<part.node_indices.len() {
+                node_index: part.node_indices[row]
+                facts.module_rows[node_index] = part.module_rows[row]
+                facts.function_rows[node_index] = part.function_rows[row]
+                facts.task_params[node_index] = marks_rows.pop() ?? [Bool]{}
+            }
+        }
+    }
+    if !any { return [WriterTaskSite]{} }
+    ^edges: [WriterTaskEdge]{}
+    ^sites: [WriterTaskSite]{}
+    if workers <= 1 {
+        done: writer_task_scan_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, 0, inputs.len())
+        edges = ^^done.edges
+        sites = ^^done.sites
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_task_scan_parts_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, 0)
+        loop part in ^^parts {
+            edges.extend(^^part.edges)
+            sites.extend(^^part.sites)
+        }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop edge in edges {
+            if writer_param_is_set(facts, edge.to, edge.to_param) && !writer_param_is_set(facts, edge.from, edge.from_param) {
+                if facts.task_params[edge.from].len() == 0 && facts.module_rows[edge.from] >= 0 {
+                    pcount: modules[facts.module_rows[edge.from]].functions[facts.function_rows[edge.from]].params.len()
+                    ^row_marks: [Bool]{}
+                    row_marks.try_reserve(pcount) !! ()
+                    loop _ in 0..<pcount { row_marks.push(false) }
+                    facts.task_params[edge.from] = ^^row_marks
+                }
+                if edge.from_param < facts.task_params[edge.from].len() {
+                    facts.task_params[edge.from][edge.from_param] = true
+                    changed = true
+                }
+            }
+        }
+    }
+    row: diagnostic_row("E0234")
+    ^reported: [WriterTaskSite]{}
+    ^site_cursor: 0
+    loop (input_index, module_row) in inputs {
+        ^found: [foundation.Diagnostic]{}
+        loop site_cursor < sites.len() && sites[site_cursor].input == input_index {
+            site: sites[site_cursor]
+            writer_task_report_site(modules, facts, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, ^found, ^reported)
+            site_cursor += 1
+        }
+        if found.len() > 0 {
+            effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)
+        }
+    }
+    reported
+}
+
+// Type-filtered writer-escape check: skips kept-param analysis for functions
+// that have no fn/trait/type-param parameter (cannot receive a lent lambda).
+effect_check_writer_escapes_fast: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [GraphModuleResult], inputs: [EffectModuleInput], function_nodes: [[Int]], nodes: [EffectNode], calls: EffectCallIndex, shared: [WriterTaskSite], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    node_count: nodes.len()
+    ^facts: writer_facts_lazy(modules, inputs, function_nodes, node_count)
+    weights: writer_input_weights(modules, inputs)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
+    ^sites: [WriterTaskSite]{}
+    if workers <= 1 {
+        done: writer_escape_sites_range_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, 0, inputs.len())
+        sites = ^^done.sites
+        diagnostics.extend(^^done.diagnostics)
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_escape_sites_parts_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, 0)
+        loop part in ^^parts {
+            sites.extend(^^part.sites)
+            diagnostics.extend(^^part.diagnostics)
+        }
+    }
+    if sites.len() == 0 { return }
+    facts.task_params.try_reserve(node_count) !! ()
+    loop _ in 0..<node_count { facts.task_params.push([Bool]{}) }
+    ^edges: [WriterTaskEdge]{}
+    ^vias: [WriterVia]{}
+    if workers <= 1 {
+        done: writer_escape_kept_range_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, 0, inputs.len())
+        ^kept_rows: ^^done.kept
+        kept_rows.reverse()
+        loop row in 0..<done.node_indices.len() {
+            facts.task_params[done.node_indices[row]] = kept_rows.pop() ?? [Bool]{}
+        }
+        edges = ^^done.edges
+        vias = ^^done.vias
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_escape_kept_parts_fast(type_table, type_delta, modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, 0)
+        loop part in ^^parts {
+            ^kept_rows: ^^part.kept
+            kept_rows.reverse()
+            loop row in 0..<part.node_indices.len() {
+                facts.task_params[part.node_indices[row]] = kept_rows.pop() ?? [Bool]{}
+            }
+            edges.extend(^^part.edges)
+            vias.extend(^^part.vias)
+        }
+    }
+    has_vias: vias.len() > 0
+    ^changed: true
+    loop changed {
+        changed = false
+        loop edge in edges {
+            if (writer_param_is_set(facts, edge.to, edge.to_param) || (has_vias && writer_via_open(vias, edge.to, edge.to_param))) && !writer_param_is_set(facts, edge.from, edge.from_param) {
+                if facts.task_params[edge.from].len() == 0 && facts.module_rows[edge.from] >= 0 {
+                    pcount: modules[facts.module_rows[edge.from]].functions[facts.function_rows[edge.from]].params.len()
+                    ^row_marks: [Bool]{}
+                    row_marks.try_reserve(pcount) !! ()
+                    loop _ in 0..<pcount { row_marks.push(false) }
+                    facts.task_params[edge.from] = ^^row_marks
+                }
+                if edge.from_param < facts.task_params[edge.from].len() {
+                    facts.task_params[edge.from][edge.from_param] = true
+                    changed = true
+                }
+            }
+        }
+    }
+    row: diagnostic_row("E0233")
+    guard_row: diagnostic_row("E0236")
+    ^site_cursor: 0
+    loop (input_index, module_row) in inputs {
+        ^found: [foundation.Diagnostic]{}
+        loop site_cursor < sites.len() && sites[site_cursor].input == input_index {
+            site: sites[site_cursor]
+            site_cursor += 1
+            if writer_site_reported(shared, site) { skip }
+            writer_escape_report_site(modules, facts, vias, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, guard_row.fix, ^found)
+        }
+        if found.len() > 0 {
+            effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)
+        }
+    }
+}
+
+// Optimized writer-escape check using pre-scanned lent-lambda flags and lazy
+// `task_params` allocation.
+effect_check_writer_escapes_with: fn(modules: [GraphModuleResult], inputs: [EffectModuleInput], function_nodes: [[Int]], nodes: [EffectNode], calls: EffectCallIndex, shared: [WriterTaskSite], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    node_count: nodes.len()
+    ^facts: writer_facts_lazy(modules, inputs, function_nodes, node_count)
+    weights: writer_input_weights(modules, inputs)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
+    ^sites: [WriterTaskSite]{}
+    if workers <= 1 {
+        done: writer_escape_sites_range_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, 0, inputs.len())
+        sites = ^^done.sites
+        diagnostics.extend(^^done.diagnostics)
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_escape_sites_parts_fast(modules, inputs, function_nodes, nodes, node_count, facts, calls, bounds, 0)
+        loop part in ^^parts {
+            sites.extend(^^part.sites)
+            diagnostics.extend(^^part.diagnostics)
+        }
+    }
+    if sites.len() == 0 { return }
+    facts.task_params.try_reserve(node_count) !! ()
+    loop _ in 0..<node_count { facts.task_params.push([Bool]{}) }
+    loop (input_index, module_row) in inputs {
+        loop (function_index, function) in modules[module_row.module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count { skip }
+            facts.task_params[node_index] = [loop _ in function.params { false }]
+        }
+    }
+    ^edges: [WriterTaskEdge]{}
+    ^vias: [WriterVia]{}
+    if workers <= 1 {
+        loop (input_index, module_row) in inputs {
+            loop (function_index, function) in modules[module_row.module_index].functions {
+                node_index: function_nodes[input_index][function_index]
+                if node_index < 0 || node_index >= node_count || function.params.len() == 0 { skip }
+                facts.task_params[node_index] = writer_escape_kept_params(modules, facts, function, node_index, node_count, calls, ^edges, ^vias)
+            }
+        }
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        parts: writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
+        loop part in ^^parts {
+            ^kept_rows: ^^part.kept
+            kept_rows.reverse()
+            loop row in 0..<part.node_indices.len() {
+                facts.task_params[part.node_indices[row]] = kept_rows.pop() ?? [Bool]{}
+            }
+            edges.extend(^^part.edges)
+            vias.extend(^^part.vias)
+        }
+    }
+    has_vias: vias.len() > 0
+    ^changed: true
+    loop changed {
+        changed = false
+        loop edge in edges {
+            if (facts.task_params[edge.to][edge.to_param] || (has_vias && writer_via_open(vias, edge.to, edge.to_param))) && !facts.task_params[edge.from][edge.from_param] {
+                facts.task_params[edge.from][edge.from_param] = true
+                changed = true
+            }
+        }
+    }
+    row: diagnostic_row("E0233")
+    guard_row: diagnostic_row("E0236")
+    ^site_cursor: 0
+    loop (input_index, module_row) in inputs {
+        ^found: [foundation.Diagnostic]{}
+        loop site_cursor < sites.len() && sites[site_cursor].input == input_index {
+            site: sites[site_cursor]
+            site_cursor += 1
+            if writer_site_reported(shared, site) { skip }
+            writer_escape_report_site(modules, facts, vias, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, guard_row.fix, ^found)
+        }
+        if found.len() > 0 {
+            effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)
+        }
+    }
+}
+
 // Reports E0234 and returns the sites it reported.
 effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModuleInput], function_nodes: [[Int]], node_count: Int, calls: EffectCallIndex, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [WriterTaskSite] {
     ^facts: WriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
@@ -1206,9 +1877,18 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
     loop changed {
         changed = false
         loop edge in edges {
-            if facts.task_params[edge.to][edge.to_param] && !facts.task_params[edge.from][edge.from_param] {
-                facts.task_params[edge.from][edge.from_param] = true
-                changed = true
+            if writer_param_is_set(facts, edge.to, edge.to_param) && !writer_param_is_set(facts, edge.from, edge.from_param) {
+                if facts.task_params[edge.from].len() == 0 && facts.module_rows[edge.from] >= 0 {
+                    pcount: modules[facts.module_rows[edge.from]].functions[facts.function_rows[edge.from]].params.len()
+                    ^row_marks: [Bool]{}
+                    row_marks.try_reserve(pcount) !! ()
+                    loop _ in 0..<pcount { row_marks.push(false) }
+                    facts.task_params[edge.from] = ^^row_marks
+                }
+                if edge.from_param < facts.task_params[edge.from].len() {
+                    facts.task_params[edge.from][edge.from_param] = true
+                    changed = true
+                }
             }
         }
     }

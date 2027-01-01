@@ -21,6 +21,7 @@ use {
     statements: jet_foundation.statements
     target_facts: jet_foundation.target_facts
     terminators: jet_lexer.terminators
+    threads: jet_foundation.threads
 }
 
 no_package_outputs: fn() -> shared4.PackageOutputs {
@@ -249,23 +250,76 @@ check_profile_settings: fn(settings: [shared4.PackageSetting], profile_settings:
     }
 }
 
+priv snapshot_root_name_problem: fn(snapshot: shared4.AuthorizedSourceSnapshot, index: Int) -> foundation.Diagnostic? {
+    root: snapshot.roots[index]
+    if !root.files.any(fn(file) { file.relative_path.to_ascii_lower() == syntax_registry.PACKAGE_FILE }) {
+        if root.identity == snapshot.entry_root_identity {
+            ^ignored: [foundation.Diagnostic]{}
+            if root_inline_carrier(snapshot, index, false, ^ignored) == None { return None }
+        }
+    }
+    ^taken: shared4.SourceNames{}
+    loop file in root.files {
+        if shared4.file_name_problem(^taken, file.relative_path) == .Val(problem) { return Val(problem) }
+    }
+    None
+}
+
+priv snapshot_name_problem_range: fn(snapshot: shared4.AuthorizedSourceSnapshot, start: Int, end: Int) -> foundation.Diagnostic? {
+    loop index in start..<end {
+        if snapshot_root_name_problem(snapshot, index) == .Val(problem) { return Val(problem) }
+    }
+    None
+}
+
+priv snapshot_name_problem_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, bounds: [Int], part: Int, parts: ^[foundation.Diagnostic?]) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = snapshot_name_problem_range(snapshot, from, to)
+        return
+    }
+    snap_name_group: #Task(.Group) {
+        head: #Task snapshot_name_problem_range(snapshot, from, to)
+        snapshot_name_problem_parts(snapshot, bounds, part + 1, ^parts)
+        parts[part] = threads.compiler_threads_joined(head)
+    }
+}
+
 shared4: module {
 // Validate every supplied package before parsing the first manifest.
 // A loose script has no package namespace. Use the loader's existing
 // carrier selection to distinguish it from an inline package. The parser
 // owns diagnostics for malformed carriers.
 snapshot_name_problem: fn(snapshot: AuthorizedSourceSnapshot) -> foundation.Diagnostic? {
-    loop (index, root) in snapshot.roots {
-        if !root.files.any(fn(file) { file.relative_path.to_ascii_lower() == syntax_registry.PACKAGE_FILE }) {
-            if root.identity == snapshot.entry_root_identity {
-                ^ignored: [foundation.Diagnostic]{}
-                if root_inline_carrier(snapshot, index, false, ^ignored) == None { skip }
-            }
-        }
-        ^taken: SourceNames{}
-        loop file in root.files {
-            if file_name_problem(^taken, file.relative_path) == .Val(problem) { return Val(problem) }
-        }
+    snapshot_name_problem_range(snapshot, 0, snapshot.roots.len())
+}
+
+snapshot_name_problem_threads: fn(snapshot: AuthorizedSourceSnapshot, compiler_threads: threads.CompilerThreads) -> foundation.Diagnostic? {
+    root_count: snapshot.roots.len()
+    if root_count < 2 {
+        return snapshot_name_problem_range(snapshot, 0, root_count)
+    }
+    ^weights: [Int]{}
+    ^total: 0
+    weights.try_reserve(root_count) !! ()
+    loop root in snapshot.roots {
+        w: 1 + root.files.len()
+        weights.push(w)
+        total += w
+    }
+    workers: threads.compiler_threads_admit(compiler_threads, root_count, total, 32, 0, 0)
+    if workers <= 1 {
+        return snapshot_name_problem_range(snapshot, 0, root_count)
+    }
+    bounds: if workers == root_count { [loop i in 0..<(root_count + 1) { i }] } else { threads.compiler_threads_partition(weights, workers) }
+    ^parts: [foundation.Diagnostic?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    snapshot_name_problem_parts(snapshot, bounds, 0, ^parts)
+    loop p in 0..<parts.len() {
+        if parts[p] == .Val(problem) { return Val(problem.copy()) }
     }
     None
 }

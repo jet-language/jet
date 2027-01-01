@@ -27,6 +27,7 @@ token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id:
 // Maps a swept compilation `Name` id back to its local id in `tables.names`
 // in O(1); returns `name` unchanged when `tables` has not been swept or when
 // `name` maps to itself (including id 0 and the well-known prefix).
+#Inline(Always)
 token_local_name: fn(tables: shared.TokenTables, name: names.Name) -> names.Name {
     if tables.global_mask == 0 { return names.Name{id: name.id} }
     g: names.name_index(name)
@@ -35,6 +36,19 @@ token_local_name: fn(tables: shared.TokenTables, name: names.Name) -> names.Name
     }
     if g < tables.name_remap.len() && tables.name_remap[g] == name { return names.Name{id: name.id} }
     mask: tables.global_mask
+    if mask >= 0 && mask < tables.global_slots.len() {
+        #Raw("0 <= mask < tables.global_slots.len() and slot is masked to 0..=mask") {
+            #Unchecked(bounds) {
+                ^slot: Int{wrapping(I64{g} * I64{2654435761}) & I64{mask}}
+                loop {
+                    entry: tables.global_slots[slot]
+                    if entry == 0 { return names.Name{id: name.id} }
+                    if (entry >> 32) == g { return names.Name{id: U32{(entry & 0xffffffff) - 1}} }
+                    slot = (slot + 1) & mask
+                }
+            }
+        }
+    }
     ^slot: Int{wrapping(I64{g} * I64{2654435761}) & I64{mask}}
     loop {
         entry: tables.global_slots[slot]
@@ -63,9 +77,26 @@ token_intern_name: fn(tables: ^shared.TokenTables, text: String) -> names.Name {
 }
 
 sweep_tokens: fn(tokens: ^[shared.Token], remap: [names.Name]) {
-    loop index in 0..<tokens.len() {
-        tokens[index].text = remap[names.name_index(tokens[index].text)]
-        tokens[index].decoded = remap[names.name_index(tokens[index].decoded)]
+    tlen: tokens.len()
+    rlen: remap.len()
+    if tlen == 0 || rlen == 0 { return }
+    #Raw("index iterates 0..<tlen == tokens.len(), and tid/did are checked < rlen == remap.len() before unchecked reads") {
+        #Unchecked(bounds) {
+            loop index in 0..<tlen {
+                tid: names.name_index(tokens[index].text)
+                did: names.name_index(tokens[index].decoded)
+                if tid == did {
+                    if tid < rlen {
+                        mapped: remap[tid]
+                        tokens[index].text = mapped
+                        tokens[index].decoded = mapped
+                    }
+                } else {
+                    if tid < rlen { tokens[index].text = remap[tid] }
+                    if did < rlen { tokens[index].decoded = remap[did] }
+                }
+            }
+        }
     }
 }
 

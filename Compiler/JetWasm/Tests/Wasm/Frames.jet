@@ -1,0 +1,186 @@
+use {
+    decode: jet_wasm.decode
+    frames_mod: jet_wasm.frames
+    module_mod: jet_wasm.module_mod
+}
+
+// A module shaped as Jet's web code generator emits one: it imports the
+// stack pointer global `env.sp` (global 0) and the function `rt.f`
+// (function 0), and defines three functions over type () -> ():
+//   row 0 (function 1): a 32-byte frame (prologue and restore), calling
+//     function 2 and the import `rt.f`;
+//   row 1 (function 2): a leaf whose constant scratch words take 1024 bytes
+//     below the pointer;
+//   row 2 (function 3): a `return_call` of function 1, then a write of the
+//     stack pointer that is no frame.
+frames_module: fn() -> [U8] {
+    values: [Int]{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        // type section: () -> ()
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        // import section: env.sp (mutable i64 global), rt.f (type 0)
+        0x02, 0x12, 0x02,
+        0x03, 0x65, 0x6e, 0x76, 0x02, 0x73, 0x70, 0x03, 0x7e, 0x01,
+        0x02, 0x72, 0x74, 0x01, 0x66, 0x00, 0x00,
+        // function section: three of type 0
+        0x03, 0x04, 0x03, 0x00, 0x00, 0x00,
+        // code section
+        0x0a, 0x30, 0x03,
+        // row 0: one i64 local; global.get 0, i64.const 32, i64.sub,
+        // local.tee 0, global.set 0, call 2, call 0, local.get 0,
+        // i64.const 32, i64.add, global.set 0, end
+        0x18, 0x01, 0x01, 0x7e,
+        0x23, 0x00, 0x42, 0x20, 0x7d, 0x22, 0x00, 0x24, 0x00,
+        0x10, 0x02, 0x10, 0x00,
+        0x20, 0x00, 0x42, 0x20, 0x7c, 0x24, 0x00, 0x0b,
+        // row 1: global.get 0, i64.const 1024, i64.sub, drop, end
+        0x09, 0x00, 0x23, 0x00, 0x42, 0x80, 0x08, 0x7d, 0x1a, 0x0b,
+        // row 2: return_call 1, global.get 0, i64.const 16, i64.add,
+        // global.set 0, end
+        0x0b, 0x00, 0x12, 0x01, 0x23, 0x00, 0x42, 0x10, 0x7c, 0x24, 0x00, 0x0b,
+    }
+    [loop value in values { U8{value} }]
+}
+
+// A runtime module paired with `frames_module`: imports `env.sp` (global 0)
+// and `host.syscall` (function 0), and exports two defined functions:
+//   "f" (row 0 / func 1): a 64-byte frame with no imports;
+//   "g" (row 1 / func 2): a 16-byte leaf scratch calling `host.syscall`.
+runtime_module: fn() -> [U8] {
+    values: [Int]{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        // type section: () -> ()
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        // import section: env.sp (mut i64 global), host.syscall (type 0)
+        0x02, 0x1a, 0x02,
+        0x03, 0x65, 0x6e, 0x76, 0x02, 0x73, 0x70, 0x03, 0x7e, 0x01,
+        0x04, 0x68, 0x6f, 0x73, 0x74, 0x07, 0x73, 0x79, 0x73, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x00,
+        // function section: two of type 0
+        0x03, 0x03, 0x02, 0x00, 0x00,
+        // export section: "f" -> func 1, "g" -> func 2
+        0x07, 0x09, 0x02,
+        0x01, 0x66, 0x00, 0x01,
+        0x01, 0x67, 0x00, 0x02,
+        // code section
+        0x0a, 0x23, 0x02,
+        // row 0 ("f"): one i64 local; 64-byte prologue and restore
+        0x16, 0x01, 0x01, 0x7e,
+        0x23, 0x00, 0x42, 0xc0, 0x00, 0x7d, 0x22, 0x00, 0x24, 0x00,
+        0x20, 0x00, 0x42, 0xc0, 0x00, 0x7c, 0x24, 0x00, 0x0b,
+        // row 1 ("g"): 16-byte scratch, call host.syscall (0)
+        0x0a, 0x00, 0x23, 0x00, 0x42, 0x10, 0x7d, 0x1a, 0x10, 0x00, 0x0b,
+    }
+    [loop value in values { U8{value} }]
+}
+
+// Soundness edge cases on one module importing `env.sp` and `env.table`:
+//   row 0 (type (i64)->()): dynamic scratch `global.get sp; local.get 0; i64.sub`
+//   row 1 (type ()->()): `call_indirect` through the imported table
+//   row 2 (type ()->()): prologue saves sp in local 0, then clobbers local 0
+unsound_cases_module: fn() -> [U8] {
+    values: [Int]{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        // type section: () -> (), (i64) -> ()
+        0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7e, 0x00,
+        // import section: env.sp (mut i64 global), env.table (funcref min 1)
+        0x02, 0x19, 0x02,
+        0x03, 0x65, 0x6e, 0x76, 0x02, 0x73, 0x70, 0x03, 0x7e, 0x01,
+        0x03, 0x65, 0x6e, 0x76, 0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x70, 0x00, 0x01,
+        // function section: type 1, type 0, type 0
+        0x03, 0x04, 0x03, 0x01, 0x00, 0x00,
+        // code section
+        0x0a, 0x2b, 0x03,
+        // row 0: global.get 0, local.get 0, i64.sub, drop, end
+        0x08, 0x00, 0x23, 0x00, 0x20, 0x00, 0x7d, 0x1a, 0x0b,
+        // row 1: i32.const 0, call_indirect 0 0, end
+        0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b,
+        // row 2: 32-byte prologue into local 0, clobber local 0, restore, end
+        0x18, 0x01, 0x01, 0x7e,
+        0x23, 0x00, 0x42, 0x20, 0x7d, 0x22, 0x00, 0x24, 0x00,
+        0x42, 0x00, 0x21, 0x00,
+        0x20, 0x00, 0x42, 0x20, 0x7c, 0x24, 0x00, 0x0b,
+    }
+    [loop value in values { U8{value} }]
+}
+
+emitted_of: fn(bytes: ^^[U8]) -> module_mod.Module {
+    if decode.emitted_module(bytes) == {
+        .Ok(module) -> module
+        .Err(error) -> panic("decode failed: {error.render()}")
+    }
+}
+
+#Test("the plugin engine still refuses the tail calls an emitted module decodes with") {
+    if decode.module2(frames_module()) == {
+        .Ok(_) -> panic("the plugin table decoded a tail call")
+        .Err(error) -> assert(error.render().starts_with("tail calls are not supported by the plugin engine"))
+    }
+    wm: emitted_of(frames_module())
+    assert_eq(wm.codes.len(), 3)
+}
+
+#Test("an emitted module's frames are read from its bytes: prologue, scratch and calls") {
+    frames: frames_mod.frames(emitted_of(frames_module()), 0)
+    assert_eq(frames.own.len(), 3)
+    assert_eq(frames.own[0], 32)
+    assert_eq(frames.unread[0], -1)
+    assert_eq(frames.own[1], 1024)
+    assert_eq(frames.edges[0].len(), 1)
+    assert_eq(frames.edges[0][0], 1)
+    assert_eq(frames.edges[1].len(), 0)
+    assert_eq(frames.imports[0].len(), 1)
+    assert_eq(frames.imports[0][0], "rt.f")
+    assert(!frames.dynamic[0])
+    // In single-module mode, calling an rt.* import marks the caller unknown,
+    // while a self-contained leaf with constant scratch stays known.
+    assert(frames.unknown[0])
+    assert(!frames.unknown[1])
+    // The indirect node: no function is taken.
+    assert_eq(frames.edges.len(), 4)
+    assert_eq(frames.edges[3].len(), 0)
+}
+
+#Test("a tail call is an edge and a stack pointer write that is no frame is unknown") {
+    frames: frames_mod.frames(emitted_of(frames_module()), 0)
+    assert_eq(frames.edges[2].len(), 1)
+    assert_eq(frames.edges[2][0], 0)
+    assert_eq(frames.own[2], -1)
+    assert(frames.unread[2] > 0)
+    assert(frames.unknown[2])
+}
+
+#Test("dynamic sp reads, open-table call_indirect and clobbered frame locals are unknown") {
+    frames: frames_mod.frames(emitted_of(unsound_cases_module()), 0)
+    assert_eq(frames.own.len(), 3)
+    // Dynamic scratch read below sp is rejected as unread/unknown.
+    assert_eq(frames.own[0], -1)
+    assert(frames.unread[0] > 0)
+    assert(frames.unknown[0])
+    // call_indirect marks the caller dynamic and unknown.
+    assert_eq(frames.own[1], 0)
+    assert(frames.dynamic[1])
+    assert(frames.unknown[1])
+    // Overwriting the saved frame-base local invalidates the restore.
+    assert_eq(frames.own[2], -1)
+    assert(frames.unread[2] > 0)
+    assert(frames.unknown[2])
+}
+
+#Test("decoding program and runtime modules together resolves rt imports and keeps external imports unknown") {
+    frames: frames_mod.combined(emitted_of(frames_module()), emitted_of(runtime_module()), 0)
+    assert_eq(frames.own.len(), 5)
+    // Program row 0 now resolves `rt.f` to runtime row 3 (64-byte frame).
+    assert_eq(frames.own[0], 32)
+    assert_eq(frames.own[3], 64)
+    assert_eq(frames.imports[0].len(), 0)
+    assert_eq(frames.edges[0].len(), 2)
+    assert_eq(frames.edges[0][0], 1)
+    assert_eq(frames.edges[0][1], 3)
+    assert(!frames.unknown[0])
+    assert(!frames.unknown[3])
+    // Runtime row 4 ("g") calls `host.syscall`, which stays unresolved and unknown.
+    assert_eq(frames.own[4], 16)
+    assert_eq(frames.imports[4].len(), 1)
+    assert_eq(frames.imports[4][0], "host.syscall")
+    assert(frames.unknown[4])
+}

@@ -5554,13 +5554,13 @@ x64_import: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
 // It keeps an emission log when JET_X64_EMIT_LOG entry list `names` names
 // it (ir_x64_log_names).
 function8: fn(m: shared3.Module, row: Int, names: [String], poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}) -> shared3.IRX64FunctionResult {
-    ^patch: shared3.patch_emitter_new()
+    ^selection: shared3.IRX64SelectScratch{}
     fast: if m.fast_o0 { shared3.x64_fast_module_new(m, false) } else { shared3.x64_fast_module_empty() }
-    shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
 }
 
 // A stop poll, an `#FFI(asm)` leaf or a body.
-row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
+row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
     key: m.names.texts[Int{m.functions[row].key.id}]
     if shared3.stop_key(key) {
         return x64_stop_poll(m, m.functions[row], row, counted: m.step_count && key == shared3.STOP_TURN_KEY)
@@ -5568,7 +5568,7 @@ row3: fn(m: shared3.Module, tables: ^shared3.IRX64FunctionTables, row: Int, poll
     if m.functions[row].asm {
         return x64_asm_function(m, m.functions[row], row, tables)
     }
-    x64_compile_body(m, m.functions[row], ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    x64_compile_body(m, m.functions[row], ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
 }
 
 // The emission log of a function JET_X64_EMIT_LOG names (X64Code): `x64`
@@ -6024,41 +6024,39 @@ x64_stack_saved_xmm: fn(xmm: Int) -> Int {
 // Function row `row` (`f`, borrowed from `m`). A function with a fixed slot
 // keeps its encoder's emission log for the fixed-timing check (Timing.jet
 // ir_timing_check_selected).
-x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, patch: ^shared3.PatchEmitter) -> shared3.IRX64FunctionResult {
+x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IRX64FunctionTables, row: Int, poll_in: Int, trap_in: Int, turn_in: Int, zone_plot_in: Int, zone_frame_in: Int, selection: ^shared3.IRX64SelectScratch) -> shared3.IRX64FunctionResult {
     checked: shared3.marked2(f)
     logged: tables.logged
     fast_o0: m.fast_o0 && f.frame_bound < 0 && !checked && !logged
-    // The worker's patch emitter is idle for the entire optimized module.
-    // Lend its slot and instruction columns to full selection. O0 fallbacks
-    // must not disturb its live patch state, even when using full allocation.
+    // Reuse allocation and instruction columns across optimized rows.
     ^scratch: shared3.IRX64AllocScratch{}
     if !m.fast_o0 {
-        scratch.starts = replace(^patch.slot_start, [Int]{})
-        scratch.ends = replace(^patch.slot_end, [Int]{})
-        scratch.writes = replace(^patch.slot_last_depth, [Int]{})
-        scratch.last_write = replace(^patch.slot_last, [Int]{})
-        scratch.weights = replace(^patch.slot_start_depth, [Int]{})
-        scratch.around = replace(^patch.edge_heads, [Int]{})
-        scratch.openers = replace(^patch.edge_open, [Int]{})
-        scratch.branches = replace(^patch.edge_offs, [Int]{})
-        scratch.values = replace(^patch.const_val, [Int]{})
-        scratch.partners = replace(^patch.slot_end_depth, [Int]{})
-        scratch.stack = replace(^patch.g_off, [Int]{})
-        scratch.frames = replace(^patch.homes, [Int]{})
+        scratch.starts = replace(^selection.slot_start, [Int]{})
+        scratch.ends = replace(^selection.slot_end, [Int]{})
+        scratch.writes = replace(^selection.slot_last_depth, [Int]{})
+        scratch.last_write = replace(^selection.slot_last, [Int]{})
+        scratch.weights = replace(^selection.slot_start_depth, [Int]{})
+        scratch.around = replace(^selection.edge_heads, [Int]{})
+        scratch.openers = replace(^selection.edge_open, [Int]{})
+        scratch.branches = replace(^selection.edge_offs, [Int]{})
+        scratch.values = replace(^selection.const_val, [Int]{})
+        scratch.partners = replace(^selection.slot_end_depth, [Int]{})
+        scratch.stack = replace(^selection.g_off, [Int]{})
+        scratch.frames = replace(^selection.homes, [Int]{})
     }
     ^al: shared3.x64_allocate_in(m, f, fast_o0, ^scratch)
     op_count: f.op.len()
     ^e: IRX64Emitter{code: encoder.x64_code_logged(checked || logged), relocs: [emission.X64Reloc]{}, open: [Int]{}, heads: [Int]{}, falses: [Int]{}, end_head: [Int]{}, end_tail: [Int]{}, end_sites: [Int]{}, end_next: [Int]{}, end_pending: 0, returns: [Int]{}, tails: [Int]{}, branches: [Int]{}, loops: [Int]{}, loop_ends: [Int]{}, colds: [IRX64Cold]{}, errors: [String]{}, fused: -1, fused_cond: encoder.X64Cond.NE, end_of: [Int]{}, pad_label: [Int]{}, pads: [IRX64Pad]{}, at: -1, absorbed: [Bool]{}, picks: [Int]{}, select: -1, tests: [Int]{}, rotated: [Bool]{}, exits: [Int]{}, marked: 0, streams: al.has_stream_store, below: 0, dynamic: false, routed: -1, alloc_row: -1, alloc_relocs: [Int]{}, alloc_rows: [Int]{}}
     if !m.fast_o0 {
-        e.absorbed = replace(^patch.slot_dropped, [Bool]{})
+        e.absorbed = replace(^selection.slot_dropped, [Bool]{})
         e.absorbed.clear()
-        e.end_of = shared3.x64_scratch_rows(^patch.end_of)
-        e.end_sites = shared3.x64_scratch_rows(^patch.end_sites)
-        e.end_next = shared3.x64_scratch_rows(^patch.end_next)
-        e.branches = shared3.x64_scratch_rows(^patch.cold_sites)
-        e.returns = shared3.x64_scratch_rows(^patch.returns)
-        e.tails = shared3.x64_scratch_rows(^patch.tails)
-        e.pad_label = shared3.x64_scratch_rows(^patch.g_hash)
+        e.end_of = shared3.x64_scratch_rows(^selection.end_of)
+        e.end_sites = shared3.x64_scratch_rows(^selection.end_sites)
+        e.end_next = shared3.x64_scratch_rows(^selection.end_next)
+        e.branches = shared3.x64_scratch_rows(^selection.cold_sites)
+        e.returns = shared3.x64_scratch_rows(^selection.returns)
+        e.tails = shared3.x64_scratch_rows(^selection.tails)
+        e.pad_label = shared3.x64_scratch_rows(^selection.g_hash)
     }
     if op_count > 0 {
         e.absorbed.try_reserve(op_count) !! ()
@@ -6101,7 +6099,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     grow_site: if f.stack_check { x64_stack_check(^e, 16 + 8 * al.saved.len() + al.frame_bytes) } else { -1 }
     entered: e.code.bytes.len()
     ^positions: [Int]{}
-    if !m.fast_o0 { positions = shared3.x64_scratch_rows(^patch.g_start) }
+    if !m.fast_o0 { positions = shared3.x64_scratch_rows(^selection.g_start) }
     positions.try_reserve(op_count + 1) !! ()
     ^fast_regs: [Int]{}
     wrap: if fast_o0 { 0 } else { x64_wrap(e, m, f, al, ^fast_regs) }
@@ -6582,27 +6580,27 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: ^shared3.IR
     }
     inlines: x64_inline_ranges(f, positions)
     if !m.fast_o0 {
-        patch.slot_start = replace(^al.starts, [Int]{})
-        patch.slot_end = replace(^al.ends, [Int]{})
-        patch.slot_last_depth = replace(^al.binding_writes, [Int]{})
-        patch.slot_last = replace(^scratch.last_write, [Int]{})
-        patch.slot_start_depth = replace(^scratch.weights, [Int]{})
-        patch.edge_heads = replace(^scratch.around, [Int]{})
-        patch.edge_open = replace(^scratch.openers, [Int]{})
-        patch.edge_offs = replace(^scratch.branches, [Int]{})
-        patch.const_val = replace(^al.values, [Int]{})
-        patch.slot_end_depth = replace(^scratch.partners, [Int]{})
-        patch.g_off = replace(^al.stack, [Int]{})
-        patch.homes = replace(^al.frames, [Int]{})
-        patch.slot_dropped = replace(^e.absorbed, [Bool]{})
-        patch.end_of = replace(^e.end_of, [Int]{})
-        patch.end_sites = replace(^e.end_sites, [Int]{})
-        patch.end_next = replace(^e.end_next, [Int]{})
-        patch.cold_sites = replace(^e.branches, [Int]{})
-        patch.returns = replace(^e.returns, [Int]{})
-        patch.tails = replace(^e.tails, [Int]{})
-        patch.g_hash = replace(^e.pad_label, [Int]{})
-        patch.g_start = replace(^positions, [Int]{})
+        selection.slot_start = replace(^al.starts, [Int]{})
+        selection.slot_end = replace(^al.ends, [Int]{})
+        selection.slot_last_depth = replace(^al.binding_writes, [Int]{})
+        selection.slot_last = replace(^scratch.last_write, [Int]{})
+        selection.slot_start_depth = replace(^scratch.weights, [Int]{})
+        selection.edge_heads = replace(^scratch.around, [Int]{})
+        selection.edge_open = replace(^scratch.openers, [Int]{})
+        selection.edge_offs = replace(^scratch.branches, [Int]{})
+        selection.const_val = replace(^al.values, [Int]{})
+        selection.slot_end_depth = replace(^scratch.partners, [Int]{})
+        selection.g_off = replace(^al.stack, [Int]{})
+        selection.homes = replace(^al.frames, [Int]{})
+        selection.slot_dropped = replace(^e.absorbed, [Bool]{})
+        selection.end_of = replace(^e.end_of, [Int]{})
+        selection.end_sites = replace(^e.end_sites, [Int]{})
+        selection.end_next = replace(^e.end_next, [Int]{})
+        selection.cold_sites = replace(^e.branches, [Int]{})
+        selection.returns = replace(^e.returns, [Int]{})
+        selection.tails = replace(^e.tails, [Int]{})
+        selection.g_hash = replace(^e.pad_label, [Int]{})
+        selection.g_start = replace(^positions, [Int]{})
     }
     shared3.IRX64FunctionResult{
         function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: ^^e.code.bytes, relocs: ^^e.relocs, align: align, zones: zones, zone_ends: zone_ends, cold_at: cold_at, cold_edges: ^^cold_edges, hot_cfi: ^^hot_cfi, cold_cfi: ^^cold_cfi},
@@ -7514,7 +7512,7 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
     assert_eq(calls, [String]{"jet_rt_native_shared_clone", "jet_rt_native_shared_drop"})
     m.fast_o0 = true
-    assert(shared3.function7(m, 0, -1, -1, -1).errors.is_empty())
+    assert(function8(m, 0, [String]{}, -1, -1, -1).errors.is_empty())
 }
 
 // conv(x) is Float{x} of an exact Int (jet_int_checked_widen, f64): the hot
@@ -9340,54 +9338,99 @@ x64_compile_function: fn(m: Module, tables: IRX64Tables, row: Int) -> IRX64Funct
     compiled
 }
 
-// The scheduler may leave tail lowering to the patch worker only on the
-// same rows this dispatch will send to it.
-priv(package) ir_x64_can_patch: fn(m: Module, f: Function, stop: Bool, names: [String]) -> Bool {
-    !f.retained_walk && f.frame_bound < 0 && !f.asm && !stop && !marked2(f) && (names.len() == 0 || !x64_log_names(m, f, names))
+// Per-worker storage shared across selections. Join allocates its workspace lazily.
+IRX64SelectScratch: struct {
+    retained: [JoinWorkspace]{[JoinWorkspace]{}},
+    homes: [Int]{[Int]{}},
+    slot_start: [Int]{[Int]{}},
+    slot_start_depth: [Int]{[Int]{}},
+    slot_end: [Int]{[Int]{}},
+    slot_end_depth: [Int]{[Int]{}},
+    slot_last: [Int]{[Int]{}},
+    slot_last_depth: [Int]{[Int]{}},
+    slot_dropped: [Bool]{[Bool]{}},
+    const_val: [Int]{[Int]{}},
+    end_sites: [Int]{[Int]{}},
+    end_next: [Int]{[Int]{}},
+    end_of: [Int]{[Int]{}},
+    returns: [Int]{[Int]{}},
+    edge_open: [Int]{[Int]{}},
+    edge_heads: [Int]{[Int]{}},
+    tails: [Int]{[Int]{}},
+    cold_sites: [Int]{[Int]{}},
+    g_hash: [Int]{[Int]{}},
+    g_start: [Int]{[Int]{}},
+    g_off: [Int]{[Int]{}},
+    edge_offs: [Int]{[Int]{}},
+}
+
+// Empty `ret` stub returned when `JET_JOIN_COLLECT_ALL` is set so every worker
+// thread finishes scanning 100% of Direct bodies and `IRX64Result.errors`
+// reports every failed `retained_walk` row in one run.
+priv x64_join_collect_stub: fn(row: Int, name: String, message: String) -> IRX64FunctionResult {
+    IRX64FunctionResult{
+        function: emission.X64CompiledFunction{
+            id: emission.X64FunctionID{value: row},
+            name: name.copy(),
+            code: [U8]{U8{0xc3}},
+            relocs: [emission.X64Reloc]{},
+            align: link.X64_FUNCTION_ALIGN,
+        },
+        debug: emission.X64FunctionDebug{
+            lines: [emission.X64LineRow]{},
+            body: 0,
+            cfi: [U8]{},
+            ranges: [emission.X64VariableRange]{},
+        },
+        variables: [emission.X64DebugVariable]{},
+        errors: [String]{message},
+        log: [String]{},
+        uses: IRX64Uses{},
+    }
 }
 
 // Retained selection records CPU time. Incremental hits and misses must
 // stay on the pure selector and never consult a retained packet.
-priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, patch: ^PatchEmitter) -> IRX64FunctionResult {
+priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, selection: ^IRX64SelectScratch) -> IRX64FunctionResult {
     if retained_selection_enabled() && m.fast_o0 && row < fast.join.part_of.len() && fast.join.part_of[row] >= 0 && !fast.fn_is_stop[row] && !m.functions[row].asm {
         points: FlatPoints{
             poll: if poll != -2 { poll } else { keyed_function(m, STOP_POLL_KEY) ?? -1 },
             trap: if trap != -2 { trap } else { keyed_function(m, STOP_TRAP_KEY) ?? -1 },
             turn: if turn != -2 { turn } else { keyed_function(m, STOP_TURN_KEY) ?? -1 },
         }
-        if patch.retained.len() == 0 { patch.retained.push(JoinWorkspace{}) }
+        if selection.retained.len() == 0 { selection.retained.push(JoinWorkspace{}) }
         ^log: [String]{}
-        if join_made(^patch.retained[0], m, fast, row, points, ^log) == .Val(made) {
+        if join_made(^selection.retained[0], m, fast, row, points, ^log) == .Val(made) {
             ^joined: made
             joined.log = ^^log
             return joined
         }
-        why: patch.retained[0].why
-        detail: patch.retained[0].detail.copy()
+        why: selection.retained[0].why
+        detail: selection.retained[0].detail.copy()
         // Discard partial feeder state. Continue through the full selector.
-        patch.retained.clear()
+        selection.retained.clear()
         if m.functions[row].retained_walk {
             name: name2(m, m.functions[row].name)
+            if fast.join.collect_all {
+                return x64_join_collect_stub(row, name, "JOIN_FAIL {name} reason={join_reason_name(why)} code={why} detail={detail}")
+            }
             panic("internal compiler error: retained_walk function {name} refused by Join (reason={join_reason_name(why)}, code={why}, detail={detail})")
         }
     }
     if m.functions[row].retained_walk {
         name: name2(m, m.functions[row].name)
         why: JOIN_MISSING
+        if fast.join.collect_all {
+            return x64_join_collect_stub(row, name, "JOIN_FAIL {name} reason={join_reason_name(why)} code={why}")
+        }
         panic("internal compiler error: retained_walk function {name} refused by Join (reason={join_reason_name(why)}, code={why})")
     }
-    function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection)
 }
 
-function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}, patch: ^PatchEmitter) -> IRX64FunctionResult {
+function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}, selection: ^IRX64SelectScratch) -> IRX64FunctionResult {
     if m.fast_o0 {
         f: m.functions[row]
-        if ir_x64_can_patch(m, f, fast.fn_is_stop[row], names) {
-            p_poll: if poll != -2 { poll } else { (keyed_function(m, STOP_POLL_KEY) ?? -1) }
-            p_trap: if trap != -2 { trap } else { (keyed_function(m, STOP_TRAP_KEY) ?? -1) }
-            p_turn: if turn != -2 { turn } else { (keyed_function(m, STOP_TURN_KEY) ?? -1) }
-            return function_in(m, fast, row, p_poll, p_trap, p_turn, ^patch)
-        }
         if !m.dropped_early && !f.asm && !fast.fn_is_stop[row] {
             p_poll: if poll != -2 { poll } else { (keyed_function(m, STOP_POLL_KEY) ?? -1) }
             p_trap: if trap != -2 { trap } else { (keyed_function(m, STOP_TRAP_KEY) ?? -1) }
@@ -9397,7 +9440,7 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
                 ^fc: f.copy()
                 drop_apply(^fc, plan)
                 ^tables: x64_function_tables_in(m, fc, names)
-                ^compiled: x64_compile_body(m, fc, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+                ^compiled: x64_compile_body(m, fc, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
                 compiled.uses = ^^tables.uses
                 compiled.hot = ^^tables.hot
                 compiled.cold = ^^tables.cold
@@ -9415,7 +9458,7 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
         }
     }
     ^tables: x64_function_tables(m, row, names)
-    ^compiled: row3(m, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
+    ^compiled: row3(m, ^tables, row, poll, trap, turn, zone_plot, zone_frame, ^selection)
     compiled.uses = ^^tables.uses
     compiled.hot = ^^tables.hot
     compiled.cold = ^^tables.cold

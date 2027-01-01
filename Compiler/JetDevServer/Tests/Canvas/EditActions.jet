@@ -108,5 +108,17 @@ use {
     nested_ok: schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"noop\",\"revision\":\"{rev}\",\"note\":\"\\\"source_id\\\":\\\"missing.jet\\\"\"}}") !! panic("nested source_id must not trigger not_found: {err:Debug}")
     assert(nested_ok.contains("\"changed\":false"), "expected noop success: {nested_ok}")
 
+    sibling: edit_test_files.join(root, "sibling.jet")
+    edit_test_files.write(sibling, src) !! panic("write sibling")
+    loop selector in [String]{"false", "\"sibling.jet\"", "\"../main.jet\""} {
+        ^refused: false
+        if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"replace_source\",\"revision\":\"{rev}\",\"source_id\":{selector},\"source\":\"run: fn() {{ print(2) }}\"}}") == .Err(failure) {
+            refused = failure.message.contains("\"kind\":\"bad_request\"") || failure.message.contains("\"kind\":\"not_found\"")
+        }
+        assert(refused, "unexpected selector accepted: {selector}")
+        assert_eq(edit_test_files.read(entry) !! panic("entry disappeared"), src)
+        assert_eq(edit_test_files.read(sibling) !! panic("sibling disappeared"), src)
+    }
+
     edit_test_files.remove_all(root).drop("test root cleanup")
 }

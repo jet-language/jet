@@ -7,25 +7,41 @@ use {
 }
 
 shared5: module {
+// Whether a binding's markers are all lint-only `#Allow(...)` suppressions.
+binding_markers_plain: fn(markers: [foundation.Marker], names: names_mod.NameTable) -> Bool {
+    loop marker in markers {
+        if marker.negated || names_mod.name_text(names, marker.name) != "Allow" { return false }
+    }
+    true
+}
+
 // A `name: value` or `^name: value` with none of the forms that change its meaning.
-binding_plain: fn(binding: foundation.Binding) -> Bool {
-    binding.markers.len() == 0 && !binding.reactive_upgrade && binding.meta == None && binding.pattern == None && !binding.is_comptime && binding.ct == None && !binding.uninit && !binding.arena_view && !binding.string_view
+binding_plain: fn(binding: foundation.Binding, names: names_mod.NameTable) -> Bool {
+    binding_markers_plain(binding.markers, names) && !binding.reactive_upgrade && binding.meta == None && binding.pattern == None && !binding.is_comptime && binding.ct == None && !binding.uninit && !binding.arena_view && !binding.string_view
 }
 
 // `name: value` and `^name: value`.
 statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
     at: Int{tables.stmt_a[row]}
     if tables.bindings[at].pattern != None { return statement_parts(^body, ^program, file, names, tables, at) }
-    if !binding_plain(tables.bindings[at]) { return refuse(^body, 162) }
-    want: if tables.bindings[at].ty == .Val(written) { type_written(^program, file, names, written) } else { TYPE_NONE }
+    if !binding_plain(tables.bindings[at], names) { return refuse(^body, 162) }
+    ^want: TYPE_NONE
+    if tables.bindings[at].ty == .Val(written) {
+        program.resolving = true
+        want = type_written(^program, file, names, written)
+        program.resolving = false
+    }
     if tables.bindings[at].ty != None && want == TYPE_NONE { return refuse(^body, 163) }
     if !tables.bindings[at].mutable { body.binding_expr = tables.bindings[at].init.id }
     body.whole_expr = bare(tables, tables.bindings[at].init.id)
-    value: expr(^body, ^program, file, names, tables, tables.bindings[at].init.id, want)
+    ^value: expr(^body, ^program, file, names, tables, tables.bindings[at].init.id, want)
     body.whole_expr = U32{0}
     body.binding_expr = foundation.AST_NO_RANGE
     if value < 0 { return -1 }
-    if want != TYPE_NONE && !fits(program, ^body, tables, value, want) { return refuse(^body, 164) }
+    if want != TYPE_NONE {
+        value = lifted(^body, program, tables, value, want)
+        if value < 0 || !fits(program, ^body, tables, value, want) { return refuse(^body, 164) }
+    }
     ty: body.node_type[value]
     if ty == TYPE_UNIT || ty == TYPE_NEVER || ty == TYPE_ABSENT { return refuse(^body, 164) }
     if tables.bindings[at].name == names_mod.NAME_UNDERSCORE { return thrown_away(^body, program, value) }
@@ -89,8 +105,24 @@ PRELUDE_WORDS: #run prelude_words(embed_file("toolchain:Compiler/Prelude/Core/pr
 // `!!` reports (L0511), or a function, an import or a word of the prelude
 // (L0538). Each report renames the name wherever the body reads it.
 names_win: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func) {
+    // Track live `!!` ambient `err` scopes via OWN_LOCAL(OWN_AMBIENT) / OWN_END
+    // so inner-block `err` bindings match JetSema NameWins.jet:415-418 exactly.
+    ^ambient_stack: [U32]{}
     loop step in 0..<body.own_op.len() {
-        if body.own_op[step] & U32{255} != OWN_LOCAL || body.own_c[step] == OWN_AMBIENT { skip }
+        op: body.own_op[step] & U32{255}
+        if op == OWN_END {
+            end_from: body.own_a[step]
+            end_to: body.own_b[step]
+            loop ambient_stack.len() > 0 && ambient_stack[ambient_stack.len() - 1] >= end_from && ambient_stack[ambient_stack.len() - 1] < end_to {
+                ^_: ambient_stack.pop()
+            }
+            skip
+        }
+        if op != OWN_LOCAL { skip }
+        if body.own_c[step] == OWN_AMBIENT {
+            ambient_stack.push(body.own_a[step])
+            skip
+        }
         local: Int{body.own_a[step]}
         id: body.local_name[local]
         if id == U32{0} { skip }
@@ -100,26 +132,29 @@ names_win: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTa
         // A pattern's `.Err(err)` is the failure itself; where a `!!` already
         // has one, local_add refuses it.
         if ambient && body.own_b[step] != U32{0} && body.own_c[step] == U32{0} { skip }
+        // JetSema reports an `err` of an inner block only inside a `!!` fallback.
+        if ambient && body.local_block[local] != U32{1} && ambient_stack.len() == 0 { skip }
         decl: file_decl(program, file, id)
         // Whether such a name is a function or a host's, only JetSema tells.
         if !ambient && file.core_words.get(id) != None {
-            lint_due(^body, 148)
+            lint_due(^body, 1483)
             skip
         }
         shadowed: if {
             ambient -> ""
             file_alias(file, id) != U32{0} -> "the imported module `{name}`"
-            decl & U32{7} == DECL_FUNC -> "the function `{name}` in this module"
+            decl & U32{7} == DECL_FUNC || decl & U32{7} == DECL_GENERIC -> "the function `{name}` in this module"
             names_mod.name_find(PRELUDE_WORDS, name) != None -> "the Core prelude alias `{name}`"
             else -> skip
         }
-        // JetSema reports an `err` of an inner block only inside a fallback.
+        // JetSema skips retired inner-block bindings whose span does not spell their name.
         span: name_span(body, names, tables, func, local) ?? {
-            lint_due(^body, 148)
+            lint_due(^body, 1484)
             skip
         }
-        if (ambient && body.local_block[local] != U32{1}) || !spelled(file, span, name) {
-            lint_due(^body, 148)
+        if !spelled(file, span, name) {
+            if !ambient && body.local_block[local] != U32{1} && file.source.len() > 0 { skip }
+            lint_due(^body, 1482)
             skip
         }
         told_name: free_name(body, program, file, names, name)
@@ -239,10 +274,23 @@ thrown_away: fn(body: ^Body, program: Program, value: Int) -> Int {
 
 // Whether a value may owe a use whatever stands before it (E0140).
 owes_use: fn(program: Program, ty: U32) -> Bool {
-    ^inner: ty
-    loop program.type_kind[Int{inner}] == KIND_OPTION || program.type_kind[Int{inner}] == KIND_LIST { inner = program.type_row[Int{inner}] }
-    shape: program.type_kind[Int{inner}]
-    shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY
+    owes_use_at(program, ty, 8)
+}
+
+owes_use_at: fn(program: Program, ty: U32, depth: Int) -> Bool {
+    if depth <= 0 || ty == TYPE_NONE || Int{ty} >= program.type_kind.len() { return true }
+    shape: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if shape == KIND_OPTION || shape == KIND_LIST { return owes_use_at(program, U32{row}, depth - 1) }
+    if shape == KIND_CORE {
+        head: program.core_head[row]
+        if head == program.heads.ordering || head == program.heads.io_error || head == program.heads.alloc_error { return false }
+        part: Int{program.core_start[row]}
+        if head == program.heads.view || head == program.heads.set { return owes_use_at(program, program.core_part[part], depth - 1) }
+        if head == program.heads.map { return owes_use_at(program, program.core_part[part], depth - 1) || owes_use_at(program, program.core_part[part + 1], depth - 1) }
+        return true
+    }
+    shape == KIND_OPAQUE || shape == KIND_APPLY
 }
 
 // An expression on a line of its own.
@@ -262,8 +310,7 @@ statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     }
     // A discarded result may owe a use regardless of call syntax.
     ty: body.node_type[value]
-    shape: program.type_kind[Int{ty}]
-    if shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 171) }
+    if owes_use(program, ty) { return refuse(^body, 171) }
     if body.node_kind[value] == NODE_METHOD {
         if ty != TYPE_UNIT {
             if program.methods.row_access[Int{body.node_a[value]}] != ACCESS_CHANGE || (last && body.depth == 0) || owes_use(program, ty) { lint_due(^body, 171) }

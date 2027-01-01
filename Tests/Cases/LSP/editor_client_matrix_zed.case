@@ -1,0 +1,86 @@
+# The editor client matrix in Zed: Zed runs with this checkout's extension
+# installed by its own install.sh as a dev extension, on an X server of the
+# case's own with a software renderer, and starts the jet under test through
+# the extension's first discovery rule, `lsp.jet-lsp.binary.path`. The wrapper
+# there records the server's folder, arguments and LSP traffic. Zed's login
+# shell environment replaces PATH, so PATH discovery would not find the jet
+# under test. Zed has no test API, so the rows are the traffic the editor acts
+# on: it opens the file as Jet, the server's E0107 reaches it, a change made
+# outside the editor reaches the server and clears it, and quitting shuts the
+# server down. Drive the hover and definition keys; the wire confirms the
+# response and the cursor move, not how Zed renders the tooltip.
+requires: os-name:linux
+requires: tool:Xvfb
+requires: tool:zeditor
+requires: tool:xdotool
+requires: tool:node
+requires: tool:git
+fixture: EditorClientMatrix.fixture
+copy: {root}/Tools/Editors/Zed editors/Zed
+copy: {root}/Tools/Editors/TreeSitter editors/TreeSitter
+step: touch editors/Zed/extension.wasm editors/Zed/grammars/jet.wasm
+exit: 0
+mkdir: zed/data/zed/extensions/installed
+step install: {work}/editors/Zed/install.sh
+env: ZED_EXTENSIONS_DIR={work}/zed/data/zed/extensions
+exit: 0
+stdout: ~ "extension.wasm is current" # the checked-in extension, never a rebuild
+stdout: ~ "grammars/jet.wasm is current" # the checked-in parser, never a rebuild
+stdout: ~ "dev extension     {work}/zed/data/zed/extensions/installed/jet-lang -> {work}/editors/Zed" # linked as Zed's dev extension
+write: bin/jet EditorClientMatrix.fixture/zed-jet.template
+chmod: bin/jet 755
+mkdir: zed/config/zed
+write: zed/config/zed/settings.json EditorClientMatrix.fixture/zed-settings.template
+spawn x: sh -c "exec Xvfb -nolisten tcp -screen 0 1280x800x24 -displayfd 3 3>x.ready"
+stdout: file x.stdout
+stderr: file x.stderr
+await: file x.ready nonempty timeout 30s every 50ms # Xvfb writes its display number once it accepts clients
+spawn zed: sh -c "export DISPLAY=:$(cat x.ready); exec \"$@\"" editor zeditor --foreground {work}/workspace {work}/workspace/main.jet
+unset: WAYLAND_DISPLAY
+env: XDG_CONFIG_HOME={work}/zed/config
+env: XDG_DATA_HOME={work}/zed/data
+env: XDG_CACHE_HOME={work}/zed/cache
+env: XDG_STATE_HOME={work}/zed/state
+env: DBUS_SESSION_BUS_ADDRESS=unix:path={work}/zed/no-session-bus
+env: ZED_ALLOW_EMULATED_GPU=1
+stdout: file zed.stdout
+stderr: file zed.stderr
+poll opened: node editors/Zed/Tests/matrix.js opened until exit: 0 timeout 120s every 200ms
+file: wire/argv = "self\nlsp\n" # Zed's arguments from the binary setting
+file: wire/cwd = "{work}/workspace\n" # the server runs in the worktree
+step: node frames.js wire/in.lsp
+exit: 0
+json: stdout ndjson $[?method="textDocument/didOpen"][0].params.textDocument.languageId = "jet" # Zed opened the file as Jet
+json: stdout ndjson $[?method="textDocument/didOpen"][0].params.textDocument.uri = "file://{work}/workspace/main.jet"
+write: workspace/main.jet = "run: fn() { print(greeting()) }\ngreeting: fn() -> String { \"hello\" }\n"
+poll fresh: node editors/Zed/Tests/matrix.js changed until exit: 0 timeout 60s every 200ms
+step: node frames.js wire/in.lsp
+exit: 0
+json: stdout ndjson $[?method="textDocument/didChange"] #>= 1 # Zed sent the outside change to the server
+step: node editors/Zed/Tests/matrix.js show-hover
+exit: 0
+poll hover: node editors/Zed/Tests/matrix.js hover until exit: 0 timeout 30s every 200ms
+step: node editors/Zed/Tests/matrix.js go-to-definition
+exit: 0
+poll definition: node editors/Zed/Tests/matrix.js definition until exit: 0 timeout 30s every 200ms
+# Quit through the editor. TERM can kill the launcher without shutting the
+# actual GUI or its language server down.
+# Key-up would race the destruction of the focused window on this private display.
+step: sh -c "export DISPLAY=:$(cat x.ready); exec xdotool search --onlyvisible --name main.jet windowfocus keydown ctrl+q"
+exit: 0
+wait: zed timeout 30s
+exit: any # quitting is the claim, not Zed's exit status
+step: node frames.js wire/in.lsp
+exit: 0
+json: stdout ndjson $[?method="shutdown"] #= 1 # Zed shut the server down on quit
+json: stdout ndjson $[?method="exit"] #= 1
+step: node editors/Zed/Tests/matrix.js
+exit: 0
+json: file result.json doc $.editor = "Zed"
+json: file result.json doc $.rows[?row="diagnostics"][0].status = "pass"
+json: file result.json doc $.rows[?row="fresh-verdict"][0].status = "pass"
+json: file result.json doc $.rows[?row="hover"][0].status = "limited"
+json: file result.json doc $.rows[?row="definition"][0].status = "pass"
+signal x: TERM
+wait: x timeout 30s
+exit: 0

@@ -708,9 +708,8 @@ taskgroup_note_global_place_access: fn(context: ^shared3.CheckContext, symbol: t
 }
 
 taskgroup_global_type: fn(program: shared3.ProgramTables, symbol_id: foundation.SymbolID, module_identity: names_mod.ModuleID) -> foundation.TypeID {
-    graph: program.registration_graph
-    module_index: shared3.registration_module_index2(graph, module_identity) ?? return foundation.type_none()
-    loop constant in graph.modules[module_index].constants {
+    module_index: shared3.registration_module_index2(program.registration_graph, module_identity) ?? return foundation.type_none()
+    loop constant in program.registration_graph.modules[module_index].constants {
         if constant.symbol.id == symbol_id { return constant.symbol.ty }
     }
     foundation.type_none()
@@ -1428,19 +1427,17 @@ taskgroup_holds_atomic: fn(type_delta: ^[foundation.InternerDelta], ty: foundati
         }
         return false
     }
-    graph: program.registration_graph
-    row: type_resolve_nominal_row_at(^type_delta, graph, ty, scope_caller_row(environment, graph)) ?? return false
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.kind != RegistrationNominalKind.Struct || active.contains(nominal.identity_key) {
+    row: type_resolve_nominal_row_at(^type_delta, program.registration_graph, ty, scope_caller_row(environment, program.registration_graph)) ?? return false
+    if program.registration_graph.modules[row.module_index].nominals[row.row].kind != RegistrationNominalKind.Struct || active.contains(program.registration_graph.modules[row.module_index].nominals[row.row].identity_key) {
         return false
     }
-    type_args: declared_type_args(program.registration_graph.interner, type_delta, nominal, if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Apply(_, args) { args } else { [foundation.TypeID]{} })
-    if nominal.generic_params.len() != type_args.len() { return false }
-    bindings: inference_bindings_for_type_args(inference_registration_params(nominal.generic_params), type_args)
-    active.push(nominal.identity_key.copy())
+    type_args: declared_type_args(program.registration_graph.interner, type_delta, program.registration_graph.modules[row.module_index].nominals[row.row], if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Apply(_, args) { args } else { [foundation.TypeID]{} })
+    if program.registration_graph.modules[row.module_index].nominals[row.row].generic_params.len() != type_args.len() { return false }
+    bindings: inference_bindings_for_type_args(inference_registration_params(program.registration_graph.modules[row.module_index].nominals[row.row].generic_params), type_args)
+    active.push(program.registration_graph.modules[row.module_index].nominals[row.row].identity_key.copy())
     ^found: false
-    loop field in nominal.fields {
-        type_bindings: type_bound_member(^type_delta, program.registration_graph, nominal, field.ty, bindings)
+    loop field in program.registration_graph.modules[row.module_index].nominals[row.row].fields {
+        type_bindings: type_bound_member(^type_delta, program.registration_graph, program.registration_graph.modules[row.module_index].nominals[row.row], field.ty, bindings)
         if taskgroup_holds_atomic(^type_delta, type_bindings, environment, program, ^active) {
             found = true
             break

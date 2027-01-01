@@ -2,7 +2,7 @@
 // The notebook browser journey against the production loopback server:
 //
 //   jet run --allow Env,Exec,FS,IO,Net,Time Tools/WebTest/Notebook/Acceptance.jet -- \
-//     --browser chromium|firefox --port <port> --token <token> --save-path <path> --merge-path <path>
+//     --browser chromium|firefox --port <port> --auth-file <path> --save-path <path> --merge-path <path>
 //
 // core.browser launches the engine pinned in the working directory's
 // `.jet/lock` (headless, throwaway profile) and drives the notebook page over
@@ -14,6 +14,7 @@
 use {
     browser: core.browser
     core.browser.[Browser, BrowserProtocol]
+    files: core.files
     json: core.encoding.json
     process: core.process
     time: core.time
@@ -40,17 +41,18 @@ Driver: struct {
     context: String,
 }
 
-C_SOURCE: "#FX(authority: IO, FS) {{\n    eprint(\"ambient-eprint\")\n    name: input.first() ?? \"fallback\"\n    assert(name == \"Ada\")\n    write_file(\"browser-notebook.txt\", name) ?? panic(\"write failed\")\n    assert(file_exists(\"browser-notebook.txt\"))\n    assert_eq(file_exists(\"browser-notebook.txt\"), true)\n    print(read_file(Path.from(\"browser-notebook.txt\")) ?? panic(\"read failed\"))\n}}"
+C_SOURCE: "#FX(authority: IO, FS) {{\n    eprint(\"ambient-eprint\")\n    name: input.first() ?? \"fallback\"\n    assert(name == \"Ada\")\n    write_file(\"browser-notebook.txt\", name) !! panic(\"write failed\")\n    assert(file_exists(\"browser-notebook.txt\"))\n    assert_eq(file_exists(\"browser-notebook.txt\"), true)\n    print(read_file(Path.from(\"browser-notebook.txt\")) !! panic(\"read failed\"))\n}}"
 
 run: fn() {
     args: process.args()
     engine: option(args, "--browser") ?? "chromium"
     port: option(args, "--port") ?? ""
-    token: option(args, "--token") ?? ""
+    auth_file: option(args, "--auth-file") ?? ""
+    token: if auth_file != "" { (files.read(auth_file) !! "").trim() } else { option(args, "--token") ?? "" }
     save_path: option(args, "--save-path") ?? ""
     merge_path: option(args, "--merge-path") ?? ""
     if port == "" || token == "" || save_path == "" || merge_path == "" {
-        process.fail(2, "usage: Acceptance.jet --browser BROWSER --port PORT --token TOKEN --save-path PATH --merge-path PATH")
+        process.fail(2, "usage: Acceptance.jet --browser BROWSER --port PORT --auth-file PATH --save-path PATH --merge-path PATH")
     }
     driver: open(engine, "http://127.0.0.1:{port}/#token={url.percent_encode(token)}", "http://127.0.0.1:{port}/") !! fail(err.message)
     journey(driver, save_path, merge_path) !! {
@@ -193,7 +195,7 @@ open: fn(engine: String, address: String, origin: String) -> Driver Failure! {
     session: browser.launch(engine) !! return Err(Failure{message: "{engine} launch failed: {err}"})
     context: session.context() !! return Err(Failure{message: "browser context failed: {err}"})
     page: context.page() !! return Err(Failure{message: "browser page failed: {err}"})
-    page.goto(address) !! return Err(Failure{message: "navigation to {address} failed: {err}"})
+    page.goto(address) !! return Err(Failure{message: "notebook navigation failed"})
     bidi: session.protocol("bidi") !! return Err(Failure{message: "BiDi protocol unavailable: {err}"})
     reply: bidi.send("browsingContext.getTree", "{{}}") !! return Err(Failure{message: "browsingContext.getTree failed: {err}"})
     tree: json.parse(reply) !! return Err(Failure{message: "browsingContext.getTree reply is not JSON: {err}"})

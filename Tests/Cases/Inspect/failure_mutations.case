@@ -1,0 +1,24 @@
+# Fallible paths observe different writes. No mutation query on the normal
+# check path; the report is requested on a checked function in each step.
+write: transfer.jet = "#Error\nFail: enum { Bad, }\ntransfer: fn(from: ^Int, to: ^Int, amount: Int) -> Int Fail! {\n    from -= amount\n    if amount > 100 { return Err(Fail.Bad) }\n    to += amount\n    Ok(amount)\n}\nrun: fn() {}\n"
+step: jet inspect footprint transfer.jet:4-6 --json
+exit: 0
+stdout: ~ "\"parameter\":\"from\",\"on_typed_failure\":{\"may_write\":true" # failure after debit
+stdout: ~ "\"parameter\":\"to\",\"on_typed_failure\":{\"may_write\":false,\"unknown_cause\":null,\"restored_only\":false}" # validation before credit
+write: rollback.jet = "#Error\nFail: enum { Bad, }\ntransfer: fn(from: ^Int, to: ^Int, amount: Int) -> Int Fail! {\n    #Transact {\n        from -= amount\n        to += amount\n        if amount > 100 { return Err(Fail.Bad) }\n    }\n    Ok(amount)\n}\nrun: fn() {}\n"
+step: jet inspect footprint rollback.jet:5-7 --json
+exit: 0
+stdout: ~ "\"on_typed_failure\":{\"may_write\":false,\"unknown_cause\":null,\"restored_only\":true}" # same observable result as validation, with rollback evidence
+step: jet review transfer.jet rollback.jet --json
+exit: 0
+stdout: ~ "\"failure_mutations\":{\"base\":[" # same product as inspect
+stdout: ~ "\"restored_only\":true" # head retains the rollback mechanism
+write: index.jet = "#Error\nFail: enum { Bad, }\nupdate: fn(xs: ^[Int], i: Int) -> Int Fail! {\n    xs[i] = 2\n    if i == 0 { return Err(Fail.Bad) }\n    Ok(i)\n}\nrun: fn() {}\n"
+step: jet inspect footprint index.jet:4-5 --json
+exit: 0
+stdout: ~ "\"parameter\":\"xs\",\"on_typed_failure\":{\"may_write\":true" # indexed place resolves to the parameter
+stdout: ~ "\"on_unwind\":{\"may_write\":false" # failed bounds check precedes assignment
+write: writer.jet = "#Error\nFail: enum { Bad, }\nwrite_some: fn(cursor: ^Int, n: Int) -> Int Fail! {\n    cursor += n\n    if n < 1 { return Err(Fail.Bad) }\n    Ok(n)\n}\nrun: fn() {}\n"
+step: jet inspect footprint writer.jet:4-5 --json
+exit: 0
+stdout: ~ "\"parameter\":\"cursor\",\"on_typed_failure\":{\"may_write\":true" # partial progress may survive an error
