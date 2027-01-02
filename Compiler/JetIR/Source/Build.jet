@@ -4955,8 +4955,10 @@ has_active_gaps: fn(m: shared3.Module, b: shared3.Builder) -> Bool {
     false
 }
 
-// The inline member `name` of the value `receiver` reads: a variable that
-// owns it on every path here, or an inline member of one. None for any other.
+// The member `name` of the value `receiver` reads: a variable that owns it on
+// every path here, or an inline member chain of one. The leaf member may be
+// boxed (`member.boxed`); boxed ancestors are rejected because their wrapper
+// may be shared. None for any other.
 owned_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, receiver: Int, name: String) -> shared3.Member? {
     ty: shared3.ty2(^m, p, b, receiver)
     if shared3.default_err(m, p, ty) || !foundation.type_is_none(shared3.pin_target2(m, p, ty)) {
@@ -4965,13 +4967,13 @@ owned_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, rec
     row: shared3.value_type2(^m, p, ty) ?? return None
     if m.types[row].kind != .Aggregate { return None }
     member: shared3.member_of_row(^m, p, row, name) ?? return None
-    if member.boxed { return None }
     if body_node_local_binding(p, b, receiver) == .Val(binding) {
         if !shared3.owned_binding(b, binding.slot) && !binding.held_capture { return None }
         return Val(member)
     }
     if body_node_field(p, b, receiver) == .Val(field) {
-        _: owned_member(^m, p, b, field.receiver, field.name) ?? return None
+        parent: owned_member(^m, p, b, field.receiver, field.name) ?? return None
+        if parent.boxed { return None }
         return Val(member)
     }
     None
@@ -13049,6 +13051,68 @@ take_part: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: Int, read:
     taken
 }
 
+// Moves a `member.boxed` field out of `base` (uniquely owned on every path):
+// when the wrapper box is uniquely owned (`jet_rt_block_unique`), transfers its
+// payload without deep-copying, clears `base`'s wrapper pointer to 0 (skipped
+// by `wrapper_release`), and frees the wrapper shell. When the wrapper is
+// shared, copies the payload and leaves `base`'s shared reference intact.
+take_boxed_part: fn(m: ^Module, p: Program, b: ^Builder, base: Int, member: Member) -> Int {
+    row: member.ty
+    pointer_row: pointer_row2(^m)
+    wrapper: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.Load, wrapper, base, member.offset, -1, b.line)
+    payload: load_at2(m, ^b, wrapper, 0, row)
+    close_note(^m, p, ^b, payload, base, PartStep{selector: -1, offset: member.offset})
+    close_disarm(^b, payload)
+    kind: m.types[row].kind
+    span: foundation.Span{start: 0, end: 0}
+    lacks_clone: row_lacks_clone(^m, p, row)
+    size: m.types[row].size
+    width: align8(if size < 8 { 8 } else { size })
+    taken: fresh_temp(m, ^b, row)
+    if kind == .Aggregate {
+        emit2(^b.f, Op2.StackAddress, taken, size, 8, -1, b.line)
+    }
+    if !lacks_clone {
+        bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        sole: runtime3(^m, ^b, "jet_rt_block_unique", [Int]{wrapper}, bool_row)
+        open_if(^b.f, sole, b.line)
+    }
+    if kind == .Aggregate {
+        if size > 0 { ir_transfer_bytes(^b, taken, payload, size) }
+    } else {
+        load_at: emit2(^b.f, Op2.Load, taken, wrapper, 0, -1, b.line)
+        b.f.owned_loads.push(load_at)
+    }
+    zero: word_const(^m, ^b, 0)
+    emit2(^b.f, Op2.Store, -1, base, member.offset, zero, b.line)
+    b.fresh[taken] = true
+    bytes: word_const(^m, ^b, width)
+    payload_guard: ir_guard_pending(^m, p, ^b, taken, span)
+    free2(p, ^m, ^b, wrapper, bytes)
+    unguard_lent_handle_base(^b, payload_guard)
+    if !lacks_clone {
+        else2(^b.f, b.line)
+        if text_row2(m, row) {
+            _: runtime3(^m, ^b, TEXT_CLONE, [Int]{taken, payload}, -1)
+        } else if kind == .Aggregate {
+            copied: emit2(^b.f, Op2.CopyBytes, -1, taken, payload, size, b.line)
+            copy_fixup(^m, p, ^b, row, taken, copied)
+        } else if m.types[row].clone.id != U32{0} {
+            b.fresh[taken] = false
+            copied: clone2(p, ^m, ^b, payload, row)
+            emit2(^b.f, Op2.Move, taken, copied, -1, -1, b.line)
+            b.fresh[copied] = false
+        } else {
+            load_at: emit2(^b.f, Op2.Load, taken, wrapper, 0, -1, b.line)
+            b.f.owned_loads.push(load_at)
+        }
+        end2(^b.f, b.line)
+    }
+    b.fresh[taken] = true
+    taken
+}
+
 // `^^x.f` (or `^^x.f.g`) of a variable that owns its value on every path here:
 // the member's bytes move to the new holder, and the variable's copy of them
 // is zeroed in place (ir_zero_drops), which its drop glue, a write of the
@@ -13063,7 +13127,13 @@ move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundatio
         receiver: field.receiver
         if owned_member(^m, p, b, receiver, field.name) == .Val(member) {
             row: member.ty
-            if m.types[row].drop.id == U32{0} || !zeroable(^m, p, row) { return -2 }
+            if m.types[row].drop.id == U32{0} { return -2 }
+            if member.boxed {
+                base: expr2(^m, p, ^b, receiver)
+                if failed2(b) || base < 0 { return -1 }
+                return take_boxed_part(^m, p, ^b, base, member)
+            }
+            if !zeroable(^m, p, row) { return -2 }
             base: expr2(^m, p, ^b, receiver)
             if failed2(b) || base < 0 { return -1 }
             read: member_read(^m, ^b, base, member)
@@ -13388,7 +13458,10 @@ zeroable: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if enum_inline(m, p, row) || counted_entry(^m, p, row) != None { return true }
     members: inline_members(^m, p, row) ?? return false
     loop member in members {
-        if member.boxed || !zeroable(^m, p, member.ty) { return false }
+        // A boxed member is disarmed by zeroing its 8-byte wrapper pointer
+        // (`drop_words`), which `wrapper_release` skips without touching the payload.
+        if member.boxed { skip }
+        if !zeroable(^m, p, member.ty) { return false }
     }
     true
 }

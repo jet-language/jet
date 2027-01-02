@@ -5035,6 +5035,30 @@ priv registration_reserve_delta_rows: fn(prepared: [RegistrationPreparedRow?], g
     registration_pregrow_name_slots(^graph_interner.names, incoming_names)
 }
 
+priv registration_fill_ints: fn(n: Int, val: Int) -> [Int] {
+    if n <= 0 { return [Int]{} }
+    ^out: [Int]{}
+    out.try_reserve(n) !! ()
+    ^rem: n
+    ^chunk: [Int]{val}
+    loop rem > 0 {
+        if (rem & 1) != 0 {
+            if rem == 1 {
+                out.extend(^^chunk)
+                break
+            }
+            dup: chunk.copy()
+            out.extend(^^dup)
+        }
+        rem = rem >> 1
+        if rem > 0 {
+            extra: chunk.copy()
+            chunk.extend(^^extra)
+        }
+    }
+    out
+}
+
 priv registration_pregrow_name_slots: fn(table: ^names_mod.NameTable, extra: Int) {
     if extra <= 0 { return }
     needed: (table.texts.len() + extra) * 2
@@ -5043,9 +5067,7 @@ priv registration_pregrow_name_slots: fn(table: ^names_mod.NameTable, extra: Int
     if capacity < 2 { capacity = 2 }
     loop capacity < needed { capacity *= 2 }
     mask: capacity - 1
-    ^slots: [Int]{}
-    slots.try_reserve(capacity) !! ()
-    loop _ in 0..<capacity { slots.push(0) }
+    ^slots: registration_fill_ints(capacity, 0)
     loop id in 0..<table.texts.len() {
         hash: table.hashes[id]
         ^slot: hash & mask
@@ -5064,9 +5086,7 @@ priv registration_pregrow_type_slots: fn(interner: ^foundation.Interner, extra_t
             if capacity < 2 { capacity = 2 }
             loop capacity < needed_t { capacity *= 2 }
             mask: capacity - 1
-            ^slots: [Int]{}
-            slots.try_reserve(capacity) !! ()
-            loop _ in 0..<capacity { slots.push(0) }
+            ^slots: registration_fill_ints(capacity, 0)
             loop row in 1..<interner.types.kind.len() {
                 hash: interner.types.hashes[row]
                 ^slot: hash & mask
@@ -5083,9 +5103,7 @@ priv registration_pregrow_type_slots: fn(interner: ^foundation.Interner, extra_t
             if capacity < 2 { capacity = 2 }
             loop capacity < needed_n { capacity *= 2 }
             mask: capacity - 1
-            ^slots: [Int]{}
-            slots.try_reserve(capacity) !! ()
-            loop _ in 0..<capacity { slots.push(0) }
+            ^slots: registration_fill_ints(capacity, 0)
             loop row in 0..<interner.nodes.rows.len() {
                 hash: interner.nodes.hashes[row]
                 ^slot: hash & mask
@@ -5159,14 +5177,10 @@ priv registration_remap_place: fn(done: ^^[RegistrationRemapDone], modules: ^[sh
     }
 }
 
-priv REGISTRATION_INLINE_REMAP_LIMIT: 16
-
-// The writer already rejected short identity maps. Longer maps are
-// scanned here while the writer continues assigning IDs.
+// The writer already filtered identity maps inline; every queued job has
+// non-identity type remaps to apply directly.
 priv registration_stream_apply_columns: fn(cols: ^RegistrationRemapColumns, remap: foundation.InternerRemap) {
-    if remap.types.len() <= REGISTRATION_INLINE_REMAP_LIMIT || !type_id_ops.interner_remap_types_is_identity(remap) {
-        registration_remap_columns_apply(^cols, remap)
-    }
+    registration_remap_columns_apply(^cols, remap)
 }
 
 priv registration_remap_stream_worker: fn(claims: ^^Receiver<RegistrationRemapJob>, share: Int) -> [RegistrationRemapDone] {
@@ -5181,9 +5195,24 @@ priv registration_remap_stream_worker: fn(claims: ^^Receiver<RegistrationRemapJo
     ^^done
 }
 
-priv registration_drop_deltas: fn(deltas: ^^[foundation.InternerDelta]) -> Int {
-    rows: ^^deltas
-    rows.len()
+priv registration_drop_deltas_parallel: fn(deltas: ^^[foundation.InternerDelta], workers: Int) -> Int {
+    ^rows: ^^deltas
+    n: rows.len()
+    if n <= 1 || workers <= 1 { return n }
+    mid: n /% 2
+    ^right: [foundation.InternerDelta]{}
+    right.try_reserve(n - mid) !! ()
+    loop rows.len() > mid {
+        item: rows.pop() ?? break
+        right.push(^^item)
+    }
+    ^total: 0
+    sema_drop_deltas_group: #Task(.Group) {
+        r_task: #Task registration_drop_deltas_parallel(^^right, workers /% 2)
+        left_n: registration_drop_deltas_parallel(^^rows, workers - (workers /% 2))
+        total = left_n + threads_mod.compiler_threads_joined(r_task)
+    }
+    total
 }
 
 priv registration_publish_ranges_body: fn(
@@ -5226,8 +5255,9 @@ priv registration_publish_ranges_body: fn(
     { sender: remap_feed, receiver: remap_claims }: channel<RegistrationRemapJob>(capacity: queue_cap)
     registration_remap_stream_run(input_is_jci, table, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^spent_inline, ^^remap_feed, ^^remap_claims, remap_w, ^modules)!
     spent_to_drop: replace(^spent_inline, [foundation.InternerDelta]{})
+    drop_w: if remap_w >= 4 { 4 } else if remap_w >= 2 { 2 } else { 1 }
     sema_publish_drop_group: #Task(.Group) {
-        drop_inline: #Task registration_drop_deltas(^^spent_to_drop)
+        drop_inline: #Task registration_drop_deltas_parallel(^^spent_to_drop, drop_w)
         prepared = [RegistrationPreparedRow?]{}
         _: threads_mod.compiler_threads_joined(drop_inline)
     }
@@ -5239,7 +5269,6 @@ priv registration_publish_ranges_group: fn(
     core_jci_records: shared3.Records?,
     need_jci_preparse: Bool,
     jci_prefetch_entries: [shared3.CoreJCIEntry],
-    stream_workers: Int,
     preparse_w: Int,
     remap_w: Int,
     est_types: Int,
@@ -5249,7 +5278,6 @@ priv registration_publish_ranges_group: fn(
     est_bytes: Int,
     input_is_jci: [Bool],
     table: names_mod.ModuleTable,
-    spare_names: ^^[names_mod.NameTable],
     symbol_ranges: ^^[types.SymbolKeys],
     prepared: ^[RegistrationPreparedRow?],
     job_settings: ^[Int],
@@ -5264,14 +5292,11 @@ priv registration_publish_ranges_group: fn(
     published: ^types.SymbolTable?,
     jci_prefetched: ^[JciPreOpenInput?],
 ) -> Int Err! {
-    release_w: if stream_workers >= 8 { 4 } else { 2 }
     if !need_jci_preparse {
         sema_publish_ranges_no_jci: #Task(.Group) {
-            release_names: #Task ^^spare_names { registration_release_names_parallel(^^spare_names, release_w) }
             index_task: #Task ^^symbol_ranges { types.symbol_table_of(^^symbol_ranges) }
             _: registration_publish_ranges_body(remap_w, est_types, est_children, est_nodes, est_names, est_bytes, input_is_jci, table, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^modules)!
             published = Val(threads_mod.compiler_threads_joined(index_task))
-            ^_: threads_mod.compiler_threads_joined(release_names)
         }
         return Ok(0)
     }
@@ -5280,25 +5305,21 @@ priv registration_publish_ranges_group: fn(
         empty_jci_bytes: [U8]{}
         { sender: pp_feed, receiver: pp_claims }: channel<JciPreParseStreamWork>(capacity: entry_n + 1)
         sema_publish_ranges_stream: #Task(.Group) {
-            release_names: #Task ^^spare_names { registration_release_names_parallel(^^spare_names, release_w) }
             index_task: #Task ^^symbol_ranges { types.symbol_table_of(^^symbol_ranges) }
             preparse_task: #Task jci_preparse_stream_all(empty_jci_bytes, ^^pp_claims, entry_n, preparse_w)!
             jci_preparse_stream_feed(img, core_jci_records, jci_prefetch_entries, ^^pp_feed)
             _: registration_publish_ranges_body(remap_w, est_types, est_children, est_nodes, est_names, est_bytes, input_is_jci, table, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^modules)!
             published = Val(threads_mod.compiler_threads_joined(index_task))
-            ^_: threads_mod.compiler_threads_joined(release_names)
             preparsed_out: threads_mod.compiler_threads_joined(preparse_task)
             jci_prefetched = ^^preparsed_out
         }
         return Ok(0)
     }
     sema_publish_ranges: #Task(.Group) {
-        release_names: #Task ^^spare_names { registration_release_names_parallel(^^spare_names, release_w) }
         index_task: #Task ^^symbol_ranges { types.symbol_table_of(^^symbol_ranges) }
         preparse_task: #Task jci_preparse_jci_parallel(core_jci, jci_prefetch_entries, preparse_w)!
         _: registration_publish_ranges_body(remap_w, est_types, est_children, est_nodes, est_names, est_bytes, input_is_jci, table, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^modules)!
         published = Val(threads_mod.compiler_threads_joined(index_task))
-        ^_: threads_mod.compiler_threads_joined(release_names)
         preparsed_out: threads_mod.compiler_threads_joined(preparse_task)
         jci_prefetched = ^^preparsed_out
     }
@@ -5369,9 +5390,10 @@ priv registration_remap_stream_run: fn(
                     if ^^row_type_delta == .Val(d) {
                         ^mut_d: ^^d
                         remap: foundation.interner_merge_delta(^graph_interner, ^mut_d)
-                        // Check short remaps here. Leave long identity scans
-                        // and destruction of their deltas on the workers.
-                        if remap.types.len() > REGISTRATION_INLINE_REMAP_LIMIT || !type_id_ops.interner_remap_types_is_identity(remap) {
+                        // Check identity inline (a tight U32 scan) so identity
+                        // modules never detach/channel/reattach 8 column lists;
+                        // spent identity deltas drop in parallel at end of body.
+                        if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
                             pending_remap = Val(^^remap)
                             spent_delta = Val(^^mut_d)
                         } else {
@@ -5515,7 +5537,7 @@ priv pre_intern_collect_leaf_type: fn(ty: foundation.Type, seen_refs: ^names_mod
 priv pre_intern_collect_shallow_type: fn(ty: foundation.Type, seen_refs: ^names_mod.NameTable, ref_types: ^[String], ref_hashes: ^[Int]) {
     if ty == {
         .Named(name) -> pre_intern_push_ref_name(name, ^seen_refs, ^ref_types, ^ref_hashes)
-        .List(inner) | .Option(inner) | .Shared(inner) -> {
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> {
             pre_intern_collect_leaf_type(inner, ^seen_refs, ^ref_types, ^ref_hashes)
         }
         .Result(ok_ty, err_ty) -> {
@@ -5530,7 +5552,14 @@ priv pre_intern_collect_shallow_type: fn(ty: foundation.Type, seen_refs: ^names_
             pre_intern_push_ref_name(name, ^seen_refs, ^ref_types, ^ref_hashes)
             loop ai in 0..<args.len() { pre_intern_collect_leaf_type(args[ai], ^seen_refs, ^ref_types, ^ref_hashes) }
         }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) | .Union(_) | .Case(_, _) | .Tagged(_, _) | .Quantity(_, _) | .Never -> {}
+        .Tuple(fields) -> {
+            loop fi in 0..<fields.len() { pre_intern_collect_leaf_type(fields[fi].ty, ^seen_refs, ^ref_types, ^ref_hashes) }
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop pi in 0..<params.len() { pre_intern_collect_leaf_type(params[pi], ^seen_refs, ^ref_types, ^ref_hashes) }
+            if ret == .Val(rt) { pre_intern_collect_leaf_type(rt, ^seen_refs, ^ref_types, ^ref_hashes) }
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Never -> {}
     }
 }
 
@@ -5580,25 +5609,32 @@ priv registration_pre_intern_scan_range: fn(names: names_mod.NameTable, jobs: [R
                         }
                     }
                     loop mi in 0..<d.methods.len() { pre_intern_collect_func_types(d.methods[mi], ^seen_refs, ^ref_types, ^ref_hashes) }
+                    loop ti in 0..<d.trait_impls.len() {
+                        loop mi in 0..<d.trait_impls[ti].methods.len() { pre_intern_collect_func_types(d.trait_impls[ti].methods[mi], ^seen_refs, ^ref_types, ^ref_hashes) }
+                    }
                 }
                 .Enum(d) -> {
                     if d.name != names_mod.name_empty() { nom_ids.push(d.name) }
-                    if d.auto_derive_default || d.derives.len() > 0 || d.type_markers.len() > 0 {
-                        loop vi in 0..<d.variants.len() {
-                            if d.variants[vi].payload == .Unit { skip }
-                            vname: names_mod.ast_name_text(names, d.variants[vi].name)
-                            if d.variants[vi].payload == {
-                                .Unit -> {}
-                                .Single(pty, _) -> {
-                                    pre_intern_collect_shallow_type(pty, ^seen_refs, ^ref_types, ^ref_hashes)
+                    needs_derive_names: d.auto_derive_default || d.derives.len() > 0 || d.type_markers.len() > 0
+                    loop vi in 0..<d.variants.len() {
+                        if d.variants[vi].payload == .Unit { skip }
+                        if d.variants[vi].payload == {
+                            .Unit -> {}
+                            .Single(pty, _) -> {
+                                pre_intern_collect_shallow_type(pty, ^seen_refs, ^ref_types, ^ref_hashes)
+                                if needs_derive_names {
+                                    vname: names_mod.ast_name_text(names, d.variants[vi].name)
                                     pre_intern_push_miss(names, "left_{vname}_value", ^strings, ^hashes)
                                     pre_intern_push_miss(names, "right_{vname}_value", ^strings, ^hashes)
                                     pre_intern_push_miss(names, "right_{vname}_{vname}_value", ^strings, ^hashes)
                                     pre_intern_push_miss(names, "{vname}_value", ^strings, ^hashes)
                                 }
-                                .Named(fields) -> {
-                                    loop fi in 0..<fields.len() {
-                                        pre_intern_collect_shallow_type(fields[fi].ty, ^seen_refs, ^ref_types, ^ref_hashes)
+                            }
+                            .Named(fields) -> {
+                                vname: if needs_derive_names { names_mod.ast_name_text(names, d.variants[vi].name) } else { "" }
+                                loop fi in 0..<fields.len() {
+                                    pre_intern_collect_shallow_type(fields[fi].ty, ^seen_refs, ^ref_types, ^ref_hashes)
+                                    if needs_derive_names {
                                         fname: names_mod.ast_name_text(names, fields[fi].name)
                                         pre_intern_push_miss(names, "left_{vname}_{fname}", ^strings, ^hashes)
                                         pre_intern_push_miss(names, "right_{vname}_{fname}", ^strings, ^hashes)
@@ -5610,12 +5646,17 @@ priv registration_pre_intern_scan_range: fn(names: names_mod.NameTable, jobs: [R
                         }
                     }
                     loop mi in 0..<d.methods.len() { pre_intern_collect_func_types(d.methods[mi], ^seen_refs, ^ref_types, ^ref_hashes) }
+                    loop ti in 0..<d.trait_impls.len() {
+                        loop mi in 0..<d.trait_impls[ti].methods.len() { pre_intern_collect_func_types(d.trait_impls[ti].methods[mi], ^seen_refs, ^ref_types, ^ref_hashes) }
+                    }
                 }
                 .Distinct(d) -> {
                     if d.name != names_mod.name_empty() { nom_ids.push(d.name) }
+                    pre_intern_collect_shallow_type(d.base, ^seen_refs, ^ref_types, ^ref_hashes)
                 }
                 .TypeAlias(d) -> {
                     if d.name != names_mod.name_empty() { nom_ids.push(d.name) }
+                    pre_intern_collect_shallow_type(d.target, ^seen_refs, ^ref_types, ^ref_hashes)
                 }
                 .Trait(d) -> {
                     if d.name != names_mod.name_empty() { nom_ids.push(d.name) }
@@ -5736,7 +5777,7 @@ priv registration_pre_intern_before_prepare: fn(graph_interner: ^foundation.Inte
         }
     }
     graph_interner.names = ^^names
-    pre_types_est: 128 + (nom_ids.len() + ref_types.len()) * 5
+    pre_types_est: 256 + (nom_ids.len() + ref_types.len()) * 8
     registration_reserve_type_columns(^graph_interner, pre_types_est, 0)
     registration_pregrow_type_slots(^graph_interner, pre_types_est, 0)
     registration_pregrow_name_slots(^graph_interner.names, ref_types.len())
@@ -5764,8 +5805,11 @@ priv registration_pre_intern_before_prepare: fn(graph_interner: ^foundation.Inte
         _: foundation.type_id_result(^graph_interner, p, err_ty)
         lp: foundation.type_id_list(^graph_interner, p)
         op: foundation.type_id_option(^graph_interner, p)
+        _: foundation.type_id_option(^graph_interner, lp)
         _: foundation.type_id_result(^graph_interner, lp, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, lp, err_ty)
         _: foundation.type_id_result(^graph_interner, op, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, op, err_ty)
     }
     li_int: foundation.type_id_list(^graph_interner, foundation.TYPE_ID_INT)
     _: foundation.type_id_list(^graph_interner, li_int)
@@ -5802,9 +5846,12 @@ priv registration_pre_intern_before_prepare: fn(graph_interner: ^foundation.Inte
             foundation.type_intern_scalar(^graph_interner, foundation.TypeKind.Named, name_id.id, zero_u32, zero_u32)
         }
         lt: foundation.type_id_list(^graph_interner, tid)
-        _: foundation.type_id_option(^graph_interner, tid)
+        ot: foundation.type_id_option(^graph_interner, tid)
+        _: foundation.type_id_option(^graph_interner, lt)
         _: foundation.type_id_result(^graph_interner, tid, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, tid, err_ty)
         _: foundation.type_id_result(^graph_interner, lt, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, ot, foundation.TYPE_ID_NEVER)
     }
     loop ri in 0..<ref_types.len() {
         nid: names_mod.name_intern_hashed(^graph_interner.names, ref_types[ri], ref_hashes[ri])
@@ -5820,9 +5867,12 @@ priv registration_pre_intern_before_prepare: fn(graph_interner: ^foundation.Inte
             foundation.type_intern_scalar(^graph_interner, foundation.TypeKind.Named, nid.id, zero_u32, zero_u32)
         }
         lt2: foundation.type_id_list(^graph_interner, tid)
-        _: foundation.type_id_option(^graph_interner, tid)
+        ot2: foundation.type_id_option(^graph_interner, tid)
+        _: foundation.type_id_option(^graph_interner, lt2)
         _: foundation.type_id_result(^graph_interner, tid, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, tid, err_ty)
         _: foundation.type_id_result(^graph_interner, lt2, foundation.TYPE_ID_NEVER)
+        _: foundation.type_id_result(^graph_interner, ot2, foundation.TYPE_ID_NEVER)
     }
     Ok(^^lazy_providers)
 }
@@ -14295,9 +14345,13 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     ^type_delta: [foundation.InternerDelta]{}
     ^slot_flags: [RegistrationRowFlags]{}
     ^written_inputs: [shared3.RegistrationModuleInput]{}
+    ^kept_spare_names: [names_mod.NameTable]{}
     ^ready: false
-    ^graph: registration_phase_mount_and_index_markers(^^published_rows, ^^graph_interner, ^^diagnostics, ^^table, edges, package_identity, entry_module_identity, canonical_effect_module_identity, foreign_providers, target_machine, build_facts, counting, threads, derive_hooks, core_marker_laws, trace_sink, ^type_delta, ^slot_flags, ^written_inputs, ^ready)!
+    ^graph: registration_phase_mount_and_index_markers(^^published_rows, ^^graph_interner, ^^diagnostics, ^^table, edges, package_identity, entry_module_identity, canonical_effect_module_identity, foreign_providers, target_machine, build_facts, counting, threads, derive_hooks, core_marker_laws, trace_sink, ^type_delta, ^slot_flags, ^written_inputs, ^kept_spare_names, ^ready)!
     if !ready {
+        if kept_spare_names.len() > 1 && threads_mod.compiler_threads_limit(threads) > 1 {
+            ^_: registration_release_names_parallel(^^kept_spare_names, 4)
+        }
         return ^^graph
     } else {
         registration_phase_imports(^graph, ^type_delta, edges, threads, trace_sink)!
@@ -14306,7 +14360,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         ^checked_graph: shared3.check3(^type_delta, ^^graph, threads)!
         registration_trace_end(trace_sink, "register.qualify.comptime", checked_graph.modules.len())
         registration_phase_qualify_after_comptime(^checked_graph, ^type_delta, slot_flags, ^^written_inputs, threads, trace_sink)!
-        registration_phase_expand_and_index(^checked_graph, ^type_delta, ^slot_flags, package_entry, threads, trace_sink)!
+        registration_phase_expand_and_index(^checked_graph, ^type_delta, ^slot_flags, ^^kept_spare_names, package_entry, threads, trace_sink)!
         return ^^checked_graph
     }
 }
@@ -14716,6 +14770,7 @@ priv RegistrationPublishedRows: struct {
     jci_mount_slots: [Int],
     jci_mount_jobs: [RegistrationJCIJob],
     jci_prefetched: [JciPreOpenInput?],
+    spare_names: [names_mod.NameTable],
 }
 
 priv registration_phase_publish_rows: fn(phase: ^^RegistrationJobs, graph_interner: ^foundation.Interner, diagnostics: ^[foundation.Diagnostic], table: names_mod.ModuleTable, ast_names: ^^names_mod.NameTable, spare_names: ^^[names_mod.NameTable], builtin: ^^types.SymbolKeys, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, capture_derives: Bool, core_marker_laws: Bool, trace_sink: trace.CompilerTraceSink?) -> RegistrationPublishedRows Err! {
@@ -14830,10 +14885,10 @@ priv registration_phase_publish_rows: fn(phase: ^^RegistrationJobs, graph_intern
         est_bytes: max_bytes + (incoming_bytes - max_bytes) /% 2
         symbol_ranges.push(^^builtin)
         preparse_w: if !need_jci_preparse { 0 } else if stream_workers >= 12 { 8 } else if stream_workers >= 6 { 4 } else { 2 }
-        remap_w: if need_jci_preparse && stream_workers >= 8 { if stream_workers - preparse_w > 2 { stream_workers - preparse_w } else { 2 } } else if stream_workers > 2 { stream_workers - 2 } else { 1 }
-        _: registration_publish_ranges_group(derive_hooks.core_jci, derive_hooks.core_jci_records, need_jci_preparse, jci_prefetch_entries, stream_workers, preparse_w, remap_w, est_types, est_children, est_nodes, est_names, est_bytes, input_is_jci, table, ^^spare_names_owned, ^^symbol_ranges, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^modules, ^published, ^jci_prefetched)!
+        avail_remap: stream_workers - 2 - preparse_w
+        remap_w: if avail_remap > 8 { 8 } else if avail_remap >= 2 { avail_remap } else if stream_workers >= 3 { 2 } else { 1 }
+        _: registration_publish_ranges_group(derive_hooks.core_jci, derive_hooks.core_jci_records, need_jci_preparse, jci_prefetch_entries, preparse_w, remap_w, est_types, est_children, est_nodes, est_names, est_bytes, input_is_jci, table, ^^symbol_ranges, ^prepared, ^job_settings, ^jci_jobs, ^graph_interner, ^module_rows, ^diagnostics, ^slot_flags, ^jci_mount_slots, ^jci_mount_jobs, ^modules, ^published, ^jci_prefetched)!
     } else {
-        spare_names_owned = [names_mod.NameTable]{}
         registration_reserve_delta_rows(prepared, ^graph_interner)
         ^prepared_index: 0
         ^remap_jobs: [RegistrationRemapJob]{}
@@ -14951,10 +15006,11 @@ priv registration_phase_publish_rows: fn(phase: ^^RegistrationJobs, graph_intern
         jci_mount_slots: ^^jci_mount_slots,
         jci_mount_jobs: ^^jci_mount_jobs,
         jci_prefetched: ^^jci_prefetched,
+        spare_names: ^^spare_names_owned,
     }
 }
 
-priv registration_phase_mount_and_index_markers: fn(phase: ^^RegistrationPublishedRows, graph_interner: ^^foundation.Interner, diagnostics_in: ^^[foundation.Diagnostic], table: ^^names_mod.ModuleTable, edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_marker_laws: Bool, trace_sink: trace.CompilerTraceSink?, type_delta: ^[foundation.InternerDelta], slot_flags_out: ^[RegistrationRowFlags], written_inputs_out: ^[shared3.RegistrationModuleInput], ready_out: ^Bool) -> shared3.RegistrationGraph Err! {
+priv registration_phase_mount_and_index_markers: fn(phase: ^^RegistrationPublishedRows, graph_interner: ^^foundation.Interner, diagnostics_in: ^^[foundation.Diagnostic], table: ^^names_mod.ModuleTable, edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_marker_laws: Bool, trace_sink: trace.CompilerTraceSink?, type_delta: ^[foundation.InternerDelta], slot_flags_out: ^[RegistrationRowFlags], written_inputs_out: ^[shared3.RegistrationModuleInput], spare_names_out: ^[names_mod.NameTable], ready_out: ^Bool) -> shared3.RegistrationGraph Err! {
     ^p: ^^phase
     ^diagnostics: ^^diagnostics_in
     jci_hits: p.jci_hits
@@ -14969,6 +15025,7 @@ priv registration_phase_mount_and_index_markers: fn(phase: ^^RegistrationPublish
     jci_mount_slots: replace(^p.jci_mount_slots, [Int]{})
     ^jci_mount_jobs: replace(^p.jci_mount_jobs, [RegistrationJCIJob]{})
     ^jci_prefetched: replace(^p.jci_prefetched, [JciPreOpenInput?]{})
+    spare_names_out = replace(^p.spare_names, [names_mod.NameTable]{})
     registration_trace_begin(trace_sink, "register.index_markers")
     if package_identity == "" || names_mod.module_is_none(entry_module_identity) {
         diagnostics.push(shared3.error_optional("E0003", None, "the declaration graph is missing its package or entry identity", "cross-module lookup must use one exact graph identity", "provide the loader's canonical package and entry module identities"))
@@ -15401,13 +15458,13 @@ priv registration_phase_qualify_after_comptime: fn(graph: ^shared3.RegistrationG
     registration_trace_end(trace_sink, "register.qualify", graph.modules.len())
 }
 
-priv registration_phase_expand_and_index: fn(graph: ^shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], slot_flags: ^[RegistrationRowFlags], package_entry: String, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) Err! {
+priv registration_phase_expand_and_index: fn(graph: ^shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], slot_flags: ^[RegistrationRowFlags], spare_names: ^^[names_mod.NameTable], package_entry: String, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) Err! {
     registration_trace_begin(trace_sink, "register.user_templates")
     pre_template_counts: [loop mi in 0..<graph.modules.len() { graph.modules[mi].program.items.len() + graph.modules[mi].functions.len() + graph.modules[mi].nominals.len() + graph.modules[mi].impls.len() + graph.modules[mi].foreign_functions.len() }]
     // User derives and declared marker
     // bodies expand over the complete graph's reflection and register their
     // generated items before any body is checked.
-    shared3.registration_expand_user_templates(^type_delta, ^graph, [names_mod.NameTable]{}, threads: threads)!
+    shared3.registration_expand_user_templates(^type_delta, ^graph, ^^spare_names, threads: threads)!
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_trace_end(trace_sink, "register.user_templates", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index")
@@ -15524,16 +15581,19 @@ priv registration_phase_expand_and_index: fn(graph: ^shared3.RegistrationGraph, 
         }
         builtin_static_owners: registration_builtin_static_owners()
         post_need_views = registration_graph_has_view_type_with_flags(graph, any_view_enum_payload)
-        // Callable discovery also builds the declaration table. Give it
-        // the unused implementation lanes in graphs without impl work.
-        callable_w: if !run_traits && post_workers >= 4 { post_workers /% 2 } else if post_workers >= 12 { post_workers /% 2 } else if post_workers >= 6 { post_workers * 2 /% 5 } else { 1 }
-        callable_bounds: threads_mod.compiler_threads_partition(callable_weights, callable_w)
+        // Budget concurrent post-index lanes to match `post_workers` without
+        // oversubscribing the pool while keeping callable, nominal, and trait
+        // scans saturated.
         has_views_work: post_need_views && post_total_nominals > 0
-        ext_w: if graph.peer_groups.len() > 1 && post_workers >= 6 { 2 } else { 1 }
-        key_w: if impl_count > 0 { if post_workers >= 12 { 4 } else if post_workers >= 8 { 2 } else { 1 } } else { 0 }
-        trait_w: if run_traits { if post_workers >= 12 { 6 } else if post_workers >= 8 { 4 } else if post_workers >= 4 { 2 } else { 1 } } else { 0 }
-        view_w: if has_views_work { if post_workers >= 12 { 4 } else if post_workers >= 8 { 2 } else { 1 } } else { 0 }
-        nom_w: if post_workers >= 12 { 8 } else if post_workers >= 8 { 6 } else if post_workers >= 4 { 3 } else { 2 }
+        ext_w: 1
+        key_w: if impl_count > 0 { if post_workers >= 12 { 2 } else { 1 } } else { 0 }
+        trait_w: if run_traits { if post_workers >= 16 { 4 } else if post_workers >= 8 { 2 } else { 1 } } else { 0 }
+        view_w: if has_views_work { if post_workers >= 12 { 2 } else { 1 } } else { 0 }
+        nom_w: if post_workers >= 16 { 5 } else if post_workers >= 8 { 3 } else { 2 }
+        used_w: ext_w + key_w + trait_w + view_w + nom_w
+        rem_callable: post_workers - used_w
+        callable_w: if rem_callable >= 2 { rem_callable } else if post_workers >= 6 { 2 } else { 1 }
+        callable_bounds: threads_mod.compiler_threads_partition(callable_weights, callable_w)
         impl_bounds: if impl_count > 0 { threads_mod.compiler_threads_partition(impl_weights, key_w) } else { [Int]{} }
         trait_chunks: if trait_w > 1 { trait_w * 3 } else { trait_w }
         trait_bounds: if run_traits { threads_mod.compiler_threads_partition(trait_weights, trait_chunks) } else { [Int]{} }
@@ -20223,12 +20283,10 @@ registration_child_slots: fn(members: [InlinePeer]) -> [Int] {
 // Twice as many empty slots (-1) as `count` rows, a power of two; none for
 // no rows.
 registration_empty_slots: fn(count: Int) -> [Int] {
-    ^slots: [Int]{}
-    if count == 0 { return slots }
+    if count == 0 { return [Int]{} }
     ^capacity: 4
     loop capacity < count * 2 { capacity *= 2 }
-    loop _ in 0..<capacity { slots.push(-1) }
-    slots
+    registration_fill_ints(capacity, -1)
 }
 
 // One module's import rows by alias id: `first` holds the first row of each

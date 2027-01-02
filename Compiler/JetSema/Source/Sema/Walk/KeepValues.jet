@@ -894,11 +894,11 @@ priv core_emit_cost_val: fn(value: foundation.TComptimeValue) -> Int {
 // Split large nonnumeric values (byte blobs, lists, structs, options, and enums)
 // directly into flat `CoreValuePreparedChunk`s with zero intermediate merge,
 // copy, or string re-staging while preserving 100% deterministic node and name order.
-priv CORE_BYTES_SPLIT_MIN: 2048
-priv CORE_LEAF_LIST_SPLIT_MIN: 512
-priv CORE_STR_LIST_SPLIT_MIN: 128
-priv CORE_LIST_SPLIT_COST: 512
-priv CORE_STRUCT_SPLIT_COST: 512
+priv CORE_BYTES_SPLIT_MIN: 512
+priv CORE_LEAF_LIST_SPLIT_MIN: 128
+priv CORE_STR_LIST_SPLIT_MIN: 32
+priv CORE_LIST_SPLIT_COST: 128
+priv CORE_STRUCT_SPLIT_COST: 128
 
 priv CoreEmitChunks: struct {
     chunks: [CoreValuePreparedChunk]{[CoreValuePreparedChunk]{}},
@@ -1031,7 +1031,7 @@ priv core_str_list_leaf: fn(items: [foundation.TComptimeValue], names: names_mod
 priv core_str_list_chunks_range: fn(items: [foundation.TComptimeValue], names: names_mod.NameTable, costs: [Int], first: Int, count: Int, workers: Int) -> CoreEmitChunks {
     if workers > 1 && count > 1 {
         total: costs[first + count] - costs[first]
-        if total >= 64 || count >= CORE_STR_LIST_SPLIT_MIN * 2 {
+        if total >= 32 || count >= CORE_STR_LIST_SPLIT_MIN * 2 {
             mid: core_cost_split_mid(costs, first, count)
             left_cost: costs[first + mid] - costs[first]
             lw: core_cost_split_workers(left_cost, total, workers)
@@ -1405,11 +1405,11 @@ priv core_emit_value_chunks: fn(prog: shared5.Program, names: names_mod.NameTabl
                     loop i in 0..<n {
                         if items[i] == .String(text) {
                             total_bytes += text.len()
-                            sacc += 1 + text.len() /% 1024
+                            sacc += 1 + text.len() /% 256
                             scosts.push(sacc)
                         } else { return CoreSplitEmit{split: true, ok: false} }
                     }
-                    if total_bytes < 65536 && n < CORE_STR_LIST_SPLIT_MIN * 2 { return CoreSplitEmit{} }
+                    if total_bytes < 16384 && n < CORE_STR_LIST_SPLIT_MIN * 2 { return CoreSplitEmit{} }
                     ^res: core_str_list_chunks_range(items, names, scosts, 0, n, workers)
                     if !res.ok { return CoreSplitEmit{split: true, ok: false} }
                     ^root_body: shared5.body_new()
@@ -3100,11 +3100,13 @@ priv core_prepare_wave: fn(
                 row: other_rows[oi]
                 slot: moved_slot[row]
                 c: if slot >= 0 {
-                    1 + moved.costs[slot] /% 4
+                    1 + moved.costs[slot]
                 } else if Int{tys[row]} < prog.type_kind.len() && prog.type_kind[Int{tys[row]}] == shared5.KIND_STRUCT {
                     96
+                } else if core_value_simple(tys[row]) || tys[row] == shared5.TYPE_STRING {
+                    16
                 } else {
-                    64
+                    48
                 }
                 acc += c
                 w_costs.push(acc)
@@ -3363,14 +3365,22 @@ priv core_relocate_chunks_range: fn(raw_chunks: ^^[CoreValuePreparedChunk], offs
 priv core_extend_u8_col: fn(raw_dst: ^^[U8], raw_parts: ^^[[U8]], extra: Int) -> [U8] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [U8]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [U8]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -3378,14 +3388,22 @@ priv core_extend_u8_col: fn(raw_dst: ^^[U8], raw_parts: ^^[[U8]], extra: Int) ->
 priv core_extend_u32_col: fn(raw_dst: ^^[U32], raw_parts: ^^[[U32]], extra: Int) -> [U32] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [U32]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [U32]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -3393,14 +3411,22 @@ priv core_extend_u32_col: fn(raw_dst: ^^[U32], raw_parts: ^^[[U32]], extra: Int)
 priv core_extend_int_col: fn(raw_dst: ^^[Int], raw_parts: ^^[[Int]], extra: Int) -> [Int] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [Int]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [Int]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -3408,14 +3434,22 @@ priv core_extend_int_col: fn(raw_dst: ^^[Int], raw_parts: ^^[[Int]], extra: Int)
 priv core_extend_expr_tag_col: fn(raw_dst: ^^[foundation.ASTExprKind], raw_parts: ^^[[foundation.ASTExprKind]], extra: Int) -> [foundation.ASTExprKind] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [foundation.ASTExprKind]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [foundation.ASTExprKind]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -3423,14 +3457,22 @@ priv core_extend_expr_tag_col: fn(raw_dst: ^^[foundation.ASTExprKind], raw_parts
 priv core_extend_str_part_col: fn(raw_dst: ^^[foundation.StrPart], raw_parts: ^^[[foundation.StrPart]], extra: Int) -> [foundation.StrPart] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [foundation.StrPart]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [foundation.StrPart]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -3438,14 +3480,22 @@ priv core_extend_str_part_col: fn(raw_dst: ^^[foundation.StrPart], raw_parts: ^^
 priv core_extend_float_col: fn(raw_dst: ^^[Float], raw_parts: ^^[[Float]], extra: Int) -> [Float] {
     ^dst: ^^raw_dst
     ^parts: ^^raw_parts
-    if dst.len() == 0 && parts.len() == 1 { return parts.pop() ?? [Float]{} }
-    target: dst.len() + extra
-    if dst.len() > 0 && extra > 0 { dst.try_reserve(extra) !! () }
+    if dst.len() == 0 {
+        ^non_empty: 0
+        ^only_idx: -1
+        loop i in 0..<parts.len() {
+            if parts[i].len() > 0 {
+                non_empty += 1
+                only_idx = i
+            }
+        }
+        if non_empty == 0 { return dst }
+        if non_empty == 1 { return replace(^parts[only_idx], [Float]{}) }
+    }
+    if extra > 0 { dst.try_reserve(extra) !! () }
     loop part in ^^parts {
         if part.len() == 0 { skip }
-        was_empty: dst.len() == 0
         dst.extend(^^part)
-        if was_empty && target > dst.len() { dst.try_reserve(target - dst.len()) !! () }
     }
     dst
 }
@@ -4073,9 +4123,10 @@ priv core_values_append_columns_parallel: fn(
         t_sa: #Task core_extend_u32_col(^^dst_sa, ^^sa_parts, wave_exprs)
         t_sb: #Task core_extend_u32_col(^^dst_sb, ^^sb_parts, wave_exprs)
         t_sp: #Task core_extend_str_part_col(^^dst_sp, ^^sp_parts, wave_parts)
-        synth.ints = if wave_ints > 0 { core_extend_int_col(^^dst_si, ^^si_parts, wave_ints) } else { ^^dst_si }
+        t_si: #Task core_extend_int_col(^^dst_si, ^^si_parts, wave_ints)
         synth.floats = if wave_floats > 0 { core_extend_float_col(^^dst_sf, ^^sf_parts, wave_floats) } else { ^^dst_sf }
         synth.extra = if wave_extra > 0 { core_extend_u32_col(^^dst_sx, ^^sx_parts, wave_extra) } else { ^^dst_sx }
+        synth.ints = threads_mod.compiler_threads_joined(t_si)
         synth.list_str_part = threads_mod.compiler_threads_joined(t_sp)
         synth.expr_b = threads_mod.compiler_threads_joined(t_sb)
         synth.expr_a = threads_mod.compiler_threads_joined(t_sa)
@@ -4101,93 +4152,52 @@ priv core_values_append_columns_serial: fn(
     wave_floats: Int,
     wave_extra: Int,
 ) {
-    target_nodes: body.node_kind.len() + wave_nodes
-    target_list: body.list.len() + wave_list
-    target_ints: synth.ints.len() + wave_ints
-    target_exprs: synth.expr_tag.len() + wave_exprs
-    target_parts: synth.list_str_part.len() + wave_parts
-    target_floats: synth.floats.len() + wave_floats
-    target_extra: synth.extra.len() + wave_extra
-    if body.node_kind.len() > 0 { core_prepared_room(^body, ^synth, chunks) }
+    if chunks.len() > 1 || body.node_kind.len() > 0 {
+        if wave_nodes > 0 {
+            body.node_kind.try_reserve(wave_nodes) !! ()
+            body.node_type.try_reserve(wave_nodes) !! ()
+            body.node_a.try_reserve(wave_nodes) !! ()
+            body.node_b.try_reserve(wave_nodes) !! ()
+            body.node_expr.try_reserve(wave_nodes) !! ()
+        }
+        if wave_list > 0 { body.list.try_reserve(wave_list) !! () }
+        if wave_ints > 0 { synth.ints.try_reserve(wave_ints) !! () }
+        if wave_exprs > 0 {
+            synth.expr_tag.try_reserve(wave_exprs) !! ()
+            synth.expr_a.try_reserve(wave_exprs) !! ()
+            synth.expr_b.try_reserve(wave_exprs) !! ()
+        }
+        if wave_parts > 0 { synth.list_str_part.try_reserve(wave_parts) !! () }
+        if wave_floats > 0 { synth.floats.try_reserve(wave_floats) !! () }
+        if wave_extra > 0 { synth.extra.try_reserve(wave_extra) !! () }
+    }
     loop ci in 0..<chunks.len() {
         p_nk: replace(^chunks[ci].body.node_kind, [U8]{})
-        if p_nk.len() > 0 {
-            was_empty: body.node_kind.len() == 0
-            body.node_kind.extend(^^p_nk)
-            if was_empty && target_nodes > body.node_kind.len() { body.node_kind.try_reserve(target_nodes - body.node_kind.len()) !! () }
-        }
+        if p_nk.len() > 0 { body.node_kind.extend(^^p_nk) }
         p_nt: replace(^chunks[ci].body.node_type, [U32]{})
-        if p_nt.len() > 0 {
-            was_empty: body.node_type.len() == 0
-            body.node_type.extend(^^p_nt)
-            if was_empty && target_nodes > body.node_type.len() { body.node_type.try_reserve(target_nodes - body.node_type.len()) !! () }
-        }
+        if p_nt.len() > 0 { body.node_type.extend(^^p_nt) }
         p_na: replace(^chunks[ci].body.node_a, [U32]{})
-        if p_na.len() > 0 {
-            was_empty: body.node_a.len() == 0
-            body.node_a.extend(^^p_na)
-            if was_empty && target_nodes > body.node_a.len() { body.node_a.try_reserve(target_nodes - body.node_a.len()) !! () }
-        }
+        if p_na.len() > 0 { body.node_a.extend(^^p_na) }
         p_nb: replace(^chunks[ci].body.node_b, [U32]{})
-        if p_nb.len() > 0 {
-            was_empty: body.node_b.len() == 0
-            body.node_b.extend(^^p_nb)
-            if was_empty && target_nodes > body.node_b.len() { body.node_b.try_reserve(target_nodes - body.node_b.len()) !! () }
-        }
+        if p_nb.len() > 0 { body.node_b.extend(^^p_nb) }
         p_ne: replace(^chunks[ci].body.node_expr, [U32]{})
-        if p_ne.len() > 0 {
-            was_empty: body.node_expr.len() == 0
-            body.node_expr.extend(^^p_ne)
-            if was_empty && target_nodes > body.node_expr.len() { body.node_expr.try_reserve(target_nodes - body.node_expr.len()) !! () }
-        }
+        if p_ne.len() > 0 { body.node_expr.extend(^^p_ne) }
         p_bl: replace(^chunks[ci].body.list, [U32]{})
-        if p_bl.len() > 0 {
-            was_empty: body.list.len() == 0
-            body.list.extend(^^p_bl)
-            if was_empty && target_list > body.list.len() { body.list.try_reserve(target_list - body.list.len()) !! () }
-        }
+        if p_bl.len() > 0 { body.list.extend(^^p_bl) }
         p_si: replace(^chunks[ci].synth.ints, [Int]{})
-        if p_si.len() > 0 {
-            was_empty: synth.ints.len() == 0
-            synth.ints.extend(^^p_si)
-            if was_empty && target_ints > synth.ints.len() { synth.ints.try_reserve(target_ints - synth.ints.len()) !! () }
-        }
+        if p_si.len() > 0 { synth.ints.extend(^^p_si) }
         p_st: replace(^chunks[ci].synth.expr_tag, [foundation.ASTExprKind]{})
-        if p_st.len() > 0 {
-            was_empty: synth.expr_tag.len() == 0
-            synth.expr_tag.extend(^^p_st)
-            if was_empty && target_exprs > synth.expr_tag.len() { synth.expr_tag.try_reserve(target_exprs - synth.expr_tag.len()) !! () }
-        }
+        if p_st.len() > 0 { synth.expr_tag.extend(^^p_st) }
         p_sa: replace(^chunks[ci].synth.expr_a, [U32]{})
-        if p_sa.len() > 0 {
-            was_empty: synth.expr_a.len() == 0
-            synth.expr_a.extend(^^p_sa)
-            if was_empty && target_exprs > synth.expr_a.len() { synth.expr_a.try_reserve(target_exprs - synth.expr_a.len()) !! () }
-        }
+        if p_sa.len() > 0 { synth.expr_a.extend(^^p_sa) }
         p_sb: replace(^chunks[ci].synth.expr_b, [U32]{})
-        if p_sb.len() > 0 {
-            was_empty: synth.expr_b.len() == 0
-            synth.expr_b.extend(^^p_sb)
-            if was_empty && target_exprs > synth.expr_b.len() { synth.expr_b.try_reserve(target_exprs - synth.expr_b.len()) !! () }
-        }
+        if p_sb.len() > 0 { synth.expr_b.extend(^^p_sb) }
         p_sp: replace(^chunks[ci].synth.list_str_part, [foundation.StrPart]{})
-        if p_sp.len() > 0 {
-            was_empty: synth.list_str_part.len() == 0
-            synth.list_str_part.extend(^^p_sp)
-            if was_empty && target_parts > synth.list_str_part.len() { synth.list_str_part.try_reserve(target_parts - synth.list_str_part.len()) !! () }
-        }
+        if p_sp.len() > 0 { synth.list_str_part.extend(^^p_sp) }
         p_sf: replace(^chunks[ci].synth.floats, [Float]{})
-        if p_sf.len() > 0 {
-            was_empty: synth.floats.len() == 0
-            synth.floats.extend(^^p_sf)
-            if was_empty && target_floats > synth.floats.len() { synth.floats.try_reserve(target_floats - synth.floats.len()) !! () }
-        }
+        if p_sf.len() > 0 { synth.floats.extend(^^p_sf) }
         p_sx: replace(^chunks[ci].synth.extra, [U32]{})
-        if p_sx.len() > 0 {
-            was_empty: synth.extra.len() == 0
-            synth.extra.extend(^^p_sx)
-            if was_empty && target_extra > synth.extra.len() { synth.extra.try_reserve(target_extra - synth.extra.len()) !! () }
-        }
+        if p_sx.len() > 0 { synth.extra.extend(^^p_sx) }
     }
 }
 

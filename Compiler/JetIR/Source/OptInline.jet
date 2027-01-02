@@ -335,11 +335,12 @@ build3: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, r
     out.args = caller.args.copy()
     out.binds = caller.binds.copy()
     out.scattered = caller.scattered.copy()
-    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
+    ^unused_feat: shared3.OPT_FEAT_ZERO
+    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id, ^unused_feat, false)
     Val(out)
 }
 
-priv opt_inline_in_place: fn(m: shared3.Module, bodies: shared3.Cells, caller: ^shared3.Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: shared3.Inline, report: ^shared3.Report, poll_id: Int, push_allocator: Int{-3}, push_arena: Int{-3}, caller_key: String{""}, caller_wrapper_known: Bool{false}, caller_wrapper: Bool{false}) -> Bool {
+priv opt_inline_in_place: fn(m: shared3.Module, bodies: shared3.Cells, caller: ^shared3.Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: shared3.Inline, report: ^shared3.Report, poll_id: Int, push_allocator: Int, push_arena: Int, caller_key: String, caller_wrapper_known: Bool, caller_wrapper: Bool, caller_feat: ^U64, track_feat: Bool) -> Bool {
     selected: opt_inline_select(m, bodies, caller, recursive, sites, once_called, level, inline, ^report, push_allocator, push_arena, caller_key, caller_wrapper_known, caller_wrapper)
     if selected.sites.len() == 0 { return false }
     ^out: opt_inline_head(caller)
@@ -355,7 +356,7 @@ priv opt_inline_in_place: fn(m: shared3.Module, bodies: shared3.Cells, caller: ^
     out.args = foundation.compiler_take_rows<Int>(^caller.args)
     out.binds = foundation.compiler_take_rows<Int>(^caller.binds)
     out.scattered = foundation.compiler_take_rows<Int>(^caller.scattered)
-    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
+    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id, ^caller_feat, track_feat)
     caller = ^^out
     true
 }
@@ -382,7 +383,7 @@ priv opt_inline_patch_link: fn(f: ^shared3.Function, at: Int, open: ^[I64]) {
     }
 }
 
-priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, chosen: SelectedSites, out: ^shared3.Function, report: ^shared3.Report, poll_id: Int) {
+priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, chosen: SelectedSites, out: ^shared3.Function, report: ^shared3.Report, poll_id: Int, caller_feat: ^U64, track_feat: Bool) {
     site_len: chosen.sites.len()
     reserve: caller.op.len() + chosen.added_ops + site_len * 4
     out.op.try_reserve(reserve) !! ()
@@ -416,7 +417,7 @@ priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: share
             callee: caller.a[at]
             ^after: at + 1
             loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
-            quiet: spliced_with(m, bodies, ^out, caller, at, shared3.any_poll(caller, poll, poll, after), ^splice_writes, ^splice_map, ^open, true)
+            quiet: spliced_with(m, bodies, ^out, caller, at, shared3.any_poll(caller, poll, poll, after), ^splice_writes, ^splice_map, ^open, true, ^caller_feat, track_feat)
             report.inlined_calls += 1
             if quiet && !shared3.site3(m, caller, out, callee, at) {
                 skip_from = after
@@ -608,28 +609,43 @@ spliced: fn(m: shared3.Module, bodies: shared3.Cells, out: ^shared3.Function, ca
     ^writes: [Int]{}
     ^map: [Int]{}
     ^open: [I64]{}
-    spliced_with(m, bodies, ^out, caller, at, polled, ^writes, ^map, ^open, false)
+    ^unused_feat: shared3.OPT_FEAT_ZERO
+    spliced_with(m, bodies, ^out, caller, at, polled, ^writes, ^map, ^open, false, ^unused_feat, false)
 }
 
-priv spliced_with: fn(m: shared3.Module, bodies: shared3.Cells, out: ^shared3.Function, caller: shared3.Function, at: Int, polled: Bool, writes: ^[Int], map: ^[Int], open: ^[I64], patch_links: Bool) -> Bool {
+priv spliced_with: fn(m: shared3.Module, bodies: shared3.Cells, out: ^shared3.Function, caller: shared3.Function, at: Int, polled: Bool, writes: ^[Int], map: ^[Int], open: ^[I64], patch_links: Bool, caller_feat: ^U64, track_feat: Bool) -> Bool {
     idx: bodies.slot[caller.a[at]]
+    if track_feat && (caller_feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+        callee_feat: if idx < bodies.feat_flat.len() {
+            bodies.feat_flat[idx]
+        } else if idx < bodies.fast_feat.len() {
+            U64{bodies.fast_feat[idx].bits.load()}
+        } else {
+            shared3.OPT_FEAT_ZERO
+        }
+        if (callee_feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+            caller_feat = caller_feat | callee_feat
+        } else {
+            caller_feat = shared3.OPT_FEAT_ZERO
+        }
+    }
     if bodies.flat.len() > 0 {
         has_sum: idx < bodies.summaries.len()
         no_pw: has_sum && bodies.summaries[idx].no_param_writes
         has_st: if has_sum { bodies.summaries[idx].has_stack } else { true }
         single_tail: has_sum && bodies.summaries[idx].single_tail_return
-        opt_splice_with(m, ^out, caller, at, bodies.flat[idx], ^writes, ^map, ^open, patch_links, no_pw, has_st, single_tail)
+        opt_splice_with(m, ^out, caller, at, bodies.flat[idx], ^writes, ^map, ^open, patch_links, no_pw, has_st, single_tail, ^caller_feat, track_feat)
         if !polled { return false }
         if has_sum { return bodies.summaries[idx].quiet }
         return quiet2(m, bodies.flat[idx])
     }
     if bodies.published.len() > 0 {
         ready: bodies.published[idx].guard_read()
-        opt_splice_with(m, ^out, caller, at, ready.value.body[0], ^writes, ^map, ^open, patch_links, ready.value.summary.no_param_writes, ready.value.summary.has_stack, ready.value.summary.single_tail_return)
+        opt_splice_with(m, ^out, caller, at, ready.value.body[0], ^writes, ^map, ^open, patch_links, ready.value.summary.no_param_writes, ready.value.summary.has_stack, ready.value.summary.single_tail_return, ^caller_feat, track_feat)
         return polled && ready.value.summary.quiet
     }
     permit: bodies.cells[idx].guard_read()
-    opt_splice_with(m, ^out, caller, at, permit.value[0], ^writes, ^map, ^open, patch_links, false, true, false)
+    opt_splice_with(m, ^out, caller, at, permit.value[0], ^writes, ^map, ^open, patch_links, false, true, false, ^caller_feat, track_feat)
     polled && quiet2(m, permit.value[0])
 }
 
@@ -876,7 +892,8 @@ priv opt_marked_part_run: fn(view: shared3.Module, bodies: shared3.Cells, functi
     ^inline_ranks: [Int]{}
     loop at in 0..<rows.len() {
         before: local.inlines.len()
-        ^_: opt_inline_in_place(view, bodies, ^rows[at], recursive, [Int]{}, false, 0, shared3.Inline.Marked, ^local, poll_id)
+        ^unused_feat: shared3.OPT_FEAT_ZERO
+        ^_: opt_inline_in_place(view, bodies, ^rows[at], recursive, [Int]{}, false, 0, shared3.Inline.Marked, ^local, poll_id, -3, -3, "", false, false, ^unused_feat, false)
         rank: ranks[at]
         loop _ in before..<local.inlines.len() { inline_ranks.push(rank) }
     }
@@ -1138,10 +1155,11 @@ opt_splice: fn(m: shared3.Module, f: ^shared3.Function, caller: shared3.Function
     ^writes: [Int]{}
     ^map: [Int]{}
     ^open: [I64]{}
-    opt_splice_with(m, ^f, caller, at, callee, ^writes, ^map, ^open, false, false, true, false)
+    ^unused_feat: shared3.OPT_FEAT_ZERO
+    opt_splice_with(m, ^f, caller, at, callee, ^writes, ^map, ^open, false, false, true, false, ^unused_feat, false)
 }
 
-priv opt_splice_with: fn(m: shared3.Module, f: ^shared3.Function, caller: shared3.Function, at: Int, callee: shared3.Function, writes: ^[Int], map: ^[Int], open: ^[I64], patch_links: Bool, no_param_writes: Bool, has_stack: Bool{true}, single_tail_ret: Bool{false}) {
+priv opt_splice_with: fn(m: shared3.Module, f: ^shared3.Function, caller: shared3.Function, at: Int, callee: shared3.Function, writes: ^[Int], map: ^[Int], open: ^[I64], patch_links: Bool, no_param_writes: Bool, has_stack: Bool, single_tail_ret: Bool, caller_feat: ^U64, track_feat: Bool) {
     site_line: caller.code_line[at]
     f.frame_bound = shared3.frame_bound_add(f.frame_bound, callee.frame_bound)
     same_file: callee.source_file == caller.source_file
@@ -1212,6 +1230,12 @@ priv opt_splice_with: fn(m: shared3.Module, f: ^shared3.Function, caller: shared
             f.slot_formal.push(true)
             transfer: if m.types[callee.slot_type[slot]].drop == names_mod.name_empty() { shared3.Op2.Copy } else { shared3.Op2.Move }
             ^_: shared3.emit2(^f, transfer, own, argument, -1, -1, site_line)
+            if track_feat && (caller_feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+                caller_feat = caller_feat | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD
+                if transfer == .Copy && m.types[callee.slot_type[slot]].kind == .Int {
+                    caller_feat = caller_feat | shared3.OPT_FEAT_CMP_OR_CHECKED
+                }
+            }
             map.push(own)
             skip
         }
@@ -1238,6 +1262,9 @@ priv opt_splice_with: fn(m: shared3.Module, f: ^shared3.Function, caller: shared
     if !single_tail_ret {
         blk_pos: shared3.emit2(^f, shared3.Op2.Block, -1, -1, -1, -1, site_line)
         if patch_links { open.push(I64{blk_pos}) }
+        if track_feat && (caller_feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+            caller_feat = caller_feat | shared3.OPT_FEAT_CTRL
+        }
     }
     fixed_line: if !same_file && callee.inline_sites.is_empty() { shared3.code_line_at(site_line, base) } else { -1 }
     ^depth: 0
@@ -1252,6 +1279,13 @@ priv opt_splice_with: fn(m: shared3.Module, f: ^shared3.Function, caller: shared
                 // result can be that storage itself, like call-site storage.
                 own: need_own && !skip_writes && value >= pcount && writes[value] >= 0 && callee.op[writes[value]] == .StackAddress
                 opt_result(m, ^f, dst, map[value], own, line)
+                if track_feat && (caller_feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+                    if need_own && !own {
+                        caller_feat = caller_feat | shared3.OPT_FEAT_STACK_ADDR | shared3.OPT_FEAT_MEM_OR_ADDR
+                    } else {
+                        caller_feat = caller_feat | shared3.OPT_FEAT_COPY_OR_MOVE
+                    }
+                }
             }
             if !single_tail_ret {
                 ^_: shared3.emit2(^f, shared3.Op2.Br, -1, depth, -1, -1, line)
@@ -1817,12 +1851,12 @@ priv opt_inline_stop_frames_site_text: fn(m: shared3.Module, fi: Int, site: Int)
     parts.join("")
 }
 
-priv opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int, from: Int, to: Int) -> [OptStopFrameFn] {
+priv opt_inline_stop_frames_scan_cands_range: fn(m: shared3.Module, stop_name: Int, cands: [Int], from: Int, to: Int) -> [OptStopFrameFn] {
     ^out: [OptStopFrameFn]{}
     ^site_cache: [Int:Int]{}
     ^cache_fi: -1
-    loop fi in from..<to {
-        if m.functions[fi].inline_sites.len() == 0 { skip }
+    loop ci in from..<to {
+        fi: cands[ci]
         ^site_texts: [String]{}
         ^patches: [OptStopFramePatch]{}
         op_count: m.functions[fi].op.len()
@@ -1856,17 +1890,17 @@ priv opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int, fr
     out
 }
 
-priv opt_inline_stop_frames_scan_parts: fn(m: shared3.Module, stop_name: Int, bounds: [Int], lo: Int, hi: Int) -> [[OptStopFrameFn]] {
+priv opt_inline_stop_frames_scan_cands_parts: fn(m: shared3.Module, stop_name: Int, cands: [Int], bounds: [Int], lo: Int, hi: Int) -> [[OptStopFrameFn]] {
     ^done: [[OptStopFrameFn]]{}
     if lo >= hi { return done }
     if lo + 1 == hi {
-        done.push(opt_inline_stop_frames_scan_range(m, stop_name, bounds[lo], bounds[lo + 1]))
+        done.push(opt_inline_stop_frames_scan_cands_range(m, stop_name, cands, bounds[lo], bounds[lo + 1]))
         return done
     }
     mid: lo + (hi - lo) /% 2
-    ir_opt_stop_frames_group: #Task(.Group) {
-        head: #Task opt_inline_stop_frames_scan_parts(m, stop_name, bounds, lo, mid)
-        rest: opt_inline_stop_frames_scan_parts(m, stop_name, bounds, mid, hi)
+    ir_opt_stop_frames_cands_group: #Task(.Group) {
+        head: #Task opt_inline_stop_frames_scan_cands_parts(m, stop_name, cands, bounds, lo, mid)
+        rest: opt_inline_stop_frames_scan_cands_parts(m, stop_name, cands, bounds, mid, hi)
         ^left_done: threads_mod.compiler_threads_joined(head)
         left_done.try_reserve(rest.len()) !! ()
         left_done.extend(^^rest)
@@ -1912,6 +1946,7 @@ priv opt_inline_stop_frames_build_one: fn(f: shared3.Function, job: OptStopFrame
     lines.try_reserve(new_len) !! ()
     open.clear()
     base_slot: f.slot_type.len()
+    can_elide_nop: f.unsafe_ranges.len() == 0 && f.borrow_moves.len() == 0 && f.owned_loads.len() == 0 && f.call_move_masks.len() == 0 && f.transfer_copies.len() == 0 && f.prefill_copies.len() == 0 && f.borrow_copies.len() == 0 && f.retire_stores.len() == 0
     ^next_patch: 0
     ^saw_nop: false
     loop at in 0..<f.op.len() {
@@ -1945,9 +1980,12 @@ priv opt_inline_stop_frames_build_one: fn(f: shared3.Function, job: OptStopFrame
             lines.push(line)
             next_patch += 1
         }
-        out_at: ops.len()
         op: f.op[at]
-        if op == .Nop { saw_nop = true }
+        if op == .Nop {
+            if can_elide_nop { skip }
+            saw_nop = true
+        }
+        out_at: ops.len()
         ops.push(op.copy())
         dsts.push(f.dst[at])
         as.push(f.a[at])
@@ -2439,7 +2477,12 @@ opt_fast_meta_pack: fn(callee: Function, summary: OptCalleeSummary) -> Int {
 // columns are read from `caller`; the original slots and argument rows are
 // an unchanged prefix of `out` as each splice appends its own rows.
 auto: fn(m: Module, bodies: Cells, caller: ^Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, report: ^Report, poll_id: Int, push_allocator: Int{-3}, push_arena: Int{-3}, caller_key: String{""}, caller_wrapper_known: Bool{false}, caller_wrapper: Bool{false}) -> Bool {
-    opt_inline_in_place(m, bodies, ^caller, recursive, sites, once_called, level, Inline.Auto, ^report, poll_id, push_allocator, push_arena, caller_key, caller_wrapper_known, caller_wrapper)
+    ^unused_feat: OPT_FEAT_ZERO
+    opt_inline_in_place(m, bodies, ^caller, recursive, sites, once_called, level, Inline.Auto, ^report, poll_id, push_allocator, push_arena, caller_key, caller_wrapper_known, caller_wrapper, ^unused_feat, false)
+}
+
+auto_feat: fn(m: Module, bodies: Cells, caller: ^Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, report: ^Report, poll_id: Int, push_allocator: Int, push_arena: Int, caller_key: String, caller_wrapper_known: Bool, caller_wrapper: Bool, caller_feat: ^U64) -> Bool {
+    opt_inline_in_place(m, bodies, ^caller, recursive, sites, once_called, level, Inline.Auto, ^report, poll_id, push_allocator, push_arena, caller_key, caller_wrapper_known, caller_wrapper, ^caller_feat, true)
 }
 
 // Every direct call of an `#Inline(Always)` callee in `m` replaced by the
@@ -2520,7 +2563,8 @@ marked_module: fn(m: ^Module, report: ^Report, threads: threads_mod.CompilerThre
         id: marked_order[moi]
         ^body: replace(^m.functions[id], function_named(names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), 0))
         if marked_calls(body, marked) {
-            ^_: opt_inline_in_place(view, bodies, ^body, recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll)
+            ^unused_feat: OPT_FEAT_ZERO
+            ^_: opt_inline_in_place(view, bodies, ^body, recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll, -3, -3, "", false, false, ^unused_feat, false)
         }
         summary: opt_callee_summary(view, body, poll, trap, turn, trace_name, MARKED, last_owner, unique_helper)
         marked_ops[id] = body.op.len()
@@ -2572,13 +2616,15 @@ marked_module: fn(m: ^Module, report: ^Report, threads: threads_mod.CompilerThre
     }
     if find_workers <= 1 || callers.len() < 8 {
         loop ci in 0..<callers.len() {
-            ^_: opt_inline_in_place(view, bodies, ^m.functions[callers[ci]], recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll)
+            ^unused_feat: OPT_FEAT_ZERO
+            ^_: opt_inline_in_place(view, bodies, ^m.functions[callers[ci]], recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll, -3, -3, "", false, false, ^unused_feat, false)
         }
     } else {
         cworkers: threads_mod.compiler_threads_admit(threads, callers.len(), caller_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
         if cworkers <= 1 {
             loop ci in 0..<callers.len() {
-                ^_: opt_inline_in_place(view, bodies, ^m.functions[callers[ci]], recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll)
+                ^unused_feat: OPT_FEAT_ZERO
+                ^_: opt_inline_in_place(view, bodies, ^m.functions[callers[ci]], recursive, [Int]{}, false, 0, Inline.Marked, ^report, poll, -3, -3, "", false, false, ^unused_feat, false)
             }
         } else {
             // LPT (heaviest-first) bucketing by exact splice-weighted caller
@@ -2705,38 +2751,47 @@ opt_emit_mapped: fn(f: ^Function, callee: Function, k: Int, map: [Int], line: In
 // static text listing the inlined caller frames (innermost first, matching
 // Trap.jet `  <name> at <file>:<line>\n`). This preserves full O0 backtraces
 // at O1 and O2 without disabling inlining or altering `.debug_jetline`.
-priv opt_inline_stop_frames_scan_ro: fn(m: Module, stop_name: Int, bounds: [Int], workers: Int) -> [[OptStopFrameFn]] {
-    opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
+priv opt_inline_stop_frames_scan_cands_ro: fn(m: Module, stop_name: Int, cands: [Int], bounds: [Int], workers: Int) -> [[OptStopFrameFn]] {
+    opt_inline_stop_frames_scan_cands_parts(m, stop_name, cands, bounds, 0, workers)
 }
 
-stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+priv opt_inline_stop_frames_build_ro: fn(m: Module, jobs: [OptStopFrameJob], bounds: [Int], workers: Int) -> [[OptStopFrameRewritten]] {
+    opt_inline_stop_frames_build_parts(m, jobs, bounds, 0, workers)
+}
+
+stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, feat_masks: [U64]{[U64]{}}) {
     stop_name: interned_name(m, "jet_rt_require_stop") ?? return
     fn_count: m.functions.len()
     if fn_count == 0 { return }
-    ^chunks: [[OptStopFrameFn]]{}
-    ^weights: [Int]{}
-    weights.try_reserve(fn_count) !! ()
+    use_masks: feat_masks.len() == fn_count
+    ^cand_fis: [Int]{}
+    ^cand_weights: [Int]{}
     ^total_ops: 0
     loop fi in 0..<fn_count {
-        if m.functions[fi].inline_sites.len() == 0 {
-            weights.push(1)
-        } else {
-            weight: 1 + m.functions[fi].op.len()
-            weights.push(weight)
-            total_ops += weight
+        if m.functions[fi].inline_sites.len() == 0 { skip }
+        if use_masks {
+            fm: feat_masks[fi]
+            if (fm & OPT_FEAT_VALID) != OPT_FEAT_ZERO && (fm & OPT_FEAT_REQUIRE_STOP) == OPT_FEAT_ZERO { skip }
         }
+        weight: 1 + m.functions[fi].op.len()
+        cand_fis.push(fi)
+        cand_weights.push(weight)
+        total_ops += weight
     }
-    if total_ops == 0 { return }
-    workers: threads_mod.compiler_threads_admit(threads, fn_count, total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if cand_fis.len() == 0 { return }
+    ^chunks: [[OptStopFrameFn]]{}
+    workers: threads_mod.compiler_threads_admit(threads, cand_fis.len(), total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
-        chunks.push(opt_inline_stop_frames_scan_range(m, stop_name, 0, fn_count))
+        chunks.push(opt_inline_stop_frames_scan_cands_range(m, stop_name, cand_fis, 0, cand_fis.len()))
     } else {
-        bounds: threads_mod.compiler_threads_partition(weights, workers)
-        chunks = opt_inline_stop_frames_scan_ro(m, stop_name, bounds, workers)
+        bounds: threads_mod.compiler_threads_partition(cand_weights, workers)
+        chunks = opt_inline_stop_frames_scan_cands_ro(m, stop_name, cand_fis, bounds, workers)
     }
     ^pointer_row: -1
     ^word_row: -1
     ^jobs: [OptStopFrameJob]{}
+    ^job_weights: [Int]{}
+    ^rewrite_total: 0
     ^site_data: [Int]{}
     ^site_len: [Int]{}
     chunks.reverse()
@@ -2773,13 +2828,29 @@ stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.com
             }
             if pointer_row < 0 { pointer_row = pointer_row2(^m) }
             if word_row < 0 { word_row = word_row2(^m) }
+            rw: 1 + m.functions[entry.fi].op.len() + n * 4
+            job_weights.push(rw)
+            rewrite_total += rw
             jobs.push(OptStopFrameJob{fi: entry.fi, patch_at: ^^patch_at, patch_desc: ^^patch_desc, patch_data: ^^patch_data, patch_len: ^^patch_len})
         }
     }
     job_count: jobs.len()
     if job_count == 0 { return }
-    loop j in 0..<job_count {
-        stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
+    rewrite_workers: threads_mod.compiler_threads_admit(threads, job_count, rewrite_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if rewrite_workers <= 1 {
+        loop j in 0..<job_count {
+            stop_frames_rewrite(^m.functions[jobs[j].fi], pointer_row, word_row, jobs[j].patch_at, jobs[j].patch_desc, jobs[j].patch_data, jobs[j].patch_len)
+        }
+        return
     }
+    rewrite_bounds: threads_mod.compiler_threads_partition(job_weights, rewrite_workers)
+    ^rewritten_parts: opt_inline_stop_frames_build_ro(m, jobs, rewrite_bounds, rewrite_workers)
+    loop p in 0..<rewritten_parts.len() {
+        loop r in 0..<rewritten_parts[p].len() {
+            rfi: rewritten_parts[p][r].fi
+            opt_inline_stop_frames_install(^m.functions[rfi], ^rewritten_parts[p][r], pointer_row, word_row)
+        }
+    }
+    opt_inline_stop_frames_release(^^rewritten_parts)
 }
 }

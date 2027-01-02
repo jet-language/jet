@@ -7526,6 +7526,8 @@ priv verify_own_fast_join_val: fn(is_owned: Bool, a: I64, b: I64) -> I64 {
     }
     if (a == OWN_UNINIT && b == OWN_DEAD) || (a == OWN_DEAD && b == OWN_UNINIT) { return OWN_DEAD }
     if (a == OWN_LIVE && b == OWN_IMMORTAL) || (a == OWN_IMMORTAL && b == OWN_LIVE) { return OWN_LIVE }
+    if (a == OWN_LIVE && b == FAST_OWN_PREFILL) || (a == FAST_OWN_PREFILL && b == OWN_LIVE) { return OWN_LIVE }
+    if (a == FAST_OWN_PREFILL && b == OWN_UNINIT) || (b == FAST_OWN_PREFILL && a == OWN_UNINIT) { return FAST_OWN_PREFILL }
     if (a == OWN_IMMORTAL && (b == OWN_UNINIT || b == OWN_DEAD)) || (b == OWN_IMMORTAL && (a == OWN_UNINIT || a == OWN_DEAD)) { return OWN_IMMORTAL }
     if (a == OWN_BORROWED && (b == OWN_UNINIT || b == OWN_DEAD)) || (b == OWN_BORROWED && (a == OWN_UNINIT || a == OWN_DEAD)) { return OWN_BORROWED }
     if ta == FAST_OWN_FIELD_BORROW && tb == FAST_OWN_FIELD_BORROW { return FAST_OWN_FIELD_BORROW }
@@ -7831,6 +7833,37 @@ priv verify_own_fast_find_guard_slot: fn(
     }
 }
 
+priv verify_own_fast_then_val: fn(vscratch: VerifyScratch, arm_start: Int, arm_cnt: Int, slot: Int) -> I64 {
+    loop ai in arm_start..<(arm_start + arm_cnt) {
+        if vscratch.fast_arm_slot[ai] == slot { return vscratch.fast_arm_val[ai] }
+    }
+    mk: vscratch.fast_mark[slot]
+    if mk >= 0 { return vscratch.fast_j_prev[mk] }
+    vscratch.fast_own[slot]
+}
+
+// Joins an `OWN_MAYBE(pair, gflag)` arm with a definite arm when the definite
+// arm proves `gflag` to the matching polarity (or holds an immortal value with
+// a known `gflag` truth), matching general `verify_own_join_guard`.
+// Must be called before non-owned slots are mutated in `verify_own_fast_join_if_arms`.
+priv verify_own_fast_join_maybe_arm: fn(vscratch: VerifyScratch, arm_start: Int, arm_cnt: Int, maybe_val: I64, other_val: I64, maybe_is_then: Bool) -> I64 {
+    gflag: fast_maybe_flag(maybe_val)
+    if gflag < 0 || gflag >= vscratch.owned_slot.len() || vscratch.owned_slot[gflag] { return I64{-1} }
+    gval: if maybe_is_then { vscratch.fast_own[gflag] } else { verify_own_fast_then_val(vscratch, arm_start, arm_cnt, gflag) }
+    if fast_own_tag(gval) != FAST_NON_OWN_PLAIN { return I64{-1} }
+    gt: fast_plain_truth(gval)
+    if gt == OWN_BOOL_UNKNOWN { return I64{-1} }
+    pair: fast_maybe_pair(maybe_val)
+    if other_val == OWN_DEAD || other_val == OWN_UNINIT {
+        if (pair == 1 && gt == OWN_BOOL_FALSE) || (pair == 2 && gt == OWN_BOOL_TRUE) { return maybe_val }
+    } else if other_val == OWN_LIVE {
+        if (pair == 1 && gt == OWN_BOOL_TRUE) || (pair == 2 && gt == OWN_BOOL_FALSE) { return maybe_val }
+    } else if other_val == OWN_IMMORTAL {
+        return maybe_val
+    }
+    I64{-1}
+}
+
 priv verify_own_fast_join_if_arms: fn(
     context: Context3,
     f: shared3.Function,
@@ -7873,23 +7906,93 @@ priv verify_own_fast_join_if_arms: fn(
     if has_own_skew {
         verify_own_fast_find_guard_slot(context, f, vscratch, arm_start, arm_cnt, cond, ^guard_slot, ^guard_then_true)
     }
+    // Pass 1: join owned slots while all non-owned arm values remain intact for
+    // `verify_own_fast_join_maybe_arm` truth lookups.
+    if has_own_skew {
+        loop ai in arm_start..<(arm_start + arm_cnt) {
+            s: vscratch.fast_arm_slot[ai]
+            if !vscratch.owned_slot[s] { skip }
+            tval: vscratch.fast_arm_val[ai]
+            eval: vscratch.fast_own[s]
+            mk: vscratch.fast_mark[s]
+            pre: if mk >= 0 { vscratch.fast_j_prev[mk] } else { eval }
+            ^jv: verify_own_fast_join_val(true, tval, eval)
+            if jv < I64{0} {
+                if fast_own_tag(tval) == OWN_MAYBE {
+                    jv = verify_own_fast_join_maybe_arm(vscratch, arm_start, arm_cnt, tval, eval, true)
+                    if jv >= I64{0} && fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                } else if fast_own_tag(eval) == OWN_MAYBE {
+                    jv = verify_own_fast_join_maybe_arm(vscratch, arm_start, arm_cnt, eval, tval, false)
+                    if jv >= I64{0} && fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                } else if guard_slot >= 0 {
+                    if tval == OWN_LIVE && (eval == OWN_DEAD || eval == OWN_UNINIT) {
+                        jv = fast_make_maybe(if guard_then_true { 1 } else { 2 }, guard_slot)
+                        if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                    } else if eval == OWN_LIVE && (tval == OWN_DEAD || tval == OWN_UNINIT) {
+                        jv = fast_make_maybe(if guard_then_true { 2 } else { 1 }, guard_slot)
+                        if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                    }
+                }
+            }
+            if jv < I64{0} {
+                verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                return false
+            }
+            if eval != jv {
+                if mk < 0 && journaling {
+                    verify_own_fast_j_push(^vscratch, ^fs, s, pre)
+                }
+                verify_own_fast_set(^vscratch, ^fs, false, s, jv)
+            }
+            if mk == -1 { vscratch.fast_dropped.push(s) }
+            vscratch.fast_mark[s] = -2
+        }
+        loop di in 0..<vscratch.fast_dropped.len() {
+            s: vscratch.fast_dropped[di]
+            if !vscratch.owned_slot[s] { skip }
+            mk: vscratch.fast_mark[s]
+            if mk >= 0 {
+                pre: vscratch.fast_j_prev[mk]
+                eval: vscratch.fast_own[s]
+                ^jv: verify_own_fast_join_val(true, pre, eval)
+                if jv < I64{0} {
+                    if fast_own_tag(pre) == OWN_MAYBE {
+                        jv = verify_own_fast_join_maybe_arm(vscratch, arm_start, arm_cnt, pre, eval, true)
+                        if jv >= I64{0} && fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                    } else if fast_own_tag(eval) == OWN_MAYBE {
+                        jv = verify_own_fast_join_maybe_arm(vscratch, arm_start, arm_cnt, eval, pre, false)
+                        if jv >= I64{0} && fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                    } else if guard_slot >= 0 {
+                        if pre == OWN_LIVE && (eval == OWN_DEAD || eval == OWN_UNINIT) {
+                            jv = fast_make_maybe(if guard_then_true { 1 } else { 2 }, guard_slot)
+                            if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                        } else if eval == OWN_LIVE && (pre == OWN_DEAD || pre == OWN_UNINIT) {
+                            jv = fast_make_maybe(if guard_then_true { 2 } else { 1 }, guard_slot)
+                            if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+                        }
+                    }
+                }
+                if jv < I64{0} {
+                    verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
+                    return false
+                }
+                if eval != jv {
+                    verify_own_fast_set(^vscratch, ^fs, false, s, jv)
+                }
+                vscratch.fast_mark[s] = -2
+            }
+        }
+    }
+    // Pass 2: join non-owned slots (and any unmodified owned slots when !has_own_skew).
     loop ai in arm_start..<(arm_start + arm_cnt) {
         s: vscratch.fast_arm_slot[ai]
+        if has_own_skew && vscratch.owned_slot[s] { skip }
         tval: vscratch.fast_arm_val[ai]
         eval: vscratch.fast_own[s]
         mk: vscratch.fast_mark[s]
         pre: if mk >= 0 { vscratch.fast_j_prev[mk] } else { eval }
         is_own: vscratch.owned_slot[s]
-        ^jv: verify_own_fast_join_val(is_own, tval, eval)
-        if jv < I64{0} && is_own && guard_slot >= 0 {
-            if tval == OWN_LIVE && (eval == OWN_DEAD || eval == OWN_UNINIT) {
-                jv = fast_make_maybe(if guard_then_true { 1 } else { 2 }, guard_slot)
-                if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
-            } else if eval == OWN_LIVE && (tval == OWN_DEAD || tval == OWN_UNINIT) {
-                jv = fast_make_maybe(if guard_then_true { 2 } else { 1 }, guard_slot)
-                if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
-            }
-        }
+        jv: verify_own_fast_join_val(is_own, tval, eval)
         if jv < I64{0} {
             verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
             return false
@@ -7910,16 +8013,7 @@ priv verify_own_fast_join_if_arms: fn(
             pre: vscratch.fast_j_prev[mk]
             eval: vscratch.fast_own[s]
             is_own: vscratch.owned_slot[s]
-            ^jv: verify_own_fast_join_val(is_own, pre, eval)
-            if jv < I64{0} && is_own && guard_slot >= 0 {
-                if pre == OWN_LIVE && (eval == OWN_DEAD || eval == OWN_UNINIT) {
-                    jv = fast_make_maybe(if guard_then_true { 1 } else { 2 }, guard_slot)
-                    if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
-                } else if eval == OWN_LIVE && (pre == OWN_DEAD || pre == OWN_UNINIT) {
-                    jv = fast_make_maybe(if guard_then_true { 2 } else { 1 }, guard_slot)
-                    if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
-                }
-            }
+            jv: verify_own_fast_join_val(is_own, pre, eval)
             if jv < I64{0} {
                 verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
                 return false
@@ -7943,15 +8037,20 @@ priv verify_own_fast_poll_if: fn(
     vscratch: ^VerifyScratch,
     fs: ^FastWalkState,
 ) -> Bool {
-    if f.op[close - 1] != .Return || fs.maybe_count != 0 { return false }
+    if f.op[close - 1] != .Return { return false }
     ret_a: f.a[close - 1]
     ret_owned: ret_a >= 0 && ret_a < slot_count && vscratch.owned_slot[ret_a]
     ^remaining: fs.live_count
+    ^remaining_maybe: fs.maybe_count
     ^ret_inited: false
     ^poll_fast_ok: true
-    loop k in (at + 1)..<(close - 1) {
+    ^k: at + 1
+    loop k < close - 1 {
         kop: f.op[k]
-        if kop == .Nop { skip }
+        if kop == .Nop {
+            k += 1
+            skip
+        }
         if kop == .CallRuntime {
             if fs.has_move_masks && vscratch.fast_move_mask[k] != 0 {
                 poll_fast_ok = false
@@ -7959,9 +8058,11 @@ priv verify_own_fast_poll_if: fn(
             }
             ksym: f.a[k]
             if !ret_inited && ksym >= 0 && ksym == context.cleanup_enter_name && f.c[k] == 0 && (f.dst[k] < 0 || (f.dst[k] < slot_count && !vscratch.owned_slot[f.dst[k]])) {
+                k += 1
                 skip
             }
             if ksym >= 0 && ksym == context.cleanup_leave_name && f.c[k] == 1 && f.dst[k] < 0 && f.b[k] >= 0 && f.b[k] < f.args.len() && (f.args[f.b[k]] < 0 || (f.args[f.b[k]] < slot_count && !vscratch.owned_slot[f.args[f.b[k]]])) {
+                k += 1
                 skip
             }
             poll_fast_ok = false
@@ -7975,18 +8076,105 @@ priv verify_own_fast_poll_if: fn(
             if kop == .Const || (kop == .ConstText && ret_owned) || (kop == .StackAddress && ret_owned) {
                 if ret_owned && vscratch.fast_mark[ret_a] != 1 {
                     eff_r: if ret_a == fs.pending_root { fs.pending_prev } else if ret_a == fs.pending_root2 { fs.pending_prev2 } else { vscratch.fast_own[ret_a] }
-                    if eff_r == OWN_LIVE {
+                    if eff_r == OWN_LIVE || fast_own_tag(eff_r) == OWN_MAYBE {
                         poll_fast_ok = false
                         break
                     }
                 }
                 ret_inited = true
+                k += 1
                 skip
             }
             if !ret_owned && (kop == .Copy || kop == .Move) && f.a[k] >= 0 && f.a[k] < slot_count && !vscratch.owned_slot[f.a[k]] {
                 ret_inited = true
+                k += 1
                 skip
             }
+        }
+        ^if_k: -1
+        ^flag: -1
+        ^inverted: false
+        ^neg_written: -1
+        if kop == .If {
+            if_k = k
+            flag = f.a[k]
+        } else if kop == .Not && k + 1 < close - 1 && f.op[k + 1] == .If {
+            neg_dst: f.dst[k]
+            orig: f.a[k]
+            if neg_dst >= 0 && neg_dst < slot_count && !vscratch.owned_slot[neg_dst] && neg_dst != ret_a && neg_dst != orig && f.a[k + 1] == neg_dst && orig >= 0 && orig < slot_count && !vscratch.owned_slot[orig] {
+                if_k = k + 1
+                flag = orig
+                inverted = true
+                neg_written = neg_dst
+            }
+        }
+        if if_k >= 0 {
+            if_else: f.b[if_k]
+            if_end: f.c[if_k]
+            if if_else >= 0 || if_end <= if_k || if_end >= close - 1 || flag < 0 || flag >= slot_count || vscratch.owned_slot[flag] || vscratch.fast_mark[flag] == 2 {
+                poll_fast_ok = false
+                break
+            }
+            if neg_written >= 0 {
+                if vscratch.fast_mark[neg_written] == -1 {
+                    vscratch.fast_mark[neg_written] = 2
+                    vscratch.fast_dropped.push(neg_written)
+                } else if vscratch.fast_mark[neg_written] != 2 {
+                    poll_fast_ok = false
+                    break
+                }
+            }
+            fv: vscratch.fast_own[flag]
+            if fast_own_tag(fv) != FAST_NON_OWN_PLAIN || fast_plain_truth(fv) != OWN_BOOL_UNKNOWN {
+                poll_fast_ok = false
+                break
+            }
+            if fs.loop_blk >= 0 { fs.loop_used_plain_bits = true }
+            abase: fast_plain_alias_base(fv)
+            if abase >= 0 && abase < slot_count && vscratch.fast_mark[abase] == 2 {
+                poll_fast_ok = false
+                break
+            }
+            aneg: fast_plain_alias_neg(fv)
+            want_pair: if inverted { 2 } else { 1 }
+            alias_pair: if aneg != inverted { 2 } else { 1 }
+            loop j in (if_k + 1)..<if_end {
+                jop: f.op[j]
+                if jop == .Nop { skip }
+                if jop != .Drop && jop != .DropList && jop != .Close {
+                    poll_fast_ok = false
+                    break
+                }
+                jends: verify_own_ends(f, j)
+                loop ei in 0..<jends {
+                    s: verify_own_ended(f, j, ei)
+                    if s < 0 || s >= slot_count || !vscratch.owned_slot[s] { skip }
+                    if vscratch.fast_mark[s] != -1 || s == fs.pending_root || s == fs.pending_root2 {
+                        poll_fast_ok = false
+                        break
+                    }
+                    sv: vscratch.fast_own[s]
+                    if fast_own_tag(sv) == OWN_MAYBE {
+                        mf: fast_maybe_flag(sv)
+                        mp: fast_maybe_pair(sv)
+                        ok_g: (mf == flag && mp == want_pair) || (abase >= 0 && mf == abase && mp == alias_pair)
+                        if !ok_g {
+                            poll_fast_ok = false
+                            break
+                        }
+                        remaining_maybe -= 1
+                    } else if sv != OWN_IMMORTAL {
+                        poll_fast_ok = false
+                        break
+                    }
+                    vscratch.fast_mark[s] = 1
+                    vscratch.fast_dropped.push(s)
+                }
+                if !poll_fast_ok { break }
+            }
+            if !poll_fast_ok { break }
+            k = if_end + 1
+            skip
         }
         if kop != .Drop && kop != .DropList && kop != .Close {
             poll_fast_ok = false
@@ -8010,18 +8198,33 @@ priv verify_own_fast_poll_if: fn(
             vscratch.fast_dropped.push(s)
         }
         if !poll_fast_ok { break }
+        k += 1
     }
     if poll_fast_ok {
         if ret_owned && !ret_inited { poll_fast_ok = false }
-        if poll_fast_ok && fs.pending_root >= 0 && vscratch.owned_slot[fs.pending_root] && vscratch.fast_mark[fs.pending_root] != 1 && vscratch.fast_own[fs.pending_root] == OWN_LIVE { remaining -= 1 }
-        if poll_fast_ok && fs.pending_root2 >= 0 && fs.pending_root2 != fs.pending_root && vscratch.owned_slot[fs.pending_root2] && vscratch.fast_mark[fs.pending_root2] != 1 && vscratch.fast_own[fs.pending_root2] == OWN_LIVE { remaining -= 1 }
-        if poll_fast_ok && remaining != 0 { poll_fast_ok = false }
-        if poll_fast_ok && fs.pending_root >= 0 && vscratch.owned_slot[fs.pending_root] && vscratch.fast_mark[fs.pending_root] != 1 && fs.pending_prev == OWN_LIVE {
-            poll_fast_ok = false
+        if poll_fast_ok && fs.pending_root >= 0 && vscratch.owned_slot[fs.pending_root] && vscratch.fast_mark[fs.pending_root] != 1 {
+            pr_st: vscratch.fast_own[fs.pending_root]
+            if pr_st == OWN_LIVE {
+                remaining -= 1
+            } else if fast_own_tag(pr_st) == OWN_MAYBE {
+                remaining_maybe -= 1
+            }
+            if fs.pending_prev == OWN_LIVE || fast_own_tag(fs.pending_prev) == OWN_MAYBE {
+                poll_fast_ok = false
+            }
         }
-        if poll_fast_ok && fs.pending_root2 >= 0 && vscratch.owned_slot[fs.pending_root2] && vscratch.fast_mark[fs.pending_root2] != 1 && fs.pending_prev2 == OWN_LIVE {
-            poll_fast_ok = false
+        if poll_fast_ok && fs.pending_root2 >= 0 && fs.pending_root2 != fs.pending_root && vscratch.owned_slot[fs.pending_root2] && vscratch.fast_mark[fs.pending_root2] != 1 {
+            pr2_st: vscratch.fast_own[fs.pending_root2]
+            if pr2_st == OWN_LIVE {
+                remaining -= 1
+            } else if fast_own_tag(pr2_st) == OWN_MAYBE {
+                remaining_maybe -= 1
+            }
+            if fs.pending_prev2 == OWN_LIVE || fast_own_tag(fs.pending_prev2) == OWN_MAYBE {
+                poll_fast_ok = false
+            }
         }
+        if poll_fast_ok && (remaining != 0 || remaining_maybe != 0) { poll_fast_ok = false }
     }
     verify_own_fast_clear_marks(^vscratch.fast_mark, ^vscratch.fast_dropped)
     poll_fast_ok
@@ -8113,6 +8316,7 @@ priv verify_own_fast_step_offset: fn(
 }
 
 priv verify_own_fast_step_load: fn(
+    context: Context3,
     f: shared3.Function,
     at: Int,
     dst: Int,
@@ -8136,7 +8340,11 @@ priv verify_own_fast_step_load: fn(
             fast_off_root(ast0)
         } else { -1 }
         if lroot >= 0 && lroot < slot_count && vscratch.owned_slot[lroot] && f.slot_kind[lroot] == .Temp {
-            fs.has_temp_load = true
+            lrow: f.slot_type[lroot]
+            tracks_parts: vscratch.fast_own[lroot] == FAST_OWN_PREFILL || (lrow >= 0 && lrow < context.struct_drop_masks.len() && context.struct_drop_masks[lrow] != I64{0})
+            if tracks_parts && dst >= 0 && dst < slot_count && (vscratch.owned_slot[dst] || (f.slot_type[dst] >= 0 && f.slot_type[dst] < context.type_kinds.len() && context.type_kinds[f.slot_type[dst]] == .Pointer)) {
+                fs.has_temp_load = true
+            }
         }
     }
     if dst < 0 || dst >= slot_count { return true }
@@ -8555,7 +8763,11 @@ priv verify_own_fast_step_call: fn(
             }
             return false
         }
-        if a < context.is_runtime_glue.len() && context.is_runtime_glue[a] { return false }
+        if a < context.is_runtime_glue.len() && context.is_runtime_glue[a] {
+            if b < 0 || b >= f.args.len() { return false }
+            garg: f.args[b]
+            if garg < 0 || garg >= slot_count || !vscratch.owned_slot[garg] { return false }
+        }
         if is_copy_fn { return false }
     }
     is_unique: c == 1 && dst >= 0 && a >= 0 && a < context.unique_functions.len() && context.unique_functions[a]
@@ -9636,7 +9848,7 @@ priv verify_own_fast_walk: fn(
                 if !verify_own_fast_step_offset(at, dst, a, b, slot_count, journaling, ^vscratch, ^fs) { return false }
             }
             .Load -> {
-                if !verify_own_fast_step_load(f, at, dst, a, b, slot_count, journaling, ^vscratch, ^fs) { return false }
+                if !verify_own_fast_step_load(context, f, at, dst, a, b, slot_count, journaling, ^vscratch, ^fs) { return false }
             }
             .Store | .StreamStore -> {
                 if !verify_own_fast_step_store(context, f, at, a, b, c, slot_count, journaling, ^vscratch, ^fs) { return false }
@@ -9976,18 +10188,21 @@ priv verify_own_function_with_scratch: fn(m: shared3.Module, context: Context3, 
     vscratch.owned_slot.try_reserve(slot_count) !! ()
     use_fast: f.unsafe_ranges.len() == 0
     if use_fast {
-        vscratch.fast_own.clear()
-        vscratch.fast_own.try_reserve(slot_count) !! ()
-        loop _ in 0..<first {
+        if vscratch.fast_own.len() < slot_count {
+            need: slot_count - vscratch.fast_own.len()
+            vscratch.fast_own.try_reserve(need) !! ()
+            loop _ in 0..<need { vscratch.fast_own.push(OWN_UNINIT) }
+        }
+        loop s in 0..<first {
             vscratch.owned_slot.push(false)
-            vscratch.fast_own.push(OWN_UNINIT)
+            vscratch.fast_own[s] = OWN_UNINIT
         }
         vscratch.owned_slot.push(true)
-        vscratch.fast_own.push(OWN_UNINIT)
+        vscratch.fast_own[first] = OWN_UNINIT
         loop s in (first + 1)..<slot_count {
             row: f.slot_type[s]
             vscratch.owned_slot.push(row >= 0 && row < owned_len && context.owned_types[row])
-            vscratch.fast_own.push(OWN_UNINIT)
+            vscratch.fast_own[s] = OWN_UNINIT
         }
     } else {
         loop _ in 0..<first { vscratch.owned_slot.push(false) }

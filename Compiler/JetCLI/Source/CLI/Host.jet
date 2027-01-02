@@ -1411,6 +1411,160 @@ bytes_range_compare: fn(a: [U8], a0: Int, a1: Int, b: [U8], b0: Int, b1: Int) ->
 // JET_CLI_SINGLE_THREAD_FOREIGN leaf, and it has no foreign assembly (an
 // `#FFI(asm)` leaf: the compiler's own leaves, a stop poll or a reduction,
 // have no source file) and no plugin. Anything else keeps the locked forms.
+priv PostOptScan: struct {
+    marked_calls: Int,
+    disqualified: Bool,
+    called_rows: [Int],
+}
+
+priv post_opt_scan_range: fn(
+    m: shared3.Module,
+    marked: [Bool],
+    scan_marked: Bool,
+    need_rt_calls: Bool,
+    check_asm_plugin: Bool,
+    prefix_len: Int,
+    prefix_b0: U8,
+    start: Int,
+    end: Int,
+) -> PostOptScan {
+    fn_count: m.functions.len()
+    name_count: names_mod.name_count(m.names)
+    has_bytes: m.names.ends.len() >= name_count
+    ^marked_calls: 0
+    ^disqualified: false
+    ^seen_rt: [Bool]{}
+    ^called_rows: [Int]{}
+    if need_rt_calls {
+        seen_rt.try_reserve(name_count) !! ()
+        loop _ in 0..<name_count { seen_rt.push(false) }
+    }
+    loop fi in start..<end {
+        if check_asm_plugin && !disqualified {
+            if m.functions[fi].asm && m.functions[fi].source_file.id != U32{0} {
+                disqualified = true
+            } else {
+                kid: Int{m.functions[fi].key.id}
+                maybe_plugin: if prefix_len == 0 {
+                    true
+                } else if has_bytes && kid >= 0 && kid < name_count {
+                    kend: m.names.ends[kid]
+                    kstart: if kid > 0 { m.names.ends[kid - 1] } else { 0 }
+                    kend - kstart >= prefix_len && kstart >= 0 && kstart < m.names.bytes.len() && m.names.bytes[kstart] == prefix_b0
+                } else {
+                    true
+                }
+                if maybe_plugin && kid >= 0 && kid < m.names.texts.len() && m.names.texts[kid].starts_with(build_routes.PLUGIN_GUEST_PREFIX) {
+                    disqualified = true
+                }
+            }
+        }
+        scan_rt_here: need_rt_calls && !disqualified
+        if scan_marked || scan_rt_here {
+            op_n: m.functions[fi].op.len()
+            loop at in 0..<op_n {
+                op: m.functions[fi].op[at]
+                if scan_marked && op == .Call {
+                    callee: m.functions[fi].a[at]
+                    if callee >= 0 && callee < fn_count && marked[callee] { marked_calls += 1 }
+                } else if scan_rt_here && op == .CallRuntime {
+                    rt_id: m.functions[fi].a[at]
+                    if rt_id >= 0 && rt_id < name_count && !seen_rt[rt_id] {
+                        seen_rt[rt_id] = true
+                        called_rows.push(rt_id)
+                    }
+                }
+            }
+        }
+    }
+    PostOptScan{marked_calls: marked_calls, disqualified: disqualified, called_rows: ^^called_rows}
+}
+
+priv post_opt_scan_ranges: fn(
+    m: shared3.Module,
+    marked: [Bool],
+    scan_marked: Bool,
+    need_rt_calls: Bool,
+    check_asm_plugin: Bool,
+    prefix_len: Int,
+    prefix_b0: U8,
+    bounds: [Int],
+    lo: Int,
+    hi: Int,
+) -> [PostOptScan] {
+    ^done: [PostOptScan]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(post_opt_scan_range(m, marked, scan_marked, need_rt_calls, check_asm_plugin, prefix_len, prefix_b0, bounds[lo], bounds[lo + 1]))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    cli_post_opt_scan_group: #Task(.Group) {
+        head: #Task post_opt_scan_ranges(m, marked, scan_marked, need_rt_calls, check_asm_plugin, prefix_len, prefix_b0, bounds, lo, mid)
+        rest: post_opt_scan_ranges(m, marked, scan_marked, need_rt_calls, check_asm_plugin, prefix_len, prefix_b0, bounds, mid, hi)
+        ^left_done: threads_mod.compiler_threads_joined(head)
+        left_done.try_reserve(rest.len()) !! ()
+        left_done.extend(^^rest)
+        done = ^^left_done
+    }
+    done
+}
+
+priv post_opt_scan: fn(m: shared3.Module, need_marked: Bool, need_rt_calls: Bool, check_asm_plugin: Bool, threads: threads_mod.CompilerThreads) -> PostOptScan {
+    fn_count: m.functions.len()
+    if fn_count == 0 || (!need_marked && !need_rt_calls && !check_asm_plugin) {
+        return PostOptScan{marked_calls: 0, disqualified: false, called_rows: [Int]{}}
+    }
+    ^marked: [Bool]{}
+    ^scan_marked: false
+    if need_marked {
+        marked.try_reserve(fn_count) !! ()
+        loop fi in 0..<fn_count {
+            ia: m.functions[fi].inline_always
+            marked.push(ia)
+            if ia { scan_marked = true }
+        }
+    }
+    if !scan_marked && !need_rt_calls && !check_asm_plugin {
+        return PostOptScan{marked_calls: 0, disqualified: false, called_rows: [Int]{}}
+    }
+    prefix_bytes: build_routes.PLUGIN_GUEST_PREFIX.bytes()
+    prefix_len: prefix_bytes.len()
+    prefix_b0: if prefix_len > 0 { prefix_bytes[0] } else { U8{0} }
+    work_per_fn: if scan_marked || need_rt_calls { 16 } else { 2 }
+    workers: if fn_count >= 1024 {
+        threads_mod.compiler_threads_admit(threads, fn_count, fn_count * work_per_fn, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else { 1 }
+    if workers <= 1 {
+        return post_opt_scan_range(m, marked, scan_marked, need_rt_calls, check_asm_plugin, prefix_len, prefix_b0, 0, fn_count)
+    }
+    bounds: [loop i in 0..<(workers + 1) { (fn_count * i) /% workers }]
+    parts: post_opt_scan_ranges(m, marked, scan_marked, need_rt_calls, check_asm_plugin, prefix_len, prefix_b0, bounds, 0, workers)
+    ^total_marked: 0
+    ^any_disq: false
+    ^called_rows: [Int]{}
+    loop p in 0..<parts.len() {
+        total_marked += parts[p].marked_calls
+        if parts[p].disqualified { any_disq = true }
+    }
+    if need_rt_calls && !any_disq {
+        name_count: names_mod.name_count(m.names)
+        ^seen: [Bool]{}
+        seen.try_reserve(name_count) !! ()
+        loop _ in 0..<name_count { seen.push(false) }
+        loop p in 0..<parts.len() {
+            loop ri in 0..<parts[p].called_rows.len() {
+                row: parts[p].called_rows[ri]
+                if !seen[row] {
+                    seen[row] = true
+                    called_rows.push(row)
+                }
+            }
+        }
+    }
+    PostOptScan{marked_calls: total_marked, disqualified: any_disq, called_rows: ^^called_rows}
+}
+
 single_thread: fn(m: shared3.Module, runtime: shared5.RuntimeExports, foreign: [String:Bool]) -> Bool {
     if runtime.threads == None { return false }
     ^called: [Bool]{}
@@ -7355,10 +7509,29 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // OptInline.jet ir_opt_marked_calls): Compiler/test.jet's `inline_census`
     // suite holds every build of Examples, Core and the compiler to 0.
     // Skip the full IR instruction sweep at O0 unless `--phase-counters` is on.
-    if trace_sink == .Val(sink) && (level > 0 || control_on("phase_counters")) {
-        sink.progress("counters.ir.opt.marked_calls", opt_inline.opt_marked_calls(built.program), -1)
+    // Fuse the marked-calls census and post-opt single-thread scan into one
+    // parallel pass across compiler threads.
+    has_trace: if trace_sink == .Val(_) { true } else { false }
+    need_marked: has_trace && (level > 0 || control_on("phase_counters"))
+    reuse_called: level <= 0 && !any_unexported
+    can_single: runtime.threads != None
+    need_rt_calls: can_single && !reuse_called
+    post_scan: post_opt_scan(built.program, need_marked, need_rt_calls, can_single, threads)
+    if trace_sink == .Val(sink) && need_marked {
+        sink.progress("counters.ir.opt.marked_calls", post_scan.marked_calls, -1)
     }
-    built.program.single_thread = if level <= 0 && !any_unexported { single_thread_called(built.program, called, runtime, closure_symbols) } else { single_thread(built.program, runtime, closure_symbols) }
+    built.program.single_thread = if !can_single || post_scan.disqualified {
+        false
+    } else if reuse_called {
+        single_thread_check(built.program, called, runtime, closure_symbols)
+    } else {
+        ^post_called: [Bool]{}
+        n_names: names_mod.name_count(built.program.names)
+        post_called.try_reserve(n_names) !! ()
+        loop _ in 0..<n_names { post_called.push(false) }
+        loop ri in 0..<post_scan.called_rows.len() { post_called[post_scan.called_rows[ri]] = true }
+        single_thread_check(built.program, post_called, runtime, closure_symbols)
+    }
     directory: debug_directory(file, entry_source, cli_files.cwd() !! "")
     built.program.debug_directory = shared3.name_of(^built.program, directory)
     built.program.debug_level = level

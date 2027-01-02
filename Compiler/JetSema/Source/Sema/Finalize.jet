@@ -233,7 +233,7 @@ priv unpack_read_parts: fn(parts: ^[[UnpackReadJob]], done: ^[[UnpackReadDone]])
     }
 }
 
-priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.GraphModuleResult], threads: threads_mod.CompilerThreads) {
+priv unpack_reads_build: fn(reserved: ^^[PackedReads], threads: threads_mod.CompilerThreads) -> [[UnpackReadDone]] {
     ^owned: ^^reserved
     ^active: [Int]{}
     ^weights: [Int]{}
@@ -245,14 +245,16 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
         weights.push(count)
         total_reads += count
     }
-    if active.len() == 0 { return }
+    if active.len() == 0 { return [[UnpackReadDone]]{} }
     workers: threads_mod.compiler_threads_admit(threads, active.len(), total_reads, 4096, 0, 0)
     if workers <= 1 {
+        ^single: [UnpackReadDone]{}
+        single.try_reserve(active.len()) !! ()
         loop i in active {
             packed: replace(^owned[i], PackedReads{})
-            modules[i].name_references = unpack_reads(^^packed)
+            single.push(UnpackReadDone{index: i, rows: unpack_reads(^^packed)})
         }
-        return
+        return [[UnpackReadDone]]{^^single}
     }
     ^part_work: [loop _ in 0..<workers { 0 }]
     ^part_for: [loop _ in 0..<active.len() { 0 }]
@@ -282,6 +284,11 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
     parts.clear()
     ^done_parts: [[UnpackReadDone]]{}
     unpack_read_parts(^non_empty, ^done_parts)
+    ^^done_parts
+}
+
+priv unpack_reads_install: fn(done_in: ^^[[UnpackReadDone]], modules: ^[shared3.GraphModuleResult]) {
+    ^done_parts: ^^done_in
     loop pi in 0..<done_parts.len() {
         loop ri in 0..<done_parts[pi].len() {
             idx: done_parts[pi][ri].index
@@ -290,6 +297,11 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
         }
     }
     done_parts.clear()
+}
+
+priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.GraphModuleResult], threads: threads_mod.CompilerThreads) {
+    done_parts: unpack_reads_build(^^reserved, threads)
+    unpack_reads_install(^^done_parts, ^modules)
 }
 
 #Test("packed reads preserve scoped symbols and repeated body keys") {
@@ -568,21 +580,50 @@ priv finalize_stage_checked_types_range: fn(modules: [shared3.GraphModuleResult]
     ^^out
 }
 
-priv finalize_stage_checked_types_parts: fn(modules: [shared3.GraphModuleResult], first: Int, last: Int, width: Int) -> [foundation.TTypeDef] {
-    if width <= 1 || last - first <= 1 {
-        return finalize_stage_checked_types_range(modules, first, last)
+priv finalize_stage_checked_types_chunks: fn(modules: [shared3.GraphModuleResult], bounds: [Int], lo: Int, hi: Int) -> [[foundation.TTypeDef]] {
+    ^done: [[foundation.TTypeDef]]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(finalize_stage_checked_types_range(modules, bounds[lo], bounds[lo + 1]))
+        return done
     }
-    lw: width /% 2
-    mid: first + (last - first) * lw /% width
-    ^left: [foundation.TTypeDef]{}
-    ^right: [foundation.TTypeDef]{}
+    mid: lo + (hi - lo) /% 2
     sema_stage_types_group: #Task(.Group) {
-        head: #Task finalize_stage_checked_types_parts(modules, first, mid, lw)
-        right = finalize_stage_checked_types_parts(modules, mid, last, width - lw)
-        left = threads_mod.compiler_threads_joined(head)
+        head: #Task finalize_stage_checked_types_chunks(modules, bounds, lo, mid)
+        rest: finalize_stage_checked_types_chunks(modules, bounds, mid, hi)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
     }
-    left.extend(^^right)
-    ^^left
+    done
+}
+
+priv finalize_stage_checked_types_parallel: fn(modules: [shared3.GraphModuleResult], width: Int) -> [foundation.TTypeDef] {
+    mod_count: modules.len()
+    if width <= 1 || mod_count <= 1 {
+        return finalize_stage_checked_types_range(modules, 0, mod_count)
+    }
+    ^weights: [Int]{}
+    weights.try_reserve(mod_count) !! ()
+    ^total_defs: 0
+    loop m in 0..<mod_count {
+        n: modules[m].declarations.type_defs.len()
+        total_defs += n
+        weights.push(1 + n)
+    }
+    if total_defs < 64 {
+        return finalize_stage_checked_types_range(modules, 0, mod_count)
+    }
+    w: if width < mod_count { width } else { mod_count }
+    bounds: finalize_balanced_bounds(weights, w)
+    parts_n: bounds.len() - 1
+    ^chunks: finalize_stage_checked_types_chunks(modules, bounds, 0, parts_n)
+    ^out: [foundation.TTypeDef]{}
+    out.try_reserve(total_defs) !! ()
+    loop p in 0..<chunks.len() {
+        cp: foundation.compiler_take_rows<foundation.TTypeDef>(^chunks[p])
+        if cp.len() > 0 { out.extend(^^cp) }
+    }
+    ^^out
 }
 
 priv finalize_copy_stage_boxed_edges: fn(stage: shared3.ComptimeDeclarationStage) -> [U32:[String]] {
@@ -595,24 +636,28 @@ priv finalize_copy_stage_copy_facts: fn(stage: shared3.ComptimeDeclarationStage)
     shared3.facts_table_empty()
 }
 
-priv finalize_user_bodies_stage_prep: fn(stage: shared3.ComptimeDeclarationStage, resolved_graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, bodies: ^shared3.Bodies) {
-    ^seed_facts: false
-    if bodies.carried.len() == 0 {
-        if stage.graph_facts == .Val(gf) {
-            ^dims_match: gf.copy_facts.rows.len() == resolved_graph.modules.len()
-            if dims_match {
-                loop m in 0..<resolved_graph.modules.len() {
-                    if gf.copy_facts.rows[m].len() != resolved_graph.modules[m].nominals.len() {
-                        dims_match = false
-                        break
-                    }
-                }
-            }
-            seed_facts = dims_match
+priv FinalizeStagePrepOut: struct {
+    checked_types: [foundation.TTypeDef],
+    carried: [shared3.PassFacts],
+}
+
+priv finalize_stage_facts_match: fn(stage: shared3.ComptimeDeclarationStage, resolved_graph: shared3.RegistrationGraph, has_carried: Bool) -> Bool {
+    if has_carried { return false }
+    if stage.graph_facts == .Val(gf) {
+        if gf.copy_facts.rows.len() != resolved_graph.modules.len() { return false }
+        loop m in 0..<resolved_graph.modules.len() {
+            if gf.copy_facts.rows[m].len() != resolved_graph.modules[m].nominals.len() { return false }
         }
+        return true
     }
+    false
+}
+
+priv finalize_user_bodies_stage_prep_build: fn(stage: shared3.ComptimeDeclarationStage, seed_facts: Bool, threads: threads_mod.CompilerThreads) -> FinalizeStagePrepOut {
     limit: threads_mod.compiler_threads_limit(threads)
     mod_count: stage.modules.len()
+    ^checked_types: [foundation.TTypeDef]{}
+    ^carried: [shared3.PassFacts]{}
     if seed_facts && limit >= 3 {
         type_w: if mod_count >= 16 { limit } else { 1 }
         ^boxed: [U32:[String]]{}
@@ -620,7 +665,7 @@ priv finalize_user_bodies_stage_prep: fn(stage: shared3.ComptimeDeclarationStage
         sema_user_stage_prep: #Task(.Group) {
             boxed_task: #Task finalize_copy_stage_boxed_edges(stage)
             copy_task: #Task finalize_copy_stage_copy_facts(stage)
-            bodies.checked_types = finalize_stage_checked_types_parts(stage.modules, 0, mod_count, type_w)
+            checked_types = finalize_stage_checked_types_parallel(stage.modules, type_w)
             boxed = threads_mod.compiler_threads_joined(boxed_task)
             copy_facts = threads_mod.compiler_threads_joined(copy_task)
         }
@@ -628,13 +673,13 @@ priv finalize_user_bodies_stage_prep: fn(stage: shared3.ComptimeDeclarationStage
         seeded.boxed_edges = ^^boxed
         seeded.copy_facts = ^^copy_facts
         seeded.graph_facts_valid = false
-        bodies.carried.push(^^seeded)
-        return
+        carried.push(^^seeded)
+        return FinalizeStagePrepOut{checked_types: ^^checked_types, carried: ^^carried}
     }
     if mod_count >= 16 && limit >= 2 {
-        bodies.checked_types = finalize_stage_checked_types_parts(stage.modules, 0, mod_count, limit)
+        checked_types = finalize_stage_checked_types_parallel(stage.modules, limit)
     } else {
-        bodies.checked_types = shared3.stage_checked_types(stage.modules)
+        checked_types = shared3.stage_checked_types(stage.modules)
     }
     if seed_facts {
         if stage.graph_facts == .Val(gf) {
@@ -642,9 +687,10 @@ priv finalize_user_bodies_stage_prep: fn(stage: shared3.ComptimeDeclarationStage
             seeded.boxed_edges = gf.boxed_edges.copy()
             seeded.copy_facts = gf.copy_facts.copy()
             seeded.graph_facts_valid = false
-            bodies.carried.push(^^seeded)
+            carried.push(^^seeded)
         }
     }
+    FinalizeStagePrepOut{checked_types: ^^checked_types, carried: ^^carried}
 }
 
 // The user-body pass of sema_finalize_bodies: checks every module's bodies
@@ -672,22 +718,35 @@ user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.Reg
     }
     resolved_graph.derive_checked = [U32:Bool]{}
     web_checks: shared3.active2(resolved_graph)
-    upfront: shared3.index2(^resolved_graph, (resolved_graph.check_tests || resolved_graph.core_lowering_roots != None || resolved_graph.retained_core_demand) && (!resolved_graph.retain_programs || resolved_graph.retained_core_demand) && !resolved_graph.every_core_body && !web_checks)
     checked_modules: [loop mod_idx in 0..<resolved_graph.modules.len() { mod_idx }]
-    // The Core bodies this pass checks up front are read ahead on compiler
-    // threads, as a demand wave's are (sema_core_demand_pass), unless a
-    // per-function trace times each load at its turn.
     ^inc_held_count: 0
     loop held_flag in resolved_graph.inc_held_modules {
         if held_flag { inc_held_count += 1 }
     }
     timed: if trace_sink == .Val(sink) { sink.functions() } else { false }
-    if !timed { shared3.ahead2(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, inc_held_count == 1)! }
-    // The body pass's facts serve the codec and derive waves after it while
-    // the graph rows they read stay unchanged (sema_finalize_check_modules).
-    // Seed boxed_edges and copy_facts from `sema.check` when available so
-    // `pass_open` skips recomputing those tables.
-    finalize_user_bodies_stage_prep(stage, resolved_graph, threads, ^bodies)
+    seed_facts: finalize_stage_facts_match(stage, resolved_graph, bodies.carried.len() > 0)
+    // Overlap stage-prep copying (`checked_types`, `boxed_edges`, `copy_facts`)
+    // with `shared3.index2` + `shared3.ahead2`; `stage` is read-only and
+    // independent of `resolved_graph`'s demand index and Core cache.
+    if threads_mod.compiler_threads_limit(threads) >= 2 && (stage.modules.len() >= 16 || seed_facts) {
+        ^prep_ready: [FinalizeStagePrepOut]{}
+        sema_user_bodies_prep_group: #Task(.Group) {
+            prep_task: #Task finalize_user_bodies_stage_prep_build(stage, seed_facts, threads)
+            upfront: shared3.index2(^resolved_graph, (resolved_graph.check_tests || resolved_graph.core_lowering_roots != None || resolved_graph.retained_core_demand) && (!resolved_graph.retain_programs || resolved_graph.retained_core_demand) && !resolved_graph.every_core_body && !web_checks)
+            if !timed { shared3.ahead2(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, inc_held_count == 1)! }
+            prep_ready.push(threads_mod.compiler_threads_joined(prep_task))
+        }
+        if prep_ready.pop() == .Val(prep_out) {
+            bodies.checked_types = ^^prep_out.checked_types
+            if prep_out.carried.len() > 0 { bodies.carried = ^^prep_out.carried }
+        }
+    } else {
+        upfront: shared3.index2(^resolved_graph, (resolved_graph.check_tests || resolved_graph.core_lowering_roots != None || resolved_graph.retained_core_demand) && (!resolved_graph.retain_programs || resolved_graph.retained_core_demand) && !resolved_graph.every_core_body && !web_checks)
+        if !timed { shared3.ahead2(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, inc_held_count == 1)! }
+        prep_out: finalize_user_bodies_stage_prep_build(stage, seed_facts, threads)
+        bodies.checked_types = ^^prep_out.checked_types
+        if prep_out.carried.len() > 0 { bodies.carried = ^^prep_out.carried }
+    }
     body_graph: shared3.check_modules(^type_delta, ^^resolved_graph, values, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
     shared3.sema_take_wave_state(^bodies)
     shared3.ahead_drop(^core_cache)
@@ -909,23 +968,28 @@ priv failure_recheck_batches_range: fn(graph: shared3.RegistrationGraph, modules
     rows
 }
 
-priv failure_recheck_batches_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], bounds: [Int], part: Int, done: ^[[FailureBatchRow]]) {
-    if part + 1 >= bounds.len() { return }
-    first: bounds[part]
-    end: bounds[part + 1]
-    if part + 2 >= bounds.len() {
+priv failure_recheck_batches_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], bounds: [Int], first_part: Int, part_count: Int, done: ^[[FailureBatchRow]]) {
+    if part_count <= 0 { return }
+    if part_count == 1 {
+        first: bounds[first_part]
+        end: bounds[first_part + 1]
         if first < end { done.push(failure_recheck_batches_range(graph, modules, first, end)) }
         return
     }
-    if first >= end {
-        failure_recheck_batches_parts(graph, modules, bounds, part + 1, ^done)
-        return
-    }
+    mid: part_count /% 2
+    ^right_done: [[FailureBatchRow]]{}
     sema_failure_batch_group: #Task(.Group) {
-        head: #Task failure_recheck_batches_range(graph, modules, first, end)
-        failure_recheck_batches_parts(graph, modules, bounds, part + 1, ^done)
-        done.push(threads_mod.compiler_threads_joined(head))
+        head: #Task failure_recheck_batches_tree(graph, modules, bounds, first_part + mid, part_count - mid)
+        failure_recheck_batches_parts(graph, modules, bounds, first_part, mid, ^done)
+        right_done = threads_mod.compiler_threads_joined(head)
     }
+    done.extend(^^right_done)
+}
+
+priv failure_recheck_batches_tree: fn(graph: shared3.RegistrationGraph, modules: [Int], bounds: [Int], first_part: Int, part_count: Int) -> [[FailureBatchRow]] {
+    ^out: [[FailureBatchRow]]{}
+    failure_recheck_batches_parts(graph, modules, bounds, first_part, part_count, ^out)
+    ^^out
 }
 
 priv failure_recheck_batches: fn(graph: shared3.RegistrationGraph, modules: [Int], threads: threads_mod.CompilerThreads) -> [shared3.Batch] {
@@ -946,7 +1010,7 @@ priv failure_recheck_batches: fn(graph: shared3.RegistrationGraph, modules: [Int
     }
     bounds: finalize_balanced_bounds(weights, ways)
     ^done: [[FailureBatchRow]]{}
-    failure_recheck_batches_parts(graph, modules, bounds, 0, ^done)
+    failure_recheck_batches_parts(graph, modules, bounds, 0, bounds.len() - 1, ^done)
     loop {
         ^part: done.pop() ?? break
         loop {
@@ -957,106 +1021,361 @@ priv failure_recheck_batches: fn(graph: shared3.RegistrationGraph, modules: [Int
     ^^batches
 }
 
-// The planner uses local module ordinals only for declaring membership and
-// output. Move module headers into contiguous ranges, rebase those ordinals,
-// and join in source order. The graph and all function trees stay in place.
-priv FailurePlanPart: struct {
-    first: Int,
-    rows: [shared3.GraphModuleResult],
-    plan: shared3.FailureRecheckPlan,
+// Precomputed projection index built once and borrowed read-only across
+// work-stealing failure-plan workers (zero per-shard index rebuilds, zero
+// `GraphModuleResult` moves, dense U32 bitset rejecting non-union hits in O(1)).
+priv FailurePlanIndex: struct {
+    has_union_ids: Bool,
+    union_min: U32,
+    union_max: U32,
+    union_words: [Int],
+    union_ids: [U32:Bool],
+    union_keys: names_mod.NameTable,
+    plain_keys: names_mod.NameTable,
+    declaring: [Bool],
+    minted: Bool,
+    mark: String,
 }
 
-priv failure_plan_range: fn(graph: shared3.RegistrationGraph, unions: shared3.Projected, infallible: [String], input: ^^FailurePlanPart) -> FailurePlanPart {
-    ^part: ^^input
-    end: part.first + part.rows.len()
-    local: shared3.Projected{
-        keys: unions.keys.copy(),
-        modules: [loop m in unions.modules if m >= part.first && m < end { m - part.first }],
-        minted: unions.minted,
-        settled: [],
-    }
-    // The planner consults plain-return keys only for error diagnostics.
-    ^reports: false
-    loop ri in 0..<part.rows.len() {
-        if part.rows[ri].diagnostics.len() > 0 {
-            reports = true
-            break
-        }
-    }
-    part.plan = if reports {
-        shared3.failure_recheck_plan(graph, part.rows, local, infallible)
-    } else {
-        shared3.failure_recheck_plan(graph, part.rows, local, [String]{})
-    }
-    ^^part
+priv FailureModPlan: struct {
+    module_index: Int,
+    owners: [String],
 }
 
-priv failure_plan_parts: fn(graph: shared3.RegistrationGraph, unions: shared3.Projected, infallible: [String], pending: ^[FailurePlanPart], count: Int, done: ^[FailurePlanPart]) {
-    if count <= 0 { return }
-    last: count - 1
-    part: replace(^pending[last], FailurePlanPart{first: 0, rows: [shared3.GraphModuleResult]{}, plan: shared3.FailureRecheckPlan{modules: [], owners: []}})
-    if count == 1 {
-        done.push(failure_plan_range(graph, unions, infallible, ^^part))
-        return
+#Inline(Always)
+priv finalize_failure_id_hit: fn(idx: FailurePlanIndex, id: foundation.SymbolID) -> Bool {
+    if !idx.has_union_ids || types_mod.symbol_is_local(id) || id.id < idx.union_min || id.id > idx.union_max { return false }
+    if idx.union_words.len() > 0 {
+        off: Int{id.id} - Int{idx.union_min}
+        if (idx.union_words[off >> 5] & (1 << (off & 31))) == 0 { return false }
     }
-    sema_failure_plan_group: #Task(.Group) {
-        head: #Task ^^part { failure_plan_range(graph, unions, infallible, ^^part) }
-        failure_plan_parts(graph, unions, infallible, ^pending, last, ^done)
-        joined: threads_mod.compiler_threads_joined(head)
-        done.push(^^joined)
-    }
+    idx.union_ids.get(id.id) != None
 }
 
-priv failure_plan_parallel: fn(graph: shared3.RegistrationGraph, modules: ^[shared3.GraphModuleResult], unions: shared3.Projected, infallible: [String], threads: threads_mod.CompilerThreads) -> shared3.FailureRecheckPlan {
-    // Without a projected declaration or any diagnostic there is no
-    // possible recheck. Avoid indexing every inferred plain-return key.
-    if unions.keys.len() == 0 && unions.modules.len() == 0 {
-        loop mi in 0..<modules.len() {
-            if modules[mi].diagnostics.len() > 0 {
-                return shared3.failure_recheck_plan(graph, modules, unions, infallible)
+priv finalize_failure_plan_module: fn(graph: shared3.RegistrationGraph, module_result: shared3.GraphModuleResult, module_index: Int, idx: FailurePlanIndex) -> FailureModPlan? {
+    is_declaring: idx.declaring[module_index]
+    ^full: idx.minted || names_mod.module_is_core(module_result.module_identity) || !module_result.complete || module_result.incomplete_reasons.len() > 0 || module_result.faults.len() > 0 || module_result.eval_answers.len() > 0 || module_result.injected_function_keys.len() != module_result.tests.len() || module_result.functions.len() < 4
+    if !full && (module_result.injected_function_keys.len() > 0 || module_result.tests.len() > 0) {
+        loop ti in 0..<module_result.tests.len() {
+            if !module_result.injected_function_keys.contains(module_result.tests[ti].function.key) {
+                full = true
+                break
             }
         }
-        return shared3.FailureRecheckPlan{modules: [], owners: []}
     }
-    if (unions.keys.len() == 0 && infallible.len() == 0) || threads_mod.compiler_threads_limit(threads) <= 1 {
-        return shared3.failure_recheck_plan(graph, modules, unions, infallible)
+    // Fast path when `full` is already forced: stop on the first triggering hit.
+    if full {
+        ^recheck: is_declaring
+        if !recheck && idx.has_union_ids {
+            loop ci in 0..<module_result.call_facts.len() {
+                if module_result.call_facts[ci].callee == .Val(callee) && finalize_failure_id_hit(idx, callee) {
+                    recheck = true
+                    break
+                }
+            }
+            if !recheck {
+                loop ri in 0..<module_result.name_references.len() {
+                    if finalize_failure_id_hit(idx, module_result.name_references[ri].symbol.id) {
+                        recheck = true
+                        break
+                    }
+                }
+            }
+        }
+        if !recheck && module_result.diagnostics.len() > 0 {
+            loop di in 0..<module_result.diagnostics.len() {
+                if module_result.diagnostics[di].severity != diagnostic_mod.ERROR { skip }
+                callee: shared3.failure_obligation_callee(module_result.diagnostics[di], idx.mark)
+                recheck = if callee == .Val(key) { key == "" || names_mod.name_find(idx.plain_keys, key) == None } else { idx.minted }
+                if recheck { break }
+            }
+        }
+        if !recheck { return None }
+        return Val(FailureModPlan{module_index: module_index, owners: [String]{}})
     }
+    // Owner-narrowable module: single pass over call_facts and name_references
+    // detects recheck and collects affected owner keys in exact serial order.
+    ^recheck: is_declaring
+    ^seen: [String:Bool]{}
+    ^keys: [String]{}
+    if is_declaring {
+        loop fi in 0..<module_result.functions.len() {
+            if names_mod.name_find(idx.union_keys, module_result.functions[fi].key) != None && !seen.has_key(module_result.functions[fi].key) {
+                seen[module_result.functions[fi].key.copy()] = true
+                keys.push(module_result.functions[fi].key.copy())
+            }
+        }
+    }
+    if idx.has_union_ids {
+        loop ci in 0..<module_result.call_facts.len() {
+            if module_result.call_facts[ci].callee == .Val(callee) && finalize_failure_id_hit(idx, callee) {
+                recheck = true
+                if module_result.call_facts[ci].caller_key == "" {
+                    full = true
+                    break
+                }
+                if !seen.has_key(module_result.call_facts[ci].caller_key) {
+                    seen[module_result.call_facts[ci].caller_key.copy()] = true
+                    keys.push(module_result.call_facts[ci].caller_key.copy())
+                }
+            }
+        }
+        if !full {
+            loop ri in 0..<module_result.name_references.len() {
+                if finalize_failure_id_hit(idx, module_result.name_references[ri].symbol.id) {
+                    recheck = true
+                    if module_result.name_references[ri].body == "" {
+                        full = true
+                        break
+                    }
+                    if !seen.has_key(module_result.name_references[ri].body) {
+                        seen[module_result.name_references[ri].body.copy()] = true
+                        keys.push(module_result.name_references[ri].body.copy())
+                    }
+                }
+            }
+        }
+    }
+    if !recheck && module_result.diagnostics.len() > 0 {
+        loop di in 0..<module_result.diagnostics.len() {
+            if module_result.diagnostics[di].severity != diagnostic_mod.ERROR { skip }
+            callee: shared3.failure_obligation_callee(module_result.diagnostics[di], idx.mark)
+            recheck = if callee == .Val(key) { key == "" || names_mod.name_find(idx.plain_keys, key) == None } else { idx.minted }
+            if recheck { break }
+        }
+    }
+    if !recheck { return None }
+    if full { return Val(FailureModPlan{module_index: module_index, owners: [String]{}}) }
+    has_unkeyed: module_result.diagnostics.len() > 0 || module_result.comptime_requests.len() > 0 || module_result.copy_events.len() > 0
+    if has_unkeyed {
+        span_map: shared3.sema_span_owner_map(module_result)
+        if !span_map.disjoint {
+            full = true
+        } else {
+            ^prev: -1
+            loop di in 0..<module_result.diagnostics.len() {
+                slot: shared3.sema_diagnostic_owner_slot(span_map, module_result.source_file, module_result.diagnostics[di])
+                if slot < 0 || slot < prev {
+                    full = true
+                    break
+                }
+                prev = slot
+            }
+            if !full {
+                prev = -1
+                loop ri in 0..<module_result.comptime_requests.len() {
+                    slot: shared3.sema_span_owner_slot(span_map, module_result.comptime_requests[ri].span)
+                    if slot < 0 || slot < prev {
+                        full = true
+                        break
+                    }
+                    prev = slot
+                }
+            }
+            if !full {
+                prev = -1
+                loop ei in 0..<module_result.copy_events.len() {
+                    slot: shared3.sema_span_owner_slot(span_map, module_result.copy_events[ei].span)
+                    if slot < 0 || slot < prev {
+                        full = true
+                        break
+                    }
+                    prev = slot
+                }
+            }
+        }
+        if !full && module_result.diagnostics.len() > 0 {
+            loop di in 0..<module_result.diagnostics.len() {
+                if module_result.diagnostics[di].severity != diagnostic_mod.ERROR { skip }
+                callee: shared3.failure_obligation_callee(module_result.diagnostics[di], idx.mark)
+                if callee == .Val(key) && (key == "" || names_mod.name_find(idx.plain_keys, key) == None) {
+                    slot: shared3.sema_diagnostic_owner_slot(span_map, module_result.source_file, module_result.diagnostics[di])
+                    if slot < 0 || slot >= module_result.functions.len() {
+                        full = true
+                        break
+                    }
+                    owner_key: module_result.functions[slot].key
+                    if owner_key == "" {
+                        full = true
+                        break
+                    }
+                    if !seen.has_key(owner_key) {
+                        seen[owner_key.copy()] = true
+                        keys.push(owner_key.copy())
+                    }
+                }
+            }
+        }
+    }
+    if full || keys.len() == 0 || keys.len() * 2 >= module_result.functions.len() {
+        return Val(FailureModPlan{module_index: module_index, owners: [String]{}})
+    }
+    slots: shared3.slots2(module_result.functions)
+    ^selected_uses_int: !module_result.exact_int_reachable
+    empty_delta: [foundation.InternerDelta]{}
+    loop ki in 0..<keys.len() {
+        slot: shared3.comptime_key_row(slots, keys[ki]) ?? -1
+        if slot < 0 || module_result.functions[slot].stand_in || module_result.functions[slot].tree.templates.len() > 0 || module_result.injected_function_keys.contains(keys[ki]) {
+            full = true
+            break
+        }
+        if !selected_uses_int {
+            loop ei in 0..<module_result.functions[slot].tree.expr_types.len() {
+                et_ty: module_result.functions[slot].tree.expr_types[ei].ty
+                if et_ty == foundation.TYPE_ID_INT || shared3.core_type_uses_default_int(graph.interner, empty_delta, et_ty) {
+                    selected_uses_int = true
+                    break
+                }
+            }
+        }
+    }
+    if !full && !selected_uses_int { full = true }
+    if !full && (module_result.comptime_requests.len() > 0 || module_result.diagnostics.len() > 0) {
+        loop si in 0..<module_result.comptime_body_sources.len() {
+            if seen.has_key(module_result.comptime_body_sources[si].function_key) && module_result.comptime_body_sources[si].eval_module != None {
+                full = true
+                break
+            }
+        }
+    }
+    if full {
+        return Val(FailureModPlan{module_index: module_index, owners: [String]{}})
+    }
+    Val(FailureModPlan{module_index: module_index, owners: ^^keys})
+}
+
+priv finalize_failure_plan_worker: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], idx: FailurePlanIndex, order: [Int], queue: shared3.CoreQueue) -> [FailureModPlan] {
+    ^out: [FailureModPlan]{}
+    n: order.len()
+    loop {
+        pos: shared3.core_claim(queue)
+        if pos >= n { break }
+        mi: order[pos]
+        hit: finalize_failure_plan_module(graph, modules[mi], mi, idx) ?? skip
+        out.push(^^hit)
+    }
+    ^^out
+}
+
+priv finalize_failure_plan_threads: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], idx: FailurePlanIndex, order: [Int], queue: shared3.CoreQueue, workers: Int) -> [[FailureModPlan]] {
+    ^done: [[FailureModPlan]]{}
+    if workers <= 1 {
+        done.push(finalize_failure_plan_worker(graph, modules, idx, order, queue))
+        return done
+    }
+    left: workers /% 2
+    right: workers - left
+    sema_failure_plan_group: #Task(.Group) {
+        head: #Task finalize_failure_plan_threads(graph, modules, idx, order, queue, left)
+        rest: finalize_failure_plan_threads(graph, modules, idx, order, queue, right)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv finalize_failure_plan_ro: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], unions: shared3.Projected, infallible: [String], threads: threads_mod.CompilerThreads) -> shared3.FailureRecheckPlan {
+    mod_count: modules.len()
+    if mod_count == 0 { return shared3.FailureRecheckPlan{modules: [], owners: []} }
+    ^has_diags: false
     ^work: 0
     ^weights: [Int]{}
-    weights.try_reserve(modules.len()) !! ()
-    loop mi in 0..<modules.len() {
+    weights.try_reserve(mod_count) !! ()
+    loop mi in 0..<mod_count {
+        if !has_diags && modules[mi].diagnostics.len() > 0 { has_diags = true }
         weight: 1 + modules[mi].call_facts.len() + modules[mi].name_references.len()
         work += weight
         weights.push(weight)
     }
-    // Each shard builds its own projection index. Amortize that cost over
-    // enough references to avoid multiplying large indexes on small graphs.
-    ways: threads_mod.compiler_threads_admit(threads, modules.len(), work, 512 + unions.keys.len() /% 2, 0, 0)
-    if ways <= 1 { return shared3.failure_recheck_plan(graph, modules, unions, infallible) }
-    bounds: threads_mod.compiler_threads_partition(weights, ways)
-    ^pending: [FailurePlanPart]{}
-    ^done: [FailurePlanPart]{}
-    ^plan: shared3.FailureRecheckPlan{modules: [], owners: []}
-    loop i in 1..<bounds.len() {
-        ^rows: [shared3.GraphModuleResult]{}
-        rows.try_reserve(bounds[i] - bounds[i - 1]) !! ()
-        loop m in bounds[i - 1]..<bounds[i] {
-            rows.push(replace(^modules[m], shared3.graph_module_result_empty()))
-        }
-        pending.push(FailurePlanPart{first: bounds[i - 1], rows: ^^rows, plan: shared3.FailureRecheckPlan{modules: [], owners: []}})
+    if unions.keys.len() == 0 && unions.modules.len() == 0 && !has_diags {
+        return shared3.FailureRecheckPlan{modules: [], owners: []}
     }
-    failure_plan_parts(graph, unions, infallible, ^pending, pending.len(), ^done)
-    loop part in ^^done {
-        first_mod: part.first
-        ^mi: 0
-        loop row in ^^part.rows {
-            modules[first_mod + mi] = ^^row
-            mi += 1
+    ^union_ids: [U32:Bool]{}
+    ^union_keys: names_mod.name_table_sized(unions.keys.len() + 1)
+    ^first_id: true
+    ^union_min: U32{0}
+    ^union_max: U32{0}
+    loop ki in 0..<unions.keys.len() {
+        ^_: names_mod.name_intern(^union_keys, unions.keys[ki])
+        if types_mod.symbol_find(graph.symbols, unions.keys[ki]) == .Val(sid) {
+            union_ids[sid.id] = true
+            if first_id {
+                union_min = sid.id
+                union_max = sid.id
+                first_id = false
+            } else {
+                if sid.id < union_min { union_min = sid.id }
+                if sid.id > union_max { union_max = sid.id }
+            }
         }
-        loop m in part.plan.modules { plan.modules.push(first_mod + m) }
-        plan.owners.extend(^^part.plan.owners)
     }
-    ^^plan
+    ^union_words: [Int]{}
+    if !first_id {
+        span_len: Int{union_max} - Int{union_min} + 1
+        if span_len > 0 && span_len <= 4194304 {
+            word_count: (span_len + 31) >> 5
+            union_words = [loop _ in 0..<word_count { 0 }]
+            loop (uid, _) in union_ids {
+                off: Int{uid} - Int{union_min}
+                union_words[off >> 5] = union_words[off >> 5] | (1 << (off & 31))
+            }
+        }
+    }
+    ^declaring: [loop _ in 0..<mod_count { false }]
+    loop mi in unions.modules {
+        if mi >= 0 && mi < mod_count { declaring[mi] = true }
+    }
+    ^plain_keys: names_mod.name_table_sized(if has_diags { infallible.len() + 1 } else { 1 })
+    if has_diags {
+        loop ki in 0..<infallible.len() { ^_: names_mod.name_intern(^plain_keys, infallible[ki]) }
+    }
+    idx: FailurePlanIndex{
+        has_union_ids: !first_id,
+        union_min: union_min,
+        union_max: union_max,
+        union_words: ^^union_words,
+        union_ids: ^^union_ids,
+        union_keys: ^^union_keys,
+        plain_keys: ^^plain_keys,
+        declaring: ^^declaring,
+        minted: unions.minted,
+        mark: shared3.failure_obligation_mark(),
+    }
+    ways: threads_mod.compiler_threads_admit(threads, mod_count, work, 1024, 0, 0)
+    if ways <= 1 {
+        ^selected: [Int]{}
+        ^owners: [[String]]{}
+        loop mi in 0..<mod_count {
+            hit: finalize_failure_plan_module(graph, modules[mi], mi, idx) ?? skip
+            selected.push(hit.module_index)
+            owners.push(^^hit.owners)
+        }
+        return shared3.FailureRecheckPlan{modules: ^^selected, owners: ^^owners}
+    }
+    order: threads_mod.compiler_threads_heaviest_first(weights)
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: finalize_failure_plan_threads(graph, modules, idx, order, queue, ways)
+    ^by_mod: [loop _ in 0..<mod_count { FailureModPlan?{None} }]
+    loop p in 0..<parts.len() {
+        loop parts[p].len() > 0 {
+            hit: parts[p].pop() ?? break
+            mi: hit.module_index
+            by_mod[mi] = Val(^^hit)
+        }
+    }
+    ^selected: [Int]{}
+    ^owners: [[String]]{}
+    loop mi in 0..<mod_count {
+        if replace(^by_mod[mi], None) == .Val(hit) {
+            selected.push(mi)
+            owners.push(^^hit.owners)
+        }
+    }
+    shared3.FailureRecheckPlan{modules: ^^selected, owners: ^^owners}
+}
+
+priv failure_plan_parallel: fn(graph: shared3.RegistrationGraph, modules: ^[shared3.GraphModuleResult], unions: shared3.Projected, infallible: [String], threads: threads_mod.CompilerThreads) -> shared3.FailureRecheckPlan {
+    finalize_failure_plan_ro(graph, modules, unions, infallible, threads)
 }
 
 priv FailureMergeJob: struct {
@@ -1223,19 +1542,21 @@ priv finalize_scan_owner_demand_range: fn(graph: shared3.RegistrationGraph, modu
     ^^out
 }
 
-priv finalize_scan_owner_demand_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], scan_mods: [Int], scan_pos: [Int], owners: [[String]], bounds: [Int], part: Int, parts: ^[[OwnerDemandScan]?]) {
-    if part + 1 >= bounds.len() { return }
-    from: bounds[part]
-    to: bounds[part + 1]
-    if part + 2 >= bounds.len() {
-        parts[part] = Val(finalize_scan_owner_demand_range(graph, modules, scan_mods, scan_pos, owners, from, to))
-        return
+priv finalize_scan_owner_demand_tree: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], scan_mods: [Int], scan_pos: [Int], owners: [[String]], bounds: [Int], first_part: Int, part_count: Int) -> [[OwnerDemandScan]] {
+    if part_count <= 0 { return [[OwnerDemandScan]]{} }
+    if part_count == 1 {
+        return [[OwnerDemandScan]]{finalize_scan_owner_demand_range(graph, modules, scan_mods, scan_pos, owners, bounds[first_part], bounds[first_part + 1])}
     }
+    mid: part_count /% 2
+    ^left: [[OwnerDemandScan]]{}
+    ^right: [[OwnerDemandScan]]{}
     sema_owner_demand_scan: #Task(.Group) {
-        head: #Task finalize_scan_owner_demand_range(graph, modules, scan_mods, scan_pos, owners, from, to)
-        finalize_scan_owner_demand_parts(graph, modules, scan_mods, scan_pos, owners, bounds, part + 1, ^parts)
-        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+        head: #Task finalize_scan_owner_demand_tree(graph, modules, scan_mods, scan_pos, owners, bounds, first_part, mid)
+        right = finalize_scan_owner_demand_tree(graph, modules, scan_mods, scan_pos, owners, bounds, first_part + mid, part_count - mid)
+        left = threads_mod.compiler_threads_joined(head)
     }
+    left.extend(^^right)
+    ^^left
 }
 
 priv finalize_scan_owner_core_demand: fn(graph: shared3.RegistrationGraph, checked: shared3.GraphModuleResult, owner_keys: [String], names: ^core_demand.Names) {
@@ -1481,12 +1802,9 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
                     }
                 } else {
                     scan_bounds: threads_mod.compiler_threads_partition(demand_scan_weights, scan_ways)
-                    ^scan_parts: [[OwnerDemandScan]?]{}
-                    scan_parts.try_reserve(scan_bounds.len() - 1) !! ()
-                    loop _ in 0..<(scan_bounds.len() - 1) { scan_parts.push(None) }
-                    finalize_scan_owner_demand_parts(after_recheck_graph, bodies.modules, demand_scan_mods, demand_scan_pos, plan.owners, scan_bounds, 0, ^scan_parts)
-                    loop p in 0..<scan_parts.len() {
-                        ^chunk: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], [OwnerDemandScan]?{None}))
+                    scan_parts: finalize_scan_owner_demand_tree(after_recheck_graph, bodies.modules, demand_scan_mods, demand_scan_pos, plan.owners, scan_bounds, 0, scan_bounds.len() - 1)
+                    loop chunk_in in ^^scan_parts {
+                        ^chunk: ^^chunk_in
                         chunk.reverse()
                         loop chunk.len() > 0 {
                             scan: chunk.pop() ?? break
@@ -1555,6 +1873,23 @@ priv release_side_inputs_aside: fn(bag: ^^SideDropBag, threads: threads_mod.Comp
     held: ^^bag
     if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) < 2 { return }
     released: #Task ^^held { held.inputs.jobs.len() + held.split_effect_done.len() + held.split_ref_done.len() }
+    released.detach()
+}
+
+priv PostEffectsDropBag: struct {
+    walk_inputs: WalkInputs,
+    file_caps: [[shared3.EffectModuleCap]],
+    trait_caps: [U32:shared3.EffectTypeCap],
+    prep_functions: names_mod.NameTable,
+    denial_modules: [Bool],
+    expert_modules: [Int],
+    heap_entries: [String],
+}
+
+priv release_post_effects_aside: fn(bag: ^^PostEffectsDropBag, threads: threads_mod.CompilerThreads) {
+    held: ^^bag
+    if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) < 2 { return }
+    released: #Task ^^held { held.walk_inputs.taint_order.len() + held.file_caps.len() + held.denial_modules.len() }
     released.detach()
 }
 
@@ -1824,33 +2159,81 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
                 if trace_sink == .Val(sink) { sink.end("sema.taint_join", walk_inputs.taint_order.len()) }
             }
         }
+        // Detach post-effects/taint-catalog deallocation off-thread so
+        // `sema.seal` starts immediately after `sema.taint_join`.
+        release_post_effects_aside(PostEffectsDropBag{
+            walk_inputs: ^^walk_inputs,
+            file_caps: ^^file_caps,
+            trait_caps: ^^trait_caps,
+            prep_functions: ^^prep_functions,
+            denial_modules: ^^denial_modules,
+            expert_modules: ^^expert_modules,
+            heap_entries: ^^heap_entries,
+        }, threads)
     }
-    if pack_references { unpack_reads_modules(^^reserved_reads, ^modules, threads) }
     final_graph.symbols = ^^effects.symbols
     effects.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
-    if trace_sink == .Val(sink) { sink.begin("sema.seal", "", -1, -1) }
-    core_seal: if final_graph.core_seal { shared3.lines2(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
-    // Publish only candidates left by sema_effect_check_wait_under_lock.
-    loop m in 0..<modules.len() {
-        loop di in 0..<modules[m].diagnostics.len() {
-            if modules[m].diagnostics[di].code == "L0207" { diagnostics.push(modules[m].diagnostics[di].copy()) }
+    // Neither `sema.seal` nor `sema.instances` reads `modules[i].name_references`.
+    // Overlap `unpack_reads_build` with `sema.seal` + `sema.instances` so
+    // `taint_join -> seal` has zero unpack barrier and references are restored
+    // before `sema.late`.
+    ^core_seal: [String]{}
+    ^instance_rows: [foundation.TConstantDef]{}
+    ^instance_sources: [shared3.ComptimeBodySource]{}
+    ^reflection_reports: 0
+    if pack_references && threads_mod.compiler_threads_limit(threads) >= 2 {
+        owned_reserved: replace(^reserved_reads, [PackedReads]{})
+        ^unpacked_reads: [[UnpackReadDone]]{}
+        sema_seal_unpack_group: #Task(.Group) {
+            unpack_task: #Task ^^owned_reserved { unpack_reads_build(^^owned_reserved, threads) }
+            if trace_sink == .Val(sink) { sink.begin("sema.seal", "", -1, -1) }
+            core_seal = if final_graph.core_seal { shared3.lines2(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
+            // Publish only candidates left by sema_effect_check_wait_under_lock.
+            loop m in 0..<modules.len() {
+                loop di in 0..<modules[m].diagnostics.len() {
+                    if modules[m].diagnostics[di].code == "L0207" { diagnostics.push(modules[m].diagnostics[di].copy()) }
+                }
+            }
+            taken_eff_diags: foundation.compiler_take_rows<foundation.Diagnostic>(^effects.diagnostics)
+            diagnostics.extend(^^taken_eff_diags)
+            if !effects.complete { complete = false }
+            if trace_sink == .Val(sink) {
+                sink.end("sema.seal", core_seal.len())
+                sink.begin("sema.instances", "", -1, -1)
+            }
+            reflection_reports = diagnostics.len()
+            ic: shared3.fact_instance_constants(^type_delta, ^final_graph, modules, effects.type_reflections, values, ^diagnostics)
+            instance_rows = ^^ic.rows
+            instance_sources = ^^ic.sources
+            if type_delta.len() > 0 { ^_: type_delta.pop() }
+            if trace_sink == .Val(sink) { sink.end("sema.instances", instance_rows.len()) }
+            unpacked_reads = threads_mod.compiler_threads_joined(unpack_task)
         }
+        unpack_reads_install(^^unpacked_reads, ^modules)
+    } else {
+        if trace_sink == .Val(sink) { sink.begin("sema.seal", "", -1, -1) }
+        core_seal = if final_graph.core_seal { shared3.lines2(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
+        // Publish only candidates left by sema_effect_check_wait_under_lock.
+        loop m in 0..<modules.len() {
+            loop di in 0..<modules[m].diagnostics.len() {
+                if modules[m].diagnostics[di].code == "L0207" { diagnostics.push(modules[m].diagnostics[di].copy()) }
+            }
+        }
+        taken_eff_diags: foundation.compiler_take_rows<foundation.Diagnostic>(^effects.diagnostics)
+        diagnostics.extend(^^taken_eff_diags)
+        if !effects.complete { complete = false }
+        if trace_sink == .Val(sink) {
+            sink.end("sema.seal", core_seal.len())
+            sink.begin("sema.instances", "", -1, -1)
+        }
+        reflection_reports = diagnostics.len()
+        ic: shared3.fact_instance_constants(^type_delta, ^final_graph, modules, effects.type_reflections, values, ^diagnostics)
+        instance_rows = ^^ic.rows
+        instance_sources = ^^ic.sources
+        if type_delta.len() > 0 { ^_: type_delta.pop() }
+        if trace_sink == .Val(sink) { sink.end("sema.instances", instance_rows.len()) }
+        if pack_references { unpack_reads_modules(^^reserved_reads, ^modules, threads) }
     }
-    taken_eff_diags: foundation.compiler_take_rows<foundation.Diagnostic>(^effects.diagnostics)
-    diagnostics.extend(^^taken_eff_diags)
-    if !effects.complete { complete = false }
-    // What each instance answers on its own: the TypeInfo record of each
-    // type a `T.reflect()` read is built at and the value of each generic
-    // site's instance, as constant rows of the program, and the instance
-    // copies of generic sites still to stage.
-    if trace_sink == .Val(sink) {
-        sink.end("sema.seal", core_seal.len())
-        sink.begin("sema.instances", "", -1, -1)
-    }
-    reflection_reports: diagnostics.len()
-    instance_constants: shared3.fact_instance_constants(^type_delta, ^final_graph, modules, effects.type_reflections, values, ^diagnostics)
-    if type_delta.len() > 0 { ^_: type_delta.pop() }
-    if trace_sink == .Val(sink) { sink.end("sema.instances", instance_constants.rows.len()) }
     if diagnostics.len() > reflection_reports { complete = false }
     if (stood_in > 0 || final_graph.walk_taken > 0) && rerun == "" && effects.walks { rerun = "walks" }
     // `sema.late`: the partition, target and compute checks that read the
@@ -2099,8 +2482,8 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
         memory_declarations: ^^effects.memory_declarations,
         memory_projections: ^^effects.memory_projections,
         eval_answers: ^^eval_answers,
-        type_reflections: ^^instance_constants.rows,
-        instance_sources: ^^instance_constants.sources,
+        type_reflections: ^^instance_rows,
+        instance_sources: ^^instance_sources,
         provider_effects: ^^effects.provider_effects,
     }
     if trace_sink == .Val(sink) { sink.end("sema.publish", result.modules.len()) }
@@ -4775,10 +5158,9 @@ priv finalize_core_contexts_dense: fn(graph: shared3.RegistrationGraph, modules:
 // module context construction and taint declaration collection with the
 // side-table scans so `shared3.prepare2` can run concurrently with
 // `side_claimers` instead of serially in `sema.side.join`.
-priv finalize_side_tables: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], policies: [shared3.RegistrationPackagePolicy], lc_workers: Int, split: [Int], ctx_workers: Int, source_bounds: [Int], names_sources: Bool, taint_workers: Int, has_ceiling: Bool, has_ui_caps: Bool, index_in: ^^shared3.SideIndex, delta: ^[foundation.InternerDelta], table: ^shared3.StateTable, caps: ^[U32:shared3.EffectTypeCap], leaves: ^[shared3.EffectLeaf], library: ^[shared3.Effect2], lifecycle_tables: ^LifecycleTables, contexts: ^DenseCoreContexts, taint_parts: ^[shared3.Part2], fast_index_out: ^SideFastIndex) -> shared3.SideIndex Err! {
+priv finalize_side_tables: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], policies: [shared3.RegistrationPackagePolicy], lc_workers: Int, split: [Int], ctx_workers: Int, has_ceiling: Bool, has_ui_caps: Bool, index_in: ^^shared3.SideIndex, delta: ^[foundation.InternerDelta], table: ^shared3.StateTable, caps: ^[U32:shared3.EffectTypeCap], leaves: ^[shared3.EffectLeaf], library: ^[shared3.Effect2], lifecycle_tables: ^LifecycleTables, contexts: ^DenseCoreContexts, fast_index_out: ^SideFastIndex) -> shared3.SideIndex Err! {
     ^ready_out: shared3.SideIndex{candidates: shared3.Candidates{ids: [U32:Int]{}, rows: [shared3.Candidate]{}, reached: [Bool]{}}}
     owned_index: ^^index_in
-    taint_end: if taint_workers > 0 && source_bounds.len() > 1 { source_bounds.len() - 1 } else { 0 }
     sema_side_table_threads: #Task(.Group) {
         states: #Task shared3.state_table_of(graph)
         declared: #Task shared3.effect_declared_leaves(graph)
@@ -4786,9 +5168,7 @@ priv finalize_side_tables: fn(graph: shared3.RegistrationGraph, modules: [shared
         lc: #Task finalize_lifecycle_tables_build(graph, policies, lc_workers)
         ready_index: #Task ^^owned_index { finalize_side_index_ready(^^owned_index, graph, modules) }
         core_ctx: #Task finalize_core_contexts_dense(graph, modules, split, ctx_workers, has_ceiling, has_ui_caps)
-        taint_task: #Task finalize_taint_prepare_parts(graph, source_bounds, names_sources, 0, taint_end, taint_workers)
         library = shared3.effects3(^delta, graph)
-        taint_parts = threads_mod.compiler_threads_joined(taint_task)
         contexts = threads_mod.compiler_threads_joined(core_ctx)
         ready_pair: threads_mod.compiler_threads_joined(ready_index)
         ready_out = ^^ready_pair.index
@@ -4803,6 +5183,31 @@ priv finalize_side_tables: fn(graph: shared3.RegistrationGraph, modules: [shared
 
 priv finalize_type_caps: fn(graph: shared3.RegistrationGraph) -> [U32:shared3.EffectTypeCap] {
     shared3.effect_type_caps(graph.modules)
+}
+
+priv finalize_has_ui_caps_ro: fn(graph: shared3.RegistrationGraph) -> Bool {
+    shared3.core_graph_has_ui_capabilities(graph)
+}
+
+// Takes `graph` as an immutable parameter so `#Task` borrows it zero-copy
+// while partitioning side-check bounds and Core jobs concurrently.
+priv finalize_side_prep_bounds_ro: fn(graph: shared3.RegistrationGraph, mod_count: Int, effect_prepared: shared3.EffectPrepared, weights: [Int], owners: [Int], source_weights: [Int], effect_weights: [Int], workers: Int, indexed: ^[Bool], parts: ^Int, effect_bounds: ^[Int], job_weights: ^[Int], jobs: ^[CoreJob], source_bounds: ^[Int], split: ^[Int], verdict_bounds: ^[Int]) -> Bool {
+    ^has_ui_caps: false
+    sema_side_prep_bounds: #Task(.Group) {
+        ui_task: #Task finalize_has_ui_caps_ro(graph)
+        indexed = [loop row in 0..<mod_count { effect_prepared.body_calls.has_key(row) && effect_prepared.body_calls[row].positions.len() > 0 }]
+        ^count: workers * CORE_JOBS_PER_THREAD
+        if count > weights.len() { count = weights.len() }
+        parts = side_effect_parts(workers, mod_count)
+        effect_bounds = finalize_balanced_bounds(effect_weights, parts)
+        // Keep slots in source order; only change the claim order.
+        jobs = core_jobs(threads_mod.compiler_threads_partition(weights, count), owners, weights, ^job_weights)
+        source_bounds = finalize_balanced_bounds(source_weights, parts)
+        split = [loop ji in 0..<jobs.len() if jobs[ji].first == 0 && jobs[ji].last < graph.modules[jobs[ji].module_index].program.items.len() { jobs[ji].module_index }]
+        verdict_bounds = finalize_balanced_bounds(source_weights, workers)
+        has_ui_caps = threads_mod.compiler_threads_joined(ui_task)
+    }
+    has_ui_caps
 }
 
 side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], plan: Weights, declarations: ^^shared3.SideIndex, threads: threads_mod.CompilerThreads, diagnostics: ^[foundation.Diagnostic], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared, taint: ^[shared3.Prepared], typestate_found: ^[foundation.Diagnostic], cores: ^[shared3.CoreModuleUsageResult], policies: [shared3.RegistrationPackagePolicy], trace_sink: trace.CompilerTraceSink?) -> SideChecksResult Err! {
@@ -4822,9 +5227,6 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     module_workers: threads_mod.compiler_threads_admit(threads, side_jobs2(SIDE_EFFECT_MIN_PARTS) + modules.len(), modules.len(), 2, 0, 0)
     core_workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, WALK_MIN_BYTES_PER_THREAD, 0, 0)
     workers: if core_workers > module_workers { core_workers } else { module_workers }
-    // Side workers only need the availability bits. The lead keeps sole
-    // ownership of the indexes until every input has its final position.
-    indexed: [loop row in 0..<modules.len() { effect_prepared.body_calls.has_key(row) && effect_prepared.body_calls[row].positions.len() > 0 }]
     ^has_ceiling: false
     loop pi in 0..<policies.len() {
         if policies[pi].runtime_ceiling != None {
@@ -4832,43 +5234,39 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
             break
         }
     }
-    has_ui_caps: shared3.core_graph_has_ui_capabilities(owned)
+    ^has_ui_caps: false
+    ^indexed: [Bool]{}
     ^parts: 1
     ^effect_bounds: [Int]{}
     ^job_weights: [Int]{}
     ^jobs: [CoreJob]{}
     ^source_bounds: [Int]{}
     ^split: [Int]{}
+    ^verdict_bounds: [Int]{}
     if workers > 1 {
-        ^count: workers * CORE_JOBS_PER_THREAD
-        if count > weights.len() { count = weights.len() }
-        parts = side_effect_parts(workers, modules.len())
-        effect_bounds = finalize_balanced_bounds(effect_weights, parts)
-        // Keep slots in source order; only change the claim order.
-        jobs = core_jobs(threads_mod.compiler_threads_partition(weights, count), owners, weights, ^job_weights)
-        source_bounds = finalize_balanced_bounds(source_weights, parts)
-        split = [loop ji in 0..<jobs.len() if jobs[ji].first == 0 && jobs[ji].last < owned.modules[jobs[ji].module_index].program.items.len() { jobs[ji].module_index }]
+        has_ui_caps = finalize_side_prep_bounds_ro(owned, modules.len(), effect_prepared, weights, owners, source_weights, effect_weights, workers, ^indexed, ^parts, ^effect_bounds, ^job_weights, ^jobs, ^source_bounds, ^split, ^verdict_bounds)
+    } else {
+        indexed = [loop row in 0..<modules.len() { effect_prepared.body_calls.has_key(row) && effect_prepared.body_calls[row].positions.len() > 0 }]
+        has_ui_caps = shared3.core_graph_has_ui_capabilities(owned)
+        verdict_bounds = finalize_balanced_bounds(source_weights, workers)
     }
-    verdict_bounds: finalize_balanced_bounds(source_weights, workers)
     ^dense_contexts: DenseCoreContexts{}
-    ^taint_parts: [shared3.Part2]{}
     ^fast_index: SideFastIndex{}
+    names_sources: index.names_sources
+    ^taint_workers: 0
     if threads_mod.compiler_threads_admit(threads, 4, modules.len(), shared3.SIDE_MIN_MODULES_PER_THREAD, 0, 0) == 4 {
-        // Keep total concurrent tasks inside `finalize_side_tables` within
-        // `tlimit` (5 single-threaded siblings + 3 fanned-out sub-groups).
         tlimit: threads_mod.compiler_threads_limit(threads)
-        taint_workers: if workers > 1 && source_bounds.len() > 1 {
+        taint_workers = if workers > 1 && source_bounds.len() > 1 {
             tw: tlimit /% 2
-            if tw < 2 { 2 } else if tw > 12 { 12 } else { tw }
+            if tw < 2 { 2 } else if tw > 8 { 8 } else { tw }
         } else { 0 }
-        lc_raw: tlimit /% 3
-        lc_workers: if lc_raw > 8 { 8 } else if lc_raw < 2 { 2 } else { lc_raw }
+        lc_raw: tlimit /% 2
+        lc_workers: if lc_raw > 12 { 12 } else if lc_raw < 2 { 2 } else { lc_raw }
         ctx_workers: if split.len() > 0 {
-            cw: tlimit /% 3
-            if cw < 2 { 2 } else if cw > 8 { 8 } else { cw }
+            cw: tlimit /% 2
+            if cw < 2 { 2 } else if cw > 12 { 12 } else { cw }
         } else { 0 }
-        names_sources: index.names_sources
-        index = finalize_side_tables(owned, modules, policies, lc_workers, split, ctx_workers, source_bounds, names_sources, taint_workers, has_ceiling, has_ui_caps, ^^index, ^lib_delta, ^table, ^type_caps, ^leaves, ^library, ^lifecycle_tables, ^dense_contexts, ^taint_parts, ^fast_index)!
+        index = finalize_side_tables(owned, modules, policies, lc_workers, split, ctx_workers, has_ceiling, has_ui_caps, ^^index, ^lib_delta, ^table, ^type_caps, ^leaves, ^library, ^lifecycle_tables, ^dense_contexts, ^fast_index)!
     } else {
         table = shared3.state_table_of(owned)
         type_caps = shared3.effect_type_caps(owned.modules)
@@ -4917,7 +5315,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         return SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^type_caps, has_ui_caps: has_ui_caps}
     }
     typestate: !shared3.state_table_empty(table)
-    taint_prepped: taint_parts.len() > 0
+    taint_prepped: taint_workers > 0 && source_bounds.len() > 1
     if trace_sink == .Val(sink) { sink.begin("sema.side.workers", "", -1, -1) }
     ^ranked: [Int]{}
     if dense_contexts.slots.len() == 0 {
@@ -5070,7 +5468,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     ^split_ref_done: [loop _ in 0..<inputs.split_ref_jobs.len() { SplitRefChunkDone?{None} }]
     queue: shared3.CoreQueue{next: 0}
     if taint_prepped {
-        side_claimers_with_taint(owned, modules, inputs, queue, claimers, source_weights, ^^taint_parts, ^sides, ^found, ^core_rows, ^split_effect_done, ^split_ref_done, ^taint, trace_sink)!
+        side_claimers_with_taint(owned, modules, inputs, queue, claimers, source_weights, names_sources, taint_workers, ^sides, ^found, ^core_rows, ^split_effect_done, ^split_ref_done, ^taint, trace_sink)!
     } else {
         side_claimers_full(owned, modules, inputs, queue, 0, claimers, ^sides, ^found, ^core_rows, ^split_effect_done, ^split_ref_done, trace_sink)!
     }
@@ -5604,8 +6002,16 @@ priv side_claim_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.Gr
     left
 }
 
-// Overlaps serial `shared3.prepare2` (taint catalog indexing) with
-// `side_claimers_full`, borrowing `graph` and `source_weights` by immutable param.
+// Overlaps taint declaration preparation + serial `shared3.prepare2` (taint
+// catalog indexing) with `side_claimers_full`, borrowing `graph`, `inputs`,
+// and `source_weights` by immutable param so `START(side) -> workers` never
+// waits on `finalize_taint_prepare_parts`.
+priv finalize_taint_prepare_and_index: fn(graph: shared3.RegistrationGraph, source_bounds: [Int], source_weights: [Int], names_sources: Bool, taint_workers: Int) -> shared3.Prepared {
+    taint_end: if source_bounds.len() > 1 { source_bounds.len() - 1 } else { 0 }
+    parts: finalize_taint_prepare_parts(graph, source_bounds, names_sources, 0, taint_end, taint_workers)
+    shared3.prepare2(graph, source_weights, ^^parts)
+}
+
 priv side_claimers_with_taint: fn(
     graph: shared3.RegistrationGraph,
     modules: [shared3.GraphModuleResult],
@@ -5613,7 +6019,8 @@ priv side_claimers_with_taint: fn(
     queue: shared3.CoreQueue,
     claimers: Int,
     source_weights: [Int],
-    taint_parts: ^^[shared3.Part2],
+    names_sources: Bool,
+    taint_workers: Int,
     sides: ^[Side],
     found: ^[[foundation.Diagnostic]],
     core_rows: ^[CoreCollected2],
@@ -5622,9 +6029,8 @@ priv side_claimers_with_taint: fn(
     taint: ^[shared3.Prepared],
     trace_sink: trace.CompilerTraceSink?,
 ) Err! {
-    parts_owned: ^^taint_parts
     sema_side_claim_taint: #Task(.Group) {
-        catalog: #Task ^^parts_owned { shared3.prepare2(graph, source_weights, ^^parts_owned) }
+        catalog: #Task finalize_taint_prepare_and_index(graph, inputs.source_bounds, source_weights, names_sources, taint_workers)
         side_claimers_full(graph, modules, inputs, queue, 0, claimers, ^sides, ^found, ^core_rows, ^split_effect_done, ^split_ref_done, trace_sink)!
         taint.push(threads_mod.compiler_threads_joined(catalog))
     }
@@ -6308,6 +6714,109 @@ priv remap_batch_tree: fn(remaps: [foundation.InternerRemap], buckets_in: ^^[[Re
     ^^left_done
 }
 
+priv finalize_fill_ints: fn(n: Int, val: Int) -> [Int] {
+    if n <= 0 { return [Int]{} }
+    ^out: [Int]{}
+    out.try_reserve(n) !! ()
+    ^rem: n
+    ^chunk: [Int]{val}
+    loop rem > 0 {
+        if (rem & 1) != 0 {
+            if rem == 1 {
+                out.extend(^^chunk)
+                break
+            }
+            dup: chunk.copy()
+            out.extend(^^dup)
+        }
+        rem = rem >> 1
+        if rem > 0 {
+            extra: chunk.copy()
+            chunk.extend(^^extra)
+        }
+    }
+    out
+}
+
+priv finalize_reserve_interner: fn(interner: ^foundation.Interner, extra_types: Int, extra_children: Int, extra_nodes: Int, extra_names: Int, extra_bytes: Int) {
+    if extra_types > 0 {
+        interner.types.kind.try_reserve(extra_types) !! ()
+        interner.types.a.try_reserve(extra_types) !! ()
+        interner.types.b.try_reserve(extra_types) !! ()
+        interner.types.side.try_reserve(extra_types) !! ()
+        interner.types.canonical.try_reserve(extra_types) !! ()
+        interner.types.first.try_reserve(extra_types) !! ()
+        interner.types.count.try_reserve(extra_types) !! ()
+        interner.types.hashes.try_reserve(extra_types) !! ()
+        if extra_children > 0 { interner.types.children.try_reserve(extra_children) !! () }
+        needed_t: (interner.types.kind.len() + extra_types) * 2
+        if needed_t > interner.types.slots.len() {
+            ^capacity: interner.types.slots.len()
+            if capacity < 2 { capacity = 2 }
+            loop capacity < needed_t { capacity *= 2 }
+            mask: capacity - 1
+            ^slots: finalize_fill_ints(capacity, 0)
+            loop row in 1..<interner.types.kind.len() {
+                hash: interner.types.hashes[row]
+                ^slot: hash & mask
+                loop slots[slot] != 0 { slot = (slot + 1) & mask }
+                slots[slot] = ((hash & 0x3fffffff) << 32) | (row + 1)
+            }
+            interner.types.slots = ^^slots
+        }
+    }
+    if extra_nodes > 0 {
+        interner.nodes.rows.try_reserve(extra_nodes) !! ()
+        interner.nodes.hashes.try_reserve(extra_nodes) !! ()
+        needed_n: (interner.nodes.rows.len() + extra_nodes) * 2
+        if needed_n > interner.nodes.slots.len() {
+            ^capacity: interner.nodes.slots.len()
+            if capacity < 2 { capacity = 2 }
+            loop capacity < needed_n { capacity *= 2 }
+            mask: capacity - 1
+            ^slots: finalize_fill_ints(capacity, 0)
+            loop row in 0..<interner.nodes.rows.len() {
+                hash: interner.nodes.hashes[row]
+                ^slot: hash & mask
+                loop slots[slot] != 0 { slot = (slot + 1) & mask }
+                slots[slot] = ((hash & 0x3fffffff) << 32) | (row + 1)
+            }
+            interner.nodes.slots = ^^slots
+        }
+    }
+    if extra_names > 0 {
+        interner.names.texts.try_reserve(extra_names) !! ()
+        interner.names.hashes.try_reserve(extra_names) !! ()
+        if interner.names.ends.len() > 0 {
+            interner.names.ends.try_reserve(extra_names) !! ()
+            if extra_bytes > 0 { interner.names.bytes.try_reserve(extra_bytes) !! () }
+        }
+        needed: (interner.names.texts.len() + extra_names) * 2
+        if needed > interner.names.mask + 1 {
+            ^capacity: interner.names.mask + 1
+            if capacity < 2 { capacity = 2 }
+            loop capacity < needed { capacity *= 2 }
+            mask: capacity - 1
+            ^slots: finalize_fill_ints(capacity, 0)
+            loop id in 0..<interner.names.texts.len() {
+                hash: interner.names.hashes[id]
+                ^slot: hash & mask
+                loop slots[slot] != 0 { slot = (slot + 1) & mask }
+                slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
+            }
+            interner.names.slots = ^^slots
+            interner.names.mask = mask
+        }
+    }
+}
+
+priv finalize_release_deltas_async: fn(spent: ^^[foundation.InternerDelta], threads: threads_mod.CompilerThreads) {
+    held: ^^spent
+    if held.len() == 0 || threads_mod.compiler_threads_limit(threads) < 2 { return }
+    released: #Task ^^held { held.len() }
+    released.detach()
+}
+
 priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^[GraphModuleResult], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?{None}, fn_starts: [Int]{[Int]{}}, selected: [Int]{[Int]{}}, selected_fn_starts: [Int]{[Int]{}}, skip_declarations: Bool{false}) {
     if trace_sink == .Val(sink) { sink.begin("sema.merge_deltas", "", -1, -1) }
     count: modules.len()
@@ -6365,17 +6874,66 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
         if trace_sink == .Val(sink) { sink.end("sema.merge_deltas", 0) }
         return
     }
+    // Pre-reserve `interner` once across all incoming deltas so serial merging
+    // avoids repeated hash-table rehashes on the main thread, and defer
+    // freeing spent `InternerDelta`s off the main thread.
+    if order.len() >= 2 {
+        ^inc_types: 0
+        ^max_types: 0
+        ^inc_children: 0
+        ^max_children: 0
+        ^inc_nodes: 0
+        ^max_nodes: 0
+        ^inc_names: 0
+        ^max_names: 0
+        ^inc_bytes: 0
+        ^max_bytes: 0
+        loop k in 0..<order.len() {
+            d: modules[order[k]].type_delta[0]
+            t: d.types.kind.len()
+            c: d.types.children.len()
+            n: d.nodes.rows.len()
+            inc_types += t
+            if t > max_types { max_types = t }
+            inc_children += c
+            if c > max_children { max_children = c }
+            inc_nodes += n
+            if n > max_nodes { max_nodes = n }
+            if d.names.texts.len() > 1 {
+                nm: d.names.texts.len() - 1
+                nb: d.names.bytes.len()
+                inc_names += nm
+                if nm > max_names { max_names = nm }
+                inc_bytes += nb
+                if nb > max_bytes { max_bytes = nb }
+            }
+        }
+        est_types: max_types + (inc_types - max_types) /% 2
+        est_children: max_children + (inc_children - max_children) /% 2
+        est_nodes: max_nodes + (inc_nodes - max_nodes) /% 2
+        est_names: max_names + (inc_names - max_names) /% 2
+        est_bytes: max_bytes + (inc_bytes - max_bytes) /% 2
+        if est_types > 0 || est_nodes > 0 || est_names > 0 {
+            finalize_reserve_interner(^interner, est_types, est_children, est_nodes, est_names, est_bytes)
+        }
+    }
     // Merge worker-local deltas serially in deterministic module-index order
     // BEFORE spawning any threads or weighing ASTs so identity waves (the
     // common case across incremental/demand rounds) exit with zero overhead.
     ^active_mods: [Int]{}
     ^active_starts: [Int]{}
     ^remaps: [foundation.InternerRemap]{}
+    ^spent_deltas: [foundation.InternerDelta]{}
+    spent_deltas.try_reserve(order.len()) !! ()
     loop k in 0..<order.len() {
         i: order[k]
         ^mut_delta: threads_mod.compiler_threads_taken(^modules[i].type_delta)
-        if !type_id_ops.delta_has_rows(mut_delta) { skip }
+        if !type_id_ops.delta_has_rows(mut_delta) {
+            spent_deltas.push(^^mut_delta)
+            skip
+        }
         ^remap: foundation.interner_merge_delta(^interner, ^mut_delta)
+        spent_deltas.push(^^mut_delta)
         if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
         if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
         if remap.types.len() == 0 && remap.names.len() == 0 { skip }
@@ -6383,6 +6941,7 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
         active_starts.push(starts[k])
         remaps.push(^^remap)
     }
+    finalize_release_deltas_async(^^spent_deltas, threads)
     active: active_mods.len()
     if active == 0 {
         if trace_sink == .Val(sink) { sink.end("sema.merge_deltas", 0) }
@@ -6406,6 +6965,7 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
     mod_fn_w.try_reserve(active) !! ()
     mod_non_fn_w.try_reserve(active) !! ()
     ^total_work: 0
+    ^total_fns: 0
     loop a in 0..<active {
         m: active_mods[a]
         sfn: active_starts[a]
@@ -6417,6 +6977,7 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
         row_w: (modules[m].comptime_requests.len() + modules[m].comptime_body_sources.len()) * (if remaps[a].names.len() > 0 { 64 } else { 32 }) + (modules[m].failure_facts.len() + modules[m].copy_events.len() + modules[m].core_bodies.len() + modules[m].eval_answers.len() + modules[m].recorded_calls.len()) * 4
         non_fn_w: 1 + decl_w + row_w
         ^fn_w: 0
+        if modules[m].functions.len() > sfn { total_fns += modules[m].functions.len() - sfn }
         loop fi in sfn..<modules[m].functions.len() {
             fn_w += 1 + modules[m].functions[fi].tree.nodes.len() + modules[m].functions[fi].tree.stmts.len() + modules[m].functions[fi].tree.expr_types.len()
         }
@@ -6424,7 +6985,8 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
         mod_fn_w.push(fn_w)
         total_work += non_fn_w + fn_w
     }
-    workers: threads_mod.compiler_threads_admit(threads, active * 2, total_work, 1024, 0, 0)
+    admit_items: if active + total_fns > active * 2 { active + total_fns } else { active * 2 }
+    workers: threads_mod.compiler_threads_admit(threads, admit_items, total_work, 1024, 0, 0)
     if workers <= 1 {
         loop a in 0..<active {
             remap_module_types(^modules[active_mods[a]], remaps[a], fn_start: active_starts[a], skip_declarations: skip_declarations)
@@ -6441,6 +7003,7 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
     job_weights.try_reserve(active + workers) !! ()
     ^split_mods: [Int]{}
     ^split_counts: [Int]{}
+    split_min_w: if active < workers { 2048 } else { 8192 }
     loop a in 0..<active {
         m: active_mods[a]
         sfn: active_starts[a]
@@ -6448,7 +7011,7 @@ priv merge_module_interner_deltas: fn(interner: ^foundation.Interner, modules: ^
         fn_count: if fn_end > sfn { fn_end - sfn } else { 0 }
         fn_w: mod_fn_w[a]
         non_fn_w: mod_non_fn_w[a]
-        if fn_count >= 4 && fn_w >= 8192 && fn_w * workers > total_work {
+        if fn_count >= 4 && fn_w >= split_min_w && fn_w * workers > total_work {
             ^chunks_want: (fn_w * workers + total_work - 1) /% total_work
             if chunks_want > workers { chunks_want = workers }
             max_by_fns: fn_count /% 2
@@ -6760,13 +7323,12 @@ priv pass_open_build_checked_types: fn(checked_types: [foundation.TTypeDef], wor
         copied: #Task pass_open_copy_types(checked_types, 0, checked_types.len(), workers)
         built = pass_open_type_index(checked_types)
         runs: threads_mod.compiler_threads_joined(copied)
-        ^reserved_rest: false
-        loop type_run in ^^runs {
-            built.types.extend(^^type_run)
-            if !reserved_rest && built.types.len() > 0 && checked_types.len() > built.types.len() {
-                built.types.try_reserve(checked_types.len() - built.types.len()) !! ()
-                reserved_rest = true
-            }
+        if runs.len() == 1 {
+            ^owned_runs: ^^runs
+            built.types = owned_runs.pop() ?? [foundation.TTypeDef]{}
+        } else {
+            built.types.try_reserve(checked_types.len()) !! ()
+            loop type_run in ^^runs { built.types.extend(^^type_run) }
         }
     }
     built
@@ -7414,7 +7976,7 @@ priv dirty_pass_modules_parallel: fn(
                 parallel_jobs[i].width = if blim < limit { blim } else { limit }
             } else if parallel_jobs.len() < limit {
                 share: if total_w > 0 { (parallel_weights[i] * limit + total_w - 1) /% total_w } else { 1 }
-                want: if share < 2 { 2 } else if share > limit { limit } else { share }
+                want: if share < 2 { if parallel_weights[i] >= 4096 { 2 } else { 1 } } else if share > limit { limit } else { share }
                 parallel_jobs[i].width = if blim < want { blim } else { want }
             } else if blim >= 2 && parallel_weights[i] >= 16384 && parallel_weights[i] * limit > total_w {
                 share: if total_w > 0 { (parallel_weights[i] * limit + total_w - 1) /% total_w } else { 2 }
@@ -8609,6 +9171,31 @@ priv dirty_landed_keyed: fn(result: GraphModuleResult, keys: [String]) -> Bool {
     true
 }
 
+priv dirty_landed_keyed_range: fn(modules: [GraphModuleResult], owners: [[String]], cand_mods: [Int], cand_pos: [Int], from: Int, count: Int, workers: Int) -> [Bool] {
+    if count <= 0 { return [Bool]{} }
+    if workers <= 1 || count <= 1 {
+        ^out: [Bool]{}
+        out.try_reserve(count) !! ()
+        loop i in from..<(from + count) {
+            out.push(dirty_landed_keyed(modules[cand_mods[i]], owners[cand_pos[i]]))
+        }
+        return ^^out
+    }
+    lw: workers /% 2
+    ^mid: count * lw /% workers
+    if mid <= 0 { mid = 1 }
+    if mid >= count { mid = count - 1 }
+    ^left: [Bool]{}
+    ^right: [Bool]{}
+    sema_dirty_keyed_group: #Task(.Group) {
+        head: #Task dirty_landed_keyed_range(modules, owners, cand_mods, cand_pos, from, mid, lw)
+        right = dirty_landed_keyed_range(modules, owners, cand_mods, cand_pos, from + mid, count - mid, workers - lw)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    ^^left
+}
+
 // Only a declaration wave can invalidate an importing component. Body
 // expressions use the same function selector as Core demand, before the
 // failure and effect solves. Keep the owner lists parallel to dirty_modules.
@@ -8722,6 +9309,8 @@ dirty_modules2: fn(
             ^_: comptime_key_set_add(^host_sites, values[vi].module_identity, values[vi].key)
         }
     }
+    ^keyed_cand_mods: [Int]{}
+    ^keyed_cand_pos: [Int]{}
     loop (i, m) in affected {
         // Check both the seeds and every importer for stand-ins.
         // A whole-module replacement cannot reconstruct sealed demand rows.
@@ -8742,9 +9331,8 @@ dirty_modules2: fn(
                 if comptime_key_set_has(host_sites, bodies.modules[m].comptime_body_sources[si].module_identity, bodies.modules[m].comptime_body_sources[si].key) { break true }
             } ?? false
             if !capturing && !held && owners[i].len() > 0 && !owners[i].contains("") {
-                if !dirty_landed_keyed(bodies.modules[m], owners[i]) {
-                    replay.push(m)
-                }
+                keyed_cand_mods.push(m)
+                keyed_cand_pos.push(i)
                 exact.push(m)
                 positions.push(i)
                 loop ki in 0..<owners[i].len() { ^_: names_mod.name_intern(^wave, owners[i][ki]) }
@@ -8755,6 +9343,13 @@ dirty_modules2: fn(
         }
         if m >= 0 && m < core_cache.inc_bodies.len() {
             core_cache.inc_bodies[m] = None
+        }
+    }
+    if keyed_cand_mods.len() > 0 {
+        keyed_w: if keyed_cand_mods.len() >= 2 { threads_mod.compiler_threads_admit(threads, keyed_cand_mods.len(), keyed_cand_mods.len(), 1, 0, 0) } else { 1 }
+        keyed_ok: dirty_landed_keyed_range(bodies.modules, owners, keyed_cand_mods, keyed_cand_pos, 0, keyed_cand_mods.len(), keyed_w)
+        loop ci in 0..<keyed_cand_mods.len() {
+            if !keyed_ok[ci] { replay.push(keyed_cand_mods[ci]) }
         }
     }
     if trace_sink == .Val(sink) {

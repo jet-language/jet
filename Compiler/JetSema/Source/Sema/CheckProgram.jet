@@ -44,7 +44,7 @@ PassFact: struct {
 pass_fact_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, facts: ^shared3.PassFacts) {
     if {
         job == PASS_FACT_BOXED_EDGES -> {
-            facts.boxed_edges = shared3.program_boxed_edges(^type_delta, graph)
+            facts.boxed_edges = pass_fact_boxed_edges_parallel(graph, threads)
         }
         job == PASS_FACT_COPY -> {
             facts.copy_facts = shared3.facts_table_threads(^type_delta, graph, threads)
@@ -96,9 +96,327 @@ pass_facts_claimers: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
     }
 }
 
-priv pass_fact_boxed_edges: fn(graph: shared3.RegistrationGraph) -> [U32:[String]] {
+priv PassBoxGraph: struct {
+    keys: [U32],
+    edge_starts: [Int],
+    names: [String],
+    target_starts: [Int],
+    targets: [Int],
+}
+
+priv PassBoxEdgePart: struct {
+    edge_counts: [Int],
+    names: [String],
+    target_counts: [Int],
+    targets: [Int],
+}
+
+priv pass_box_is_node: fn(nominal: shared3.RegistrationNominal) -> Bool {
+    if nominal.source == .SourceAST(item) {
+        if item == {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) -> return true
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    false
+}
+
+priv pass_box_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names.ModuleID, nodes: [U32:Int], targets: ^[Int]) {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .Named(raw) -> {
+            if raw == "Ptr" { return }
+            row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, caller_module) ?? return
+            node: nodes.get(graph.modules[row.module_index].nominals[row.row].symbol.id.id) ?? return
+            targets.push(node)
+        }
+        .Apply(raw, _) -> {
+            if raw == "Ptr" { return }
+            named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: raw})
+            row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, caller_module) ?? return
+            node: nodes.get(graph.modules[row.module_index].nominals[row.row].symbol.id.id) ?? return
+            targets.push(node)
+        }
+        .Never -> {
+            named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Never"})
+            row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, caller_module) ?? return
+            node: nodes.get(graph.modules[row.module_index].nominals[row.row].symbol.id.id) ?? return
+            targets.push(node)
+        }
+        .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Quantity(inner, _) -> {
+            pass_box_targets(^type_delta, graph, inner, caller_module, nodes, ^targets)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                pass_box_targets(^type_delta, graph, field.ty, caller_module, nodes, ^targets)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Option(_) | .List(_) | .Map(_, _, _) | .Result(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) -> {}
+    }
+}
+
+priv pass_box_node_edges_part: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, nodes: [U32:Int], part: ^PassBoxEdgePart) {
+    caller: nominal.symbol.module_identity
+    if nominal.source == .SourceAST(item) {
+        if item == {
+            .Struct(definition) -> {
+                loop field in definition.fields {
+                    if field.computed != None { skip }
+                    part.names.push(shared3.graph_name_text(graph, field.name))
+                    before: part.targets.len()
+                    ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    pass_box_targets(^type_delta, graph, ty_id, caller, nodes, ^part.targets)
+                    part.target_counts.push(part.targets.len() - before)
+                }
+            }
+            .Enum(definition) -> {
+                loop shared in definition.fields {
+                    if shared.computed != None { skip }
+                    part.names.push(shared3.graph_name_text(graph, shared.name))
+                    before: part.targets.len()
+                    shared_id: foundation.types_intern_syntax(graph.interner, ^type_delta, shared.ty)
+                    pass_box_targets(^type_delta, graph, shared_id, caller, nodes, ^part.targets)
+                    part.target_counts.push(part.targets.len() - before)
+                }
+                loop variant in definition.variants {
+                    if variant.payload == {
+                        .Single(ty, _) -> {
+                            part.names.push(shared3.graph_name_text(graph, variant.name))
+                            before: part.targets.len()
+                            ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+                            pass_box_targets(^type_delta, graph, ty_id2, caller, nodes, ^part.targets)
+                            part.target_counts.push(part.targets.len() - before)
+                        }
+                        .Named(fields) -> {
+                            loop field in fields {
+                                part.names.push("{shared3.graph_name_text(graph, variant.name)}.{shared3.graph_name_text(graph, field.name)}")
+                                before: part.targets.len()
+                                ty_id3: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                                pass_box_targets(^type_delta, graph, ty_id3, caller, nodes, ^part.targets)
+                                part.target_counts.push(part.targets.len() - before)
+                            }
+                        }
+                        .Unit -> {}
+                    }
+                }
+            }
+            .Distinct(definition) -> {
+                part.names.push("")
+                before: part.targets.len()
+                base: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                pass_box_targets(^type_delta, graph, base, caller, nodes, ^part.targets)
+                part.target_counts.push(part.targets.len() - before)
+            }
+            .TypeAlias(definition) -> {
+                part.names.push("")
+                before: part.targets.len()
+                target: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                pass_box_targets(^type_delta, graph, target, caller, nodes, ^part.targets)
+                part.target_counts.push(part.targets.len() - before)
+            }
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+priv pass_box_edges_range: fn(graph: shared3.RegistrationGraph, rows: [shared3.RegistrationRowRef], nodes: [U32:Int], first: Int, last: Int) -> PassBoxEdgePart {
     ^td: [foundation.InternerDelta]{}
-    shared3.program_boxed_edges(^td, graph)
+    span: last - first
+    ^part: PassBoxEdgePart{edge_counts: [Int]{}, names: [String]{}, target_counts: [Int]{}, targets: [Int]{}}
+    if span > 0 {
+        part.edge_counts.try_reserve(span) !! ()
+        part.names.try_reserve(span * 2) !! ()
+        part.target_counts.try_reserve(span * 2) !! ()
+        part.targets.try_reserve(span * 2) !! ()
+    }
+    loop i in first..<last {
+        row: rows[i]
+        before: part.names.len()
+        pass_box_node_edges_part(^td, graph, graph.modules[row.module_index].nominals[row.row], nodes, ^part)
+        part.edge_counts.push(part.names.len() - before)
+    }
+    ^^part
+}
+
+priv pass_box_edges_parts: fn(graph: shared3.RegistrationGraph, rows: [shared3.RegistrationRowRef], nodes: [U32:Int], bounds: [Int], lo: Int, hi: Int) -> [PassBoxEdgePart] {
+    ^done: [PassBoxEdgePart]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(pass_box_edges_range(graph, rows, nodes, bounds[lo], bounds[lo + 1]))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    sema_box_edges_group: #Task(.Group) {
+        head: #Task pass_box_edges_parts(graph, rows, nodes, bounds, lo, mid)
+        rest: pass_box_edges_parts(graph, rows, nodes, bounds, mid, hi)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv pass_box_components: fn(box_graph: PassBoxGraph) -> [Int] {
+    count: box_graph.keys.len()
+    ^order: [Int]{}
+    ^low: [Int]{}
+    ^on_stack: [Bool]{}
+    ^component: [Int]{}
+    if count > 0 {
+        order.try_reserve(count) !! ()
+        low.try_reserve(count) !! ()
+        on_stack.try_reserve(count) !! ()
+        component.try_reserve(count) !! ()
+    }
+    loop _ in 0..<count {
+        order.push(-1)
+        low.push(0)
+        on_stack.push(false)
+        component.push(-1)
+    }
+    ^stack: [Int]{}
+    ^frame_nodes: [Int]{}
+    ^frame_cursors: [Int]{}
+    if count > 0 {
+        stack.try_reserve(count) !! ()
+        frame_nodes.try_reserve(count) !! ()
+        frame_cursors.try_reserve(count) !! ()
+    }
+    ^next_order: 0
+    ^components: 0
+    loop start in 0..<count {
+        if order[start] >= 0 { skip }
+        order[start] = next_order
+        low[start] = next_order
+        next_order += 1
+        stack.push(start)
+        on_stack[start] = true
+        frame_nodes.push(start)
+        frame_cursors.push(box_graph.target_starts[box_graph.edge_starts[start]])
+        loop frame_nodes.len() > 0 {
+            top: frame_nodes.len() - 1
+            node: frame_nodes[top]
+            cursor: frame_cursors[top]
+            if cursor < box_graph.target_starts[box_graph.edge_starts[node + 1]] {
+                child: box_graph.targets[cursor]
+                frame_cursors[top] = cursor + 1
+                if order[child] < 0 {
+                    order[child] = next_order
+                    low[child] = next_order
+                    next_order += 1
+                    stack.push(child)
+                    on_stack[child] = true
+                    frame_nodes.push(child)
+                    frame_cursors.push(box_graph.target_starts[box_graph.edge_starts[child]])
+                } else if on_stack[child] && order[child] < low[node] { low[node] = order[child] }
+                skip
+            }
+            ^_: frame_nodes.pop()
+            ^_: frame_cursors.pop()
+            if frame_nodes.len() > 0 {
+                parent: frame_nodes[frame_nodes.len() - 1]
+                if low[node] < low[parent] { low[parent] = low[node] }
+            }
+            if low[node] == order[node] {
+                loop stack.len() > 0 {
+                    member: stack.pop() ?? break
+                    on_stack[member] = false
+                    component[member] = components
+                    if member == node { break }
+                }
+                components += 1
+            }
+        }
+    }
+    component
+}
+
+priv pass_box_select: fn(box_graph: PassBoxGraph, component: [Int]) -> [U32:[String]] {
+    ^boxed: [U32:[String]]{}
+    loop node in 0..<box_graph.keys.len() {
+        ^owner_edges: [String]{}
+        loop edge in box_graph.edge_starts[node]..<box_graph.edge_starts[node + 1] {
+            loop position in box_graph.target_starts[edge]..<box_graph.target_starts[edge + 1] {
+                if component[box_graph.targets[position]] == component[node] {
+                    if !owner_edges.contains(box_graph.names[edge]) {
+                        owner_edges.push(box_graph.names[edge].copy())
+                    }
+                    break
+                }
+            }
+        }
+        if owner_edges.len() == 0 { skip }
+        owner_edges.sort()
+        boxed[box_graph.keys[node]] = ^^owner_edges
+    }
+    ^^boxed
+}
+
+priv pass_fact_boxed_edges_parallel: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> [U32:[String]] {
+    ^total_nominals: 0
+    loop module_index in 0..<graph.modules.len() {
+        total_nominals += graph.modules[module_index].nominals.len()
+    }
+    if total_nominals == 0 { return [U32:[String]]{} }
+    ^nodes: [U32:Int]{}
+    ^rows: [shared3.RegistrationRowRef]{}
+    ^keys: [U32]{}
+    rows.try_reserve(total_nominals) !! ()
+    keys.try_reserve(total_nominals) !! ()
+    loop module_index in 0..<graph.modules.len() {
+        loop row in 0..<graph.modules[module_index].nominals.len() {
+            if !pass_box_is_node(graph.modules[module_index].nominals[row]) { skip }
+            id: graph.modules[module_index].nominals[row].symbol.id
+            first: graph.nominal_symbol_rows.get(id.id) ?? skip
+            if first.module_index != module_index || first.row != row || nodes.get(id.id) != None {
+                skip
+            }
+            nodes[id.id] = keys.len()
+            keys.push(id.id)
+            rows.push(first)
+        }
+    }
+    n: rows.len()
+    if n == 0 { return [U32:[String]]{} }
+    workers: threads_mod.compiler_threads_admit(threads, n, n, 64, 0, 0)
+    ^parts: if workers <= 1 {
+        [PassBoxEdgePart]{pass_box_edges_range(graph, rows, nodes, 0, n)}
+    } else {
+        bounds: [loop i in 0..<(workers + 1) { (n * i) /% workers }]
+        pass_box_edges_parts(graph, rows, nodes, bounds, 0, workers)
+    }
+    ^total_names: 0
+    ^total_targets: 0
+    loop p in 0..<parts.len() {
+        total_names += parts[p].names.len()
+        total_targets += parts[p].targets.len()
+    }
+    ^box_graph: PassBoxGraph{keys: ^^keys, edge_starts: [Int]{}, names: [String]{}, target_starts: [Int]{}, targets: [Int]{}}
+    box_graph.edge_starts.try_reserve(n + 1) !! ()
+    box_graph.names.try_reserve(total_names) !! ()
+    box_graph.target_starts.try_reserve(total_names + 1) !! ()
+    box_graph.targets.try_reserve(total_targets) !! ()
+    ^edge_cursor: 0
+    ^target_cursor: 0
+    loop p in 0..<parts.len() {
+        loop ec in parts[p].edge_counts {
+            box_graph.edge_starts.push(edge_cursor)
+            edge_cursor += ec
+        }
+        loop tc in parts[p].target_counts {
+            box_graph.target_starts.push(target_cursor)
+            target_cursor += tc
+        }
+        pnames: foundation.compiler_take_rows<String>(^parts[p].names)
+        if pnames.len() > 0 { box_graph.names.extend(^^pnames) }
+        ptargets: foundation.compiler_take_rows<Int>(^parts[p].targets)
+        if ptargets.len() > 0 { box_graph.targets.extend(^^ptargets) }
+    }
+    box_graph.edge_starts.push(edge_cursor)
+    box_graph.target_starts.push(target_cursor)
+    pass_box_select(box_graph, pass_box_components(box_graph))
+}
+
+priv pass_fact_boxed_edges: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> [U32:[String]] {
+    pass_fact_boxed_edges_parallel(graph, threads)
 }
 
 priv pass_fact_copy_table: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> shared3.FactsTable {
@@ -113,7 +431,7 @@ priv pass_fact_fixed_length: fn(graph: shared3.RegistrationGraph, threads: threa
 
 priv pass_facts_direct3: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, facts: ^shared3.PassFacts) {
     sema_pass_facts_direct3: #Task(.Group) {
-        boxed_task: #Task pass_fact_boxed_edges(graph)
+        boxed_task: #Task pass_fact_boxed_edges(graph, threads)
         win_task: #Task pass_fact_fixed_length(graph, threads)
         facts.copy_facts = shared3.facts_table_threads(^type_delta, graph, threads)
         facts.fixed_length_write_params = threads_mod.compiler_threads_joined(win_task)
@@ -123,7 +441,7 @@ priv pass_facts_direct3: fn(type_delta: ^[foundation.InternerDelta], graph: shar
 
 priv pass_facts_direct4: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, facts: ^shared3.PassFacts) {
     sema_pass_facts_direct4: #Task(.Group) {
-        boxed_task: #Task pass_fact_boxed_edges(graph)
+        boxed_task: #Task pass_fact_boxed_edges(graph, threads)
         copy_task: #Task pass_fact_copy_table(graph, threads)
         win_task: #Task pass_fact_fixed_length(graph, threads)
         facts.memory_plan = shared3.plan_from_graph(^type_delta, graph, threads)

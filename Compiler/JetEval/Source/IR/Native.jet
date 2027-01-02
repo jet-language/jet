@@ -1095,7 +1095,8 @@ priv native_data_info: fn(m: shared3.Module, threads: threads_mod.CompilerThread
         bounds: threads_mod.compiler_threads_partition(data_weights, data_workers)
         ^hash_parts: [NativeDataHashPart]{}
         native_data_hash_parts(m, unsafe, bounds, 0, ^hash_parts)
-        if hash_parts.pop() == .Val(first) {
+        first_opt: hash_parts.pop()
+        if ^^first_opt == .Val(first) {
             deep_a = ^^first.a
             deep_b = ^^first.b
             inc_a = ^^first.inc_a
@@ -1959,7 +1960,7 @@ priv native_resident_hash_sccs_range: fn(
     m: shared3.Module,
     fn_name_idx: [Int],
     stub_identities: [Int:String],
-    keys: [incremental_x64.IRX64IncKey?],
+    key_hashes: [String],
     callees: [[Int]],
     data_a: [I64],
     data_b: [I64],
@@ -1981,7 +1982,7 @@ priv native_resident_hash_sccs_range: fn(
                 results.push(ResidentLevelResult{row: u, hash: preset.copy()})
                 skip
             }
-            shallow: if keys[u] == .Val(k) { k.hash.copy() } else { "" }
+            shallow: key_hashes[u]
             ^self_edge: false
             ^ext_rows: [Int]{}
             loop v in callees[u] {
@@ -2025,8 +2026,7 @@ priv native_resident_hash_sccs_range: fn(
             ^members: [{row: Int, id: String, shallow: String}]{}
             members.try_reserve(comps[cid].len()) !! ()
             loop u in comps[cid] {
-                shallow: if keys[u] == .Val(k) { k.hash.copy() } else { "" }
-                members.push({row: u, id: native_res_identity(m, fn_name_idx, stub_identities, u), shallow: ^^shallow})
+                members.push({row: u, id: native_res_identity(m, fn_name_idx, stub_identities, u), shallow: key_hashes[u].copy()})
             }
             members.sort_by(fn(left: {row: Int, id: String, shallow: String}, right: {row: Int, id: String, shallow: String}) {
                 (left.id <=> right.id).then(left.shallow <=> right.shallow)
@@ -2090,7 +2090,7 @@ priv native_resident_hash_sccs_parts: fn(
     m: shared3.Module,
     fn_name_idx: [Int],
     stub_identities: [Int:String],
-    keys: [incremental_x64.IRX64IncKey?],
+    key_hashes: [String],
     callees: [[Int]],
     data_a: [I64],
     data_b: [I64],
@@ -2104,14 +2104,14 @@ priv native_resident_hash_sccs_parts: fn(
     workers: Int,
 ) -> [ResidentLevelResult] {
     if workers <= 1 || end - start < 4 {
-        return native_resident_hash_sccs_range(m, fn_name_idx, stub_identities, keys, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, start, end)
+        return native_resident_hash_sccs_range(m, fn_name_idx, stub_identities, key_hashes, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, start, end)
     }
     left: workers /% 2
     mid: start + (end - start) * left /% workers
     ^combined: [ResidentLevelResult]{}
     jet_eval_reshash_group: #Task(.Group) {
-        head: #Task native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, keys, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, start, mid, left)
-        tail: native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, keys, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, mid, end, workers - left)
+        head: #Task native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, key_hashes, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, start, mid, left)
+        tail: native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, key_hashes, callees, data_a, data_b, preset_hashes, comps, comp_of, out, level_cids, mid, end, workers - left)
         first: threads_mod.compiler_threads_joined(head)
         combined = ^^first
         combined.try_reserve(tail.len()) !! ()
@@ -2124,7 +2124,7 @@ priv native_resident_hash_sccs_parts: fn(
 // every helper whose entire transitive callee closure consists of locally
 // eligible helpers (including closed mutually-recursive SCCs). Non-closed
 // helpers receive "".
-priv native_resident_hashes: fn(m: shared3.Module, keys: [incremental_x64.IRX64IncKey?], eligible: [Bool], callees: [[Int]], data_a: [I64], data_b: [I64], threads: threads_mod.CompilerThreads, preset_hashes: [Int:String]{[Int:String]{}}, stub_identities: [Int:String]{[Int:String]{}}) -> [String] {
+priv native_resident_hashes: fn(m: shared3.Module, keys: ^[incremental_x64.IRX64IncKey?], eligible: [Bool], callees: [[Int]], data_a: [I64], data_b: [I64], threads: threads_mod.CompilerThreads, preset_hashes: [Int:String]{[Int:String]{}}, stub_identities: [Int:String]{[Int:String]{}}) -> [String] {
     count: m.functions.len()
     ^out: [String]{}
     out.try_reserve(count) !! ()
@@ -2134,6 +2134,14 @@ priv native_resident_hashes: fn(m: shared3.Module, keys: [incremental_x64.IRX64I
         if eligible[row] { any_eligible = true }
     }
     if !any_eligible { return out }
+    ^key_hashes: [String]{}
+    key_hashes.try_reserve(count) !! ()
+    loop row in 0..<count {
+        h: if row < keys.len() {
+            if keys[row].in_place() == .Val(k) { k.hash.copy() } else { "" }
+        } else { "" }
+        key_hashes.push(^^h)
+    }
     ^fn_name_idx: [Int]{}
     fn_name_idx.try_reserve(count) !! ()
     loop row in 0..<count {
@@ -2263,9 +2271,9 @@ priv native_resident_hashes: fn(m: shared3.Module, keys: [incremental_x64.IRX64I
             threads_mod.compiler_threads_admit(threads, level_len, level_len, 4, 0, 0)
         } else { 1 }
         ^done: if workers > 1 {
-            native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, keys, callees, data_a, data_b, preset_hashes, comps, comp_of, out, levels[lv], 0, level_len, workers)
+            native_resident_hash_sccs_parts(m, fn_name_idx, stub_identities, key_hashes, callees, data_a, data_b, preset_hashes, comps, comp_of, out, levels[lv], 0, level_len, workers)
         } else {
-            native_resident_hash_sccs_range(m, fn_name_idx, stub_identities, keys, callees, data_a, data_b, preset_hashes, comps, comp_of, out, levels[lv], 0, level_len)
+            native_resident_hash_sccs_range(m, fn_name_idx, stub_identities, key_hashes, callees, data_a, data_b, preset_hashes, comps, comp_of, out, levels[lv], 0, level_len)
         }
         loop done.len() > 0 {
             item: done.pop() ?? break
@@ -2372,23 +2380,24 @@ priv PendingRelocChunk: struct {
     edge_callers: [Int],
 }
 
-priv native_pending_reloc_range: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult?], safe: [Bool], is_resident_hit: [Bool], data_unsafe: [Bool], start: Int, end: Int) -> PendingRelocChunk {
+priv native_pending_reloc_range: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult], output_slot: [Int], safe: [Bool], is_resident_hit: [Bool], data_unsafe: [Bool], start: Int, end: Int) -> PendingRelocChunk {
     count: m.functions.len()
     ^bad: [Int]{}
     ^edge_callees: [Int]{}
     ^edge_callers: [Int]{}
     loop row in start..<end {
         if is_resident_hit[row] || !safe[row] { skip }
-        if outputs[row] == .Val(compiled) {
-            ^ok: native_compiled_uses_safe(compiled, data_unsafe)
+        oslot: output_slot[row]
+        if oslot >= 0 {
+            ^ok: native_compiled_uses_safe(outputs[oslot], data_unsafe)
             edge_mark: edge_callees.len()
             if ok {
-                loop ri in 0..<compiled.function.relocs.len() {
-                    rkind: compiled.function.relocs[ri].kind
+                loop ri in 0..<outputs[oslot].function.relocs.len() {
+                    rkind: outputs[oslot].function.relocs[ri].kind
                     if rkind == emission.X64_RELOC_RUNTIME || rkind == emission.X64_RELOC_RUNTIME_DATA {
                         skip
                     } else if rkind == emission.X64_RELOC_DATA {
-                        rtgt: compiled.function.relocs[ri].target
+                        rtgt: outputs[oslot].function.relocs[ri].target
                         if rtgt >= shared3.X64_LOCAL_DATA {
                             skip
                         } else if rtgt < 0 || rtgt >= data_unsafe.len() || data_unsafe[rtgt] {
@@ -2396,7 +2405,7 @@ priv native_pending_reloc_range: fn(m: shared3.Module, outputs: [shared3.IRX64Fu
                             break
                         }
                     } else if rkind == emission.X64_RELOC_FUNCTION {
-                        t: compiled.function.relocs[ri].target
+                        t: outputs[oslot].function.relocs[ri].target
                         if t < 0 || t >= count || !safe[t] {
                             ok = false
                             break
@@ -2425,16 +2434,16 @@ priv native_pending_reloc_range: fn(m: shared3.Module, outputs: [shared3.IRX64Fu
     PendingRelocChunk{bad: ^^bad, edge_callees: ^^edge_callees, edge_callers: ^^edge_callers}
 }
 
-priv native_pending_reloc_parts: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult?], safe: [Bool], is_resident_hit: [Bool], data_unsafe: [Bool], start: Int, end: Int, workers: Int) -> [PendingRelocChunk] {
+priv native_pending_reloc_parts: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult], output_slot: [Int], safe: [Bool], is_resident_hit: [Bool], data_unsafe: [Bool], start: Int, end: Int, workers: Int) -> [PendingRelocChunk] {
     if workers <= 1 || end - start < 8 {
-        return [PendingRelocChunk]{native_pending_reloc_range(m, outputs, safe, is_resident_hit, data_unsafe, start, end)}
+        return [PendingRelocChunk]{native_pending_reloc_range(m, outputs, output_slot, safe, is_resident_hit, data_unsafe, start, end)}
     }
     left: workers /% 2
     mid: start + (end - start) * left /% workers
     ^out: [PendingRelocChunk]{}
     jet_eval_pending_reloc_group: #Task(.Group) {
-        head: #Task native_pending_reloc_parts(m, outputs, safe, is_resident_hit, data_unsafe, start, mid, left)
-        tail: native_pending_reloc_parts(m, outputs, safe, is_resident_hit, data_unsafe, mid, end, workers - left)
+        head: #Task native_pending_reloc_parts(m, outputs, output_slot, safe, is_resident_hit, data_unsafe, start, mid, left)
+        tail: native_pending_reloc_parts(m, outputs, output_slot, safe, is_resident_hit, data_unsafe, mid, end, workers - left)
         first: threads_mod.compiler_threads_joined(^^head)
         out = ^^first
         out.try_reserve(tail.len()) !! ()
@@ -2484,7 +2493,7 @@ priv native_open_scan_parts: fn(m: shared3.Module, safe: [Bool], is_resident_hit
 // disqualification backwards along X64_RELOC_FUNCTION edges. Only functions
 // larger than a 14-byte trampoline are published as resident entrypoints,
 // while tiny pure callees remain safe in the committed resident image.
-priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult?], resident_hashes: [String], callee_a: [I64], callee_b: [I64], is_resident_hit: [Bool], helper_end: Int, data_unsafe: [Bool], threads: threads_mod.CompilerThreads, pending: ^[PendingResident]) {
+priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.IRX64FunctionResult], output_slot: [Int], resident_hashes: [String], callee_a: [I64], callee_b: [I64], is_resident_hit: [Bool], helper_end: Int, data_unsafe: [Bool], threads: threads_mod.CompilerThreads, pending: ^[PendingResident]) {
     count: m.functions.len()
     ^safe: [Bool]{}
     safe.try_reserve(count) !! ()
@@ -2501,7 +2510,7 @@ priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.I
         threads_mod.compiler_threads_admit(threads, count, count, 8, 0, 0)
     } else { 1 }
     if scan_workers > 1 {
-        ^chunks: native_pending_reloc_parts(m, outputs, safe, is_resident_hit, data_unsafe, 0, count, scan_workers)
+        ^chunks: native_pending_reloc_parts(m, outputs, output_slot, safe, is_resident_hit, data_unsafe, 0, count, scan_workers)
         loop chunks.len() > 0 {
             chunk: chunks.pop() ?? break
             loop row in chunk.bad {
@@ -2517,7 +2526,7 @@ priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.I
             }
         }
     } else {
-        chunk: native_pending_reloc_range(m, outputs, safe, is_resident_hit, data_unsafe, 0, count)
+        chunk: native_pending_reloc_range(m, outputs, output_slot, safe, is_resident_hit, data_unsafe, 0, count)
         loop row in chunk.bad {
             safe[row] = false
             bad.push(row)
@@ -2545,7 +2554,8 @@ priv native_collect_pending_residents: fn(m: shared3.Module, outputs: [shared3.I
     ^cand_rows: [Int]{}
     loop row in 0..<count {
         if !safe[row] || is_resident_hit[row] || resident_hashes[row] == "" { skip }
-        if outputs[row] == .Val(compiled) && compiled.function.code.len() > 14 {
+        oslot: output_slot[row]
+        if oslot >= 0 && outputs[oslot].function.code.len() > 14 {
             cand_rows.push(row)
         }
     }
@@ -2604,29 +2614,32 @@ priv NativeEncoded: struct {
     bytes: [U8],
 }
 
-priv native_encode_range: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int) -> [NativeEncoded] {
+priv native_encode_range: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult], output_slot: [Int], keys: [incremental_x64.IRX64IncKey], key_slot: [Int], rows: [Int], start: Int, end: Int) -> [NativeEncoded] {
     ^done: [NativeEncoded]{}
     done.try_reserve(end - start) !! ()
     loop idx in start..<end {
         row: rows[idx]
-        if outputs[row] == .Val(selected) && keys[row] == .Val(key) {
-            if incremental_x64.x64_inc_encode(m, fast, selected, key) == .Val(encoded) {
-                done.push(NativeEncoded{row: row, hash: key.hash.copy(), bytes: ^^encoded})
+        oslot: output_slot[row]
+        kslot: key_slot[row]
+        if oslot >= 0 && kslot >= 0 {
+            enc_opt: incremental_x64.x64_inc_encode(m, fast, outputs[oslot], keys[kslot])
+            if ^^enc_opt == .Val(encoded) {
+                done.push(NativeEncoded{row: row, hash: keys[kslot].hash.copy(), bytes: ^^encoded})
             }
         }
     }
     done
 }
 
-priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], bounds: [Int], start: Int, end: Int) -> [NativeEncoded] {
+priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult], output_slot: [Int], keys: [incremental_x64.IRX64IncKey], key_slot: [Int], rows: [Int], bounds: [Int], start: Int, end: Int) -> [NativeEncoded] {
     if end - start == 1 {
-        return native_encode_range(m, fast, outputs, keys, rows, bounds[start], bounds[end])
+        return native_encode_range(m, fast, outputs, output_slot, keys, key_slot, rows, bounds[start], bounds[end])
     }
     mid: start + (end - start) /% 2
     ^out: [NativeEncoded]{}
     jet_eval_encode_group: #Task(.Group) {
-        head: #Task native_encode_parts(m, fast, outputs, keys, rows, bounds, start, mid)
-        tail: native_encode_parts(m, fast, outputs, keys, rows, bounds, mid, end)
+        head: #Task native_encode_parts(m, fast, outputs, output_slot, keys, key_slot, rows, bounds, start, mid)
+        tail: native_encode_parts(m, fast, outputs, output_slot, keys, key_slot, rows, bounds, mid, end)
         first: threads_mod.compiler_threads_joined(head)
         out = ^^first
         out.try_reserve(tail.len()) !! ()
@@ -2638,8 +2651,8 @@ priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, o
 // Both readers borrow the unpatched rows. Publish fragments and relocate
 // only after both complete. The two walks share the admitted worker budget.
 priv native_finish_fragments: fn(
-    m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?],
-    keys: [incremental_x64.IRX64IncKey?], rows: [Int], encode_weights: [Int], resident_hashes: [String],
+    m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult], output_slot: [Int],
+    keys: [incremental_x64.IRX64IncKey], key_slot: [Int], rows: [Int], encode_weights: [Int], resident_hashes: [String],
     callee_a: [I64], callee_b: [I64],
     is_resident_hit: [Bool], helper_end: Int, data_unsafe: [Bool],
     threads: threads_mod.CompilerThreads, workers: Int,
@@ -2647,8 +2660,8 @@ priv native_finish_fragments: fn(
 ) -> [NativeEncoded] {
     limit: threads_mod.compiler_threads_limit(threads)
     if limit < 2 {
-        native_collect_pending_residents(m, outputs, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^pending)
-        return native_encode_range(m, fast, outputs, keys, rows, 0, rows.len())
+        native_collect_pending_residents(m, outputs, output_slot, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^pending)
+        return native_encode_range(m, fast, outputs, output_slot, keys, key_slot, rows, 0, rows.len())
     }
     // The relocation scan uses at most one lane per 64 functions.
     // Give otherwise idle lanes to encoding, keeping at least one scanner.
@@ -2660,42 +2673,43 @@ priv native_finish_fragments: fn(
     // Preserve declaration order while balancing large encoded bodies.
     bounds: threads_mod.compiler_threads_partition(encode_weights, writers)
     native_finish_group: #Task(.Group) {
-        encoding: #Task native_encode_parts(m, fast, outputs, keys, rows, bounds, 0, bounds.len() - 1)
-        native_collect_pending_residents(m, outputs, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, scan_threads, ^pending)
+        encoding: #Task native_encode_parts(m, fast, outputs, output_slot, keys, key_slot, rows, bounds, 0, bounds.len() - 1)
+        native_collect_pending_residents(m, outputs, output_slot, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, scan_threads, ^pending)
         encoded = threads_mod.compiler_threads_joined(^^encoding)
     }
     encoded
 }
 
 priv NativeDecoded: struct {
+    idx: Int,
     row: Int,
     result: shared3.IRX64FunctionResult,
 }
 
-priv native_decode_range: fn(m: shared3.Module, fragments: Fragments, keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int) -> [NativeDecoded] {
+priv native_decode_range: fn(m: shared3.Module, fragments: Fragments, decode_keys: [incremental_x64.IRX64IncKey], rows: [Int], start: Int, end: Int) -> [NativeDecoded] {
     ^done: [NativeDecoded]{}
     done.try_reserve(end - start) !! ()
     loop idx in start..<end {
         row: rows[idx]
-        if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
-            if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
-                done.push(NativeDecoded{row: row, result: ^^decoded})
+        if fragments.rows.has_key(decode_keys[idx].hash) {
+            if incremental_x64.x64_inc_decode(m, row, fragments.rows[decode_keys[idx].hash], decode_keys[idx]) == .Val(decoded) {
+                done.push(NativeDecoded{idx: idx, row: row, result: ^^decoded})
             }
         }
     }
     done
 }
 
-priv native_decode_parts: fn(m: shared3.Module, fragments: Fragments, keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int, workers: Int) -> [NativeDecoded] {
+priv native_decode_parts: fn(m: shared3.Module, fragments: Fragments, decode_keys: [incremental_x64.IRX64IncKey], rows: [Int], start: Int, end: Int, workers: Int) -> [NativeDecoded] {
     if workers <= 1 || end - start < 4 {
-        return native_decode_range(m, fragments, keys, rows, start, end)
+        return native_decode_range(m, fragments, decode_keys, rows, start, end)
     }
     left: workers /% 2
     mid: start + (end - start) * left /% workers
     ^out: [NativeDecoded]{}
     jet_eval_decode_group: #Task(.Group) {
-        head: #Task native_decode_parts(m, fragments, keys, rows, start, mid, left)
-        tail: native_decode_parts(m, fragments, keys, rows, mid, end, workers - left)
+        head: #Task native_decode_parts(m, fragments, decode_keys, rows, start, mid, left)
+        tail: native_decode_parts(m, fragments, decode_keys, rows, mid, end, workers - left)
         first: threads_mod.compiler_threads_joined(head)
         out = ^^first
         out.try_reserve(tail.len()) !! ()
@@ -2842,13 +2856,6 @@ priv native_program_live_and_rt: fn(m: shared3.Module, poll: Int, trap: Int, tur
             native_enqueue_live(^live, ^work, trap)
             native_enqueue_live(^live, ^work, turn)
             loop row in roots { native_enqueue_live(^live, ^work, row) }
-            loop ti in 0..<m.types.len() {
-                if m.types[ti].drop != names_mod.name_empty() {
-                    if shared3.named_function(m, m.types[ti].drop) == .Val(row) {
-                        native_enqueue_live(^live, ^work, row)
-                    }
-                }
-            }
             loop row in 0..<fcount {
                 if m.functions[row].asm || m.functions[row].toolchain_entry || m.functions[row].host_symbol != names_mod.name_empty() || m.functions[row].frame_bound >= 0 || shared3.marked2(m.functions[row]) {
                     native_enqueue_live(^live, ^work, row)
@@ -2864,13 +2871,6 @@ priv native_program_live_and_rt: fn(m: shared3.Module, poll: Int, trap: Int, tur
         native_enqueue_live(^live, ^work, trap)
         native_enqueue_live(^live, ^work, turn)
         loop row in roots { native_enqueue_live(^live, ^work, row) }
-        loop ti in 0..<m.types.len() {
-            if m.types[ti].drop != names_mod.name_empty() {
-                if shared3.named_function(m, m.types[ti].drop) == .Val(row) {
-                    native_enqueue_live(^live, ^work, row)
-                }
-            }
-        }
         loop row in 0..<fcount {
             if m.functions[row].asm || m.functions[row].toolchain_entry || m.functions[row].host_symbol != names_mod.name_empty() || m.functions[row].frame_bound >= 0 || shared3.marked2(m.functions[row]) {
                 native_enqueue_live(^live, ^work, row)
@@ -2885,9 +2885,30 @@ priv native_program_live_and_rt: fn(m: shared3.Module, poll: Int, trap: Int, tur
         data_work.try_reserve(m.data_start.len()) !! ()
         loop _ in 0..<m.data_start.len() { data_live.push(false) }
     }
+    // Follow drop glues only for types actually referenced by live functions
+    // (matching `x64_program_live_kept(..., slot_drops: true)`), avoiding dead
+    // drop glues and their callees in both `verify_own` and `x64_select`.
+    ^seen_drop: [loop _ in 0..<m.types.len() { false }]
     loop work.len() > 0 || data_work.len() > 0 {
         loop work.len() > 0 {
             row: work.pop() ?? break
+            loop si in 0..<m.functions[row].slot_type.len() {
+                ty: m.functions[row].slot_type[si]
+                if ty < 0 || ty >= seen_drop.len() || seen_drop[ty] { skip }
+                seen_drop[ty] = true
+                drop: m.types[ty].drop
+                if drop != names_mod.name_empty() && shared3.named_function(m, drop) == .Val(target) {
+                    native_enqueue_live(^live, ^work, target)
+                }
+            }
+            res_ty: m.functions[row].result
+            if res_ty >= 0 && res_ty < seen_drop.len() && !seen_drop[res_ty] {
+                seen_drop[res_ty] = true
+                drop: m.types[res_ty].drop
+                if drop != names_mod.name_empty() && shared3.named_function(m, drop) == .Val(target) {
+                    native_enqueue_live(^live, ^work, target)
+                }
+            }
             part: row /% width
             local: row - part * width
             loop i in parts[part].starts[local]..<parts[part].starts[local + 1] {
@@ -3524,7 +3545,7 @@ priv native_probe_run: fn(m: shared3.Module, threads: threads_mod.CompilerThread
             }
         }
     }
-    out_hashes: native_resident_hashes(m, out_keys, eligible, callees, data_a, data_b, threads, preset_hashes: preset_hashes, stub_identities: stub_identities)
+    out_hashes: native_resident_hashes(m, ^out_keys, eligible, callees, data_a, data_b, threads, preset_hashes: preset_hashes, stub_identities: stub_identities)
     {data_unsafe: ^^out_data_unsafe, keys: ^^out_keys, resident_hashes: ^^out_hashes, callee_a: ^^out_callee_a, callee_b: ^^out_callee_b, helpers: out_helpers}
 }
 
@@ -3827,32 +3848,50 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
                 skip
             }
             is_resident_hit.push(false)
-            if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
-                decode_rows.push(row)
+            if keys[row].in_place() == .Val(key) {
+                if fragments.rows.has_key(key.hash) {
+                    decode_rows.push(row)
+                }
             }
         }
         if decode_rows.len() > 0 {
             decode_workers: threads_mod.compiler_threads_admit(threads, decode_rows.len(), decode_rows.len(), 2, 0, 0)
             if decode_workers > 1 && decode_rows.len() >= 4 {
-                ^decoded_list: native_decode_parts(m, fragments, keys, decode_rows, 0, decode_rows.len(), decode_workers)
+                ^decode_keys: [incremental_x64.IRX64IncKey]{}
+                decode_keys.try_reserve(decode_rows.len()) !! ()
+                loop row in decode_rows {
+                    dk: replace(^keys[row], None) ?? panic("missing decode key")
+                    decode_keys.push(^^dk)
+                }
+                ^decoded_list: native_decode_parts(m, fragments, decode_keys, decode_rows, 0, decode_rows.len(), decode_workers)
+                ^decoded_ok: [loop _ in 0..<decode_rows.len() { false }]
                 loop {
                     item: decoded_list.pop() ?? break
                     row: item.row
+                    decoded_ok[item.idx] = true
                     hits += 1
                     reused += m.functions[row].op.len()
-                    keys[row] = None
                     outputs[row] = Val(^^item.result)
+                }
+                decode_keys.reverse()
+                loop idx in 0..<decode_rows.len() {
+                    dk: decode_keys.pop() ?? break
+                    if !decoded_ok[idx] { keys[decode_rows[idx]] = Val(^^dk) }
                 }
             } else {
                 loop row in decode_rows {
-                    if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
-                        if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
-                            hits += 1
-                            reused += m.functions[row].op.len()
-                            keys[row] = None
-                            outputs[row] = Val(^^decoded)
+                    ^decoded_hit: false
+                    if keys[row].in_place() == .Val(key) {
+                        if fragments.rows.has_key(key.hash) {
+                            if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
+                                hits += 1
+                                reused += m.functions[row].op.len()
+                                outputs[row] = Val(^^decoded)
+                                decoded_hit = true
+                            }
                         }
                     }
+                    if decoded_hit { keys[row] = None }
                 }
             }
         }
@@ -3870,7 +3909,7 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
                 ^disk_decode_rows: [Int]{}
                 loop row in 0..<count {
                     if !live[row] || outputs[row] != None { skip }
-                    if keys[row] == .Val(key) {
+                    if keys[row].in_place() == .Val(key) {
                         if incremental_x64.x64_inc_find(disk_store, key.hash) == .Val(at) {
                             kept: incremental_x64.x64_inc_kept(disk_store, at)
                             if disk_store.renew { incremental_x64.x64_inc_pack_add(^disk_pack, key.hash, kept) }
@@ -3882,25 +3921,41 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
                 if disk_decode_rows.len() > 0 {
                     disk_workers: threads_mod.compiler_threads_admit(threads, disk_decode_rows.len(), disk_decode_rows.len(), 2, 0, 0)
                     if disk_workers > 1 && disk_decode_rows.len() >= 4 {
-                        ^decoded_disk: native_decode_parts(m, fragments, keys, disk_decode_rows, 0, disk_decode_rows.len(), disk_workers)
+                        ^disk_keys: [incremental_x64.IRX64IncKey]{}
+                        disk_keys.try_reserve(disk_decode_rows.len()) !! ()
+                        loop row in disk_decode_rows {
+                            dk: replace(^keys[row], None) ?? panic("missing disk decode key")
+                            disk_keys.push(^^dk)
+                        }
+                        ^decoded_disk: native_decode_parts(m, fragments, disk_keys, disk_decode_rows, 0, disk_decode_rows.len(), disk_workers)
+                        ^disk_ok: [loop _ in 0..<disk_decode_rows.len() { false }]
                         loop {
                             item: decoded_disk.pop() ?? break
                             row: item.row
+                            disk_ok[item.idx] = true
                             hits += 1
                             reused += m.functions[row].op.len()
-                            keys[row] = None
                             outputs[row] = Val(^^item.result)
+                        }
+                        disk_keys.reverse()
+                        loop idx in 0..<disk_decode_rows.len() {
+                            dk: disk_keys.pop() ?? break
+                            if !disk_ok[idx] { keys[disk_decode_rows[idx]] = Val(^^dk) }
                         }
                     } else {
                         loop row in disk_decode_rows {
-                            if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
-                                if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
-                                    hits += 1
-                                    reused += m.functions[row].op.len()
-                                    keys[row] = None
-                                    outputs[row] = Val(^^decoded)
+                            ^decoded_hit: false
+                            if keys[row].in_place() == .Val(key) {
+                                if fragments.rows.has_key(key.hash) {
+                                    if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
+                                        hits += 1
+                                        reused += m.functions[row].op.len()
+                                        outputs[row] = Val(^^decoded)
+                                        decoded_hit = true
+                                    }
                                 }
                             }
+                            if decoded_hit { keys[row] = None }
                         }
                     }
                 }
@@ -3935,6 +3990,33 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^errors: [String]{}
     ^log: [String]{}
     ^rows: [Int]{}
+    // Compact `outputs` and `keys` into dense non-optional arrays once (zero
+    // deep copies) so reloc scanning, resident filtering, and parallel fragment
+    // encoding borrow compiled functions and keys by address instead of copying
+    // through `Option` pattern matches.
+    ^dense_outputs: [shared3.IRX64FunctionResult]{}
+    ^output_slot: [loop _ in 0..<count { -1 }]
+    dense_outputs.try_reserve(count) !! ()
+    loop row in 0..<count {
+        if replace(^outputs[row], None) == .Val(compiled) {
+            output_slot[row] = dense_outputs.len()
+            dense_outputs.push(^^compiled)
+        }
+    }
+    ^dense_keys: [incremental_x64.IRX64IncKey]{}
+    ^orig_key_slot: [loop _ in 0..<count { -1 }]
+    ^key_slot: [loop _ in 0..<count { -1 }]
+    if has_probe_helpers {
+        dense_keys.try_reserve(keys.len()) !! ()
+        loop row in 0..<keys.len() {
+            if replace(^keys[row], None) == .Val(k) {
+                kidx: dense_keys.len()
+                orig_key_slot[row] = kidx
+                key_slot[row] = kidx
+                dense_keys.push(^^k)
+            }
+        }
+    }
     // When disk packs are off and the batch comfortably fits the 64 MiB
     // resident budget, collect confirmed closed pending residents first and
     // skip encoding them into `fragments.rows` (later batches bind them
@@ -3944,16 +4026,17 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     if has_probe_helpers && !disk_opened {
         ^est_bytes: m.data_bytes.len()
         loop row in 0..<count {
-            if live[row] && outputs[row] == .Val(fragment) {
-                est_bytes += fragment.function.code.len()
+            oslot: output_slot[row]
+            if live[row] && oslot >= 0 {
+                est_bytes += dense_outputs[oslot].function.code.len()
             }
         }
         if est_bytes + est_bytes /% 4 + 1048576 <= 67108864 - residents.bytes {
-            native_collect_pending_residents(m, outputs, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
+            native_collect_pending_residents(m, dense_outputs, output_slot, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
             pending_collected = true
             loop pi in 0..<binding.pending.len() {
-                if binding.pending[pi].key != "" && binding.pending[pi].sig != "" && binding.pending[pi].row >= 0 && binding.pending[pi].row < keys.len() {
-                    keys[binding.pending[pi].row] = None
+                if binding.pending[pi].key != "" && binding.pending[pi].sig != "" && binding.pending[pi].row >= 0 && binding.pending[pi].row < key_slot.len() {
+                    key_slot[binding.pending[pi].row] = -1
                 }
             }
         }
@@ -3963,10 +4046,12 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^encode_work: 0
     if has_probe_helpers && fast_box.len() > 0 {
         loop row in 0..<count {
-            if live[row] && keys[row] != None && outputs[row] == .Val(fragment) {
+            oslot: output_slot[row]
+            if live[row] && key_slot[row] >= 0 && oslot >= 0 {
+                clen: dense_outputs[oslot].function.code.len()
                 encode_rows.push(row)
-                encode_weights.push(fragment.function.code.len() + 64)
-                encode_work += fragment.function.code.len() + 64
+                encode_weights.push(clen + 64)
+                encode_work += clen + 64
             }
         }
     }
@@ -3977,9 +4062,9 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     if encoded_parallel {
         encoded_list: if pending_collected {
             enc_bounds: threads_mod.compiler_threads_partition(encode_weights, enc_workers)
-            native_encode_parts(m, fast_box[0], outputs, keys, encode_rows, enc_bounds, 0, enc_bounds.len() - 1)
+            native_encode_parts(m, fast_box[0], dense_outputs, output_slot, dense_keys, key_slot, encode_rows, enc_bounds, 0, enc_bounds.len() - 1)
         } else {
-            native_finish_fragments(m, fast_box[0], outputs, keys, encode_rows, encode_weights, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, enc_workers, ^binding.pending)
+            native_finish_fragments(m, fast_box[0], dense_outputs, output_slot, dense_keys, key_slot, encode_rows, encode_weights, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, enc_workers, ^binding.pending)
         }
         loop item in ^^encoded_list {
             if disk_opened {
@@ -3988,12 +4073,20 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
             fragments.rows[^^item.hash] = ^^item.bytes
         }
     } else if has_probe_helpers && !pending_collected {
-        native_collect_pending_residents(m, outputs, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
+        native_collect_pending_residents(m, dense_outputs, output_slot, resident_hashes, callee_a, callee_b, is_resident_hit, helper_end, data_unsafe, threads, ^binding.pending)
     }
-    // Scatter hits and misses together in declaration order without reversing `outputs`/`keys`.
+    // Scatter hits and misses together in declaration order by reversing the
+    // dense arrays (pushed in ascending `row` order) and popping O(1) per row.
+    dense_outputs.reverse()
+    if has_probe_helpers && !encoded_parallel {
+        dense_keys.reverse()
+    }
     loop row in 0..<count {
-        taken: replace(^outputs[row], None)
-        pending_key: if has_probe_helpers && !encoded_parallel && row < keys.len() { replace(^keys[row], None) } else { None }
+        taken: if output_slot[row] >= 0 { dense_outputs.pop() } else { None }
+        pending_key: if has_probe_helpers && !encoded_parallel && orig_key_slot[row] >= 0 {
+            popped_k: dense_keys.pop()
+            if key_slot[row] >= 0 { ^^popped_k } else { None }
+        } else { None }
         if !live[row] {
             variables.push([emission.X64DebugVariable]{})
             skip
@@ -4001,11 +4094,14 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
         if ^^taken == .Val(compiled) {
             ^selected: ^^compiled
             bytes += selected.function.code.len()
-            if !encoded_parallel && fast_box.len() > 0 && ^^pending_key == .Val(key) && incremental_x64.x64_inc_encode(m, fast_box[0], selected, key) == .Val(encoded) {
-                if disk_opened {
-                    incremental_x64.x64_inc_pack_add(^disk_pack, key.hash, encoded)
+            if !encoded_parallel && fast_box.len() > 0 && ^^pending_key == .Val(key) {
+                enc_opt: incremental_x64.x64_inc_encode(m, fast_box[0], selected, key)
+                if ^^enc_opt == .Val(encoded) {
+                    if disk_opened {
+                        incremental_x64.x64_inc_pack_add(^disk_pack, key.hash, encoded)
+                    }
+                    fragments.rows[key.hash.copy()] = ^^encoded
                 }
-                fragments.rows[key.hash.copy()] = ^^encoded
             }
             if selected.uses.kinds.len() > 0 {
                 x64_module.x64_tables_add_into(^tables, m, m.functions[row], selected.uses, ^rows)
@@ -4051,7 +4147,7 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
         sink.progress("counters.comptime.fragments_bytes", fragments.rows.len(), bytes)
     }
     if count >= 64 && threads_mod.compiler_threads_limit(threads) >= 2 {
-        drop_held: {keys: ^^keys, hashes: ^^resident_hashes, fast: ^^fast_box}
+        drop_held: {keys: ^^dense_keys, hashes: ^^resident_hashes, fast: ^^fast_box}
         drop_task: #Task ^^drop_held { drop_held.keys.len() + drop_held.hashes.len() + drop_held.fast.len() }
         drop_task.detach()
     }
@@ -6753,7 +6849,7 @@ priv native_wave_flight: fn(batch: ^Batch, program: Program, config: shared.Conf
         size: size,
         primary: primary,
         child_id: lane.child_id,
-        state: state,
+        state: ^^state,
         cells: replace(^lane.cells, Cells{}),
         residents_loaded: lane.residents_loaded,
         last_batch_high: lane.last_batch_high,
@@ -7005,6 +7101,11 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
             job: native_wave_flight(^batch, program, config, call.item, call.span, call.fuel, false, replace(^packs[offset], None))
             issued.push(native_fly(^^job))
         }
+        ^fds: [Int]{}
+        if pending_ready.len() > 1 {
+            fds.try_reserve(pending_ready.len()) !! ()
+            loop pi in 0..<pending_ready.len() { fds.push(pending_ready[pi].child.reply) }
+        }
         loop pending_ready.len() > 0 && issued.len() < packs.len() {
             // Drain every pending SHM_LOAD replica ready-first and dispatch its
             // CALL immediately while primary runs item 0 in parallel. Never
@@ -7015,15 +7116,14 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
             ready_idx: if pending_ready.len() == 1 {
                 0
             } else {
-                ^fds: [Int]{}
-                fds.try_reserve(pending_ready.len()) !! ()
-                loop pi in 0..<pending_ready.len() {
-                    fds.push(pending_ready[pi].child.reply)
-                }
                 session_host.x64_comptime_poll_ready(fds, pending_ready[0].child.scratch)
             }
             last_p: pending_ready.len() - 1
-            if ready_idx != last_p { pending_ready.swap(ready_idx, last_p) }
+            if ready_idx != last_p {
+                pending_ready.swap(ready_idx, last_p)
+                if fds.len() > last_p { fds.swap(ready_idx, last_p) }
+            }
+            if fds.len() > 0 { ^_: fds.pop() }
             ^rep: pending_ready.pop() ?? break
             native_drain_replica_load(^rep, session)
             if rep.child.pid <= 0 || rep.child.failure != "" {
@@ -7077,20 +7177,24 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
             first_ready: native_wave_flight(^batch, program, config, first_call.item, first_call.span, first_call.fuel, true, replace(^packs[0], None))
             issued.push(native_fly(^^first_ready))
         }
+        ^fds: [Int]{}
+        if pending_ready.len() > 1 {
+            fds.try_reserve(pending_ready.len()) !! ()
+            loop pi in 0..<pending_ready.len() { fds.push(pending_ready[pi].child.reply) }
+        }
         loop pending_ready.len() > 0 {
             if issued.len() > 0 && !issued[0].in_flight { break }
             ready_idx: if pending_ready.len() == 1 {
                 0
             } else {
-                ^fds: [Int]{}
-                fds.try_reserve(pending_ready.len()) !! ()
-                loop pi in 0..<pending_ready.len() {
-                    fds.push(pending_ready[pi].child.reply)
-                }
                 session_host.x64_comptime_poll_ready(fds, pending_ready[0].child.scratch)
             }
             last_p: pending_ready.len() - 1
-            if ready_idx != last_p { pending_ready.swap(ready_idx, last_p) }
+            if ready_idx != last_p {
+                pending_ready.swap(ready_idx, last_p)
+                if fds.len() > last_p { fds.swap(ready_idx, last_p) }
+            }
+            if fds.len() > 0 { ^_: fds.pop() }
             ^rep: pending_ready.pop() ?? break
             native_drain_replica_load(^rep, session)
             if rep.child.pid <= 0 || rep.child.failure != "" {
@@ -7145,7 +7249,7 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
         }
     }
     wave_inputs.reverse()
-    batch.flight_inputs = wave_inputs
+    batch.flight_inputs = ^^wave_inputs
     jobs.reverse()
     if trace_sink == .Val(sink) { sink.begin("comptime.wave.issue", "", -1, -1) }
     costs.reverse()

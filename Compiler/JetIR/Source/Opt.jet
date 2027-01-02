@@ -1319,12 +1319,14 @@ priv opt_version_select_worker: fn(
     live: [Bool],
     is_loop: [Bool],
     has_loop_ids: Bool,
+    feat_masks: [U64],
     module_bool_row: Int,
     pass_ids: OptPassIds,
     cursor: Atomic<Int>,
 ) -> [VersionSelectChunk] {
     ^out: [VersionSelectChunk]{}
     count: functions.len()
+    use_masks: feat_masks.len() == count
     num_chunks: (count + VERSION_SELECT_CHUNK - 1) /% VERSION_SELECT_CHUNK
     loop {
         c: cursor.add(1)
@@ -1335,6 +1337,13 @@ priv opt_version_select_worker: fn(
         loop id in start..<end {
             if id < live.len() && !live[id] { skip }
             if has_loop_ids && is_loop[id] { skip }
+            if use_masks {
+                fm: feat_masks[id]
+                if (fm & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+                    if (fm & shared3.OPT_FEAT_CMP_OR_CHECKED) == shared3.OPT_FEAT_ZERO || (fm & shared3.OPT_FEAT_INT_OR_WORD) == shared3.OPT_FEAT_ZERO { skip }
+                    if (fm & shared3.OPT_FEAT_LOOP) != shared3.OPT_FEAT_ZERO { skip }
+                }
+            }
             if !shared3.version_entry_candidate(m, functions[id], bounds, module_bool_row, has_loop_ids) { skip }
             if !opt_range_rewritable(m, functions[id], pass_ids.to_i64, pass_ids.from_i64, pass_ids.int_clone, pass_ids.int_fixed, pass_ids.int_native) { skip }
             found.push(id)
@@ -1353,6 +1362,7 @@ priv opt_version_select_threads: fn(
     live: [Bool],
     is_loop: [Bool],
     has_loop_ids: Bool,
+    feat_masks: [U64],
     module_bool_row: Int,
     pass_ids: OptPassIds,
     cursor: Atomic<Int>,
@@ -1360,12 +1370,12 @@ priv opt_version_select_threads: fn(
 ) -> [[VersionSelectChunk]] {
     ^done: [[VersionSelectChunk]]{}
     if workers <= 1 {
-        done.push(opt_version_select_worker(m, functions, bounds, live, is_loop, has_loop_ids, module_bool_row, pass_ids, cursor))
+        done.push(opt_version_select_worker(m, functions, bounds, live, is_loop, has_loop_ids, feat_masks, module_bool_row, pass_ids, cursor))
         return done
     }
     ir_opt_version_select_group: #Task(.Group) {
-        head: #Task opt_version_select_worker(m, functions, bounds, live, is_loop, has_loop_ids, module_bool_row, pass_ids, cursor)
-        rest: opt_version_select_threads(m, functions, bounds, live, is_loop, has_loop_ids, module_bool_row, pass_ids, cursor, workers - 1)
+        head: #Task opt_version_select_worker(m, functions, bounds, live, is_loop, has_loop_ids, feat_masks, module_bool_row, pass_ids, cursor)
+        rest: opt_version_select_threads(m, functions, bounds, live, is_loop, has_loop_ids, feat_masks, module_bool_row, pass_ids, cursor, workers - 1)
         done.try_reserve(workers) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -1475,7 +1485,7 @@ priv opt_version_run_threads: fn(
 // dynamic worker chunks, each worker reusing one OptScratch and reporting rows
 // merged stably by function ID so every body and report is identical for any
 // thread count.
-version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options: shared3.Options, lint: shared3.Context2, threads: threads_mod.CompilerThreads, report: ^shared3.Report, bounds: ^^call_ranges.CallBounds, live: [Bool]{[Bool]{}}, loop_ids: [Int]{[Int]{}}, has_loop_ids: Bool{false}) {
+version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options: shared3.Options, lint: shared3.Context2, threads: threads_mod.CompilerThreads, report: ^shared3.Report, bounds: ^^call_ranges.CallBounds, live: [Bool]{[Bool]{}}, loop_ids: [Int]{[Int]{}}, has_loop_ids: Bool{false}, feat_masks: [U64]{[U64]{}}) {
     count: functions.len()
     if count == 0 { return }
     ^lent: shared3.lend2(^m)
@@ -1502,10 +1512,18 @@ version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options
         threads_mod.compiler_threads_admit(threads, schunks, count * 16, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     } else { 1 }
     ^selected: [Int]{}
+    use_masks: feat_masks.len() == count
     if scan_workers <= 1 {
         loop id in 0..<count {
             if id < live.len() && !live[id] { skip }
             if has_loop_ids && is_loop[id] { skip }
+            if use_masks {
+                fm: feat_masks[id]
+                if (fm & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+                    if (fm & shared3.OPT_FEAT_CMP_OR_CHECKED) == shared3.OPT_FEAT_ZERO || (fm & shared3.OPT_FEAT_INT_OR_WORD) == shared3.OPT_FEAT_ZERO { skip }
+                    if (fm & shared3.OPT_FEAT_LOOP) != shared3.OPT_FEAT_ZERO { skip }
+                }
+            }
             if !shared3.version_entry_candidate(lent, functions[id], bounds, module_bool_row, has_loop_ids) { skip }
             if !opt_range_rewritable(lent, functions[id], pass_ids.to_i64, pass_ids.from_i64, pass_ids.int_clone, pass_ids.int_fixed, pass_ids.int_native) { skip }
             selected.push(id)
@@ -1513,7 +1531,7 @@ version_entries2: fn(m: ^shared3.Module, functions: ^[shared3.Function], options
     } else {
         num_chunks: (count + VERSION_SELECT_CHUNK - 1) /% VERSION_SELECT_CHUNK
         scursor: Atomic<Int>.new(0)
-        ^sparts: opt_version_select_threads(lent, functions, bounds, live, is_loop, has_loop_ids, module_bool_row, pass_ids, scursor, scan_workers)
+        ^sparts: opt_version_select_threads(lent, functions, bounds, live, is_loop, has_loop_ids, feat_masks, module_bool_row, pass_ids, scursor, scan_workers)
         ^chunk_w: ([loop _ in 0..<num_chunks { -1 }])
         ^chunk_i: ([loop _ in 0..<num_chunks { -1 }])
         ^sel_n: 0
@@ -1731,6 +1749,7 @@ Published: struct {
     summary: shared3.OptCalleeSummary,
     // The body's digest (FunctionStore.jet kept_result), with a store.
     result: [Int]{[Int]{}},
+    feat: U64{shared3.OPT_FEAT_ZERO},
 }
 
 // Each body moves into a lock-guarded cell of its own, at its function's
@@ -1772,6 +1791,7 @@ priv OptPassIds: struct {
     poll: Int,
     trap: Int,
     turn: Int,
+    require_stop: Int,
     widen: Int,
     trace_name: Int,
     last_owner: Int,
@@ -1788,6 +1808,19 @@ priv OptPassIds: struct {
     summary_cap: Int,
 }
 
+priv opt_field_range_rows: fn(m: shared3.Module) -> [Bool] {
+    ^rows: [Bool]{}
+    if m.field_ranges.len() == 0 { return rows }
+    tcount: m.types.len()
+    rows.try_reserve(tcount) !! ()
+    loop _ in 0..<tcount { rows.push(false) }
+    loop fi in 0..<m.field_ranges.len() {
+        r: m.field_ranges[fi].row
+        if r >= 0 && r < tcount { rows[r] = true }
+    }
+    rows
+}
+
 priv opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> OptPassIds {
     summary_cap: if {
         options.level >= 2 && enabled2(options, "once") -> shared3.ONCE_O2
@@ -1799,6 +1832,7 @@ priv opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> OptPassIds
         poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2,
         trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2,
         turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2,
+        require_stop: shared3.interned_name(m, "jet_rt_require_stop") ?? -2,
         widen: shared3.interned_name(m, "jet_int_checked_widen") ?? -2,
         trace_name: shared3.interned_name(m, "jet_rt_context_trace_into") ?? -2,
         last_owner: shared3.interned_name(m, shared3.LAST_OWNER) ?? -2,
@@ -1816,11 +1850,161 @@ priv opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> OptPassIds
     }
 }
 
+priv opt_glue_fn_flags: fn(glue: [Int], count: Int) -> [Bool] {
+    if glue.len() == 0 || count == 0 { return [Bool]{} }
+    ^flags: [Bool]{}
+    flags.try_reserve(count) !! ()
+    loop _ in 0..<count { flags.push(false) }
+    loop gid in glue {
+        if gid >= 0 && gid < count { flags[gid] = true }
+    }
+    flags
+}
+
+#Inline(Always)
+priv opt_feat_note_op: fn(types: [shared3.Type2], f: shared3.Function, at: Int, op: shared3.Op2, a: Int, ids: OptPassIds, is_glue_fn: [Bool]) -> U64 {
+    if op == {
+        .Loop -> shared3.OPT_FEAT_LOOP | shared3.OPT_FEAT_CTRL
+        .Block | .Else | .Br -> shared3.OPT_FEAT_CTRL
+        .If | .BrIf -> shared3.OPT_FEAT_CTRL | shared3.OPT_FEAT_BRANCH
+        .Nop -> shared3.OPT_FEAT_NOP
+        .Const -> shared3.OPT_FEAT_CONST
+        .Not -> shared3.OPT_FEAT_NOT
+        .Copy -> {
+            ^bits: shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD
+            if a >= 0 && types[f.slot_type[a]].kind == .Int { bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED }
+            bits
+        }
+        .Move -> shared3.OPT_FEAT_COPY_OR_MOVE
+        .Drop -> {
+            ^bits: shared3.OPT_FEAT_DROP_LIST
+            if a >= 0 && types[f.slot_type[a]].kind == .Int { bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED }
+            bits
+        }
+        .DropList | .Close -> shared3.OPT_FEAT_DROP_LIST
+        .IntBig -> shared3.OPT_FEAT_CMP_OR_CHECKED
+        .StackAddress -> shared3.OPT_FEAT_STACK_ADDR | shared3.OPT_FEAT_MEM_OR_ADDR
+        .Offset -> shared3.OPT_FEAT_OFFSET | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_COMMON
+        .Load | .Store | .StreamStore -> shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_SINK_USE
+        .CopyBytes -> shared3.OPT_FEAT_MEM_OR_ADDR
+        .Neg | .Sqrt -> shared3.OPT_FEAT_COMMON
+        .Add | .Sub -> {
+            ^bits: shared3.OPT_FEAT_COMMON
+            if a >= 0 {
+                kind: types[f.slot_type[a]].kind
+                if (kind == .Int || kind == .Word) && f.c[at] != shared3.OVERFLOW_WRAP && f.c[at] >= shared3.OVERFLOW_TRAP {
+                    bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED
+                }
+                if op == .Add && kind == .Word { bits = bits | shared3.OPT_FEAT_SINK_PROD }
+            }
+            bits
+        }
+        .Mul -> {
+            ^bits: shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_MUL_DIV
+            if a >= 0 {
+                kind: types[f.slot_type[a]].kind
+                if (kind == .Int || kind == .Word) && f.c[at] != shared3.OVERFLOW_WRAP && f.c[at] >= shared3.OVERFLOW_TRAP {
+                    bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED
+                }
+                if kind == .Word {
+                    bits = bits | shared3.OPT_FEAT_SINK_PROD
+                    dst: f.dst[at]
+                    if f.c[at] == shared3.OVERFLOW_WRAP && dst >= f.param_count && types[f.slot_type[dst]].kind == .Word && types[f.slot_type[dst]].bits == 64 {
+                        bits = bits | shared3.OPT_FEAT_WRAP_WORD_MUL
+                    }
+                }
+            }
+            bits
+        }
+        .Div | .Rem | .FloorDiv | .Mod -> {
+            ^bits: shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_MUL_DIV
+            if f.c[at] == shared3.OVERFLOW_TRAP && a >= 0 {
+                kind: types[f.slot_type[a]].kind
+                if kind == .Int || kind == .Word { bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED }
+            }
+            bits
+        }
+        .BitAnd | .BitOr | .BitXor -> {
+            ^bits: shared3.OPT_FEAT_COMMON
+            if f.c[at] != shared3.OVERFLOW_WRAP && a >= 0 && types[f.slot_type[a]].kind == .Int {
+                bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED
+            }
+            bits
+        }
+        .Shl | .Shr -> {
+            ^bits: shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_MUL_DIV
+            if f.c[at] == shared3.OVERFLOW_TRAP && a >= 0 && types[f.slot_type[a]].kind == .Word {
+                bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED
+            }
+            bits
+        }
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+            if f.dst[at] >= 0 && a >= 0 {
+                kind: types[f.slot_type[a]].kind
+                if kind == .Int || kind == .Word { shared3.OPT_FEAT_CMP_OR_CHECKED } else { shared3.OPT_FEAT_ZERO }
+            } else { shared3.OPT_FEAT_ZERO }
+        }
+        .CallIndirect -> shared3.OPT_FEAT_CALL_INDIRECT
+        .Call -> {
+            ^bits: shared3.OPT_FEAT_CALL | shared3.OPT_FEAT_SINK_USE
+            if a == ids.poll || a == ids.trap || a == ids.turn { bits = bits | shared3.OPT_FEAT_STOP_POLL }
+            if a == ids.turn { bits = bits | shared3.OPT_FEAT_TURN_POLL }
+            if a >= 0 && a < is_glue_fn.len() && is_glue_fn[a] { bits = bits | shared3.OPT_FEAT_GLUE_CALL }
+            bits
+        }
+        .CallRuntime -> {
+            ^bits: shared3.OPT_FEAT_CALL_RT
+            if a == ids.require_stop { bits = bits | shared3.OPT_FEAT_REQUIRE_STOP }
+            if a == ids.routes.alloc || a == ids.routes.value || a == ids.routes.reader { bits = bits | shared3.OPT_FEAT_BOX_OR_OWN }
+            if a == ids.routes.finish { bits = bits | shared3.OPT_FEAT_BUILDER_FINISH }
+            if a == ids.routes.length { bits = bits | shared3.OPT_FEAT_BUILDER_LEN }
+            if a == ids.routes.push { bits = bits | shared3.OPT_FEAT_CTX_PUSH }
+            if a == ids.routes.find { bits = bits | shared3.OPT_FEAT_CTX_FIND }
+            if f.dst[at] >= 0 && (a == ids.to_i64 || a == ids.from_i64 || a == ids.int_clone || a == ids.int_fixed || a == ids.int_native) {
+                bits = bits | shared3.OPT_FEAT_CMP_OR_CHECKED
+            }
+            bits
+        }
+        .End | .Return | .Unreachable | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .Convert -> shared3.OPT_FEAT_ZERO
+    }
+}
+
+priv opt_feat_scan: fn(types: [shared3.Type2], f: shared3.Function, ids: OptPassIds, is_glue_fn: [Bool]) -> U64 {
+    ^bits: shared3.OPT_FEAT_VALID
+    loop row in f.slot_type {
+        kind: types[row].kind
+        if kind == .Int || kind == .Word {
+            bits = bits | shared3.OPT_FEAT_INT_OR_WORD
+            break
+        }
+    }
+    loop at in 0..<f.op.len() {
+        bits = bits | opt_feat_note_op(types, f, at, f.op[at], f.a[at], ids, is_glue_fn)
+    }
+    bits
+}
+
+priv opt_caps_from_feat: fn(feat: U64) -> shared3.Capabilities {
+    shared3.Capabilities{
+        valid: (feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO,
+        direct: (feat & shared3.OPT_FEAT_CALL) != shared3.OPT_FEAT_ZERO,
+        loops: (feat & shared3.OPT_FEAT_LOOP) != shared3.OPT_FEAT_ZERO,
+        multiply: (feat & shared3.OPT_FEAT_MUL_DIV) != shared3.OPT_FEAT_ZERO,
+        stack: (feat & shared3.OPT_FEAT_STACK_ADDR) != shared3.OPT_FEAT_ZERO,
+        boxes: (feat & shared3.OPT_FEAT_BOX_OR_OWN) != shared3.OPT_FEAT_ZERO,
+        finish: (feat & shared3.OPT_FEAT_BUILDER_FINISH) != shared3.OPT_FEAT_ZERO,
+        length: (feat & shared3.OPT_FEAT_BUILDER_LEN) != shared3.OPT_FEAT_ZERO,
+        push: (feat & shared3.OPT_FEAT_CTX_PUSH) != shared3.OPT_FEAT_ZERO,
+        find: (feat & shared3.OPT_FEAT_CTX_FIND) != shared3.OPT_FEAT_ZERO,
+        stops: (feat & shared3.OPT_FEAT_STOP_POLL) != shared3.OPT_FEAT_ZERO,
+    }
+}
+
 // Sound pre-filter before paying for `ssa.rebuild` + `opt_int_facts`, using
 // pre-resolved route IDs in `OptPassIds`. Requires both a rewritable operation
 // (`OptRange.jet:range_rewrite`) AND a source that can produce a bounded range
 // or dominating implication.
-priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassIds, simplified: Bool{false}) -> Bool {
+priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassIds, field_range_rows: [Bool], simplified: Bool{false}) -> Bool {
     ^has_int: false
     ^has_word: false
     ^has_narrow_word: false
@@ -1838,7 +2022,8 @@ priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassId
         }
     }
     if !has_int && !has_word { return false }
-    has_field_ranges: m.field_ranges.len() > 0
+    fr_len: field_range_rows.len()
+    has_fr_fallback: fr_len == 0 && m.field_ranges.len() > 0
     ^has_non_cmp_wanted: false
     ^int_cmp_count: 0
     ^word_cmp_count: 0
@@ -1865,11 +2050,20 @@ priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassId
                 }
             }
             .Load -> {
-                dst: f.dst[at]
-                if dst >= 0 {
-                    kind: m.types[f.slot_type[dst]].kind
-                    if (kind == .Int || kind == .Word) && (has_field_ranges || f.c[at] == shared3.LOAD_LENGTH || f.b[at] == 0) {
-                        has_len_or_field = true
+                if !has_len_or_field {
+                    dst: f.dst[at]
+                    if dst >= 0 {
+                        kind: m.types[f.slot_type[dst]].kind
+                        if kind == .Int || kind == .Word {
+                            is_fr: if fr_len > 0 {
+                                f.a[at] >= 0 && f.a[at] < f.slot_type.len() && f.slot_type[f.a[at]] >= 0 && f.slot_type[f.a[at]] < fr_len && field_range_rows[f.slot_type[f.a[at]]]
+                            } else {
+                                has_fr_fallback
+                            }
+                            if is_fr || shared3.range_length_load(m, f, at) {
+                                has_len_or_field = true
+                            }
+                        }
                     }
                 }
             }
@@ -1959,8 +2153,11 @@ priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassId
     if has_narrow_word || has_len_or_field || has_word_bound_op || has_int_big { return true }
     loop row in f.slot_type {
         kind: m.types[row].kind
-        if (kind == .Int || kind == .Word) && shared3.module_type_view(m, shared3.module_untag(m, shared3.module_row_ty(m, row))) == .InlineRange(_, _, _) {
-            return true
+        if kind == .Int || kind == .Word {
+            tid: m.types[row].ty
+            if Int{tid.id} > 17 && shared3.module_tid_kind(m, shared3.module_untag(m, tid)) == .InlineRange {
+                return true
+            }
         }
     }
     if !has_const && (!has_branch || (total_cmp < 2 && !has_loop)) { return false }
@@ -1971,30 +2168,41 @@ priv opt_range_wanted: fn(m: shared3.Module, f: shared3.Function, ids: OptPassId
 // Lock-free single-threaded bottom-up optimization in exact `ids` order:
 // zero Shared mutex cells, zero IRFunction copies. Every non-recursive callee
 // precedes its callers in `ids` and is already finalized in `bodies.flat`.
-serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, ids: [Int], report: ^shared3.Report, live: [Bool]) {
+serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, ids: [Int], report: ^shared3.Report, live: [Bool], prepared_feats: [U64], is_glue_fn: [Bool], feat_out: ^[U64]) {
     count: functions.len()
     if count == 0 { return }
     pass_ids: opt_pass_ids(view, options)
     collections.compiler_apply_order<shared3.Function>(^functions, ids)
     functions.reverse()
-    ^bodies: shared3.Cells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[shared3.Function]>]{}, flat: [shared3.Function]{}, summaries: [shared3.OptCalleeSummary]{}}
+    ^bodies: shared3.Cells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[shared3.Function]>]{}, flat: [shared3.Function]{}, summaries: [shared3.OptCalleeSummary]{}, feat_flat: [U64]{}}
     bodies.flat.try_reserve(count) !! ()
     bodies.summaries.try_reserve(count) !! ()
+    bodies.feat_flat.try_reserve(count) !! ()
+    feat_out.clear()
+    feat_out.try_reserve(count) !! ()
+    loop _ in 0..<count { feat_out.push(shared3.OPT_FEAT_ZERO) }
     ^scratch: shared3.opt_scratch()
+    field_range_rows: opt_field_range_rows(view)
+    has_prep_feats: prepared_feats.len() == count
     loop id in ids {
         body: functions.pop() ?? break
         if id < live.len() && !live[id] {
             bodies.slot[id] = bodies.flat.len()
             bodies.flat.push(^^body)
             bodies.summaries.push(shared3.opt_callee_summary_none())
+            bodies.feat_flat.push(shared3.OPT_FEAT_ZERO)
             skip
         }
         ^may_loop: false
-        optimized: opt_function_with(view, bodies, keys, glue, box_drops, ^^body, recursive, sites, options, lint, pass_ids, ^scratch, ^report, ^may_loop, shared3.Capabilities{}, keys[id].ends_with(shared3.ENTRY_WRAPPER_SUFFIX))
+        ^final_feat: shared3.OPT_FEAT_ZERO
+        in_feat: if has_prep_feats { prepared_feats[id] } else { shared3.OPT_FEAT_ZERO }
+        optimized: opt_function_with(view, bodies, keys, glue, box_drops, ^^body, recursive, sites, options, lint, pass_ids, field_range_rows, ^scratch, ^report, ^may_loop, shared3.Capabilities{}, keys[id].ends_with(shared3.ENTRY_WRAPPER_SUFFIX), in_feat, ^final_feat, is_glue_fn)
         summary: if options.inline == .Marked || recursive[id] || sites[id] == 0 { shared3.opt_callee_summary_none() } else { shared3.opt_callee_summary(view, optimized, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.trace_name, pass_ids.summary_cap, pass_ids.last_owner, pass_ids.unique_helper) }
         bodies.slot[id] = bodies.flat.len()
         bodies.flat.push(optimized)
         bodies.summaries.push(summary)
+        bodies.feat_flat.push(final_feat)
+        feat_out[id] = final_feat
     }
     collections.compiler_apply_order<shared3.Function>(^bodies.flat, bodies.slot)
     foundation.compiler_transfer_rows<shared3.Function>(^functions, ^bodies.flat)
@@ -2392,6 +2600,7 @@ priv OptPrepareScanPart: struct {
     weights: [Int],
     total: Int,
     prepared: [shared3.Capabilities],
+    feats: [U64],
     direct_patches: [OptDirectPatch],
     glue_patches: [OptGluePatch],
     call_counts: [Int],
@@ -2419,7 +2628,7 @@ priv opt_apply_glue_run: fn(f: ^shared3.Function, patches: [OptGluePatch], from:
     }
 }
 
-priv opt_apply_prepare_patches: fn(functions: ^[shared3.Function], weights: ^[Int], prepared: ^[shared3.Capabilities], worker_parts: ^[[OptPrepareScanPart]], chunk_w: [Int], chunk_i: [Int], num_chunks: Int) {
+priv opt_apply_prepare_patches: fn(functions: ^[shared3.Function], weights: ^[Int], prepared: ^[shared3.Capabilities], feats: ^[U64], worker_parts: ^[[OptPrepareScanPart]], chunk_w: [Int], chunk_i: [Int], num_chunks: Int) {
     loop c in 0..<num_chunks {
         w: chunk_w[c]
         if w < 0 { skip }
@@ -2451,6 +2660,12 @@ priv opt_apply_prepare_patches: fn(functions: ^[shared3.Function], weights: ^[In
             prepared.extend(^^pp)
             if was_empty && functions.len() > prepared.len() { prepared.try_reserve(functions.len() - prepared.len()) !! () }
         }
+        fp: foundation.compiler_take_rows<U64>(^worker_parts[w][i].feats)
+        if fp.len() > 0 {
+            was_empty: feats.len() == 0
+            feats.extend(^^fp)
+            if was_empty && functions.len() > feats.len() { feats.try_reserve(functions.len() - feats.len()) !! () }
+        }
     }
 }
 
@@ -2476,6 +2691,7 @@ priv opt_finish_prepare_and_analyze: fn(
     functions: ^[shared3.Function],
     weights: ^[Int],
     prepared: ^[shared3.Capabilities],
+    feats: ^[U64],
     worker_parts: ^[[OptPrepareScanPart]],
     chunk_w: [Int],
     chunk_i: [Int],
@@ -2495,7 +2711,7 @@ priv opt_finish_prepare_and_analyze: fn(
                 components: #Task shared3.bottom_up(calls)
                 live_task: #Task opt_program_live(m, calls, ids, glue)
                 sites_task: #Task call_sites(calls)
-                opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^worker_parts, chunk_w, chunk_i, num_chunks)
+                opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^feats, ^worker_parts, chunk_w, chunk_i, num_chunks)
                 sites = threads_mod.compiler_threads_joined(sites_task)
                 live = threads_mod.compiler_threads_joined(live_task)
                 order = threads_mod.compiler_threads_joined(components)
@@ -2504,14 +2720,14 @@ priv opt_finish_prepare_and_analyze: fn(
             ir_opt_prep_graph_group2: #Task(.Group) {
                 components: #Task shared3.bottom_up(calls)
                 sites_task: #Task call_sites(calls)
-                opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^worker_parts, chunk_w, chunk_i, num_chunks)
+                opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^feats, ^worker_parts, chunk_w, chunk_i, num_chunks)
                 sites = threads_mod.compiler_threads_joined(sites_task)
                 order = threads_mod.compiler_threads_joined(components)
             }
         }
         return order
     }
-    opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^worker_parts, chunk_w, chunk_i, num_chunks)
+    opt_apply_prepare_patches(^functions, ^weights, ^prepared, ^feats, ^worker_parts, chunk_w, chunk_i, num_chunks)
     opt_analyze_graph(m, calls, ids, glue, closed, 1, ^live, ^sites)
 }
 
@@ -2525,6 +2741,7 @@ priv opt_prepare_and_analyze: fn(
     weights: ^[Int],
     total_out: ^Int,
     glue: [Int],
+    is_glue_fn: [Bool],
     light: [Bool],
     routines: [names_mod.Name],
     prep_workers: Int,
@@ -2533,6 +2750,7 @@ priv opt_prepare_and_analyze: fn(
     ids: OptPassIds,
     closed: Bool,
     prepared: ^[shared3.Capabilities],
+    feats: ^[U64],
     live: ^[Bool],
     sites: ^[Int],
     direct_out: ^Int,
@@ -2542,6 +2760,8 @@ priv opt_prepare_and_analyze: fn(
         ^built: shared3.Calls{start: [Int]{}, to: [Int]{}}
         built.start.try_reserve(count + 1) !! ()
         weights.try_reserve(count) !! ()
+        prepared.try_reserve(count) !! ()
+        feats.try_reserve(count) !! ()
         ^direct: 0
         ^total_w: 0
         loop id in 0..<count {
@@ -2551,9 +2771,18 @@ priv opt_prepare_and_analyze: fn(
             direct += prepare_function(^functions[id], glue, light, routines)
             built.start.push(built.to.len())
             if opt_program_root(functions[id]) { built.roots.push(id) }
+            ^fbits: shared3.OPT_FEAT_VALID
+            loop row in functions[id].slot_type {
+                kind: m.types[row].kind
+                if kind == .Int || kind == .Word {
+                    fbits = fbits | shared3.OPT_FEAT_INT_OR_WORD
+                    break
+                }
+            }
             loop (at, op) in functions[id].op {
-                if op != .FunctionAddress && op != .Call { skip }
                 target: functions[id].a[at]
+                fbits = fbits | opt_feat_note_op(m.types, functions[id], at, op, target, ids, is_glue_fn)
+                if op != .FunctionAddress && op != .Call { skip }
                 if target < 0 || target >= count { skip }
                 if op == .Call {
                     built.to.push(target)
@@ -2561,6 +2790,8 @@ priv opt_prepare_and_analyze: fn(
                     built.addresses.push(Address{caller: id, target: target})
                 }
             }
+            feats.push(fbits)
+            prepared.push(opt_caps_from_feat(fbits))
         }
         built.start.push(built.to.len())
         total_out = total_w
@@ -2573,7 +2804,7 @@ priv opt_prepare_and_analyze: fn(
     }
     num_chunks: (count + PREPARE_SCAN_CHUNK - 1) /% PREPARE_SCAN_CHUNK
     cursor: Atomic<Int>.new(0)
-    ^worker_parts: opt_prepare_scan_threads(functions, glue, light, routines, count, ids, cursor, prep_workers)
+    ^worker_parts: opt_prepare_scan_threads(m.types, functions, glue, is_glue_fn, light, routines, count, ids, cursor, prep_workers)
     ^chunk_w: ([loop _ in 0..<num_chunks { -1 }])
     ^chunk_i: ([loop _ in 0..<num_chunks { -1 }])
     ^calls_total: 0
@@ -2626,7 +2857,7 @@ priv opt_prepare_and_analyze: fn(
     built.start.push(built.to.len())
     calls: ^^built
     graph_workers: threads_mod.compiler_threads_admit(threads, count, total_w, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    order: opt_finish_prepare_and_analyze(m, ^functions, ^weights, ^prepared, ^worker_parts, chunk_w, chunk_i, num_chunks, calls, ids, glue, closed, graph_workers, ^live, ^sites)
+    order: opt_finish_prepare_and_analyze(m, ^functions, ^weights, ^prepared, ^feats, ^worker_parts, chunk_w, chunk_i, num_chunks, calls, ids, glue, closed, graph_workers, ^live, ^sites)
     opt_prepare_parts_release(^worker_parts, 0)
     edges_out = ^^calls
     total_out = total_w
@@ -2634,7 +2865,7 @@ priv opt_prepare_and_analyze: fn(
     order
 }
 
-priv opt_prepare_scan_worker: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, ids: OptPassIds, cursor: Atomic<Int>) -> [OptPrepareScanPart] {
+priv opt_prepare_scan_worker: fn(types: [shared3.Type2], functions: [shared3.Function], glue: [Int], is_glue_fn: [Bool], light: [Bool], routines: [names_mod.Name], count: Int, ids: OptPassIds, cursor: Atomic<Int>) -> [OptPrepareScanPart] {
     ^out: [OptPrepareScanPart]{}
     num_chunks: (count + PREPARE_SCAN_CHUNK - 1) /% PREPARE_SCAN_CHUNK
     loop {
@@ -2642,35 +2873,38 @@ priv opt_prepare_scan_worker: fn(functions: [shared3.Function], glue: [Int], lig
         if c >= num_chunks { break }
         start: c * PREPARE_SCAN_CHUNK
         end: if start + PREPARE_SCAN_CHUNK < count { start + PREPARE_SCAN_CHUNK } else { count }
-        out.push(opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids, c))
+        out.push(opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids, c, types, is_glue_fn))
     }
     out
 }
 
-priv opt_prepare_scan_threads: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, ids: OptPassIds, cursor: Atomic<Int>, workers: Int) -> [[OptPrepareScanPart]] {
+priv opt_prepare_scan_threads: fn(types: [shared3.Type2], functions: [shared3.Function], glue: [Int], is_glue_fn: [Bool], light: [Bool], routines: [names_mod.Name], count: Int, ids: OptPassIds, cursor: Atomic<Int>, workers: Int) -> [[OptPrepareScanPart]] {
     ^done: [[OptPrepareScanPart]]{}
     if workers <= 1 {
-        done.push(opt_prepare_scan_worker(functions, glue, light, routines, count, ids, cursor))
+        done.push(opt_prepare_scan_worker(types, functions, glue, is_glue_fn, light, routines, count, ids, cursor))
         return done
     }
     left: workers /% 2
     right: workers - left
     ir_opt_prepare_scan_group: #Task(.Group) {
-        head: #Task opt_prepare_scan_threads(functions, glue, light, routines, count, ids, cursor, left)
-        rest: opt_prepare_scan_threads(functions, glue, light, routines, count, ids, cursor, right)
+        head: #Task opt_prepare_scan_threads(types, functions, glue, is_glue_fn, light, routines, count, ids, cursor, left)
+        rest: opt_prepare_scan_threads(types, functions, glue, is_glue_fn, light, routines, count, ids, cursor, right)
         done = threads_mod.compiler_threads_joined(head)
         done.extend(^^rest)
     }
     done
 }
 
-priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, start: Int, end: Int, ids: OptPassIds, chunk_idx: Int{0}) -> OptPrepareScanPart {
+priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, start: Int, end: Int, ids: OptPassIds, chunk_idx: Int{0}, types: [shared3.Type2]{[shared3.Type2]{}}, is_glue_fn: [Bool]{[Bool]{}}) -> OptPrepareScanPart {
     ^weights: [Int]{}
     ^prepared: [shared3.Capabilities]{}
+    ^feats: [U64]{}
     weights.try_reserve(end - start) !! ()
     prepared.try_reserve(end - start) !! ()
+    feats.try_reserve(end - start) !! ()
     ^total: 0
     has_glue: glue.len() > 0
+    has_types: types.len() > 0
     r_len: routines.len()
     r0: if r_len > 0 { routines[0] } else { names_mod.name_empty() }
     r1: if r_len > 1 { routines[1] } else { names_mod.name_empty() }
@@ -2686,6 +2920,16 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
     loop id in start..<end {
         if opt_program_root(functions[id]) { roots.push(id) }
         ^caps: shared3.Capabilities{}
+        ^fbits: if has_types { shared3.OPT_FEAT_VALID } else { shared3.OPT_FEAT_ZERO }
+        if has_types {
+            loop row in functions[id].slot_type {
+                kind: types[row].kind
+                if kind == .Int || kind == .Word {
+                    fbits = fbits | shared3.OPT_FEAT_INT_OR_WORD
+                    break
+                }
+            }
+        }
         in_glue: if has_glue && functions[id].source_file == empty_name && r_len > 0 {
             nm: functions[id].name
             if r_len <= 2 { nm == r0 || (r_len == 2 && nm == r1) } else { routines.contains(nm) }
@@ -2702,7 +2946,7 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
             if op == .FunctionAddress {
                 target: functions[id].a[at]
                 if target >= 0 && target < count { addresses.push(Address{caller: id, target: target}) }
-                shared3.note_op(^caps, op, target, ids.routes, ids.poll, ids.turn)
+                if !has_types { shared3.note_op(^caps, op, target, ids.routes, ids.poll, ids.turn) }
                 skip
             }
             if op == .CallIndirect {
@@ -2714,10 +2958,18 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
                 if def >= 0 && functions[id].op[def] == .FunctionAddress {
                     target: functions[id].a[def]
                     direct_patches.push(OptDirectPatch{id: id, at: at, target: target})
-                    shared3.note_op(^caps, .Call, target, ids.routes, ids.poll, ids.turn)
+                    if has_types {
+                        fbits = fbits | opt_feat_note_op(types, functions[id], at, .Call, target, ids, is_glue_fn)
+                    } else {
+                        shared3.note_op(^caps, .Call, target, ids.routes, ids.poll, ids.turn)
+                    }
                     if target >= 0 && target < count { calls.push(target) }
                 } else {
-                    shared3.note_op(^caps, op, functions[id].a[at], ids.routes, ids.poll, ids.turn)
+                    if has_types {
+                        fbits = fbits | shared3.OPT_FEAT_CALL_INDIRECT
+                    } else {
+                        shared3.note_op(^caps, op, functions[id].a[at], ids.routes, ids.poll, ids.turn)
+                    }
                 }
                 skip
             }
@@ -2728,12 +2980,20 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
                     callee: glue[row]
                     if callee >= 0 && (in_glue || loops > 0 || light[row]) {
                         glue_patches.push(OptGluePatch{id: id, at: at, callee: callee, slot: slot})
-                        shared3.note_op(^caps, .Call, callee, ids.routes, ids.poll, ids.turn)
+                        if has_types {
+                            fbits = fbits | opt_feat_note_op(types, functions[id], at, .Call, callee, ids, is_glue_fn) | shared3.OPT_FEAT_GLUE_CALL
+                        } else {
+                            shared3.note_op(^caps, .Call, callee, ids.routes, ids.poll, ids.turn)
+                        }
                         if callee >= 0 && callee < count { calls.push(callee) }
                         skip
                     }
                 }
-                shared3.note_op(^caps, op, slot, ids.routes, ids.poll, ids.turn)
+                if has_types {
+                    fbits = fbits | opt_feat_note_op(types, functions[id], at, op, slot, ids, is_glue_fn)
+                } else {
+                    shared3.note_op(^caps, op, slot, ids.routes, ids.poll, ids.turn)
+                }
                 skip
             }
             if has_glue {
@@ -2745,14 +3005,23 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
                 }
             }
             a: functions[id].a[at]
-            shared3.note_op(^caps, op, a, ids.routes, ids.poll, ids.turn)
+            if has_types {
+                fbits = fbits | opt_feat_note_op(types, functions[id], at, op, a, ids, is_glue_fn)
+            } else {
+                shared3.note_op(^caps, op, a, ids.routes, ids.poll, ids.turn)
+            }
             if op == .Call && a >= 0 && a < count { calls.push(a) }
         }
-        caps.valid = true
-        prepared.push(^^caps)
+        if has_types {
+            prepared.push(opt_caps_from_feat(fbits))
+        } else {
+            caps.valid = true
+            prepared.push(^^caps)
+        }
+        feats.push(fbits)
         call_counts.push(calls.len() - before)
     }
-    OptPrepareScanPart{chunk_idx: chunk_idx, weights: ^^weights, total: total, prepared: ^^prepared, direct_patches: ^^direct_patches, glue_patches: ^^glue_patches, call_counts: ^^call_counts, calls: ^^calls, addresses: ^^addresses, roots: ^^roots}
+    OptPrepareScanPart{chunk_idx: chunk_idx, weights: ^^weights, total: total, prepared: ^^prepared, feats: ^^feats, direct_patches: ^^direct_patches, glue_patches: ^^glue_patches, call_counts: ^^call_counts, calls: ^^calls, addresses: ^^addresses, roots: ^^roots}
 }
 
 prepare_function: fn(f: ^shared3.Function, glue: [Int], light: [Bool], routines: [names_mod.Name]) -> Int {
@@ -2948,7 +3217,10 @@ function4: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], f: ^^sha
     ^scratch: shared3.opt_scratch()
     ^may_loop: false
     wrapper: shared3.name2(m, f.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX)
-    opt_function_with(m, bodies, keys, glue, shared3.box_drop_table_empty(), ^^f, recursive, sites, options, lint, opt_pass_ids(m, options), ^scratch, ^report, ^may_loop, shared3.Capabilities{}, wrapper)
+    ^unused_feat: shared3.OPT_FEAT_ZERO
+    is_glue_fn: opt_glue_fn_flags(glue, keys.len())
+    field_range_rows: opt_field_range_rows(m)
+    opt_function_with(m, bodies, keys, glue, shared3.box_drop_table_empty(), ^^f, recursive, sites, options, lint, opt_pass_ids(m, options), field_range_rows, ^scratch, ^report, ^may_loop, shared3.Capabilities{}, wrapper, shared3.OPT_FEAT_ZERO, ^unused_feat, is_glue_fn)
 }
 
 // After inlining, allow small acyclic leaves as well as straight-line
@@ -2977,15 +3249,97 @@ priv opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
     true
 }
 
-priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}, caller_entry_wrapper: Bool{false}) -> shared3.Function {
+priv OptStopProbe: struct {
+    can_fold: Bool,
+    can_handoff: Bool,
+    can_after: Bool,
+}
+
+priv opt_stops_can_fold: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int) -> Bool {
+    if poll < 0 && turn < 0 { return false }
+    op_n: f.op.len()
+    ^polls: 0
+    ^traps: 0
+    loop at in 0..<op_n {
+        if f.op[at] != .Call { skip }
+        callee: f.a[at]
+        if callee < 0 { skip }
+        if callee == trap {
+            traps += 1
+            if polls >= 1 && traps >= 2 { return true }
+            skip
+        }
+        if callee != poll && callee != turn { skip }
+        traps += 1
+        if f.c[at] == 0 && f.dst[at] >= 0 {
+            ^nxt: at + 1
+            loop nxt < op_n && f.op[nxt] == .Nop { nxt += 1 }
+            if nxt < op_n && f.op[nxt] == .If && f.a[nxt] == f.dst[at] && f.b[nxt] < 0 {
+                polls += 1
+            }
+        }
+        if polls >= 1 && traps >= 2 { return true }
+    }
+    false
+}
+
+priv opt_stops_probe: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int) -> OptStopProbe {
+    if poll < 0 && turn < 0 { return OptStopProbe{can_fold: false, can_handoff: false, can_after: false} }
+    op_n: f.op.len()
+    ^polls: 0
+    ^traps: 0
+    ^has_end_poll: false
+    ^has_drop_poll: false
+    loop at in 0..<op_n {
+        if f.op[at] != .Call { skip }
+        callee: f.a[at]
+        if callee < 0 { skip }
+        if callee == trap {
+            traps += 1
+            skip
+        }
+        if callee != poll && callee != turn { skip }
+        traps += 1
+        if f.c[at] == 0 && f.dst[at] >= 0 {
+            ^nxt: at + 1
+            loop nxt < op_n && f.op[nxt] == .Nop { nxt += 1 }
+            if nxt < op_n && f.op[nxt] == .If && f.a[nxt] == f.dst[at] && f.b[nxt] < 0 {
+                polls += 1
+                if !has_end_poll {
+                    ^k: at - 1
+                    loop k >= 0 && (f.op[k] == .Drop || f.op[k] == .Nop) { k -= 1 }
+                    if k >= 0 && f.op[k] == .End { has_end_poll = true }
+                }
+                if !has_drop_poll && at >= 2 {
+                    ^k: at - 1
+                    loop k >= 0 && (f.op[k] == .Nop || f.op[k] == .Drop) { k -= 1 }
+                    if k >= 0 && k + 1 < at && (f.op[k] == .Call || f.op[k] == .CallIndirect) {
+                        has_drop_poll = true
+                    }
+                }
+            }
+        }
+    }
+    OptStopProbe{
+        can_fold: polls >= 1 && traps >= 2,
+        can_handoff: has_end_poll && traps >= 2,
+        can_after: has_drop_poll,
+    }
+}
+
+priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, field_range_rows: [Bool], scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities, caller_entry_wrapper: Bool, feat_in: U64, feat_out: ^U64, is_glue_fn: [Bool]) -> shared3.Function {
     level: options.level
     ^body: ^^f
     ^checking: options.verify && shared3.lint2(m, lint, body, "prepare", ^report)
-    ^caps: if prepared.valid { prepared.copy() } else { shared3.capabilities(body, pass_ids.routes, pass_ids.poll, pass_ids.turn) }
+    ^feat: if (feat_in & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO { feat_in } else { opt_feat_scan(m.types, body, pass_ids, is_glue_fn) }
+    ^caps: if (feat_in & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO && prepared.valid { prepared.copy() } else { opt_caps_from_feat(feat) }
     if caps.direct && caps.loops && enabled2(options, "unique") {
         hoisted: shared3.opt_hoist_unique(m, ^body, keys, ^report.steps)
         report.unique_hoisted += hoisted
-        if hoisted > 0 { caps = shared3.capabilities(body, pass_ids.routes, pass_ids.poll, pass_ids.turn) }
+        if hoisted > 0 {
+            feat = opt_feat_scan(m.types, body, pass_ids, is_glue_fn)
+            caps = opt_caps_from_feat(feat)
+        }
         if checking { checking = shared3.lint2(m, lint, body, "unique", ^report) }
     }
     // `small`, and a cold body (ir_opt_mark_cold), keep inlining to O1's:
@@ -2994,24 +3348,31 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     inline_level: if options.small || body.cold { 1 } else { level }
     ^out: ^^body
     if caps.direct && options.inline != .Marked {
-        if shared3.auto(m, bodies, ^out, recursive, sites, inline_level >= 2 && enabled2(options, "once"), inline_level, ^report, pass_ids.poll, pass_ids.push_allocator, pass_ids.push_arena, "", true, caller_entry_wrapper) {
-            caps = shared3.capabilities(out, pass_ids.routes, pass_ids.poll, pass_ids.turn)
+        if shared3.auto_feat(m, bodies, ^out, recursive, sites, inline_level >= 2 && enabled2(options, "once"), inline_level, ^report, pass_ids.poll, pass_ids.push_allocator, pass_ids.push_arena, "", true, caller_entry_wrapper, ^feat) {
+            if (feat & shared3.OPT_FEAT_VALID) == shared3.OPT_FEAT_ZERO {
+                feat = opt_feat_scan(m.types, out, pass_ids, is_glue_fn)
+            }
+            caps = opt_caps_from_feat(feat)
         }
     }
     if checking { checking = shared3.lint2(m, lint, out, "inline", ^report) }
-    if caps.direct && enabled2(options, "glue") {
+    if (feat & shared3.OPT_FEAT_GLUE_CALL) != shared3.OPT_FEAT_ZERO && enabled2(options, "glue") {
         shared3.drops_with(^out, glue)
         if checking { checking = shared3.lint2(m, lint, out, "glue", ^report) }
     }
     // Polls fold before simplify: a folded poll inside an inlined body takes
     // its stop edge along, so simplify can unwrap the Block that edge left.
     stops: enabled2(options, "stops")
-    if stops && caps.stops {
+    if stops && caps.stops && (feat & shared3.OPT_FEAT_CTRL) != shared3.OPT_FEAT_ZERO && opt_stops_can_fold(out, pass_ids.poll, pass_ids.trap, pass_ids.turn) {
         shared3.opt_fold_polls_with(^out, m, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.widen)
         if checking { checking = shared3.lint2(m, lint, out, "polls", ^report) }
     }
     effect_specialized: caps.push && caps.find && level >= 1 && enabled2(options, "effect") && shared3.opt_effect_context(m, ^out) > 0
-    if effect_specialized && checking { checking = shared3.lint2(m, lint, out, "effect", ^report) }
+    if effect_specialized {
+        feat = opt_feat_scan(m.types, out, pass_ids, is_glue_fn)
+        caps = opt_caps_from_feat(feat)
+        if checking { checking = shared3.lint2(m, lint, out, "effect", ^report) }
+    }
     // A rewrite invalidates the analyses but not their backing storage.
     scratch.converge = level != 1 || effect_specialized
     scratch.effect = effect_specialized
@@ -3019,14 +3380,17 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     small_budget: level == 1 && !effect_specialized && !caps.loops && !caps.find && !caps.push
     leaf: small_budget && !caps.direct && !caps.stack && !caps.boxes && !caps.finish
     tiny_input: small_budget && opt_tiny(out, leaf)
-    shared3.with2(m, ^out, ^scratch, ^report, tiny_input)
+    shared3.with2(m, ^out, ^scratch, ^report, tiny_input, feat)
     if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
     if effect_specialized && options.inline != .Marked {
-        if shared3.auto(m, bodies, ^out, recursive, sites, inline_level >= 2 && enabled2(options, "once"), inline_level, ^report, pass_ids.poll, pass_ids.push_allocator, pass_ids.push_arena, "", true, caller_entry_wrapper) {
-            caps = shared3.capabilities(out, pass_ids.routes, pass_ids.poll, pass_ids.turn)
+        if shared3.auto_feat(m, bodies, ^out, recursive, sites, inline_level >= 2 && enabled2(options, "once"), inline_level, ^report, pass_ids.poll, pass_ids.push_allocator, pass_ids.push_arena, "", true, caller_entry_wrapper, ^feat) {
+            if (feat & shared3.OPT_FEAT_VALID) == shared3.OPT_FEAT_ZERO {
+                feat = opt_feat_scan(m.types, out, pass_ids, is_glue_fn)
+            }
+            caps = opt_caps_from_feat(feat)
             scratch.facts_fresh = false
             if checking { checking = shared3.lint2(m, lint, out, "inline", ^report) }
-            shared3.with2(m, ^out, ^scratch, ^report)
+            shared3.with2(m, ^out, ^scratch, ^report, false, feat)
             if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
         }
     }
@@ -3036,9 +3400,10 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     ^box_frame_used: 0
     if caps.boxes && level >= 1 && enabled2(options, "localbox") && shared3.opt_local_boxes(m, ^out, ^box_notes, ^box_frame_used, box_drops) > 0 {
         caps.stack = true
+        feat = feat | shared3.OPT_FEAT_STACK_ADDR | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_OFFSET | shared3.OPT_FEAT_SINK_USE | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD | shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_CONST
         scratch.facts_fresh = false
         if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
-        shared3.with2(m, ^out, ^scratch, ^report)
+        shared3.with2(m, ^out, ^scratch, ^report, false, feat)
         if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
     }
     // The builder pass before scalar replacement: a text builder is a value
@@ -3047,15 +3412,16 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     // back to the storage before each push, and the builder pass would no
     // longer find the sink's shape.
     if caps.finish && caps.length && level >= 1 && enabled2(options, "builder") && shared3.opt_builders(m, ^out) > 0 {
+        feat = feat | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_SINK_USE | shared3.OPT_FEAT_CONST | shared3.OPT_FEAT_CTRL | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD
         scratch.facts_fresh = false
         if checking { checking = shared3.lint2(m, lint, out, "builder", ^report) }
-        shared3.with2(m, ^out, ^scratch, ^report)
+        shared3.with2(m, ^out, ^scratch, ^report, false, feat)
         if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
     }
     // Scalar replacement runs from O1 (an aggregate an inlined call returns
     // lives in registers there too); its loans (`promote`) wait for O2: the
     // fields' trips to the storage around each loan grow the code.
-    if caps.stack && level >= 1 && enabled2(options, "scalar") && out.op.contains(shared3.Op2.StackAddress) {
+    if caps.stack && level >= 1 && enabled2(options, "scalar") {
         if !scratch.facts_fresh {
             shared3.facts_refill(out, ^scratch.facts)
             scratch.facts_fresh = true
@@ -3063,8 +3429,10 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         replaced: shared3.replace2(m, ^out, scratch.facts, level >= 2 && enabled2(options, "promote"))
         report.aggregates_replaced += replaced
         if replaced > 0 {
+            feat = feat | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_SINK_USE
+            if (feat & shared3.OPT_FEAT_INT_OR_WORD) != shared3.OPT_FEAT_ZERO { feat = feat | shared3.OPT_FEAT_CMP_OR_CHECKED }
             scratch.facts_fresh = false
-            shared3.with2(m, ^out, ^scratch, ^report)
+            shared3.with2(m, ^out, ^scratch, ^report, false, feat)
         }
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
         // A List's header or a local struct is in registers now, so its
@@ -3073,9 +3441,10 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         if replaced > 0 && caps.boxes && enabled2(options, "localbox") {
             box_notes = [String]{}
             if shared3.opt_local_boxes(m, ^out, ^box_notes, ^box_frame_used, box_drops) > 0 {
+                feat = feat | shared3.OPT_FEAT_STACK_ADDR | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_OFFSET | shared3.OPT_FEAT_SINK_USE | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD | shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_CONST
                 scratch.facts_fresh = false
                 if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
-                shared3.with2(m, ^out, ^scratch, ^report)
+                shared3.with2(m, ^out, ^scratch, ^report, false, feat)
                 if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
                 new_boxes = true
             }
@@ -3090,22 +3459,25 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
             second: shared3.replace2(m, ^out, scratch.facts, new_boxes && level >= 2 && enabled2(options, "promote"))
             report.aggregates_replaced += second
             if second > 0 {
+                feat = feat | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD | shared3.OPT_FEAT_MEM_OR_ADDR | shared3.OPT_FEAT_SINK_USE
+                if (feat & shared3.OPT_FEAT_INT_OR_WORD) != shared3.OPT_FEAT_ZERO { feat = feat | shared3.OPT_FEAT_CMP_OR_CHECKED }
                 scratch.facts_fresh = false
-                shared3.with2(m, ^out, ^scratch, ^report)
+                shared3.with2(m, ^out, ^scratch, ^report, false, feat)
             }
             if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
         }
     }
     if box_notes.len() > 0 { foundation.compiler_transfer_rows<String>(^report.steps, ^box_notes) }
-    if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && opt_has_loop_wrap_mul(m, out) {
+    if caps.loops && (feat & shared3.OPT_FEAT_WRAP_WORD_MUL) != shared3.OPT_FEAT_ZERO && level >= 1 && enabled2(options, "strength") && opt_has_loop_wrap_mul(m, out) {
         if !scratch.facts_fresh {
             shared3.facts_refill(out, ^scratch.facts)
             scratch.facts_fresh = true
         }
         if shared3.opt_strength(m, ^out, scratch.facts) > 0 {
+            feat = feat | shared3.OPT_FEAT_SINK_PROD | shared3.OPT_FEAT_COMMON | shared3.OPT_FEAT_CONST
             scratch.facts_fresh = false
             if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
-            shared3.with2(m, ^out, ^scratch, ^report)
+            shared3.with2(m, ^out, ^scratch, ^report, false, feat)
             if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
         }
     }
@@ -3122,10 +3494,12 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         // (ir_opt_version_function).
         ^ssa_done: false
         ^wanted: Bool?{None}
-        if tiny {
+        no_range_ops: (feat & shared3.OPT_FEAT_CMP_OR_CHECKED) == shared3.OPT_FEAT_ZERO || (feat & shared3.OPT_FEAT_INT_OR_WORD) == shared3.OPT_FEAT_ZERO
+        facts_before: report.int_facts
+        if tiny || no_range_ops {
             wanted = Val(false)
         } else if !out.cold && enabled2(options, "version") && enabled2(options, "range") && enabled2(options, "ssa") {
-            ranges: opt_range_wanted(m, out, pass_ids, scratch.converge)
+            ranges: opt_range_wanted(m, out, pass_ids, field_range_rows, scratch.converge)
             wanted = Val(ranges)
             if ranges && may_loop && out.op.contains(shared3.Op2.Loop) {
                 if !scratch.facts_fresh {
@@ -3150,35 +3524,49 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
             // Resolve `wanted` using pre-interned route IDs so `opt_ssa_with`
             // never pays 5 NameTable hash lookups per function.
             if wanted == None && enabled2(options, "range") {
-                wanted = Val(opt_range_wanted(m, out, pass_ids, scratch.converge))
+                wanted = Val(opt_range_wanted(m, out, pass_ids, field_range_rows, scratch.converge))
             }
-            if opt_ssa_with(m, ^out, options, lint, ^report, ^scratch, wanted, pass_ids.poll, pass_ids.trap, pass_ids.turn, scratch.converge, caps.stops || effect_specialized, Val(pass_ids)) {
-                scratch.facts_fresh = false
+            if (wanted ?? false) || options.verify || options.stress {
+                if opt_ssa_with(m, ^out, options, lint, ^report, ^scratch, wanted, pass_ids.poll, pass_ids.trap, pass_ids.turn, scratch.converge, caps.stops || effect_specialized, Val(pass_ids), feat, field_range_rows) {
+                    scratch.facts_fresh = false
+                }
+                if checking {
+                    checking = report.lint.len() == before && shared3.lint2(m, lint, out, "ssa", ^report)
+                }
             }
-            if checking {
-                checking = report.lint.len() == before && shared3.lint2(m, lint, out, "ssa", ^report)
-            }
+        }
+        if report.int_facts > facts_before {
+            feat = feat | shared3.OPT_FEAT_CONST | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_SINK_PROD
+            if (feat & shared3.OPT_FEAT_MUL_DIV) != shared3.OPT_FEAT_ZERO { feat = feat | shared3.OPT_FEAT_WRAP_WORD_MUL }
         }
     }
     // Polls fold again once the other passes have run: what they removed
     // between two polls (inlined bodies' Blocks and stop edges, aggregate
     // copies) kept the earlier one from folding.
-    if stops && caps.stops {
-        shared3.opt_fold_polls_with(^out, m, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.widen)
-        if checking { checking = shared3.lint2(m, lint, out, "polls", ^report) }
-        // After Simplify, which would unwrap a Block whose stop edges no
-        // longer branch.
-        shared3.hand_off_with(^out, m, pass_ids.poll, pass_ids.trap, pass_ids.turn)
-        if checking { checking = shared3.lint2(m, lint, out, "handoff", ^report) }
-        shared3.after_calls_with(^out, m, keys, pass_ids.poll, pass_ids.turn)
-        if checking { checking = shared3.lint2(m, lint, out, "stops", ^report) }
-        scratch.facts_fresh = false
+    if stops && caps.stops && (feat & shared3.OPT_FEAT_CTRL) != shared3.OPT_FEAT_ZERO {
+        probe: opt_stops_probe(out, pass_ids.poll, pass_ids.trap, pass_ids.turn)
+        if probe.can_fold || probe.can_handoff || probe.can_after {
+            if probe.can_fold {
+                shared3.opt_fold_polls_with(^out, m, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.widen)
+                if checking { checking = shared3.lint2(m, lint, out, "polls", ^report) }
+            }
+            // After Simplify, which would unwrap a Block whose stop edges no
+            // longer branch.
+            if probe.can_fold || probe.can_handoff {
+                shared3.hand_off_with(^out, m, pass_ids.poll, pass_ids.trap, pass_ids.turn)
+                if checking { checking = shared3.lint2(m, lint, out, "handoff", ^report) }
+            }
+            shared3.after_calls_with(^out, m, keys, pass_ids.poll, pass_ids.turn)
+            if checking { checking = shared3.lint2(m, lint, out, "stops", ^report) }
+            scratch.facts_fresh = false
+        }
     }
     // Last: every pass before may leave an address sum away from its access.
-    if enabled2(options, "sink") {
+    if enabled2(options, "sink") && (feat & shared3.OPT_FEAT_SINK_PROD) != shared3.OPT_FEAT_ZERO && (feat & shared3.OPT_FEAT_SINK_USE) != shared3.OPT_FEAT_ZERO {
         ^_: shared3.opt_sink_addresses_with(m, keys, ^out, ^scratch.facts, scratch.facts_fresh)
         if checking { ^_: shared3.lint2(m, lint, out, "sink", ^report) }
     }
+    feat_out = feat
     out
 }
 
@@ -3226,12 +3614,12 @@ priv opt_count_traps: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int) -
     count
 }
 
-priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, scratch: ^shared3.OptScratch, wanted: Bool?, poll: Int{-3}, trap: Int{-3}, turn: Int{-3}, simplified: Bool{false}, has_stops: Bool{true}, pass_ids: OptPassIds?{None}) -> Bool {
+priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, scratch: ^shared3.OptScratch, wanted: Bool?, poll: Int{-3}, trap: Int{-3}, turn: Int{-3}, simplified: Bool{false}, has_stops: Bool{true}, pass_ids: OptPassIds?{None}, feat_in: U64{shared3.OPT_FEAT_ZERO}, field_range_rows: [Bool]{[Bool]{}}) -> Bool {
     if f.op.len() == 0 { return false }
     ranges: enabled2(options, "range") && (wanted ?? shared3.range_wanted(m, f))
     if !ranges && !options.verify && !options.stress { return false }
     before_shape: if simplified && ranges { opt_ssa_shape(m, f) } else { SsaShape{nops: -1, consts: 0, moves: 0, divs: 0, word_wraps: 0} }
-    facts: opt_ssa_facts_with(m, ^f, options, lint, ^report, ^scratch.ssa, false, Val(ranges), poll, trap, turn, has_stops, pass_ids)
+    facts: opt_ssa_facts_with(m, ^f, options, lint, ^report, ^scratch.ssa, false, Val(ranges), poll, trap, turn, has_stops, pass_ids, field_range_rows)
     if facts <= 0 {
         return options.stress
     }
@@ -3245,8 +3633,13 @@ priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.
         }
     }
     // The comparisons the ranges decided leave constant branches and Nops.
+    ssa_feat: if (feat_in & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO {
+        feat_in | shared3.OPT_FEAT_CONST | shared3.OPT_FEAT_COPY_OR_MOVE | shared3.OPT_FEAT_NOP
+    } else {
+        shared3.OPT_FEAT_ZERO
+    }
     folded: report.branches_folded
-    shared3.with2(m, ^f, ^scratch, ^report)
+    shared3.with2(m, ^f, ^scratch, ^report, false, ssa_feat)
     // A folded branch can leave one write where a phi merged one per arm (a
     // range loop's test once its step's sign is decided), so the comparison
     // is the value tested: one more round on a fresh form when rewritable ops
@@ -3255,7 +3648,7 @@ priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.
         return true
     }
     if !options.verify && !options.stress {
-        still_wanted: if pass_ids == .Val(pids) { opt_range_wanted(m, f, pids, simplified) } else { shared3.range_wanted(m, f) }
+        still_wanted: if pass_ids == .Val(pids) { opt_range_wanted(m, f, pids, field_range_rows, simplified) } else { shared3.range_wanted(m, f) }
         if !still_wanted { return true }
     }
     shared3.rebuild(f, ^scratch.ssa)
@@ -3268,7 +3661,7 @@ priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.
     if more > 0 {
         after2: opt_ssa_shape(m, f)
         if after2.nops != before2.nops || after2.consts != before2.consts || after2.moves != before2.moves || after2.divs != before2.divs || after2.word_wraps != before2.word_wraps {
-            shared3.with2(m, ^f, ^scratch, ^report)
+            shared3.with2(m, ^f, ^scratch, ^report, false, ssa_feat)
         }
     }
     true
@@ -3284,7 +3677,7 @@ ssa_facts: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options,
     opt_ssa_facts_with(m, ^f, options, lint, ^report, ^s, loops_only, wanted)
 }
 
-priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, s: ^shared3.Ssa, loops_only: Bool, wanted: Bool?, poll_in: Int{-3}, trap_in: Int{-3}, turn_in: Int{-3}, has_stops: Bool{true}, pass_ids: OptPassIds?{None}) -> Int {
+priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, s: ^shared3.Ssa, loops_only: Bool, wanted: Bool?, poll_in: Int{-3}, trap_in: Int{-3}, turn_in: Int{-3}, has_stops: Bool{true}, pass_ids: OptPassIds?{None}, field_range_rows: [Bool]{[Bool]{}}) -> Int {
     if f.op.len() == 0 { return 0 }
     if loops_only && !f.op.contains(shared3.Op2.Loop) { return 0 }
     ranges: enabled2(options, "range") && (wanted ?? shared3.range_wanted(m, f))
@@ -3301,7 +3694,7 @@ priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: sh
     // form (skipped on fast O0 or when no rewritable ops remain).
     quiet: if options.stress || options.verify { 0 } else { s.points_gone }
     if !loops_only && facts > 0 && traps > 0 && opt_count_traps(f, poll, trap, turn) + quiet < traps {
-        still: if options.verify || options.stress { true } else if pass_ids == .Val(pids) { opt_range_wanted(m, f, pids) } else { shared3.range_wanted(m, f) }
+        still: if options.verify || options.stress { true } else if pass_ids == .Val(pids) { opt_range_wanted(m, f, pids, field_range_rows) } else { shared3.range_wanted(m, f) }
         if still {
             shared3.rebuild(f, ^s)
             if !ssa_valid(m, f, s, options, ^report) { return -1 }
@@ -3595,7 +3988,7 @@ priv opt_published_release: fn(parts: ^[[Shared<Published>]], at: Int) {
 // A function is published before its last dependent edge is released.
 // Each ID is pushed once, so the ready stacks cannot suffer ABA. No worker
 // holds a body guard during optimization or waits for a dependency level.
-scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: ^^shared3.BoxDropTable, order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int], kept: ^function_store.KeptFunctions) {
+scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], is_glue_fn: ^^[Bool], box_drops: ^^shared3.BoxDropTable, order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], prepared_feats: ^^[U64], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int], feat_out: ^[U64], kept: ^function_store.KeptFunctions) {
     count: functions.len()
     if count == 0 { return }
     ^lent: opt_keep(m, functions, options, workers, ^kept)
@@ -3616,6 +4009,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     }
     ^published: [Shared<Published>]{}
     ^fast_meta: [shared3.FastMeta]{}
+    ^fast_feat: [shared3.FastFeat]{}
     // Closed programs publish only live rows. Park other bodies on a
     // stack, restoring their original IDs without allocating shared cells.
     ^parked: [shared3.Function]{}
@@ -3628,7 +4022,11 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
         parked.try_reserve(count - active) !! ()
         published.try_reserve(active) !! ()
         fast_meta.try_reserve(active) !! ()
-        loop _ in 0..<active { fast_meta.push(shared3.FastMeta{bits: 0}) }
+        fast_feat.try_reserve(active) !! ()
+        loop _ in 0..<active {
+            fast_meta.push(shared3.FastMeta{bits: 0})
+            fast_feat.push(shared3.FastFeat{bits: 0})
+        }
         if bw <= 1 {
             loop functions.len() > 0 {
                 body: functions.pop() ?? break
@@ -3673,14 +4071,18 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     }
     queue: threads_mod.compiler_threads_taken(^queue_box)
     pass_ids: opt_pass_ids(m, options)
+    field_range_rows: opt_field_range_rows(m)
     ^flow: Flow{
         prepared: ^^prepared,
+        prepared_feats: ^^prepared_feats,
+        is_glue_fn: ^^is_glue_fn,
         view: shared3.lend2(^m),
-        bodies: shared3.Cells{slot: ^^slot, cells: [Shared<[shared3.Function]>]{}, published: ^^published, fast_meta: ^^fast_meta},
+        bodies: shared3.Cells{slot: ^^slot, cells: [Shared<[shared3.Function]>]{}, published: ^^published, fast_meta: ^^fast_meta, fast_feat: ^^fast_feat},
         box_drops: ^^box_drops,
         sites: ^^sites,
         lint: ^^lint,
         pass_ids: pass_ids,
+        field_range_rows: ^^field_range_rows,
     }
     ^sched_report: shared3.report2(options.level)
     ^all_inline_ranks: [Int]{}
@@ -3715,6 +4117,16 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     shared3.lend_into(^m, ^flow.view)
     if lent.on { kept.store = replace(^lent.store, incremental_x64.IRX64IncStore{}) }
     tw: if active >= 4096 && workers > 1 { if workers > 16 { 16 } else { workers } } else { 1 }
+    feat_out.clear()
+    feat_out.try_reserve(count) !! ()
+    loop id in 0..<count {
+        idx: flow.bodies.slot[id]
+        if idx < 0 {
+            feat_out.push(shared3.OPT_FEAT_ZERO)
+        } else {
+            feat_out.push(U64{flow.bodies.fast_feat[idx].bits.load()})
+        }
+    }
     if tw <= 1 {
         loop id in 0..<count {
             idx: flow.bodies.slot[id]
@@ -3833,12 +4245,15 @@ priv opt_kept_again: fn(lent: Kept, key: String, pack: ^incremental_x64.IRX64Inc
 // Immutable inputs shared by the workers; only publication cells change.
 Flow: struct {
     prepared: [shared3.Capabilities],
+    prepared_feats: [U64],
+    is_glue_fn: [Bool],
     view: shared3.Module,
     bodies: shared3.Cells,
     box_drops: shared3.BoxDropTable,
     sites: [Int],
     lint: shared3.Context2,
     pass_ids: OptPassIds,
+    field_range_rows: [Bool],
 }
 
 priv OptNode: struct {
@@ -3900,9 +4315,10 @@ priv opt_published_take: fn(cell: Shared<Published>) -> shared3.Function {
     threads_mod.compiler_threads_taken(^permit.value.body)
 }
 
-priv opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary, result: ^^[Int]) {
+priv opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary, result: ^^[Int], feat: U64{shared3.OPT_FEAT_ZERO}) {
     ^permit: cell.guard_edit()
     permit.value.result = result
+    permit.value.feat = feat
     permit.value.body.push(body)
     permit.value.summary = summary.copy()
 }
@@ -3976,15 +4392,20 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], is_wrapper: [Bool], glue: 
             hits += 1
             if answer.loops { loop_ids.push(id) }
             result: [Int]{answer.result_a, answer.result_b}
+            hit_feat: opt_feat_scan(flow.view.types, answer.body, flow.pass_ids, flow.is_glue_fn)
+            flow.bodies.fast_feat[idx].bits.store(Int{hit_feat})
             if first < limit {
                 flow.bodies.fast_meta[idx].bits.store(shared3.opt_fast_meta_pack(answer.body, answer.summary))
             }
-            opt_publish(flow.bodies.published[idx], ^^answer.body, answer.summary, result)
+            opt_publish(flow.bodies.published[idx], ^^answer.body, answer.summary, result, hit_feat)
         } else {
             ^may_loop: false
-            optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id], wrapper)
+            ^final_feat: shared3.OPT_FEAT_ZERO
+            in_feat: if id < flow.prepared_feats.len() { flow.prepared_feats[id] } else { shared3.OPT_FEAT_ZERO }
+            optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, flow.field_range_rows, ^scratch, ^part_report, ^may_loop, flow.prepared[id], wrapper, in_feat, ^final_feat, flow.is_glue_fn)
             ^packed_meta: 0
-            summary: if first < limit { shared3.opt_callee_summary_pack(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap, flow.pass_ids.last_owner, flow.pass_ids.unique_helper, ^packed_meta) } else { shared3.opt_callee_summary_none() }
+            need_summary: first < limit && options.inline != .Marked && !recursive[id]
+            summary: if need_summary { shared3.opt_callee_summary_pack(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap, flow.pass_ids.last_owner, flow.pass_ids.unique_helper, ^packed_meta) } else { shared3.opt_callee_summary_none() }
             loops: may_loop && optimized.op.contains(shared3.Op2.Loop)
             if loops { loop_ids.push(id) }
             ^result: [Int]{}
@@ -4003,10 +4424,11 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], is_wrapper: [Bool], glue: 
                     if !scratch.effect && function_store.kept_entry(lent.rows, words, summary, loops, result) == .Val(entry) { incremental_x64.x64_inc_pack_add(^pack, key, entry) }
                 }
             }
-            if first < limit {
+            flow.bodies.fast_feat[idx].bits.store(Int{final_feat})
+            if need_summary {
                 flow.bodies.fast_meta[idx].bits.store(packed_meta)
             }
-            opt_publish(flow.bodies.published[idx], ^^optimized, summary, result)
+            opt_publish(flow.bodies.published[idx], ^^optimized, summary, result, final_feat)
         }
         loop edge in first..<limit {
             caller: queue.callers[edge]
@@ -4840,6 +5262,7 @@ priv opt_int_calls_find_worker: fn(
     bounds: call_ranges.CallBounds,
     inline_ret: [Bool],
     live: [Bool],
+    feat_masks: [U64],
     to_i64: Int,
     from_i64: Int,
     clone: Int,
@@ -4849,6 +5272,7 @@ priv opt_int_calls_find_worker: fn(
 ) -> [IntCallsFindChunk] {
     ^out: [IntCallsFindChunk]{}
     count: functions.len()
+    use_masks: feat_masks.len() == count
     num_chunks: (count + INT_CALLS_FIND_CHUNK - 1) /% INT_CALLS_FIND_CHUNK
     loop {
         c: cursor.add(1)
@@ -4859,9 +5283,14 @@ priv opt_int_calls_find_worker: fn(
         ^weights: [Int]{}
         loop id in start..<end {
             if id < live.len() && !live[id] { skip }
+            if use_masks {
+                fm: feat_masks[id]
+                if (fm & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO && ((fm & shared3.OPT_FEAT_CMP_OR_CHECKED) == shared3.OPT_FEAT_ZERO || (fm & shared3.OPT_FEAT_INT_OR_WORD) == shared3.OPT_FEAT_ZERO) { skip }
+            }
             if !opt_int_calls_wanted_fast(m, functions[id], bounds, inline_ret, id, to_i64, from_i64, clone, fixed, native) { skip }
             ops: functions[id].op.len()
-            w: if ops >= 128 && functions[id].op.contains(shared3.Op2.Loop) { 1 + ops * 8 } else { 1 + ops }
+            has_loop: if use_masks && (feat_masks[id] & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO { (feat_masks[id] & shared3.OPT_FEAT_LOOP) != shared3.OPT_FEAT_ZERO } else { functions[id].op.contains(shared3.Op2.Loop) }
+            w: if ops >= 128 && has_loop { 1 + ops * 8 } else { 1 + ops }
             ids.push(id)
             weights.push(w)
         }
@@ -4878,6 +5307,7 @@ priv opt_int_calls_find_threads: fn(
     bounds: call_ranges.CallBounds,
     inline_ret: [Bool],
     live: [Bool],
+    feat_masks: [U64],
     to_i64: Int,
     from_i64: Int,
     clone: Int,
@@ -4888,12 +5318,12 @@ priv opt_int_calls_find_threads: fn(
 ) -> [[IntCallsFindChunk]] {
     ^done: [[IntCallsFindChunk]]{}
     if workers <= 1 {
-        done.push(opt_int_calls_find_worker(m, functions, bounds, inline_ret, live, to_i64, from_i64, clone, fixed, native, cursor))
+        done.push(opt_int_calls_find_worker(m, functions, bounds, inline_ret, live, feat_masks, to_i64, from_i64, clone, fixed, native, cursor))
         return done
     }
     ir_opt_int_calls_find_group: #Task(.Group) {
-        head: #Task opt_int_calls_find_worker(m, functions, bounds, inline_ret, live, to_i64, from_i64, clone, fixed, native, cursor)
-        rest: opt_int_calls_find_threads(m, functions, bounds, inline_ret, live, to_i64, from_i64, clone, fixed, native, cursor, workers - 1)
+        head: #Task opt_int_calls_find_worker(m, functions, bounds, inline_ret, live, feat_masks, to_i64, from_i64, clone, fixed, native, cursor)
+        rest: opt_int_calls_find_threads(m, functions, bounds, inline_ret, live, feat_masks, to_i64, from_i64, clone, fixed, native, cursor, workers - 1)
         done.try_reserve(workers) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -4949,8 +5379,9 @@ priv opt_int_calls_run_threads: fn(m: shared3.Module, bounds: call_ranges.CallBo
     done
 }
 
-priv opt_int_calls_apply: fn(m: ^shared3.Module, functions: ^[shared3.Function], bounds: call_ranges.CallBounds, live: [Bool], options: shared3.Options, entry_lint: shared3.Context2, threads: threads_mod.CompilerThreads, workers: Int, report: ^shared3.Report) {
+priv opt_int_calls_apply: fn(m: ^shared3.Module, functions: ^[shared3.Function], bounds: call_ranges.CallBounds, live: [Bool], feat_masks: [U64], options: shared3.Options, entry_lint: shared3.Context2, threads: threads_mod.CompilerThreads, workers: Int, report: ^shared3.Report) {
     count: functions.len()
+    use_masks: feat_masks.len() == count
     o2: options.level >= 2
     to_i64: shared3.interned_name(m, "jet_int_owned_to_i64") ?? -2
     from_i64: shared3.interned_name(m, "jet_int_owned_from_i64") ?? -2
@@ -4966,6 +5397,10 @@ priv opt_int_calls_apply: fn(m: ^shared3.Module, functions: ^[shared3.Function],
         ^form: shared3.empty2()
         loop id in 0..<count {
             if id < live.len() && !live[id] { skip }
+            if use_masks {
+                fm: feat_masks[id]
+                if (fm & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO && ((fm & shared3.OPT_FEAT_CMP_OR_CHECKED) == shared3.OPT_FEAT_ZERO || (fm & shared3.OPT_FEAT_INT_OR_WORD) == shared3.OPT_FEAT_ZERO) { skip }
+            }
             if !opt_int_calls_wanted_fast(m, functions[id], bounds, inline_ret, id, to_i64, from_i64, clone, fixed, native) { skip }
             shared3.rebuild(functions[id], ^form)
             if !ssa_valid(m, functions[id], form, options, ^report) { break }
@@ -4978,7 +5413,7 @@ priv opt_int_calls_apply: fn(m: ^shared3.Module, functions: ^[shared3.Function],
     ^lent: shared3.lend2(^m)
     num_find_chunks: (count + INT_CALLS_FIND_CHUNK - 1) /% INT_CALLS_FIND_CHUNK
     find_cursor: Atomic<Int>.new(0)
-    found_parts: opt_int_calls_find_threads(lent, functions, bounds, inline_ret, live, to_i64, from_i64, clone, fixed, native, find_cursor, workers)
+    found_parts: opt_int_calls_find_threads(lent, functions, bounds, inline_ret, live, feat_masks, to_i64, from_i64, clone, fixed, native, find_cursor, workers)
     ^chunk_w: ([loop _ in 0..<num_find_chunks { -1 }])
     ^chunk_i: ([loop _ in 0..<num_find_chunks { -1 }])
     ^wanted_total: 0
@@ -5112,19 +5547,22 @@ priv opt_rec_dirty_ranges: fn(calls: shared3.Calls, recursive: [Bool], bounds: [
     done
 }
 
-priv opt_invalidate_recursive_prepared: fn(calls: shared3.Calls, recursive: [Bool], workers: Int, prepared: ^[shared3.Capabilities]) {
+priv opt_invalidate_recursive_prepared: fn(calls: shared3.Calls, recursive: [Bool], workers: Int, prepared: ^[shared3.Capabilities], feats: ^[U64]) {
     n: prepared.len()
+    has_feats: feats.len() == n
     if n == 0 || !recursive.contains(true) { return }
     if workers <= 1 || n < 4096 {
         loop id in 0..<n {
-            if !prepared[id].valid { skip }
+            if !prepared[id].valid && (!has_feats || feats[id] == shared3.OPT_FEAT_ZERO) { skip }
             if recursive[id] {
                 prepared[id].valid = false
+                if has_feats { feats[id] = shared3.OPT_FEAT_ZERO }
                 skip
             }
             loop k in calls.start[id]..<calls.start[id + 1] {
                 if recursive[calls.to[k]] {
                     prepared[id].valid = false
+                    if has_feats { feats[id] = shared3.OPT_FEAT_ZERO }
                     break
                 }
             }
@@ -5134,7 +5572,10 @@ priv opt_invalidate_recursive_prepared: fn(calls: shared3.Calls, recursive: [Boo
     bounds: [loop i in 0..<(workers + 1) { (n * i) /% workers }]
     parts: opt_rec_dirty_ranges(calls, recursive, bounds, 0, workers)
     loop p in 0..<parts.len() {
-        loop id in parts[p] { prepared[id].valid = false }
+        loop id in parts[p] {
+            prepared[id].valid = false
+            if has_feats { feats[id] = shared3.OPT_FEAT_ZERO }
+        }
     }
 }
 
@@ -5403,11 +5844,13 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
         threads_mod.compiler_threads_admit(threads, fn_count, small_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     }
     glue: if enabled2(options, "glue") { ^^glue_all } else { [Int]{} }
+    is_glue_fn: opt_glue_fn_flags(glue, fn_count)
     light: opt_light_table(m, functions, glue, prep_workers)
     box_drops: box_drop_table(m, functions, glue, light, prep_workers)
     routines: routines2(m)
     ^edges: Calls{start: [Int]{}, to: [Int]{}}
     ^prepared: [Capabilities]{}
+    ^prepared_feats: [U64]{}
     ^weights: [Int]{}
     ^total: 0
     ids: opt_pass_ids(m, options)
@@ -5418,7 +5861,7 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
     ^live: [Bool]{}
     ^sites: [Int]{}
     ^direct_calls_added: 0
-    order: opt_prepare_and_analyze(m, ^functions, ^weights, ^total, glue, light, routines, prep_workers, threads, ^edges, ids, closed, ^prepared, ^live, ^sites, ^direct_calls_added)
+    order: opt_prepare_and_analyze(m, ^functions, ^weights, ^total, glue, is_glue_fn, light, routines, prep_workers, threads, ^edges, ids, closed, ^prepared, ^prepared_feats, ^live, ^sites, ^direct_calls_added)
     report.direct_calls += direct_calls_added
     workers: threads_mod.compiler_threads_admit(threads, fn_count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     calls: ^^edges
@@ -5429,7 +5872,7 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
     }
     // Accumulation can rewrite recursive bodies. Entry can splice a
     // recursive guard into any direct caller. Invalidate before either.
-    opt_invalidate_recursive_prepared(calls, order.recursive, workers, ^prepared)
+    opt_invalidate_recursive_prepared(calls, order.recursive, workers, ^prepared, ^prepared_feats)
     if trace_sink == .Val(sink) { sink.end("ir.opt.prepare_calls", fn_count) }
     // Before `entry`, whose guard then stays in front of the loop. The call
     // graph stays: a function this rewrites stays recursive, and a guarded
@@ -5446,11 +5889,12 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
     if trace_sink == .Val(sink) { sink.end("ir.opt.prepare", fn_count) }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.scheduled", "", -1, -1) }
     ^loop_ids: [Int]{}
+    ^feat_masks: [U64]{}
     if workers > 1 {
-        scheduled(^m, ^functions, keys, glue, ^^box_drops, order, ^^sites, calls, weights, ^^prepared, options, lint, workers, ^report, live, ^loop_ids, ^kept)
+        scheduled(^m, ^functions, keys, glue, ^^is_glue_fn, ^^box_drops, order, ^^sites, calls, weights, ^^prepared, ^^prepared_feats, options, lint, workers, ^report, live, ^loop_ids, ^feat_masks, ^kept)
     } else {
         ^view: lend2(^m)
-        serial_flat(view, ^functions, keys, glue, box_drops, order.recursive, sites, options, lint, order.order, ^report, live)
+        serial_flat(view, ^functions, keys, glue, box_drops, order.recursive, sites, options, lint, order.order, ^report, live, prepared_feats, is_glue_fn, ^feat_masks)
         lend_into(^m, ^view)
     }
     if trace_sink == .Val(sink) {
@@ -5465,13 +5909,13 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
         bounds = int_calls.solve(m, functions, threads)
         if trace_sink == .Val(sink) { sink.end("ir.opt.int_calls.solve", fn_count) }
         if trace_sink == .Val(sink) { sink.begin("ir.opt.int_calls.apply", "", -1, -1) }
-        opt_int_calls_apply(^m, ^functions, bounds, live, options, entry_lint, threads, workers, ^report)
+        opt_int_calls_apply(^m, ^functions, bounds, live, feat_masks, options, entry_lint, threads, workers, ^report)
         if trace_sink == .Val(sink) { sink.end("ir.opt.int_calls.apply", fn_count) }
     }
     version_entries: level >= 2 && enabled2(options, "version") && enabled2(options, "range") && enabled2(options, "ssa")
     if version_entries {
         if trace_sink == .Val(sink) { sink.begin("ir.opt.version", "", -1, -1) }
-        version_entries2(^m, ^functions, options, entry_lint, threads, ^report, ^^bounds, live, loop_ids, workers > 1)
+        version_entries2(^m, ^functions, options, entry_lint, threads, ^report, ^^bounds, live, loop_ids, workers > 1, feat_masks)
         if trace_sink == .Val(sink) { sink.end("ir.opt.version", fn_count) }
     }
     do_reduce: enabled2(options, "reduce")
@@ -5490,8 +5934,10 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
         }
         if workers <= 1 {
             loop_ids.clear()
+            has_fm: feat_masks.len() == functions.len()
             loop id in 0..<functions.len() {
                 if id < live.len() && !live[id] { skip }
+                if has_fm && (feat_masks[id] & OPT_FEAT_VALID) != OPT_FEAT_ZERO && (feat_masks[id] & OPT_FEAT_LOOP) == OPT_FEAT_ZERO { skip }
                 if functions[id].op.contains(Op2.Loop) { loop_ids.push(id) }
             }
         }
@@ -5535,7 +5981,7 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
     }
     foundation.compiler_transfer_rows<Function>(^m.functions, ^functions)
     if trace_sink == .Val(sink) { sink.begin("ir.opt.inline_stop", "", -1, -1) }
-    stop_frames(^m, threads)
+    stop_frames(^m, threads, feat_masks)
     if trace_sink == .Val(sink) { sink.end("ir.opt.inline_stop", m.functions.len()) }
     if trace_sink == .Val(sink) {
         sink.progress("counters.ir.opt.dead.visited", report.dead_visited, -1)
@@ -5586,7 +6032,44 @@ lend_into: fn(to: ^Module, from: ^Module) {
     to.entry = from.entry
 }
 
+OPT_FEAT_ZERO: U64{0}
+OPT_FEAT_VALID: U64{1}
+OPT_FEAT_LOOP: U64{2}
+OPT_FEAT_CALL: U64{4}
+OPT_FEAT_CALL_INDIRECT: U64{8}
+OPT_FEAT_CALL_RT: U64{16}
+OPT_FEAT_STOP_POLL: U64{32}
+OPT_FEAT_TURN_POLL: U64{64}
+OPT_FEAT_REQUIRE_STOP: U64{128}
+OPT_FEAT_CMP_OR_CHECKED: U64{256}
+OPT_FEAT_MUL_DIV: U64{512}
+OPT_FEAT_WRAP_WORD_MUL: U64{1024}
+OPT_FEAT_MEM_OR_ADDR: U64{2048}
+OPT_FEAT_OFFSET: U64{4096}
+OPT_FEAT_STACK_ADDR: U64{8192}
+OPT_FEAT_COPY_OR_MOVE: U64{16384}
+OPT_FEAT_DROP_LIST: U64{32768}
+OPT_FEAT_BOX_OR_OWN: U64{65536}
+OPT_FEAT_BUILDER_FINISH: U64{131072}
+OPT_FEAT_BUILDER_LEN: U64{262144}
+OPT_FEAT_CTX_PUSH: U64{524288}
+OPT_FEAT_CTX_FIND: U64{1048576}
+OPT_FEAT_CTRL: U64{2097152}
+OPT_FEAT_NOT: U64{4194304}
+OPT_FEAT_CONST: U64{8388608}
+OPT_FEAT_NOP: U64{16777216}
+OPT_FEAT_GLUE_CALL: U64{33554432}
+OPT_FEAT_SINK_PROD: U64{67108864}
+OPT_FEAT_SINK_USE: U64{134217728}
+OPT_FEAT_INT_OR_WORD: U64{268435456}
+OPT_FEAT_BRANCH: U64{536870912}
+OPT_FEAT_COMMON: U64{1073741824}
+
 FastMeta: struct {
+    bits: Atomic<Int>,
+}
+
+FastFeat: struct {
     bits: Atomic<Int>,
 }
 
@@ -5600,6 +6083,8 @@ Cells: struct {
     summaries: [OptCalleeSummary]{[OptCalleeSummary]{}},
     published: [Shared<Published>]{[Shared<Published>]{}},
     fast_meta: [FastMeta]{[FastMeta]{}},
+    feat_flat: [U64]{[U64]{}},
+    fast_feat: [FastFeat]{[FastFeat]{}},
 }
 
 // The body in `cell`, out of it. Each cell holds one body from

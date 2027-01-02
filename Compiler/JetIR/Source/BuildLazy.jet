@@ -482,55 +482,184 @@ cursor_item: fn(m: shared3.Module, b: ^shared3.Builder, slot: Int, row: Int) -> 
     item
 }
 
-priv stmts_single_move_local: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID) -> Bool {
-    ^moves: 0
-    ^bad: false
-    scan_single_move_stmts(p, b, body, id, ^moves, ^bad)
-    moves == 1 && !bad
+// Classifies an expression inside `.Move(inner)` relative to local `id`:
+// 1 = whole local (`^^item`), 2 = member chain (`^^item.f` / `^^item.a.b`), 0 = other.
+priv move_local_root: fn(p: shared3.Program, b: shared3.Builder, expression: Int, id: foundation.SymbolID) -> Int {
+    ^current: expression
+    ^depth: 0
+    loop {
+        node: shared3.body_node2(p, b, current)
+        if node.kind == .Local(local) {
+            if local.symbol_id == .Val(named) && named == id {
+                return if depth == 0 { 1 } else { 2 }
+            }
+            return 0
+        }
+        if node.kind == .Field(receiver, _) {
+            current = receiver
+            depth += 1
+            skip
+        }
+        return 0
+    }
 }
 
-priv scan_single_move_stmts: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
+priv stmts_single_move_local: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID) -> Bool {
+    ^moves: 0
+    ^field_moves: false
+    ^bad: false
+    scan_single_move_stmts(^m, p, b, body, id, false, ^moves, ^field_moves, ^bad)
+    (moves == 1 || field_moves) && !bad
+}
+
+priv scan_single_move_stmts: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID, in_loop: Bool, moves: ^Int, field_moves: ^Bool, bad: ^Bool) {
     loop stmt_id in body {
         if bad { return }
         kind: shared3.body_stmt2(p, b, stmt_id)
-        if kind == {
+        if ^^kind == {
             .Let(_, _, init, _) | .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) | .ExprStmt(init, _) | .BreakValue(_, init, _) -> {
-                scan_single_move_expr(p, b, init, id, ^moves, ^bad)
+                scan_single_move_expr(^m, p, b, init, id, in_loop, ^moves, ^field_moves, ^bad)
             }
             .Return(value, _) -> {
-                if value == .Val(expr) { scan_single_move_expr(p, b, expr, id, ^moves, ^bad) }
+                if value == .Val(expr) { scan_single_move_expr(^m, p, b, expr, id, in_loop, ^moves, ^field_moves, ^bad) }
             }
             .Assign(place, _, value, _, _) -> {
                 ^place_children: [Int]{}
                 body_mod.each_place_child(shared3.builder_body(p, b.row)[0].tree, place, fn(^place_children, child: Int) { place_children.push(child) })
-                loop child in place_children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
-                scan_single_move_expr(p, b, value, id, ^moves, ^bad)
+                loop child in place_children { scan_single_move_expr(^m, p, b, child, id, in_loop, ^moves, ^field_moves, ^bad) }
+                scan_single_move_expr(^m, p, b, value, id, in_loop, ^moves, ^field_moves, ^bad)
             }
             .If(cond, then_body, else_body, _, _) -> {
                 ^cond_children: [Int]{}
                 body_mod.each_if_cond_child(shared3.builder_body(p, b.row)[0].tree, cond, fn(^cond_children, child: Int) { cond_children.push(child) })
-                loop child in cond_children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
+                loop child in cond_children { scan_single_move_expr(^m, p, b, child, id, in_loop, ^moves, ^field_moves, ^bad) }
                 before: moves
+                before_field: field_moves
                 ^then_moves: before
-                scan_single_move_stmts(p, b, then_body, id, ^then_moves, ^bad)
+                ^then_field: before_field
+                scan_single_move_stmts(^m, p, b, then_body, id, in_loop, ^then_moves, ^then_field, ^bad)
                 ^else_moves: before
-                if else_body == .Val(else_stmts) {
-                    scan_single_move_stmts(p, b, else_stmts, id, ^else_moves, ^bad)
+                ^else_field: before_field
+                if ^^else_body == .Val(else_stmts) {
+                    scan_single_move_stmts(^m, p, b, else_stmts, id, in_loop, ^else_moves, ^else_field, ^bad)
                 }
                 if then_moves > before || else_moves > before { moves = 1 }
+                if then_field || else_field { field_moves = true }
+            }
+            .Match(subject, arms, _, _) -> {
+                scan_single_move_expr(^m, p, b, subject, id, in_loop, ^moves, ^field_moves, ^bad)
+                before: moves
+                before_field: field_moves
+                ^any_moved: false
+                ^any_field: before_field
+                loop i in 0..<arms.len() {
+                    ^pat_children: [Int]{}
+                    body_mod.each_pattern_child(shared3.builder_body(p, b.row)[0].tree, arms[i].pattern, fn(^pat_children, child: Int) { pat_children.push(child) })
+                    loop child in pat_children { scan_single_move_expr(^m, p, b, child, id, in_loop, ^moves, ^field_moves, ^bad) }
+                    ^arm_moves: before
+                    ^arm_field: before_field
+                    scan_single_move_stmts(^m, p, b, arms[i].body, id, in_loop, ^arm_moves, ^arm_field, ^bad)
+                    if arm_moves > before { any_moved = true }
+                    if arm_field { any_field = true }
+                }
+                if any_moved { moves = 1 }
+                if any_field { field_moves = true }
+            }
+            .EnumMatch(subject, arms, else_body, _, _) -> {
+                scan_single_move_expr(^m, p, b, subject, id, in_loop, ^moves, ^field_moves, ^bad)
+                before: moves
+                before_field: field_moves
+                ^any_moved: false
+                ^any_field: before_field
+                loop i in 0..<arms.len() {
+                    ^pat_children: [Int]{}
+                    body_mod.each_pattern_child(shared3.builder_body(p, b.row)[0].tree, arms[i].pattern, fn(^pat_children, child: Int) { pat_children.push(child) })
+                    loop child in pat_children { scan_single_move_expr(^m, p, b, child, id, in_loop, ^moves, ^field_moves, ^bad) }
+                    ^arm_moves: before
+                    ^arm_field: before_field
+                    scan_single_move_stmts(^m, p, b, arms[i].body, id, in_loop, ^arm_moves, ^arm_field, ^bad)
+                    if arm_moves > before { any_moved = true }
+                    if arm_field { any_field = true }
+                }
+                if ^^else_body == .Val(else_stmts) {
+                    ^else_moves: before
+                    ^else_field: before_field
+                    scan_single_move_stmts(^m, p, b, else_stmts, id, in_loop, ^else_moves, ^else_field, ^bad)
+                    if else_moves > before { any_moved = true }
+                    if else_field { any_field = true }
+                }
+                if any_moved { moves = 1 }
+                if any_field { field_moves = true }
+            }
+            .RangeSwitch(subject, arms, else_stmts, _) -> {
+                scan_single_move_expr(^m, p, b, subject, id, in_loop, ^moves, ^field_moves, ^bad)
+                before: moves
+                before_field: field_moves
+                ^any_moved: false
+                ^any_field: before_field
+                loop i in 0..<arms.len() {
+                    ^arm_moves: before
+                    ^arm_field: before_field
+                    scan_single_move_stmts(^m, p, b, arms[i].body, id, in_loop, ^arm_moves, ^arm_field, ^bad)
+                    if arm_moves > before { any_moved = true }
+                    if arm_field { any_field = true }
+                }
+                ^else_moves: before
+                ^else_field: before_field
+                scan_single_move_stmts(^m, p, b, else_stmts, id, in_loop, ^else_moves, ^else_field, ^bad)
+                if else_moves > before { any_moved = true }
+                if else_field { any_field = true }
+                if any_moved { moves = 1 }
+                if any_field { field_moves = true }
+            }
+            .MixedSwitch(subject, _, arms, else_body, _) -> {
+                scan_single_move_expr(^m, p, b, subject, id, in_loop, ^moves, ^field_moves, ^bad)
+                before: moves
+                before_field: field_moves
+                ^any_moved: false
+                ^any_field: before_field
+                loop i in 0..<arms.len() {
+                    ^arm_moves: before
+                    ^arm_field: before_field
+                    scan_single_move_stmts(^m, p, b, arms[i].body, id, in_loop, ^arm_moves, ^arm_field, ^bad)
+                    if arm_moves > before { any_moved = true }
+                    if arm_field { any_field = true }
+                }
+                if ^^else_body == .Val(else_stmts) {
+                    ^else_moves: before
+                    ^else_field: before_field
+                    scan_single_move_stmts(^m, p, b, else_stmts, id, in_loop, ^else_moves, ^else_field, ^bad)
+                    if else_moves > before { any_moved = true }
+                    if else_field { any_field = true }
+                }
+                if any_moved { moves = 1 }
+                if any_field { field_moves = true }
             }
             .Inline(inner, _) | .DebugOnly(inner, _) | .DeepCheck(inner, _) | .Unsafe(_, inner) | .UnsafeBlock(_, inner, _) | .Impure(inner, _) | .Region(inner, _) | .Live(inner, _) | .Shield(inner, _) -> {
-                scan_single_move_stmts(p, b, inner, id, ^moves, ^bad)
+                scan_single_move_stmts(^m, p, b, inner, id, in_loop, ^moves, ^field_moves, ^bad)
             }
             .Break(_, _) | .Continue(_, _) -> {}
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {
+            .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> {
+                // Read-only use of `item` inside a nested loop is safe as long as
+                // `item` has not been whole-moved yet and the nested loop does not move it.
+                if shared3.stmts_name(p, b, [Int]{stmt_id}, id) {
+                    if moves > 0 {
+                        bad = true
+                    } else {
+                        ^loop_children: [Int]{}
+                        body_mod.each_stmt_child(shared3.builder_body(p, b.row)[0].tree, shared3.body_stmt2(p, b, stmt_id), fn(^loop_children, child: Int) { loop_children.push(child) })
+                        loop child in loop_children { scan_single_move_expr(^m, p, b, child, id, true, ^moves, ^field_moves, ^bad) }
+                    }
+                }
+            }
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {
                 if shared3.stmts_name(p, b, [Int]{stmt_id}, id) { bad = true }
             }
         }
     }
 }
 
-priv scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expression: Int, id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
+priv scan_single_move_expr: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, expression: Int, id: foundation.SymbolID, in_loop: Bool, moves: ^Int, field_moves: ^Bool, bad: ^Bool) {
     if bad { return }
     node: shared3.body_node2(p, b, expression)
     if node.kind == .Lambda(_) {
@@ -540,18 +669,28 @@ priv scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expressio
         return
     }
     if node.kind == .InlineBlock(stmts) {
-        scan_single_move_stmts(p, b, stmts, id, ^moves, ^bad)
+        scan_single_move_stmts(^m, p, b, stmts, id, in_loop, ^moves, ^field_moves, ^bad)
         return
     }
     if node.kind == .Move(inner) {
-        if shared3.body_node2(p, b, inner).kind == .Local(local) {
-            if local.symbol_id == .Val(named) && named == id {
-                if {
-                    moves > 0 -> bad = true
-                    else -> moves = 1
-                }
-                return
+        root_kind: move_local_root(p, b, inner, id)
+        if root_kind == 1 {
+            if {
+                moves > 0 || field_moves || in_loop -> bad = true
+                else -> moves = 1
             }
+            return
+        }
+        if root_kind == 2 {
+            if moves > 0 || in_loop {
+                bad = true
+            } else {
+                inner_ty: shared3.ty2(^m, p, b, inner)
+                if shared3.value_type2(^m, p, inner_ty) == .Val(field_row) && m.types[field_row].drop.id != U32{0} {
+                    field_moves = true
+                }
+            }
+            return
         }
     }
     if node.kind == .Local(local) {
@@ -562,7 +701,7 @@ priv scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expressio
     }
     ^children: [Int]{}
     body_mod.each_expr_child(shared3.builder_body(p, b.row)[0].tree, node, fn(^children, child: Int) { children.push(child) })
-    loop child in children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
+    loop child in children { scan_single_move_expr(^m, p, b, child, id, in_loop, ^moves, ^field_moves, ^bad) }
 }
 
 // The id of helper `role` (iterator_next, iterator_manage) of the Iterator
@@ -762,6 +901,9 @@ priv lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     if item < 0 { return }
     _: shared3.binder_holds(^m, p, ^b, local, item, span)
     shared3.walk_item_named(^m, ^b, item, local)
+    if owned && b.f.slot_kind[item] == .Temp {
+        b.f.slot_kind[item] = shared3.SlotKind.Local
+    }
     b.bindings.push(shared3.Binding{name: local.name.copy(), slot: item, owned: owned, symbol: local.symbol_id ?? foundation.symbol_none()})
     if owned { shared3.close_arm(^m, p, ^b, item, false, span) }
 }
@@ -2208,17 +2350,20 @@ list_walk_takes: fn(m: ^Module, p: Program, b: ^Builder, collection_ty: foundati
     }
     if close_handle(m, row) { return true }
     if close_glue2(^m, p, ^b, row, false, span) >= 0 { return true }
-    // For any other droppable element type, avoid Iter cursor overhead on
-    // read-only walks, but take ownership when the body moves the loop item
-    // out cleanly once (with no post-move read, nested loop, or closure use).
-    if stride >= 0 || m.types[row].option_null || m.types[row].kind == .Unit || m.types[row].drop.id == U32{0} {
+    // For any other droppable element type, take ownership when Sema checked
+    // the walk as consuming (`by_value`), or when the body moves the loop item
+    // or a droppable field (`^^item.field`) out cleanly, while keeping
+    // read-only walks on the borrowed path to avoid taken-cell overhead.
+    if m.types[row].option_null || m.types[row].kind == .Unit || m.types[row].drop.id == U32{0} {
         return false
     }
+    if by_value { return true }
+    if stride >= 0 { return false }
     item_id: if {
         variable_two == .Val(second) -> second.symbol_id ?? return false
         else -> variable.symbol_id ?? return false
     }
-    stmts_single_move_local(p, b, body, item_id)
+    stmts_single_move_local(^m, p, b, body, item_id)
 }
 
 // The walk of a List whose items it takes over (ir_list_walk_takes): the
@@ -2232,6 +2377,7 @@ list_walk_taken: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variabl
     // variable stops owning it, so its scope end drops no item again.
     if by_value && !b.fresh[list] && owned_binding(b, list) { b.moving = list }
     owned: own3(^m, p, ^b, list)
+    if b.moving == list { b.moving = -1 }
     close_handed(^m, p, ^b, list, owned)
     if failed2(b) || owned < 0 {
         return

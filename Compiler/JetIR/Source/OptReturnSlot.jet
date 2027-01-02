@@ -57,14 +57,17 @@ priv OptSlotClassPart: struct {
     agg_cand: [Bool],
     agg_cand_ids: [Int],
     local_ret_cands: [Int],
+    into_cands: [Int],
 }
 
 priv opt_slot_classify_range: fn(m: shared3.Module, type_tag: [U8], start: Int, end: Int) -> OptSlotClassPart {
     n: end - start
+    fn_count: m.functions.len()
     ^results: [Int]{}
     ^agg_cand: [Bool]{}
     ^agg_cand_ids: [Int]{}
     ^local_ret_cands: [Int]{}
+    ^into_cands: [Int]{}
     results.try_reserve(n) !! ()
     agg_cand.try_reserve(n) !! ()
     empty: names.name_empty()
@@ -82,11 +85,62 @@ priv opt_slot_classify_range: fn(m: shared3.Module, type_tag: [U8], start: Int, 
         is_agg: op_n == 2 && (tt == U8{2} || tt == U8{3}) && m.functions[id].op[0] == .Call && m.functions[id].op[1] == .Return
         agg_cand.push(is_agg)
         if is_agg { agg_cand_ids.push(id) }
-        if tt == U8{3} && op_n >= 4 && m.functions[id].op[op_n - 1] == .Return && m.functions[id].op[op_n - 2] == .CopyBytes {
+        is_agg_res: tt == U8{2} || tt == U8{3}
+        ^has_fold_copy: false
+        ^has_into_copy: false
+        ^has_into_call: false
+        ^val_rets: 0
+        ^local_ret: false
+        pcount: m.functions[id].param_count
+        loop k in 0..<op_n {
+            op: m.functions[id].op[k]
+            if op == .CopyBytes {
+                cb_dst: m.functions[id].a[k]
+                cb_src: m.functions[id].b[k]
+                cb_sz: m.functions[id].c[k]
+                if cb_dst >= pcount && cb_src >= pcount && cb_dst != cb_src && cb_sz > 0 {
+                    cb_row: m.functions[id].slot_type[cb_src]
+                    if m.functions[id].slot_type[cb_dst] == cb_row && m.types[cb_row].size == cb_sz {
+                        cb_tt: type_tag[cb_row]
+                        if cb_tt == U8{2} || cb_tt == U8{3} {
+                            if m.functions[id].slot_fixed[cb_src] == m.functions[id].slot_fixed[cb_dst] {
+                                has_fold_copy = true
+                            }
+                            if cb_tt == U8{3} {
+                                has_into_copy = true
+                            }
+                        }
+                    }
+                }
+                if !is_agg_res && has_fold_copy && has_into_copy && has_into_call { break }
+            } else if op == .Call {
+                if !has_into_call {
+                    cdst: m.functions[id].dst[k]
+                    callee: m.functions[id].a[k]
+                    if cdst >= pcount && callee >= 0 && callee < fn_count && callee != id {
+                        cres: m.functions[callee].result
+                        if cres >= 0 && cres == m.functions[id].slot_type[cdst] && type_tag[cres] == U8{3} {
+                            has_into_call = true
+                            if !is_agg_res && has_fold_copy && has_into_copy { break }
+                        }
+                    }
+                }
+            } else if is_agg_res && op == .Return {
+                ra: m.functions[id].a[k]
+                if ra >= 0 {
+                    val_rets += 1
+                    if ra >= pcount && m.functions[id].slot_kind[ra] == .Local { local_ret = true }
+                }
+            }
+        }
+        if has_fold_copy || (is_agg_res && op_n >= 2 && ((tt == U8{3} && val_rets >= 2) || local_ret)) {
             local_ret_cands.push(id)
         }
+        if op_n >= 3 && has_into_copy && has_into_call {
+            into_cands.push(id)
+        }
     }
-    OptSlotClassPart{results: ^^results, agg_cand: ^^agg_cand, agg_cand_ids: ^^agg_cand_ids, local_ret_cands: ^^local_ret_cands}
+    OptSlotClassPart{results: ^^results, agg_cand: ^^agg_cand, agg_cand_ids: ^^agg_cand_ids, local_ret_cands: ^^local_ret_cands, into_cands: ^^into_cands}
 }
 
 priv opt_slot_classify_ranges: fn(m: shared3.Module, type_tag: [U8], bounds: [Int], at: Int) -> [OptSlotClassPart] {
@@ -265,6 +319,46 @@ priv opt_slot_rw_threads: fn(m: shared3.Module, maybe_touched: [Int], plan: OptS
     }
 }
 
+priv opt_slot_has_fold_copy_cand: fn(m: shared3.Module, f: shared3.Function) -> Bool {
+    op_n: f.op.len()
+    if op_n < 3 { return false }
+    pcount: f.param_count
+    loop k in 0..<op_n {
+        if f.op[k] != .CopyBytes { skip }
+        dst: f.a[k]
+        src: f.b[k]
+        size: f.c[k]
+        if dst < pcount || src < pcount || dst == src || size <= 0 { skip }
+        row: f.slot_type[src]
+        if f.slot_type[dst] != row || f.slot_fixed[src] != f.slot_fixed[dst] { skip }
+        if m.types[row].kind != .Aggregate || m.types[row].size != size { skip }
+        if f.borrow_copies.contains(k) || f.prefill_copies.contains(k) { skip }
+        if opt_slot_pinned(f, src) || opt_slot_pinned(f, dst) { skip }
+        return true
+    }
+    false
+}
+
+priv opt_slot_may_fold_nrvo: fn(m: shared3.Module, f: shared3.Function) -> Bool {
+    if f.result < 0 || m.types[f.result].kind != .Aggregate || m.types[f.result].size <= 0 { return false }
+    op_n: f.op.len()
+    if op_n < 2 { return false }
+    pcount: f.param_count
+    nodrop: m.types[f.result].drop.id == U32{0}
+    ^first_ret: -1
+    loop k in 0..<op_n {
+        if f.op[k] != .Return || f.a[k] < 0 { skip }
+        s: f.a[k]
+        if s >= pcount && f.slot_type[s] == f.result && f.slot_kind[s] == .Local && !f.slot_fixed[s] { return true }
+        if first_ret < 0 {
+            first_ret = s
+        } else if s != first_ret && nodrop {
+            return true
+        }
+    }
+    false
+}
+
 priv opt_slot_local_worker: fn(m: shared3.Module, active_local: [Int], cursor: Atomic<Int>) -> [OptSlotRebuilt] {
     ^out: [OptSlotRebuilt]{}
     n: active_local.len()
@@ -274,19 +368,10 @@ priv opt_slot_local_worker: fn(m: shared3.Module, active_local: [Int], cursor: A
         end: if start + 16 < n { start + 16 } else { n }
         loop pos in start..<end {
             id: active_local[pos]
-            ret: m.functions[id].op.len() - 1
-            copy_at: ret - 1
-            dst: m.functions[id].a[copy_at]
-            src: m.functions[id].b[copy_at]
-            size: m.functions[id].c[copy_at]
-            row: m.functions[id].result
-            bytes: m.types[row].size
-            if dst < m.functions[id].param_count || src < m.functions[id].param_count || dst == src || size <= 0 || size != bytes { skip }
-            if m.functions[id].a[ret] != dst || m.functions[id].slot_type[src] != m.functions[id].slot_type[dst] || m.functions[id].slot_type[dst] != row { skip }
-            if m.functions[id].slot_kind[src] != .Temp || m.functions[id].slot_kind[dst] != .Temp || m.functions[id].slot_fixed[src] != m.functions[id].slot_fixed[dst] { skip }
+            if m.functions[id].asm || m.functions[id].op.len() < 2 { skip }
+            if !opt_slot_has_fold_copy_cand(m, m.functions[id]) && !opt_slot_may_fold_nrvo(m, m.functions[id]) { skip }
             ^tmp: m.functions[id].copy()
-            if shared3.ir_opt_local_return_copy(^tmp, -1, bytes) {
-                shared3.compact(^tmp)
+            if opt_slot_fold_function(m, ^tmp) {
                 out.push(OptSlotRebuilt{id: id, function: ^^tmp})
             }
         }
@@ -505,7 +590,7 @@ priv opt_slot_aggregate_pair: fn(m: shared3.Module, f: shared3.Function, g: shar
 // Resolve forwarding edges bottom up over only the sparse candidate sets
 // (`agg_cand_ids`, `sized_ids`, `all_alloc_ids`). Collects unblocked
 // `local_ret_cands` into `active_local` for separate (parallelizable) folding.
-opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int], agg_cand_ids: [Int], sized_ids: [Int], all_alloc_ids: [Int], local_ret_cands: [Int], active_local: ^[Int]) -> Int {
+opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int], agg_cand_ids: [Int], sized_ids: [Int], all_alloc_ids: [Int], local_ret_cands: [Int], active_local: ^[Int], into_cands: [Int], active_into: ^[Int]) -> Int {
     count: plan.size.len()
     ^blocked: [Bool]{}
     blocked.try_reserve(count) !! ()
@@ -516,12 +601,21 @@ opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int], agg_cand
     if m.entry < count { blocked[m.entry] = true }
     loop hook in m.hooks { blocked[hook.function] = true }
     empty: names.name_empty()
+    ^is_glue: [Bool]{}
+    is_glue.try_reserve(count) !! ()
+    loop _ in 0..<count { is_glue.push(false) }
     loop ty in m.types {
         if ty.drop != empty {
-            if shared3.named_function(m, ty.drop) == .Val(id) { blocked[id] = true }
+            if shared3.named_function(m, ty.drop) == .Val(id) {
+                blocked[id] = true
+                if id >= 0 && id < count { is_glue[id] = true }
+            }
         }
         if ty.clone != empty {
-            if shared3.named_function(m, ty.clone) == .Val(id) { blocked[id] = true }
+            if shared3.named_function(m, ty.clone) == .Val(id) {
+                blocked[id] = true
+                if id >= 0 && id < count { is_glue[id] = true }
+            }
         }
     }
     ^user_head: [Int]{}
@@ -627,7 +721,10 @@ opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int], agg_cand
         if plan.redirect[id] >= 0 { redirect_made += 1 }
     }
     loop id in local_ret_cands {
-        if !blocked[id] { active_local.push(id) }
+        if !is_glue[id] { active_local.push(id) }
+    }
+    loop id in into_cands {
+        if !is_glue[id] { active_into.push(id) }
     }
     box_made + redirect_made
 }
@@ -1106,6 +1203,1185 @@ opt_slot_emit: fn(v: ^shared3.Function, f: shared3.Function, k: Int, map: [Int])
     ^_: shared3.emit2(^v, op, dst, a, b, c, f.code_line[k])
 }
 
+// ---------------------------------------------------------------------------
+// General NRVO & direct in-place aggregate construction (#7080 Criteria 1 & 2).
+// Runs at both -O0 and -O2 inside `retslot`:
+//   1. Whole-aggregate `CopyBytes` elision across arbitrary statements,
+//      branches, and calls (both droppable and non-droppable aggregates).
+//   2. Direct in-place sub-aggregate & branch construction (`StackAddress`
+//      redirected into pre-existing or hoisted `StackAddress`/`Offset` targets,
+//      eliminating intermediate stack frames and `CopyBytes` in nested struct,
+//      enum, tuple, fixed-list literals and `if`/`match` branches).
+//   3. Multi-return NRVO unification & named-local `.Local` -> `.Temp`
+//      promotion so `x64_result_storage` writes directly into the caller's
+//      hidden return destination slot.
+//   4. Direct in-place call construction (`Body{pose: mat(x), last: mat(y)}`)
+//      via private non-escaping `$into` specializations without changing any
+//      original aggregate function's ABI signature.
+
+priv OptSlotCF: struct {
+    region: [Int],
+    loop_depth: [Int],
+    parent: [Int],
+}
+
+priv opt_slot_cf_regions: fn(f: shared3.Function) -> OptSlotCF {
+    op_n: f.op.len()
+    ^region: [Int]{}
+    ^loop_depth: [Int]{}
+    region.try_reserve(op_n) !! ()
+    loop_depth.try_reserve(op_n) !! ()
+    ^parent: [Int]{-1}
+    ^stack: [Int]{0}
+    ^is_loop: [Bool]{false}
+    ^ldepth: 0
+    loop at in 0..<op_n {
+        op: f.op[at]
+        if op == .Block || op == .Loop || op == .If {
+            cur: stack[stack.len() - 1]
+            region.push(cur)
+            loop_depth.push(ldepth)
+            next_id: parent.len()
+            parent.push(cur)
+            stack.push(next_id)
+            is_loop.push(op == .Loop)
+            if op == .Loop { ldepth += 1 }
+        } else if op == .Else {
+            if stack.len() > 1 {
+                _: stack.pop()
+                _: is_loop.pop()
+            }
+            cur: stack[stack.len() - 1]
+            next_id: parent.len()
+            parent.push(cur)
+            stack.push(next_id)
+            is_loop.push(false)
+            region.push(next_id)
+            loop_depth.push(ldepth)
+        } else if op == .End {
+            if stack.len() > 1 {
+                _: stack.pop()
+                if is_loop.pop() ?? false { ldepth -= 1 }
+            }
+            region.push(stack[stack.len() - 1])
+            loop_depth.push(ldepth)
+        } else {
+            region.push(stack[stack.len() - 1])
+            loop_depth.push(ldepth)
+        }
+    }
+    OptSlotCF{region: ^^region, loop_depth: ^^loop_depth, parent: ^^parent}
+}
+
+priv opt_slot_region_dominates: fn(parent: [Int], ancestor: Int, child: Int) -> Bool {
+    ^cur: child
+    loop cur >= 0 {
+        if cur == ancestor { return true }
+        cur = parent[cur]
+    }
+    false
+}
+
+priv OptSlotRoots: struct {
+    root: [Int],
+    off: [Int],
+}
+
+priv opt_slot_roots: fn(f: shared3.Function, facts: shared3.Facts) -> OptSlotRoots {
+    slot_n: f.slot_type.len()
+    ^root: [Int]{}
+    ^off: [Int]{}
+    root.try_reserve(slot_n) !! ()
+    off.try_reserve(slot_n) !! ()
+    loop s in 0..<slot_n {
+        root.push(s)
+        off.push(0)
+    }
+    loop s in f.param_count..<slot_n {
+        ^cur: s
+        ^total_off: 0
+        ^steps: 0
+        loop steps < 16 {
+            if cur < f.param_count || facts.defs[cur] != 1 { break }
+            def: facts.def_at[cur]
+            if def < 0 { break }
+            op: f.op[def]
+            if op == .Offset {
+                if f.owned_loads.contains(def) || f.b[def] < 0 { break }
+                next: f.a[def]
+                if next < 0 || next >= slot_n || next == cur { break }
+                total_off += f.b[def]
+                cur = next
+                steps += 1
+            } else if op == .Copy || op == .Move {
+                next: f.a[def]
+                if next < 0 || next >= slot_n || next == cur { break }
+                cur = next
+                steps += 1
+            } else {
+                break
+            }
+        }
+        root[s] = cur
+        off[s] = total_off
+    }
+    OptSlotRoots{root: ^^root, off: ^^off}
+}
+
+priv opt_slot_has_own_meta: fn(f: shared3.Function) -> Bool {
+    f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
+        || f.call_move_masks.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0
+        || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
+}
+
+priv opt_slot_pinned: fn(f: shared3.Function, slot: Int) -> Bool {
+    f.binds.contains(slot) || f.scattered.contains(slot) || f.splits.contains(slot)
+}
+
+priv opt_slot_replace_reads: fn(f: ^shared3.Function, from: Int, to: Int, old_slot: Int, new_slot: Int) {
+    loop k in from..<to {
+        op: f.op[k]
+        if op == .Nop { skip }
+        form: shared3.x64_read_form(op)
+        if (form == shared3.X64_READS_A || form == shared3.X64_READS_AB || form == shared3.X64_READS_AC || form == shared3.X64_READS_A_ARGS || form == shared3.X64_READS_RESULT) && f.a[k] == old_slot {
+            f.a[k] = new_slot
+        }
+        if form == shared3.X64_READS_AB && f.b[k] == old_slot {
+            f.b[k] = new_slot
+        }
+        if form == shared3.X64_READS_AC && f.c[k] == old_slot {
+            f.c[k] = new_slot
+        }
+        if form == shared3.X64_READS_ARGS || form == shared3.X64_READS_A_ARGS {
+            first: f.b[k]
+            loop pos in first..<(first + f.c[k]) {
+                if f.args[pos] == old_slot { f.args[pos] = new_slot }
+            }
+        }
+    }
+}
+
+priv opt_slot_interferes_outer: fn(m: shared3.Module, f: shared3.Function, roots: OptSlotRoots, outer: Int, off: Int, size: Int, lo: Int, hi: Int, skip1: Int, skip2: Int, is_into_fn: [Bool], synth_base: Int{2147483647}) -> Bool {
+    slot_n: f.slot_type.len()
+    into_n: is_into_fn.len()
+    ^reads: [Int]{}
+    loop k in (lo + 1)..<hi {
+        if k == skip1 || k == skip2 { skip }
+        op: f.op[k]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+            skip
+        }
+        shared3.x64_reads_into(f, k, ^reads)
+        loop (idx, slot) in reads {
+            if slot < 0 || slot >= slot_n || roots.root[slot] != outer { skip }
+            base_off: roots.off[slot]
+            if op == .Offset {
+                skip
+            }
+            if op == .Store && idx == 0 && f.a[k] == slot && f.c[k] != slot && f.c[k] >= 0 && f.b[k] >= 0 {
+                w_off: base_off + f.b[k]
+                w_sz: m.types[f.slot_type[f.c[k]]].size
+                if w_sz > 0 && (w_off + w_sz <= off || off + size <= w_off) { skip }
+                return true
+            }
+            if op == .CopyBytes && idx == 0 && f.a[k] == slot && f.b[k] != slot && f.c[k] >= 0 {
+                w_off: base_off
+                w_sz: f.c[k]
+                if w_off + w_sz <= off || off + size <= w_off { skip }
+                return true
+            }
+            if op == .Call && f.a[k] >= 0 && (f.a[k] >= synth_base || (f.a[k] < into_n && is_into_fn[f.a[k]])) && idx == f.c[k] - 1 {
+                w_off: base_off
+                w_sz: m.types[f.slot_type[slot]].size
+                if w_sz > 0 && (w_off + w_sz <= off || off + size <= w_off) { skip }
+                return true
+            }
+            return true
+        }
+    }
+    false
+}
+
+// Rebuilds `f`'s instruction stream moving pure `hoist_outer` (if >= 0) and
+// `hoist_dst` (if >= 0) right before `target_at`. When `into_callee >= 0`,
+// rewrites `target_at` into `Call(-1, into_callee, [args..., call_dst_arg])`;
+// otherwise kills `target_at` and replaces `old_src` with `new_dst` in
+// `(target_at, copy_at)`. Always kills `copy_at` and remaps ownership metadata.
+priv opt_slot_hoist_stream: fn(f: ^shared3.Function, target_at: Int, copy_at: Int, hoist_outer: Int, hoist_dst: Int, old_src: Int, new_dst: Int, into_callee: Int, call_dst_arg: Int) {
+    op_n: f.op.len()
+    remap: opt_slot_has_own_meta(f)
+    ^new_op: [shared3.Op2]{}
+    ^new_dsts: [Int]{}
+    ^new_a: [Int]{}
+    ^new_b: [Int]{}
+    ^new_c: [Int]{}
+    ^new_line: [Int]{}
+    new_op.try_reserve(op_n + 2) !! ()
+    new_dsts.try_reserve(op_n + 2) !! ()
+    new_a.try_reserve(op_n + 2) !! ()
+    new_b.try_reserve(op_n + 2) !! ()
+    new_c.try_reserve(op_n + 2) !! ()
+    new_line.try_reserve(op_n + 2) !! ()
+    ^positions: [Int]{}
+    if remap { positions.try_reserve(op_n + 1) !! () }
+    ^new_entry_check: f.entry_check
+    loop k in 0..<op_n {
+        if k == target_at {
+            if hoist_outer >= 0 {
+                new_op.push(f.op[hoist_outer].copy())
+                new_dsts.push(f.dst[hoist_outer])
+                new_a.push(f.a[hoist_outer])
+                new_b.push(f.b[hoist_outer])
+                new_c.push(f.c[hoist_outer])
+                new_line.push(f.code_line[hoist_outer])
+            }
+            if hoist_dst >= 0 {
+                new_op.push(f.op[hoist_dst].copy())
+                new_dsts.push(f.dst[hoist_dst])
+                new_a.push(f.a[hoist_dst])
+                new_b.push(f.b[hoist_dst])
+                new_c.push(f.c[hoist_dst])
+                new_line.push(f.code_line[hoist_dst])
+            }
+            if remap { positions.push(new_op.len()) }
+            if k == f.entry_check { new_entry_check = new_op.len() }
+            if into_callee >= 0 {
+                start: f.args.len()
+                loop pos in f.b[k]..<(f.b[k] + f.c[k]) { f.args.push(f.args[pos]) }
+                f.args.push(call_dst_arg)
+                new_op.push(shared3.Op2.Call)
+                new_dsts.push(-1)
+                new_a.push(into_callee)
+                new_b.push(start)
+                new_c.push(f.c[k] + 1)
+                new_line.push(f.code_line[k])
+            }
+            skip
+        }
+        if remap { positions.push(new_op.len()) }
+        if k == f.entry_check { new_entry_check = new_op.len() }
+        if k == hoist_outer || k == hoist_dst || k == copy_at { skip }
+        op: f.op[k]
+        ^a: f.a[k]
+        ^b: f.b[k]
+        ^c: f.c[k]
+        if into_callee < 0 && old_src >= 0 && k > target_at && k < copy_at && op != .Nop {
+            form: shared3.x64_read_form(op)
+            if (form == shared3.X64_READS_A || form == shared3.X64_READS_AB || form == shared3.X64_READS_AC || form == shared3.X64_READS_A_ARGS || form == shared3.X64_READS_RESULT) && a == old_src {
+                a = new_dst
+            }
+            if form == shared3.X64_READS_AB && b == old_src { b = new_dst }
+            if form == shared3.X64_READS_AC && c == old_src { c = new_dst }
+            if form == shared3.X64_READS_ARGS || form == shared3.X64_READS_A_ARGS {
+                loop pos in b..<(b + c) {
+                    if f.args[pos] == old_src { f.args[pos] = new_dst }
+                }
+            }
+        }
+        new_op.push(op.copy())
+        new_dsts.push(f.dst[k])
+        new_a.push(a)
+        new_b.push(b)
+        new_c.push(c)
+        new_line.push(f.code_line[k])
+    }
+    f.op = ^^new_op
+    f.dst = ^^new_dsts
+    f.a = ^^new_a
+    f.b = ^^new_b
+    f.c = ^^new_c
+    f.code_line = ^^new_line
+    f.entry_check = new_entry_check
+    if remap {
+        positions.push(f.op.len())
+        shared3.ir_opt_remap_own_meta(^f, positions, op_n, f.op.len())
+    }
+    shared3.compact(^f)
+}
+
+priv opt_slot_prepend_stack: fn(f: ^shared3.Function, slot: Int, size: Int, align: Int, line: Int) {
+    op_n: f.op.len()
+    remap: opt_slot_has_own_meta(f)
+    ^new_op: [shared3.Op2]{shared3.Op2.StackAddress}
+    ^new_dsts: [Int]{slot}
+    ^new_a: [Int]{size}
+    ^new_b: [Int]{align}
+    ^new_c: [Int]{-1}
+    ^new_line: [Int]{line}
+    new_op.try_reserve(op_n + 1) !! ()
+    new_dsts.try_reserve(op_n + 1) !! ()
+    new_a.try_reserve(op_n + 1) !! ()
+    new_b.try_reserve(op_n + 1) !! ()
+    new_c.try_reserve(op_n + 1) !! ()
+    new_line.try_reserve(op_n + 1) !! ()
+    ^positions: [Int]{}
+    if remap { positions.try_reserve(op_n + 1) !! () }
+    loop k in 0..<op_n {
+        if remap { positions.push(new_op.len()) }
+        new_op.push(f.op[k].copy())
+        new_dsts.push(f.dst[k])
+        new_a.push(f.a[k])
+        new_b.push(f.b[k])
+        new_c.push(f.c[k])
+        new_line.push(f.code_line[k])
+    }
+    f.op = ^^new_op
+    f.dst = ^^new_dsts
+    f.a = ^^new_a
+    f.b = ^^new_b
+    f.c = ^^new_c
+    f.code_line = ^^new_line
+    if f.entry_check >= 0 { f.entry_check += 1 }
+    if remap {
+        positions.push(f.op.len())
+        shared3.ir_opt_remap_own_meta(^f, positions, op_n, f.op.len())
+    }
+    shared3.compact(^f)
+}
+
+// Single intra-procedural round of whole-aggregate copy elision (Step A) and
+// in-place sub-aggregate / branch construction (Step B).
+priv opt_slot_fold_copy_round: fn(m: shared3.Module, f: ^shared3.Function) -> Bool {
+    op_n: f.op.len()
+    if !opt_slot_has_fold_copy_cand(m, f) { return false }
+    facts: shared3.facts3(f)
+    cf: opt_slot_cf_regions(f)
+    roots: opt_slot_roots(f, facts)
+    slot_n: f.slot_type.len()
+    ^min_use: [Int]{}
+    ^max_use: [Int]{}
+    min_use.try_reserve(slot_n) !! ()
+    max_use.try_reserve(slot_n) !! ()
+    loop _ in 0..<slot_n {
+        min_use.push(op_n)
+        max_use.push(-1)
+    }
+    ^reads: [Int]{}
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+            skip
+        }
+        shared3.x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= slot_n { skip }
+            r: roots.root[slot]
+            if k < min_use[r] { min_use[r] = k }
+            if k > max_use[r] { max_use[r] = k }
+            if r != slot {
+                if k < min_use[slot] { min_use[slot] = k }
+                if k > max_use[slot] { max_use[slot] = k }
+            }
+        }
+    }
+    no_into: [Bool]{}
+    loop copy_at in 0..<op_n {
+        if f.op[copy_at] != .CopyBytes { skip }
+        dst: f.a[copy_at]
+        src: f.b[copy_at]
+        size: f.c[copy_at]
+        if dst < f.param_count || src < f.param_count || dst == src || size <= 0 { skip }
+        row: f.slot_type[src]
+        if f.slot_type[dst] != row || f.slot_fixed[src] != f.slot_fixed[dst] { skip }
+        if m.types[row].kind != .Aggregate || m.types[row].size != size { skip }
+        if facts.defs[dst] != 1 || facts.defs[src] != 1 { skip }
+        if f.borrow_copies.contains(copy_at) || f.prefill_copies.contains(copy_at) { skip }
+        if opt_slot_pinned(f, src) || opt_slot_pinned(f, dst) { skip }
+        start: facts.def_at[src]
+        dest: facts.def_at[dst]
+        if start < 0 || dest < 0 || start >= copy_at { skip }
+        // Step A: whole-aggregate CopyBytes(dst, src, size) where `dst` is a
+        // fresh StackAddress only initialized here and `src` dies at `copy_at`.
+        // Works for both droppable and non-droppable aggregates.
+        if f.op[dest] == .StackAddress && f.a[dest] == size && f.b[dest] <= 8
+            && ((f.op[start] == .StackAddress && f.a[start] == size && f.b[start] <= 8 && f.b[start] >= f.b[dest]) || f.op[start] == .Call)
+            && min_use[dst] == copy_at && max_use[src] == copy_at
+            && cf.loop_depth[start] == cf.loop_depth[copy_at]
+            && opt_slot_region_dominates(cf.parent, cf.region[start], cf.region[copy_at]) {
+            // Verify every post-copy use of `dst` (or any alias of `dst`) is
+            // dominated by `copy_at`.
+            ^dom_ok: true
+            loop k in (copy_at + 1)..<op_n {
+                op: f.op[k]
+                if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+                    skip
+                }
+                shared3.x64_reads_into(f, k, ^reads)
+                loop slot in reads {
+                    if slot >= 0 && slot < slot_n && roots.root[slot] == dst {
+                        if !opt_slot_region_dominates(cf.parent, cf.region[copy_at], cf.region[k]) {
+                            dom_ok = false
+                            break
+                        }
+                    }
+                }
+                if !dom_ok { break }
+            }
+            if dom_ok && !(m.types[row].drop.id != U32{0} && f.slot_kind[dst] != .Temp && f.slot_kind[src] != f.slot_kind[dst]) {
+                if f.slot_kind[dst] == .Temp && f.slot_kind[src] == .Local {
+                    f.slot_kind[src] = shared3.SlotKind.Temp
+                }
+                shared3.kill2(^f, dest)
+                shared3.kill2(^f, copy_at)
+                opt_slot_replace_reads(^f, 0, op_n, dst, src)
+                shared3.compact(^f)
+                return true
+            }
+        }
+        // Step B: direct in-place construction into a pre-existing or hoistable
+        // non-droppable `StackAddress` or `Offset(outer, off)` target.
+        if m.types[row].drop.id != U32{0} { skip }
+        if f.op[start] != .StackAddress || f.a[start] != size || f.b[start] > 8 { skip }
+        if max_use[src] != copy_at || min_use[src] < start { skip }
+        if cf.loop_depth[start] != cf.loop_depth[copy_at] || !opt_slot_region_dominates(cf.parent, cf.region[start], cf.region[copy_at]) { skip }
+        ^outer: -1
+        ^outer_def: -1
+        ^off: 0
+        ^need_dst_offset: false
+        if f.op[dest] == .StackAddress && f.a[dest] == size && f.b[dest] <= 8 {
+            outer = dst
+            outer_def = dest
+            off = 0
+        } else if f.op[dest] == .Offset && !f.owned_loads.contains(dest) && f.b[dest] >= 0 && f.b[dest] % 8 == 0 {
+            base: f.a[dest]
+            if base < f.param_count || base >= slot_n || facts.defs[base] != 1 { skip }
+            bdef: facts.def_at[base]
+            if bdef < 0 || f.op[bdef] != .StackAddress || f.b[bdef] > 8 { skip }
+            if f.b[dest] + size > f.a[bdef] { skip }
+            if m.types[f.slot_type[base]].drop.id != U32{0} { skip }
+            outer = base
+            outer_def = bdef
+            off = f.b[dest]
+            need_dst_offset = true
+        } else {
+            skip
+        }
+        if outer == src || opt_slot_pinned(f, outer) { skip }
+        // Verify `src` address never escapes into memory or Return inside (start, copy_at).
+        ^src_ok: true
+        loop k in (start + 1)..<copy_at {
+            op: f.op[k]
+            if (op == .Store || op == .StreamStore) && f.c[k] >= 0 && f.c[k] < slot_n && roots.root[f.c[k]] == src {
+                src_ok = false
+                break
+            }
+            if op == .Return && f.a[k] >= 0 && f.a[k] < slot_n && roots.root[f.a[k]] == src {
+                src_ok = false
+                break
+            }
+        }
+        if !src_ok { skip }
+        // B1: `dest` already dominates `start` (e.g., if/match branch or earlier hoisted field).
+        if dest < start && opt_slot_region_dominates(cf.parent, cf.region[dest], cf.region[start]) {
+            if !opt_slot_interferes_outer(m, f, roots, outer, off, size, start, copy_at, -1, -1, no_into) {
+                shared3.kill2(^f, start)
+                shared3.kill2(^f, copy_at)
+                opt_slot_replace_reads(^f, start + 1, copy_at, src, dst)
+                shared3.compact(^f)
+                return true
+            }
+        }
+        // B3: `outer_def` dominates `start`, `dest` (`Offset`) is in `(start, copy_at)` in same region.
+        if need_dst_offset && outer_def < start && dest > start && dest < copy_at
+            && min_use[dst] == copy_at
+            && opt_slot_region_dominates(cf.parent, cf.region[outer_def], cf.region[start])
+            && cf.region[start] == cf.region[dest] && cf.region[dest] == cf.region[copy_at] {
+            if !opt_slot_interferes_outer(m, f, roots, outer, off, size, start, copy_at, outer_def, dest, no_into) {
+                // Replace `start` in-place with `dst = Offset(outer, off)`.
+                f.op[start] = shared3.Op2.Offset
+                f.dst[start] = dst
+                f.a[start] = outer
+                f.b[start] = off
+                f.c[start] = -1
+                shared3.kill2(^f, dest)
+                shared3.kill2(^f, copy_at)
+                opt_slot_replace_reads(^f, start + 1, copy_at, src, dst)
+                shared3.compact(^f)
+                return true
+            }
+        }
+        // B2: `outer_def` and `dest` follow `start` in the same CF region (struct/enum/list literal order).
+        if need_dst_offset && outer_def > start && dest > outer_def && dest < copy_at
+            && min_use[dst] == copy_at
+            && cf.region[start] == cf.region[outer_def]
+            && cf.region[outer_def] == cf.region[dest]
+            && cf.region[dest] == cf.region[copy_at] {
+            if !opt_slot_interferes_outer(m, f, roots, outer, off, size, outer_def, copy_at, outer_def, dest, no_into) {
+                opt_slot_hoist_stream(^f, start, copy_at, outer_def, dest, src, dst, -1, -1)
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Multi-return NRVO unification (Step C) & named-local `.Local` -> `.Temp`
+// promotion (Step D) on aggregate-returning functions so `x64_result_storage`
+// maps the returned slot directly to the caller's hidden return destination.
+priv opt_slot_nrvo_returns: fn(m: shared3.Module, f: ^shared3.Function) -> Bool {
+    if f.result < 0 || m.types[f.result].kind != .Aggregate || m.types[f.result].size <= 0 { return false }
+    res_sz: m.types[f.result].size
+    op_n: f.op.len()
+    if op_n < 2 { return false }
+    ^ret_slots: [Int]{}
+    loop k in 0..<op_n {
+        if f.op[k] != .Return || f.a[k] < 0 { skip }
+        s: f.a[k]
+        if !ret_slots.contains(s) { ret_slots.push(s) }
+    }
+    if ret_slots.is_empty() { return false }
+    facts: shared3.facts3(f)
+    // Step D: single returned local `StackAddress` promoted to `.Temp`.
+    if ret_slots.len() == 1 {
+        s: ret_slots[0]
+        if s >= f.param_count && f.slot_type[s] == f.result && f.slot_kind[s] == .Local && !f.slot_fixed[s] && facts.defs[s] == 1 {
+            def: facts.def_at[s]
+            if def >= 0 && f.op[def] == .StackAddress && f.a[def] == res_sz && f.b[def] <= 8 {
+                f.slot_kind[s] = shared3.SlotKind.Temp
+                return true
+            }
+        }
+        return false
+    }
+    // Step C: multiple distinct returned `StackAddress`es in disjoint branches ->
+    // unify into a single `.Temp` `StackAddress` at function entry (non-droppable).
+    if m.types[f.result].drop.id != U32{0} { return false }
+    cf: opt_slot_cf_regions(f)
+    roots: opt_slot_roots(f, facts)
+    slot_n: f.slot_type.len()
+    ^lo: [Int]{}
+    ^hi: [Int]{}
+    ^defs_at: [Int]{}
+    loop s in ret_slots {
+        if s < f.param_count || f.slot_type[s] != f.result || f.slot_fixed[s] || facts.defs[s] != 1 || opt_slot_pinned(f, s) {
+            return false
+        }
+        def: facts.def_at[s]
+        if def < 0 || f.op[def] != .StackAddress || f.a[def] != res_sz || f.b[def] > 8 || cf.loop_depth[def] != 0 {
+            return false
+        }
+        defs_at.push(def)
+        lo.push(def)
+        hi.push(def)
+    }
+    ^reads: [Int]{}
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+            skip
+        }
+        shared3.x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= slot_n { skip }
+            r: roots.root[slot]
+            loop i in 0..<ret_slots.len() {
+                if r == ret_slots[i] {
+                    if k < lo[i] { lo[i] = k }
+                    if k > hi[i] { hi[i] = k }
+                }
+            }
+        }
+    }
+    // Check pairwise disjoint live intervals so sharing one frame slot is 100% safe.
+    loop i in 0..<ret_slots.len() {
+        loop j in (i + 1)..<ret_slots.len() {
+            if !(hi[i] < lo[j] || hi[j] < lo[i]) { return false }
+        }
+    }
+    unified: ret_slots[0]
+    line0: f.code_line[defs_at[0]]
+    f.slot_kind[unified] = shared3.SlotKind.Temp
+    loop i in 0..<ret_slots.len() {
+        shared3.kill2(^f, defs_at[i])
+        if i > 0 { opt_slot_replace_reads(^f, 0, op_n, ret_slots[i], unified) }
+    }
+    opt_slot_prepend_stack(^f, unified, res_sz, 8, line0)
+    true
+}
+
+priv opt_slot_fold_function: fn(m: shared3.Module, f: ^shared3.Function) -> Bool {
+    if f.asm || f.op.len() < 2 { return false }
+    ^changed: false
+    loop _ in 0..<32 {
+        if !opt_slot_fold_copy_round(m, ^f) { break }
+        changed = true
+    }
+    if opt_slot_nrvo_returns(m, ^f) { changed = true }
+    changed
+}
+
+// Checks whether function `callee` can safely have a private `$into`
+// specialization that writes directly into a caller-supplied aggregate address
+// without escaping that address. Returns the single returned `StackAddress`
+// slot, or -1 if ineligible.
+priv opt_slot_into_eligible: fn(m: shared3.Module, type_tag: [U8], callee: Int, is_into_fn: [Bool]) -> Int {
+    if callee < 0 || callee >= m.functions.len() { return -1 }
+    g: m.functions[callee]
+    op_n: g.op.len()
+    if g.asm || op_n == 0 || op_n > 256 || g.result < 0 || g.result >= type_tag.len() { return -1 }
+    if type_tag[g.result] != U8{3} || m.types[g.result].size <= 0 { return -1 }
+    if g.inline_always || g.toolchain_entry || g.host_symbol != names.name_empty() { return -1 }
+    if opt_slot_has_own_meta(g) { return -1 }
+    ^ret_slot: -1
+    loop k in 0..<op_n {
+        if g.op[k] != .Return || g.a[k] < 0 { skip }
+        if ret_slot >= 0 && g.a[k] != ret_slot { return -1 }
+        ret_slot = g.a[k]
+    }
+    if ret_slot < g.param_count || g.slot_type[ret_slot] != g.result || opt_slot_pinned(g, ret_slot) { return -1 }
+    facts: shared3.facts3(g)
+    if facts.defs[ret_slot] != 1 { return -1 }
+    ret_def: facts.def_at[ret_slot]
+    if ret_def < 0 || g.op[ret_def] != .StackAddress || g.a[ret_def] != m.types[g.result].size || g.b[ret_def] > 8 { return -1 }
+    cf: opt_slot_cf_regions(g)
+    if cf.loop_depth[ret_def] != 0 { return -1 }
+    // Verify `ret_slot` (and any alias of it) never escapes into memory or an
+    // unknown call, so callers can safely reuse its target for subsequent fields.
+    roots: opt_slot_roots(g, facts)
+    slot_n: g.slot_type.len()
+    into_n: is_into_fn.len()
+    ^reads: [Int]{}
+    loop k in 0..<op_n {
+        op: g.op[k]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable || op == .Return {
+            skip
+        }
+        shared3.x64_reads_into(g, k, ^reads)
+        loop (idx, slot) in reads {
+            if slot < 0 || slot >= slot_n || roots.root[slot] != ret_slot { skip }
+            if op == .Offset || op == .Load || op == .Copy || op == .Move { skip }
+            if (op == .Store || op == .StreamStore) && idx == 0 && g.a[k] == slot && g.c[k] != slot { skip }
+            if op == .CopyBytes && (idx == 0 || idx == 1) { skip }
+            if op == .Call && g.a[k] >= 0 && g.a[k] < into_n && is_into_fn[g.a[k]] && idx == g.c[k] - 1 { skip }
+            return -1
+        }
+    }
+    ret_slot
+}
+
+// Clones `callee` into a void-returning `$into` specialization taking the
+// caller's destination aggregate pointer as its final parameter. The original
+// `callee` keeps its exact ABI signature untouched.
+priv opt_slot_build_into: fn(m: ^shared3.Module, callee: Int, ret_slot: Int) -> Int {
+    f: m.functions[callee]
+    key: "{shared3.name2(m, f.key)}$into"
+    if shared3.keyed_function(m, key) == .Val(existing) { return existing }
+    ^v: shared3.hashed_function(^m, "{shared3.name2(m, f.name)}$into", key, "jet_ir_into_", shared3.name2(m, f.source_file), f.line)
+    v.result = -1
+    v.toolchain_entry = false
+    v.unsafe_fn = f.unsafe_fn
+    v.param_moved = f.param_moved.copy()
+    if v.param_moved.len() == f.param_count { v.param_moved.push(false) }
+    v.inline_always = false
+    v.cold = f.cold
+    v.host_symbol = names.name_empty()
+    v.frame_bound = f.frame_bound
+    v.max_depth = f.max_depth
+    v.stack_check = f.stack_check
+    v.loop_proofs = f.loop_proofs.copy()
+    v.masked = f.masked.copy()
+    v.inline_sites = f.inline_sites.copy()
+    v.call_sites = f.call_sites.copy()
+    slot_n: f.slot_type.len()
+    ^map: [Int]{}
+    map.try_reserve(slot_n) !! ()
+    loop slot in 0..<f.param_count {
+        map.push(shared3.slot2(^v, f.slot_type[slot], shared3.SlotKind.Param, f.slot_name[slot], f.slot_line[slot]))
+    }
+    out: shared3.slot2(^v, f.result, shared3.SlotKind.Param, -1, 0)
+    loop slot in f.param_count..<slot_n {
+        if slot == ret_slot {
+            map.push(out)
+        } else {
+            map.push(shared3.slot2(^v, f.slot_type[slot], f.slot_kind[slot], f.slot_name[slot], f.slot_line[slot]))
+        }
+    }
+    loop slot in 0..<slot_n {
+        if slot == ret_slot { skip }
+        v.slot_fixed[map[slot]] = f.slot_fixed[slot]
+        v.slot_site[map[slot]] = f.slot_site[slot]
+        v.slot_formal[map[slot]] = f.slot_formal[slot]
+    }
+    loop held in f.binds { v.binds.push(map[held]) }
+    loop slot in f.scattered { v.scattered.push(map[slot]) }
+    loop slot in f.splits { v.splits.push(map[slot]) }
+    op_n: f.op.len()
+    v.op.try_reserve(op_n) !! ()
+    v.dst.try_reserve(op_n) !! ()
+    v.a.try_reserve(op_n) !! ()
+    v.b.try_reserve(op_n) !! ()
+    v.c.try_reserve(op_n) !! ()
+    v.code_line.try_reserve(op_n) !! ()
+    v.args.try_reserve(f.args.len()) !! ()
+    facts: shared3.facts3(f)
+    ret_def: facts.def_at[ret_slot]
+    loop k in 0..<op_n {
+        if k == f.entry_check { v.entry_check = v.op.len() }
+        if k == ret_def { skip }
+        if f.op[k] == .Return {
+            ^_: shared3.emit2(^v, shared3.Op2.Return, -1, -1, -1, -1, f.code_line[k])
+            skip
+        }
+        opt_slot_emit(^v, f, k, map)
+    }
+    shared3.compact(^v)
+    new_id: m.functions.len()
+    shared3.function_bind_name(^m, v.key, new_id)
+    m.functions.push(v)
+    new_id
+}
+
+priv opt_slot_outer_escaped_before: fn(f: shared3.Function, roots: OptSlotRoots, outer: Int, limit: Int, is_into_fn: [Bool], synth_base: Int{2147483647}) -> Bool {
+    slot_n: f.slot_type.len()
+    into_n: is_into_fn.len()
+    ^reads: [Int]{}
+    loop k in 0..<limit {
+        op: f.op[k]
+        if op == .Store || op == .StreamStore {
+            if f.c[k] >= 0 && f.c[k] < slot_n && roots.root[f.c[k]] == outer { return true }
+        } else if op == .Call {
+            callee_k: f.a[k]
+            safe_into: callee_k >= synth_base || (callee_k >= 0 && callee_k < into_n && is_into_fn[callee_k])
+            first: f.b[k]
+            argc: f.c[k]
+            loop pos in 0..<argc {
+                arg: f.args[first + pos]
+                if arg >= 0 && arg < slot_n && roots.root[arg] == outer {
+                    if !(safe_into && pos == argc - 1) { return true }
+                }
+            }
+        } else if op == .CallRuntime || op == .CallIndirect || op == .Drop || op == .DropList || op == .Close {
+            shared3.x64_reads_into(f, k, ^reads)
+            loop slot in reads {
+                if slot >= 0 && slot < slot_n && roots.root[slot] == outer { return true }
+            }
+        }
+    }
+    // Also reject if any argument of the call at `limit` itself aliases `outer`.
+    if limit >= 0 && limit < f.op.len() && f.op[limit] == .Call {
+        first: f.b[limit]
+        loop pos in first..<(first + f.c[limit]) {
+            arg: f.args[pos]
+            if arg >= 0 && arg < slot_n && roots.root[arg] == outer { return true }
+        }
+    }
+    false
+}
+
+priv OptSlotIntoSite: struct {
+    call_at: Int,
+    copy_at: Int,
+    hoist_outer: Int,
+    hoist_dst: Int,
+    callee: Int,
+    dst: Int,
+}
+
+priv OptSlotIntoRewritten: struct {
+    id: Int,
+    function: shared3.Function,
+    used_callees: [Int],
+    rewrites: Int,
+}
+
+priv opt_slot_into_collect_range: fn(m: shared3.Module, active_into: [Int], from: Int, to: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int]) -> [Int] {
+    ^callees: [Int]{}
+    empty: names.name_empty()
+    loop pos in from..<to {
+        id: active_into[pos]
+        if m.functions[id].asm { skip }
+        op_n: m.functions[id].op.len()
+        if op_n < 3 { skip }
+        pcount: m.functions[id].param_count
+        ^has_cb: false
+        loop k in 0..<op_n {
+            if m.functions[id].op[k] != .CopyBytes { skip }
+            dst: m.functions[id].a[k]
+            src: m.functions[id].b[k]
+            size: m.functions[id].c[k]
+            if dst < pcount || src < pcount || dst == src || size <= 0 { skip }
+            row: m.functions[id].slot_type[src]
+            if m.functions[id].slot_type[dst] == row && type_tag[row] == U8{3} && m.types[row].size == size {
+                has_cb = true
+                break
+            }
+        }
+        if !has_cb { skip }
+        loop k in 0..<op_n {
+            if m.functions[id].op[k] != .Call { skip }
+            callee: m.functions[id].a[k]
+            cdst: m.functions[id].dst[k]
+            if cdst < pcount || callee < 0 || callee >= orig_count || callee == id { skip }
+            if elig_slot[callee] != -2 { skip }
+            cres: m.functions[callee].result
+            if cres < 0 || cres != m.functions[id].slot_type[cdst] || type_tag[cres] != U8{3} { skip }
+            cop_n: m.functions[callee].op.len()
+            if m.functions[callee].asm || cop_n == 0 || cop_n > 256 || m.functions[callee].inline_always || m.functions[callee].toolchain_entry || m.functions[callee].host_symbol != empty { skip }
+            callees.push(callee)
+        }
+    }
+    callees
+}
+
+priv opt_slot_into_collect_ranges: fn(m: shared3.Module, active_into: [Int], bounds: [Int], lo: Int, hi: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int]) -> [[Int]] {
+    ^done: [[Int]]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(opt_slot_into_collect_range(m, active_into, bounds[lo], bounds[lo + 1], type_tag, orig_count, elig_slot))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    ir_opt_slot_into_collect_group: #Task(.Group) {
+        head: #Task opt_slot_into_collect_ranges(m, active_into, bounds, lo, mid, type_tag, orig_count, elig_slot)
+        rest: opt_slot_into_collect_ranges(m, active_into, bounds, mid, hi, type_tag, orig_count, elig_slot)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv opt_slot_into_elig_range: fn(m: shared3.Module, type_tag: [U8], callees: [Int], from: Int, to: Int, is_into_fn: [Bool]) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(to - from) !! ()
+    loop pos in from..<to {
+        out.push(opt_slot_into_eligible(m, type_tag, callees[pos], is_into_fn))
+    }
+    out
+}
+
+priv opt_slot_into_elig_ranges: fn(m: shared3.Module, type_tag: [U8], callees: [Int], bounds: [Int], lo: Int, hi: Int, is_into_fn: [Bool]) -> [[Int]] {
+    ^done: [[Int]]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(opt_slot_into_elig_range(m, type_tag, callees, bounds[lo], bounds[lo + 1], is_into_fn))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    ir_opt_slot_into_elig_group: #Task(.Group) {
+        head: #Task opt_slot_into_elig_ranges(m, type_tag, callees, bounds, lo, mid, is_into_fn)
+        rest: opt_slot_into_elig_ranges(m, type_tag, callees, bounds, mid, hi, is_into_fn)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv opt_slot_into_find_site: fn(m: shared3.Module, f: shared3.Function, id: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int], is_into_fn: [Bool], synth_base: Int) -> OptSlotIntoSite? {
+    op_n: f.op.len()
+    if op_n < 3 { return None }
+    pcount: f.param_count
+    ^has_cb: false
+    ^has_elig_call: false
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .CopyBytes {
+            if !has_cb {
+                dst: f.a[k]
+                src: f.b[k]
+                size: f.c[k]
+                if dst >= pcount && src >= pcount && dst != src && size > 0 {
+                    row: f.slot_type[src]
+                    if f.slot_type[dst] == row && type_tag[row] == U8{3} && m.types[row].size == size && !f.borrow_copies.contains(k) && !f.prefill_copies.contains(k) {
+                        has_cb = true
+                        if has_elig_call { break }
+                    }
+                }
+            }
+        } else if op == .Call {
+            if !has_elig_call {
+                callee: f.a[k]
+                if f.dst[k] >= pcount && callee >= 0 && callee < orig_count && callee != id && elig_slot[callee] >= 0 {
+                    has_elig_call = true
+                    if has_cb { break }
+                }
+            }
+        }
+    }
+    if !has_cb || !has_elig_call { return None }
+    facts: shared3.facts3(f)
+    cf: opt_slot_cf_regions(f)
+    roots: opt_slot_roots(f, facts)
+    slot_n: f.slot_type.len()
+    ^min_use: [Int]{}
+    min_use.try_reserve(slot_n) !! ()
+    loop _ in 0..<slot_n { min_use.push(op_n) }
+    ^reads: [Int]{}
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+            skip
+        }
+        shared3.x64_reads_into(f, k, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= slot_n { skip }
+            r: roots.root[slot]
+            if k < min_use[r] { min_use[r] = k }
+            if k < min_use[slot] { min_use[slot] = k }
+        }
+    }
+    loop copy_at in 0..<op_n {
+        if f.op[copy_at] != .CopyBytes { skip }
+        dst: f.a[copy_at]
+        src: f.b[copy_at]
+        size: f.c[copy_at]
+        if dst < pcount || src < pcount || dst == src || size <= 0 { skip }
+        if facts.defs[src] != 1 || facts.uses[src] != 1 || facts.defs[dst] != 1 { skip }
+        call_at: facts.def_at[src]
+        if call_at < 0 || call_at >= copy_at || f.op[call_at] != .Call { skip }
+        callee: f.a[call_at]
+        if callee < 0 || callee >= orig_count || callee == id || elig_slot[callee] < 0 { skip }
+        row: f.slot_type[src]
+        if f.slot_type[dst] != row || m.functions[callee].result != row || m.types[row].size != size { skip }
+        if type_tag[row] != U8{3} { skip }
+        if f.borrow_copies.contains(copy_at) || f.prefill_copies.contains(copy_at) { skip }
+        if cf.region[call_at] != cf.region[copy_at] || cf.loop_depth[call_at] != cf.loop_depth[copy_at] { skip }
+        dest: facts.def_at[dst]
+        if dest < 0 { skip }
+        ^outer: -1
+        ^outer_def: -1
+        ^off: 0
+        ^hoist_outer: -1
+        ^hoist_dst: -1
+        if f.op[dest] == .StackAddress && f.a[dest] == size && f.b[dest] <= 8 {
+            outer = dst
+            outer_def = dest
+            off = 0
+            if dest > call_at {
+                if dest >= copy_at || min_use[dst] != copy_at || cf.region[dest] != cf.region[call_at] { skip }
+                hoist_outer = dest
+            } else if !opt_slot_region_dominates(cf.parent, cf.region[dest], cf.region[call_at]) {
+                skip
+            }
+        } else if f.op[dest] == .Offset && !f.owned_loads.contains(dest) && f.b[dest] >= 0 && f.b[dest] % 8 == 0 {
+            base: f.a[dest]
+            if base < pcount || base >= slot_n || facts.defs[base] != 1 { skip }
+            bdef: facts.def_at[base]
+            if bdef < 0 || f.op[bdef] != .StackAddress || f.b[bdef] > 8 { skip }
+            if f.b[dest] + size > f.a[bdef] || m.types[f.slot_type[base]].drop.id != U32{0} { skip }
+            outer = base
+            outer_def = bdef
+            off = f.b[dest]
+            if dest < call_at {
+                if !opt_slot_region_dominates(cf.parent, cf.region[dest], cf.region[call_at]) { skip }
+            } else if bdef < call_at {
+                if dest >= copy_at || min_use[dst] != copy_at || !opt_slot_region_dominates(cf.parent, cf.region[bdef], cf.region[call_at]) || cf.region[dest] != cf.region[call_at] { skip }
+                hoist_dst = dest
+            } else {
+                if bdef >= dest || dest >= copy_at || min_use[dst] != copy_at || cf.region[bdef] != cf.region[call_at] || cf.region[dest] != cf.region[call_at] { skip }
+                hoist_outer = bdef
+                hoist_dst = dest
+            }
+        } else {
+            skip
+        }
+        if outer == src || opt_slot_pinned(f, outer) || opt_slot_pinned(f, dst) { skip }
+        if opt_slot_outer_escaped_before(f, roots, outer, call_at, is_into_fn, synth_base) { skip }
+        check_lo: if outer_def > call_at { outer_def } else { call_at }
+        if opt_slot_interferes_outer(m, f, roots, outer, off, size, check_lo, copy_at, outer_def, dest, is_into_fn, synth_base) { skip }
+        return Val(OptSlotIntoSite{call_at: call_at, copy_at: copy_at, hoist_outer: hoist_outer, hoist_dst: hoist_dst, callee: callee, dst: dst})
+    }
+    None
+}
+
+priv opt_slot_into_rewrite_one: fn(m: shared3.Module, id: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int], into_of: [Int], is_into_fn: [Bool], synth_base: Int) -> OptSlotIntoRewritten? {
+    if m.functions[id].asm || m.functions[id].op.len() < 3 { return None }
+    first: opt_slot_into_find_site(m, m.functions[id], id, type_tag, orig_count, elig_slot, is_into_fn, synth_base) ?? return None
+    ^work_fn: m.functions[id].copy()
+    ^used_callees: [Int]{first.callee}
+    target0: if into_of[first.callee] >= 0 { into_of[first.callee] } else { synth_base + first.callee }
+    opt_slot_hoist_stream(^work_fn, first.call_at, first.copy_at, first.hoist_outer, first.hoist_dst, -1, -1, target0, first.dst)
+    ^rewrites: 1
+    loop _ in 1..<32 {
+        site: opt_slot_into_find_site(m, work_fn, id, type_tag, orig_count, elig_slot, is_into_fn, synth_base) ?? break
+        used_callees.push(site.callee)
+        target: if into_of[site.callee] >= 0 { into_of[site.callee] } else { synth_base + site.callee }
+        opt_slot_hoist_stream(^work_fn, site.call_at, site.copy_at, site.hoist_outer, site.hoist_dst, -1, -1, target, site.dst)
+        rewrites += 1
+    }
+    Val(OptSlotIntoRewritten{id: id, function: ^^work_fn, used_callees: ^^used_callees, rewrites: rewrites})
+}
+
+priv opt_slot_into_rewrite_range: fn(m: shared3.Module, active_into: [Int], from: Int, to: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int], into_of: [Int], is_into_fn: [Bool], synth_base: Int) -> [OptSlotIntoRewritten] {
+    ^out: [OptSlotIntoRewritten]{}
+    loop pos in from..<to {
+        rw: opt_slot_into_rewrite_one(m, active_into[pos], type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base) ?? skip
+        out.push(^^rw)
+    }
+    out
+}
+
+priv opt_slot_into_rewrite_ranges: fn(m: shared3.Module, active_into: [Int], bounds: [Int], lo: Int, hi: Int, type_tag: [U8], orig_count: Int, elig_slot: [Int], into_of: [Int], is_into_fn: [Bool], synth_base: Int) -> [[OptSlotIntoRewritten]] {
+    ^done: [[OptSlotIntoRewritten]]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(opt_slot_into_rewrite_range(m, active_into, bounds[lo], bounds[lo + 1], type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    ir_opt_slot_into_rw_group: #Task(.Group) {
+        head: #Task opt_slot_into_rewrite_ranges(m, active_into, bounds, lo, mid, type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base)
+        rest: opt_slot_into_rewrite_ranges(m, active_into, bounds, mid, hi, type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+// Rewrites `s = Call(callee, args); ... CopyBytes(dst, s, size)` sites into
+// direct in-place `Call(-1, callee$into, [args..., dst])` calls for nested
+// struct/enum/tuple/fixed-list literals and `if`/`match` branches.
+// Runs callee eligibility and caller rewrites in parallel across `threads`,
+// then creates `$into` helpers and installs rewritten callers deterministically
+// in ascending function-id order (`T1 == T20`).
+priv opt_slot_inline_into_calls: fn(m: ^shared3.Module, type_tag: [U8], active_into: [Int], threads: threads_mod.CompilerThreads) -> Int {
+    cand_n: active_into.len()
+    if cand_n == 0 { return 0 }
+    orig_count: m.functions.len()
+    synth_base: orig_count + 1073741824
+    ^into_of: [Int]{}
+    ^elig_slot: [Int]{}
+    ^is_into_fn: [Bool]{}
+    into_of.try_reserve(orig_count) !! ()
+    elig_slot.try_reserve(orig_count) !! ()
+    is_into_fn.try_reserve(orig_count) !! ()
+    loop _ in 0..<orig_count {
+        into_of.push(-1)
+        elig_slot.push(-2)
+        is_into_fn.push(false)
+    }
+    ^rejected_callees: [Int]{}
+    ^seen_callee: [Int]{}
+    ^total_rewrites: 0
+    loop round in 0..<2 {
+        // In round 1, previously rejected callees that now only call `$into`
+        // helpers become eligible too (multi-level nested construction).
+        if round > 0 {
+            loop ri in 0..<rejected_callees.len() {
+                elig_slot[rejected_callees[ri]] = -2
+            }
+            rejected_callees.clear()
+        }
+        // Phase 1: discover unchecked candidate callees across `active_into`.
+        cworkers: if cand_n >= 64 {
+            threads_mod.compiler_threads_admit(threads, cand_n, cand_n * 32, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        } else { 1 }
+        ^check_callees: [Int]{}
+        if seen_callee.len() < orig_count {
+            seen_callee.try_reserve(orig_count - seen_callee.len()) !! ()
+            loop seen_callee.len() < orig_count { seen_callee.push(-1) }
+        }
+        if cworkers <= 1 {
+            raw: opt_slot_into_collect_range(m, active_into, 0, cand_n, type_tag, orig_count, elig_slot)
+            loop ci in 0..<raw.len() {
+                c: raw[ci]
+                if seen_callee[c] != round {
+                    seen_callee[c] = round
+                    check_callees.push(c)
+                }
+            }
+        } else {
+            cbounds: [loop i in 0..<(cworkers + 1) { (cand_n * i) /% cworkers }]
+            cparts: opt_slot_into_collect_ranges(m, active_into, cbounds, 0, cworkers, type_tag, orig_count, elig_slot)
+            loop p in 0..<cparts.len() {
+                loop ci in 0..<cparts[p].len() {
+                    c: cparts[p][ci]
+                    if seen_callee[c] != round {
+                        seen_callee[c] = round
+                        check_callees.push(c)
+                    }
+                }
+            }
+        }
+        cc_n: check_callees.len()
+        if cc_n > 0 {
+            eworkers: if cc_n >= 16 {
+                threads_mod.compiler_threads_admit(threads, cc_n, cc_n * 64, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+            } else { 1 }
+            if eworkers <= 1 {
+                loop ci in 0..<cc_n {
+                    c: check_callees[ci]
+                    res: opt_slot_into_eligible(m, type_tag, c, is_into_fn)
+                    elig_slot[c] = res
+                    if res < 0 { rejected_callees.push(c) }
+                }
+            } else {
+                ebounds: [loop i in 0..<(eworkers + 1) { (cc_n * i) /% eworkers }]
+                eparts: opt_slot_into_elig_ranges(m, type_tag, check_callees, ebounds, 0, eworkers, is_into_fn)
+                ^idx: 0
+                loop p in 0..<eparts.len() {
+                    loop j in 0..<eparts[p].len() {
+                        c: check_callees[idx]
+                        res: eparts[p][j]
+                        elig_slot[c] = res
+                        if res < 0 { rejected_callees.push(c) }
+                        idx += 1
+                    }
+                }
+            }
+        }
+        // Phase 2: rewrite callers in parallel using synthetic `$into` callee IDs.
+        rworkers: if cand_n >= 16 {
+            threads_mod.compiler_threads_admit(threads, cand_n, cand_n * 64, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        } else { 1 }
+        ^rw_parts: [[OptSlotIntoRewritten]]{}
+        if rworkers <= 1 {
+            rw_parts.push(opt_slot_into_rewrite_range(m, active_into, 0, cand_n, type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base))
+        } else {
+            rbounds: [loop i in 0..<(rworkers + 1) { (cand_n * i) /% rworkers }]
+            rw_parts = opt_slot_into_rewrite_ranges(m, active_into, rbounds, 0, rworkers, type_tag, orig_count, elig_slot, into_of, is_into_fn, synth_base)
+        }
+        // Phase 3: deterministically assign `$into` helper IDs in ascending
+        // caller/site order, patch and install rewritten callers first so any
+        // rewritten callee's `$into` helper inherits its in-place calls, then
+        // materialize each new `$into` helper at its assigned ID (`T1 == T20`).
+        ^new_callees: [Int]{}
+        ^next_id: m.functions.len()
+        loop p in 0..<rw_parts.len() {
+            loop j in 0..<rw_parts[p].len() {
+                loop ui in 0..<rw_parts[p][j].used_callees.len() {
+                    callee: rw_parts[p][j].used_callees[ui]
+                    if into_of[callee] < 0 {
+                        key: "{shared3.name2(m, m.functions[callee].key)}$into"
+                        if shared3.keyed_function(m, key) == .Val(existing) {
+                            into_of[callee] = existing
+                            loop is_into_fn.len() <= existing { is_into_fn.push(false) }
+                            is_into_fn[existing] = true
+                        } else {
+                            into_of[callee] = next_id
+                            next_id += 1
+                            new_callees.push(callee)
+                        }
+                    }
+                }
+            }
+        }
+        ^round_changed: false
+        loop p in 0..<rw_parts.len() {
+            loop j in 0..<rw_parts[p].len() {
+                id: rw_parts[p][j].id
+                op_n: rw_parts[p][j].function.op.len()
+                loop k in 0..<op_n {
+                    cal: rw_parts[p][j].function.a[k]
+                    if rw_parts[p][j].function.op[k] == .Call && cal >= synth_base {
+                        rw_parts[p][j].function.a[k] = into_of[cal - synth_base]
+                    }
+                }
+                swap(^m.functions[id], ^rw_parts[p][j].function)
+                total_rewrites += rw_parts[p][j].rewrites
+                round_changed = true
+            }
+        }
+        loop ni in 0..<new_callees.len() {
+            callee: new_callees[ni]
+            built: opt_slot_build_into(^m, callee, elig_slot[callee])
+            loop is_into_fn.len() <= built { is_into_fn.push(false) }
+            is_into_fn[built] = true
+        }
+        if !round_changed { break }
+    }
+    total_rewrites
+}
+
 // Caller `k` of make (ir_opt_slot_test_wide); with `leaks`, it reads the
 // box and also returns it, not a single-use forwarding edge.
 opt_slot_test_use: fn(m: ^shared3.Module, word: Int, boxed: Int, k: Int, leaks: Bool) -> shared3.Function {
@@ -1406,6 +2682,202 @@ opt_slot_test_quad: fn(glue: String) -> shared3.Module {
     }
 }
 
+#Test("General NRVO eliminates CopyBytes across branches and promotes named local returns") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    quad_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Quad"})
+    quad: shared3.intern_type(^m, "Quad", shared3.layout2(shared3.TypeKind2.Aggregate, quad_tid, 32, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    // make_local(cond, x) -> Quad: builds named Local `out`, mutates under `if`, copies into `ret_tmp`, returns `ret_tmp`.
+    ^make_local: shared3.function_new(^m, "make_local", "test:nrvo.jet.make_local", "", "nrvo.jet", 1)
+    cond: shared3.slot2(^make_local, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 1)
+    x: shared3.slot2(^make_local, word, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+    make_local.param_moved.push(false)
+    make_local.param_moved.push(false)
+    make_local.result = quad
+    out: shared3.slot2(^make_local, quad, shared3.SlotKind.Local, shared3.intern_name(^m, "out"), 2)
+    ^_: shared3.emit2(^make_local, shared3.Op2.StackAddress, out, 32, 8, -1, 2)
+    zero: shared3.slot2(^make_local, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^make_local, shared3.Op2.Const, zero, 0, -1, -1, 2)
+    loop i in 0..<4 { ^_: shared3.emit2(^make_local, shared3.Op2.Store, -1, out, i * 8, zero, 2) }
+    ^_: shared3.emit2(^make_local, shared3.Op2.If, -1, cond, -1, -1, 3)
+    ^_: shared3.emit2(^make_local, shared3.Op2.Store, -1, out, 0, x, 4)
+    ^_: shared3.emit2(^make_local, shared3.Op2.End, -1, -1, -1, -1, 5)
+    ret_tmp: shared3.slot2(^make_local, quad, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^make_local, shared3.Op2.StackAddress, ret_tmp, 32, 8, -1, 6)
+    ^_: shared3.emit2(^make_local, shared3.Op2.CopyBytes, -1, ret_tmp, out, 32, 6)
+    ^_: shared3.emit2(^make_local, shared3.Op2.Return, -1, ret_tmp, -1, -1, 6)
+    shared3.compact(^make_local)
+    shared3.function_bind_name(^m, make_local.key, 0)
+    m.functions.push(make_local)
+    // make_branch(cond, x) -> Quad: two separate Return(s1) / Return(s2) branches.
+    ^make_branch: shared3.function_new(^m, "make_branch", "test:nrvo.jet.make_branch", "", "nrvo.jet", 10)
+    bcond: shared3.slot2(^make_branch, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 10)
+    bx: shared3.slot2(^make_branch, word, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 10)
+    make_branch.param_moved.push(false)
+    make_branch.param_moved.push(false)
+    make_branch.result = quad
+    ^_: shared3.emit2(^make_branch, shared3.Op2.If, -1, bcond, -1, -1, 11)
+    s1: shared3.slot2(^make_branch, quad, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^make_branch, shared3.Op2.StackAddress, s1, 32, 8, -1, 12)
+    loop i in 0..<4 { ^_: shared3.emit2(^make_branch, shared3.Op2.Store, -1, s1, i * 8, bx, 12) }
+    ^_: shared3.emit2(^make_branch, shared3.Op2.Return, -1, s1, -1, -1, 12)
+    ^_: shared3.emit2(^make_branch, shared3.Op2.Else, -1, -1, -1, -1, 13)
+    s2: shared3.slot2(^make_branch, quad, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^make_branch, shared3.Op2.StackAddress, s2, 32, 8, -1, 14)
+    z2: shared3.slot2(^make_branch, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^make_branch, shared3.Op2.Const, z2, 0, -1, -1, 14)
+    loop i in 0..<4 { ^_: shared3.emit2(^make_branch, shared3.Op2.Store, -1, s2, i * 8, z2, 14) }
+    ^_: shared3.emit2(^make_branch, shared3.Op2.Return, -1, s2, -1, -1, 14)
+    ^_: shared3.emit2(^make_branch, shared3.Op2.End, -1, -1, -1, -1, 15)
+    shared3.compact(^make_branch)
+    shared3.function_bind_name(^m, make_branch.key, 1)
+    m.functions.push(make_branch)
+    // Entry function calling both.
+    ^run: shared3.function_new(^m, "run", "test:nrvo.jet.run", "", "nrvo.jet", 20)
+    run.result = word
+    c_true: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, c_true, 1, -1, -1, 21)
+    v7: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, v7, 7, -1, -1, 21)
+    r1: shared3.slot2(^run, quad, shared3.SlotKind.Temp, -1, 0)
+    a1: shared3.args2(^run, [Int]{c_true, v7})
+    ^_: shared3.emit2(^run, shared3.Op2.Call, r1, 0, a1, 2, 21)
+    r2: shared3.slot2(^run, quad, shared3.SlotKind.Temp, -1, 0)
+    a2: shared3.args2(^run, [Int]{c_true, v7})
+    ^_: shared3.emit2(^run, shared3.Op2.Call, r2, 1, a2, 2, 22)
+    w1: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    w2: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, w1, r1, 0, -1, 23)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, w2, r2, 0, -1, 23)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, w1, w2, shared3.OVERFLOW_WRAP, 23)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 23)
+    shared3.compact(^run)
+    m.entry = 2
+    shared3.function_bind_name(^m, run.key, 2)
+    m.functions.push(run)
+    made: shared3.opt_return_slots(^m, threads_mod.compiler_threads_single())
+    assert(made >= 2)
+    assert_eq(shared3.module4(^m, "retslot", threads_mod.compiler_threads_single()).len(), 0)
+    loop op in m.functions[0].op { assert(op != .CopyBytes) }
+    loop op in m.functions[1].op { assert(op != .CopyBytes) }
+    assert(shared3.x64_allocate(m, m.functions[0]).result_storage >= 0)
+    assert(shared3.x64_allocate(m, m.functions[1]).result_storage >= 0)
+}
+
+#Test("Nested struct literals and nested aggregate calls build directly in place with zero CopyBytes") {
+    loop level in 0..<2 {
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        quad_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Quad"})
+        quad: shared3.intern_type(^m, "Quad", shared3.layout2(shared3.TypeKind2.Aggregate, quad_tid, 32, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+        body_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Body"})
+        body: shared3.intern_type(^m, "Body", shared3.layout2(shared3.TypeKind2.Aggregate, body_tid, 64, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+        // mat(x) -> Quad
+        ^mat: shared3.function_new(^m, "mat", "test:inplace.jet.mat", "", "inplace.jet", 1)
+        x: shared3.slot2(^mat, word, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+        mat.param_moved.push(false)
+        mat.result = quad
+        q: shared3.slot2(^mat, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^mat, shared3.Op2.StackAddress, q, 32, 8, -1, 2)
+        loop i in 0..<4 { ^_: shared3.emit2(^mat, shared3.Op2.Store, -1, q, i * 8, x, 2) }
+        ^_: shared3.emit2(^mat, shared3.Op2.Return, -1, q, -1, -1, 2)
+        shared3.compact(^mat)
+        shared3.function_bind_name(^m, mat.key, 0)
+        m.functions.push(mat)
+        // make_lit(a, b) -> Body: nested literal Body{pose: Quad{...}, last: Quad{...}}
+        ^make_lit: shared3.function_new(^m, "make_lit", "test:inplace.jet.make_lit", "", "inplace.jet", 5)
+        la: shared3.slot2(^make_lit, word, shared3.SlotKind.Param, shared3.intern_name(^m, "a"), 5)
+        lb: shared3.slot2(^make_lit, word, shared3.SlotKind.Param, shared3.intern_name(^m, "b"), 5)
+        make_lit.param_moved.push(false)
+        make_lit.param_moved.push(false)
+        make_lit.result = body
+        p_tmp: shared3.slot2(^make_lit, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.StackAddress, p_tmp, 32, 8, -1, 6)
+        loop i in 0..<4 { ^_: shared3.emit2(^make_lit, shared3.Op2.Store, -1, p_tmp, i * 8, la, 6) }
+        l_tmp: shared3.slot2(^make_lit, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.StackAddress, l_tmp, 32, 8, -1, 7)
+        loop i in 0..<4 { ^_: shared3.emit2(^make_lit, shared3.Op2.Store, -1, l_tmp, i * 8, lb, 7) }
+        b_lit: shared3.slot2(^make_lit, body, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.StackAddress, b_lit, 64, 8, -1, 8)
+        f_p: shared3.slot2(^make_lit, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.Offset, f_p, b_lit, 0, -1, 8)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.CopyBytes, -1, f_p, p_tmp, 32, 8)
+        f_l: shared3.slot2(^make_lit, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.Offset, f_l, b_lit, 32, -1, 8)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.CopyBytes, -1, f_l, l_tmp, 32, 8)
+        ^_: shared3.emit2(^make_lit, shared3.Op2.Return, -1, b_lit, -1, -1, 8)
+        shared3.compact(^make_lit)
+        shared3.function_bind_name(^m, make_lit.key, 1)
+        m.functions.push(make_lit)
+        // make_calls(a, b) -> Body: Body{pose: mat(a), last: mat(b)}
+        ^make_calls: shared3.function_new(^m, "make_calls", "test:inplace.jet.make_calls", "", "inplace.jet", 12)
+        ca: shared3.slot2(^make_calls, word, shared3.SlotKind.Param, shared3.intern_name(^m, "a"), 12)
+        cb: shared3.slot2(^make_calls, word, shared3.SlotKind.Param, shared3.intern_name(^m, "b"), 12)
+        make_calls.param_moved.push(false)
+        make_calls.param_moved.push(false)
+        make_calls.result = body
+        cp: shared3.slot2(^make_calls, quad, shared3.SlotKind.Temp, -1, 0)
+        cap: shared3.args2(^make_calls, [Int]{ca})
+        ^_: shared3.emit2(^make_calls, shared3.Op2.Call, cp, 0, cap, 1, 13)
+        cl: shared3.slot2(^make_calls, quad, shared3.SlotKind.Temp, -1, 0)
+        cal: shared3.args2(^make_calls, [Int]{cb})
+        ^_: shared3.emit2(^make_calls, shared3.Op2.Call, cl, 0, cal, 1, 14)
+        b_call: shared3.slot2(^make_calls, body, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.StackAddress, b_call, 64, 8, -1, 15)
+        cf_p: shared3.slot2(^make_calls, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.Offset, cf_p, b_call, 0, -1, 15)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.CopyBytes, -1, cf_p, cp, 32, 15)
+        cf_l: shared3.slot2(^make_calls, quad, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.Offset, cf_l, b_call, 32, -1, 15)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.CopyBytes, -1, cf_l, cl, 32, 15)
+        ^_: shared3.emit2(^make_calls, shared3.Op2.Return, -1, b_call, -1, -1, 15)
+        shared3.compact(^make_calls)
+        shared3.function_bind_name(^m, make_calls.key, 2)
+        m.functions.push(make_calls)
+        // Entry calling both.
+        ^run: shared3.function_new(^m, "run", "test:inplace.jet.run", "", "inplace.jet", 20)
+        run.result = word
+        k1: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        k2: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^run, shared3.Op2.Const, k1, 3, -1, -1, 21)
+        ^_: shared3.emit2(^run, shared3.Op2.Const, k2, 5, -1, -1, 21)
+        o1: shared3.slot2(^run, body, shared3.SlotKind.Temp, -1, 0)
+        oa1: shared3.args2(^run, [Int]{k1, k2})
+        ^_: shared3.emit2(^run, shared3.Op2.Call, o1, 1, oa1, 2, 22)
+        o2: shared3.slot2(^run, body, shared3.SlotKind.Temp, -1, 0)
+        oa2: shared3.args2(^run, [Int]{k1, k2})
+        ^_: shared3.emit2(^run, shared3.Op2.Call, o2, 2, oa2, 2, 23)
+        v1: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        v2: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        ans: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^run, shared3.Op2.Load, v1, o1, 32, -1, 24)
+        ^_: shared3.emit2(^run, shared3.Op2.Load, v2, o2, 32, -1, 24)
+        ^_: shared3.emit2(^run, shared3.Op2.Add, ans, v1, v2, shared3.OVERFLOW_WRAP, 24)
+        ^_: shared3.emit2(^run, shared3.Op2.Return, -1, ans, -1, -1, 24)
+        shared3.compact(^run)
+        m.entry = 3
+        shared3.function_bind_name(^m, run.key, 3)
+        m.functions.push(run)
+        ^options: shared3.options2(if level == 0 { 0 } else { 2 })
+        options.inline = shared3.Inline.Marked
+        options.verify = true
+        report: shared3.optimize_module(^m, options, threads_mod.compiler_threads_single())
+        assert_eq(report.lint.len(), 0)
+        // Original `mat` keeps its aggregate ABI signature intact.
+        assert_eq(m.functions[0].param_count, 1)
+        assert_eq(m.functions[0].result, quad)
+        // Zero CopyBytes in nested literal and nested call constructors at both -O0 and -O2.
+        loop op in m.functions[1].op { assert(op != .CopyBytes) }
+        loop op in m.functions[2].op { assert(op != .CopyBytes) }
+        assert_eq(m.functions[1].op.count(shared3.Op2.StackAddress), 1)
+        assert_eq(m.functions[2].op.count(shared3.Op2.StackAddress), 1)
+        assert(shared3.x64_allocate(m, m.functions[1]).result_storage >= 0)
+        assert(shared3.x64_allocate(m, m.functions[2]).result_storage >= 0)
+    }
+}
+
 #Test("Every optimized body is the same for any thread count") {
     loop level in 1..<3 {
         options: shared3.options2(level)
@@ -1542,12 +3014,14 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
     ^agg_cand: [Bool]{}
     ^agg_cand_ids: [Int]{}
     ^local_ret_cands: [Int]{}
+    ^into_cands: [Int]{}
     if workers <= 1 {
         ^cpart: opt_slot_classify_range(m, type_tag, 0, count)
         results = foundation.compiler_take_rows<Int>(^cpart.results)
         agg_cand = foundation.compiler_take_rows<Bool>(^cpart.agg_cand)
         agg_cand_ids = foundation.compiler_take_rows<Int>(^cpart.agg_cand_ids)
         local_ret_cands = foundation.compiler_take_rows<Int>(^cpart.local_ret_cands)
+        into_cands = foundation.compiler_take_rows<Int>(^cpart.into_cands)
     } else {
         bounds: [loop i in 0..<(workers + 1) { (count * i) /% workers }]
         ^cparts: opt_slot_classify_ranges(m, type_tag, bounds, 0)
@@ -1558,6 +3032,7 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
             agg_cand.extend(foundation.compiler_take_rows<Bool>(^cparts[p].agg_cand))
             agg_cand_ids.extend(foundation.compiler_take_rows<Int>(^cparts[p].agg_cand_ids))
             local_ret_cands.extend(foundation.compiler_take_rows<Int>(^cparts[p].local_ret_cands))
+            into_cands.extend(foundation.compiler_take_rows<Int>(^cparts[p].into_cands))
         }
     }
     ^size_arr: [Int]{}
@@ -1577,6 +3052,7 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
     ^sized_ids: [Int]{}
     ^all_alloc_ids: [Int]{}
     ^active_local: [Int]{}
+    ^active_into: [Int]{}
     if workers <= 1 {
         ^allocs: [Int]{}
         ^scratch: opt_slot_scratch_new()
@@ -1596,19 +3072,19 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
                 plan.alloc_end[id] = plan.alloc_ops.len()
             }
         }
-        plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local)
+        plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local, into_cands, ^active_into)
+        if plan_made > 0 {
+            loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
+        }
         ^local_made: 0
         loop id in active_local {
-            bytes: m.types[m.functions[id].result].size
-            if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
-                compact(^m.functions[id])
-                local_made += 1
-            }
+            ^f: replace(^m.functions[id], function_named(names.name_empty(), names.name_empty(), names.name_empty(), names.name_empty(), 0))
+            changed: opt_slot_fold_function(m, ^f)
+            swap(^m.functions[id], ^f)
+            if changed { local_made += 1 }
         }
-        made: plan_made + local_made
-        if plan_made == 0 { return made }
-        loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
-        return made
+        into_made: opt_slot_inline_into_calls(^m, type_tag, active_into, threads)
+        return plan_made + local_made + into_made
     }
     cursor: Atomic<Int>.new(0)
     ^scans: [OptSlotScan]{}
@@ -1651,7 +3127,39 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
         maybe_touched.extend(foundation.compiler_take_rows<Int>(^scans[at].maybe_touched))
     }
     opt_slot_release_scans(^^scans)
-    plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local)
+    plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local, into_cands, ^active_into)
+    if plan_made > 0 && !maybe_touched.is_empty() {
+        mt_n: maybe_touched.len()
+        rw_workers: if mt_n >= 256 {
+            rchunks: (mt_n + OPT_SLOT_RW_CHUNK - 1) /% OPT_SLOT_RW_CHUNK
+            threads_mod.compiler_threads_admit(threads, rchunks, mt_n * 32, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        } else {
+            ^mt_total2: 0
+            loop id in maybe_touched { mt_total2 += 1 + m.functions[id].op.len() }
+            threads_mod.compiler_threads_admit(threads, mt_n, mt_total2, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        }
+        if rw_workers <= 1 {
+            loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
+        } else {
+            rw_cursor: Atomic<Int>.new(0)
+            ^rw_parts: [OptSlotRewritePart]{}
+            rw_parts.try_reserve(rw_workers) !! ()
+            opt_slot_rw_threads(m, maybe_touched, plan, calls, rw_cursor, rw_workers, ^rw_parts)
+            loop p in 0..<rw_parts.len() {
+                ^ri: 0
+                rlen: rw_parts[p].redirects.len()
+                loop ri + 2 < rlen {
+                    m.functions[rw_parts[p].redirects[ri]].a[rw_parts[p].redirects[ri + 1]] = rw_parts[p].redirects[ri + 2]
+                    ri += 3
+                }
+                loop k in 0..<rw_parts[p].rebuilt.len() {
+                    id: rw_parts[p].rebuilt[k].id
+                    swap(^m.functions[id], ^rw_parts[p].rebuilt[k].function)
+                }
+            }
+            opt_slot_release_rw(^^rw_parts)
+        }
+    }
     ^local_made: 0
     if active_local.len() >= 64 {
         lchunks: (active_local.len() + 15) /% 16
@@ -1671,55 +3179,22 @@ opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
             opt_slot_release_rebuilt(^^lparts)
         } else {
             loop id in active_local {
-                bytes: m.types[m.functions[id].result].size
-                if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
-                    compact(^m.functions[id])
-                    local_made += 1
-                }
+                ^f: replace(^m.functions[id], function_named(names.name_empty(), names.name_empty(), names.name_empty(), names.name_empty(), 0))
+                changed: opt_slot_fold_function(m, ^f)
+                swap(^m.functions[id], ^f)
+                if changed { local_made += 1 }
             }
         }
     } else {
         loop id in active_local {
-            bytes: m.types[m.functions[id].result].size
-            if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
-                compact(^m.functions[id])
-                local_made += 1
-            }
+            ^f: replace(^m.functions[id], function_named(names.name_empty(), names.name_empty(), names.name_empty(), names.name_empty(), 0))
+            changed: opt_slot_fold_function(m, ^f)
+            swap(^m.functions[id], ^f)
+            if changed { local_made += 1 }
         }
     }
-    made: plan_made + local_made
-    if plan_made == 0 || maybe_touched.is_empty() { return made }
-    mt_n: maybe_touched.len()
-    rw_workers: if mt_n >= 256 {
-        rchunks: (mt_n + OPT_SLOT_RW_CHUNK - 1) /% OPT_SLOT_RW_CHUNK
-        threads_mod.compiler_threads_admit(threads, rchunks, mt_n * 32, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    } else {
-        ^mt_total2: 0
-        loop id in maybe_touched { mt_total2 += 1 + m.functions[id].op.len() }
-        threads_mod.compiler_threads_admit(threads, mt_n, mt_total2, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    }
-    if rw_workers <= 1 {
-        loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
-        return made
-    }
-    rw_cursor: Atomic<Int>.new(0)
-    ^rw_parts: [OptSlotRewritePart]{}
-    rw_parts.try_reserve(rw_workers) !! ()
-    opt_slot_rw_threads(m, maybe_touched, plan, calls, rw_cursor, rw_workers, ^rw_parts)
-    loop p in 0..<rw_parts.len() {
-        ^ri: 0
-        rlen: rw_parts[p].redirects.len()
-        loop ri + 2 < rlen {
-            m.functions[rw_parts[p].redirects[ri]].a[rw_parts[p].redirects[ri + 1]] = rw_parts[p].redirects[ri + 2]
-            ri += 3
-        }
-        loop k in 0..<rw_parts[p].rebuilt.len() {
-            id: rw_parts[p].rebuilt[k].id
-            swap(^m.functions[id], ^rw_parts[p].rebuilt[k].function)
-        }
-    }
-    opt_slot_release_rw(^^rw_parts)
-    made
+    into_made: opt_slot_inline_into_calls(^m, type_tag, active_into, threads)
+    plan_made + local_made + into_made
 }
 
 // The runtime calls named `name` across the module.

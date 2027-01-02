@@ -572,24 +572,25 @@ priv rule_no_doc_source: fn(file: String) -> shared3.ComptimeReflectionSource {
     ^^src
 }
 
-priv rule_collect_type_info_nested: fn(info: foundation.TComptimeValue, seen: ^names_mod.NameTable, nested: ^[String]) {
-    if info == .Struct(st_name, fields) && st_name == "TypeInfo" {
-        loop fi in 0..<fields.len() {
-            if fields[fi].name == "name" || fields[fi].name == "path" || fields[fi].name == "module" || fields[fi].name == "span" || fields[fi].name == "location" || fields[fi].name == "documentation" || fields[fi].name == "layout" || fields[fi].name == "states" || fields[fi].name == "transitions" || fields[fi].name == "type_params" || fields[fi].name == "dimensions" || fields[fi].name == "bindings" {
-                skip
-            }
-            shared3.sema_rule_collect_type_identities_seen(fields[fi].value, ^seen, ^nested)
-        }
-        return
-    }
-    shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
-}
-
-// Borrow `resolved` via an immutable parameter so walking nested type
+// Borrow `resolved` via a write window so walking nested type
 // identities never deep-copies the `TypeInfo` tree before moving it out.
-priv rule_collect_type_info_nested_opt: fn(resolved: foundation.TComptimeValue?, seen: ^names_mod.NameTable, nested: ^[String]) {
-    if resolved == .Val(info) {
-        rule_collect_type_info_nested(info, ^seen, ^nested)
+priv rule_collect_type_info_nested_opt: fn(resolved: ^foundation.TComptimeValue?, seen: ^names_mod.NameTable, nested: ^[String]) {
+    if resolved.in_place() == .Val(info) {
+        ^matched_type_info: false
+        if info.in_place() == .Struct(st_name, fields) {
+            if st_name == "TypeInfo" {
+                matched_type_info = true
+                loop fi in 0..<fields.len() {
+                    if fields[fi].name == "name" || fields[fi].name == "path" || fields[fi].name == "module" || fields[fi].name == "span" || fields[fi].name == "location" || fields[fi].name == "documentation" || fields[fi].name == "layout" || fields[fi].name == "states" || fields[fi].name == "transitions" || fields[fi].name == "type_params" || fields[fi].name == "dimensions" || fields[fi].name == "bindings" {
+                        skip
+                    }
+                    shared3.sema_rule_collect_type_identities_seen(fields[fi].value, ^seen, ^nested)
+                }
+            }
+        }
+        if !matched_type_info {
+            shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
+        }
     }
 }
 
@@ -709,12 +710,12 @@ priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.
             m: jobs[i].canonical >> 32
             n: jobs[i].canonical & 0xffffffff
             ^job_delta: [foundation.InternerDelta]{}
-            resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^job_delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
+            ^resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^job_delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
             // Keep edges per declaration, not per worker. A later flush may
             // need only one member of this part, in a different frontier.
             ^nested: [String]{}
             if resolved != None {
-                rule_collect_type_info_nested_opt(resolved, ^seen, ^nested)
+                rule_collect_type_info_nested_opt(^resolved, ^seen, ^nested)
                 names_mod.name_table_truncate(^seen, 1)
             }
             out.push(RuleTypeItem{index: i, delta: ^^job_delta, info: ^^resolved, nested: ^^nested})
@@ -1862,7 +1863,8 @@ priv rule_clone_target_worker: fn(products: [shared3.SemaRuleTypeProduct], jobs:
         rank: shared3.core_claim(queue)
         if rank >= order.len() { break }
         i: order[rank]
-        if rule_clone_product_info(products[jobs[i].slot].info) == .Val(cloned) {
+        cloned_opt: rule_clone_product_info(products[jobs[i].slot].info)
+        if ^^cloned_opt == .Val(cloned) {
             out.push(RuleTargetCloned{index: i, key: jobs[i].key.copy(), value: ^^cloned})
         }
     }
@@ -1915,9 +1917,25 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         frontier_end: identities.len()
         frontier_len: frontier_end - frontier_base
         ^req_rows: [Int]{}
-        req_rows.try_reserve(frontier_len) !! ()
-        loop i in frontier_base..<frontier_end {
-            req_rows.push(shared3.sema_rule_target_nominal(cache, identities[i]) ?? -1)
+        if frontier_len >= 64 && threads_mod.compiler_threads_limit(threads) >= 2 {
+            nom_ways: threads_mod.compiler_threads_admit(threads, frontier_len, frontier_len, 32, 0, 0)
+            if nom_ways > 1 {
+                ^nom_parts: rule_resolve_nominal_parts(cache, identities, frontier_base, 0, frontier_len, nom_ways)
+                req_rows.try_reserve(frontier_len) !! ()
+                loop pi in 0..<nom_parts.len() {
+                    foundation.compiler_transfer_rows<Int>(^req_rows, ^nom_parts[pi])
+                }
+            } else {
+                req_rows.try_reserve(frontier_len) !! ()
+                loop i in frontier_base..<frontier_end {
+                    req_rows.push(shared3.sema_rule_target_nominal(cache, identities[i]) ?? -1)
+                }
+            }
+        } else {
+            req_rows.try_reserve(frontier_len) !! ()
+            loop i in frontier_base..<frontier_end {
+                req_rows.push(shared3.sema_rule_target_nominal(cache, identities[i]) ?? -1)
+            }
         }
         ^jobs: [RuleTypeJob]{}
         ^forward: [Int:Int]{}
@@ -2050,7 +2068,8 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         clone_ways: threads_mod.compiler_threads_admit(threads, clone_jobs.len(), clone_jobs.len(), 1, 0, 0)
         if clone_ways <= 1 {
             loop i in 0..<clone_jobs.len() {
-                if rule_clone_product_info(cache.products[clone_jobs[i].slot].info) == .Val(cloned) {
+                cloned_opt: rule_clone_product_info(cache.products[clone_jobs[i].slot].info)
+                if ^^cloned_opt == .Val(cloned) {
                     key: replace(^clone_jobs[i].key, "")
                     targets[^^key] = ^^cloned
                 }

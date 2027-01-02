@@ -3873,9 +3873,10 @@ priv core_build_plain_map: fn(metadata: [CoreReturnMeta]) -> [U32:Bool] {
 
 priv core_failing_parallel_work: fn(indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], graph: RegistrationGraph, program: shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], fields: [U32], fail_workers: Int, found: ^shared5.Failing) -> [CoreReturnMeta] {
     ^metadata: [CoreReturnMeta]{}
+    ret_w: if fail_workers >= 4 { fail_workers - 2 } else { 1 }
     failure_indexes: #Task(.Group) {
         methods_task: #Task core_failure_methods(program, names)
-        returns_task: #Task core_return_range(indexes, plans, graph, program, names, files, sources, fn_offsets, 0, sources.len(), fail_workers)
+        returns_task: #Task core_return_range(indexes, plans, graph, program, names, files, sources, fn_offsets, 0, sources.len(), ret_w)
         core_failure_indexes(^found, program, fields, names)
         metadata = threads_mod.compiler_threads_joined(returns_task)
         found.core_method_plain = threads_mod.compiler_threads_joined(methods_task)
@@ -3883,18 +3884,16 @@ priv core_failing_parallel_work: fn(indexes: [CoreItemIndex], plans: [[CoreMetho
     metadata
 }
 
-priv core_fail_files_and_plain: fn(metadata: [CoreReturnMeta], indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], weights: [Int], program: shared5.Program, found: shared5.Failing, fields: [U32], names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], fail_workers: Int, plain_out: ^[U32:Bool]) -> [CoreFailingChunk] {
+priv core_fail_files_steal: fn(indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], weights: [Int], program: shared5.Program, found: shared5.Failing, fields: [U32], names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], fail_workers: Int) -> [CoreFailingChunk] {
     order: core_failing_file_order(indexes, sources, weights)
-    sw: if order.len() < fail_workers { order.len() } else { fail_workers }
+    // Cap worker count to avoid 20x deep copies of `Failing`'s 10 lookup maps
+    // while still saturating the heaviest-first work-stealing queue.
+    max_sw: if fail_workers > 14 { 14 } else { fail_workers }
+    sw: if order.len() < max_sw { order.len() } else { max_sw }
     ^raw_lists: [[CoreFailingFileItem]]{}
-    // `failing_file` never reads `program.plain`, so build the plain map concurrently.
-    fail_files_and_plain: #Task(.Group) {
-        plain_task: #Task core_build_plain_map(metadata)
-        if sw > 0 {
-            queue: CoreFailingQueue{next: 0, order: ^^order}
-            raw_lists = failing_files_steal_pool(indexes, plans, program, found, fields, names, files, sources, fn_offsets, queue, sw)
-        }
-        plain_out = threads_mod.compiler_threads_joined(plain_task)
+    if sw > 0 {
+        queue: CoreFailingQueue{next: 0, order: ^^order}
+        raw_lists = failing_files_steal_pool(indexes, plans, program, found, fields, names, files, sources, fn_offsets, queue, sw)
     }
     ^slot_of: core_fill_int(sources.len(), -1)
     ^flat: [CoreFailingChunk]{}
@@ -3913,6 +3912,44 @@ priv core_fail_files_and_plain: fn(metadata: [CoreReturnMeta], indexes: [CoreIte
         }
     }
     chunks
+}
+
+priv CoreFailingMethodPrep: struct {
+    method_packed: [U8],
+    plain_map: [U32:Bool],
+    u_val: [U32],
+    af_st: [U8],
+    up_st: [U8],
+    um_hd: [Int],
+}
+
+priv core_failing_methods_and_plain: fn(program: shared5.Program, names: names_mod.NameTable, found: shared5.Failing, metadata: [CoreReturnMeta], mlen: Int, nlen: Int, fail_workers: Int) -> CoreFailingMethodPrep {
+    mw: if fail_workers >= 5 && mlen >= 256 { fail_workers - 3 } else if fail_workers > 1 && mlen >= 256 { fail_workers - 1 } else { 1 }
+    ^method_packed: [U8]{}
+    ^plain_map: [U32:Bool]{}
+    ^u_val: [U32]{}
+    ^af_st: [U8]{}
+    ^up_st: [U8]{}
+    ^um_hd: [Int]{}
+    fail_prep_group: #Task(.Group) {
+        plain_task: #Task core_build_plain_map(metadata)
+        u_task: #Task core_fill_u32(nlen, U32{0})
+        um_task: #Task core_fill_int(nlen, -1)
+        method_packed = core_failing_methods_scan_range(program, names, found, 0, mlen, mw)
+        af_st = core_fill_u8(nlen, U8{0})
+        up_st = af_st.copy()
+        u_val = threads_mod.compiler_threads_joined(u_task)
+        um_hd = threads_mod.compiler_threads_joined(um_task)
+        plain_map = threads_mod.compiler_threads_joined(plain_task)
+    }
+    CoreFailingMethodPrep{
+        method_packed: ^^method_packed,
+        plain_map: ^^plain_map,
+        u_val: ^^u_val,
+        af_st: ^^af_st,
+        up_st: ^^up_st,
+        um_hd: ^^um_hd,
+    }
 }
 
 priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreItemIndex], plans: [[CoreMethodPlan]], weights: [Int], graph: RegistrationGraph, mixed_origin: ^[U32:U32], mixed_site: ^[U32:U32], program: ^shared5.Program, fields: [U32], names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], fn_offsets: [U32], workers: Int) {
@@ -3941,14 +3978,30 @@ priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreIt
         }
     }
     mlen: program.method_name.len()
+    ^plain_built: false
     if mlen > 0 {
-        mw: if fail_workers > 1 && mlen >= 256 { fail_workers } else { 1 }
-        method_packed: core_failing_methods_scan_range(program, names, found, 0, mlen, mw)
         nlen: names.texts.len()
-        ^u_val: core_fill_u32(nlen, U32{0})
-        ^af_st: core_fill_u8(nlen, U8{0})
-        ^up_st: core_fill_u8(nlen, U8{0})
-        ^um_hd: core_fill_int(nlen, -1)
+        ^method_packed: [U8]{}
+        ^u_val: [U32]{}
+        ^af_st: [U8]{}
+        ^up_st: [U8]{}
+        ^um_hd: [Int]{}
+        if fail_workers > 1 {
+            prep: core_failing_methods_and_plain(program, names, found, metadata, mlen, nlen, fail_workers)
+            method_packed = ^^prep.method_packed
+            program.plain = ^^prep.plain_map
+            u_val = ^^prep.u_val
+            af_st = ^^prep.af_st
+            up_st = ^^prep.up_st
+            um_hd = ^^prep.um_hd
+            plain_built = true
+        } else {
+            method_packed = core_failing_methods_scan_range(program, names, found, 0, mlen, 1)
+            u_val = core_fill_u32(nlen, U32{0})
+            af_st = core_fill_u8(nlen, U8{0})
+            up_st = af_st.copy()
+            um_hd = core_fill_int(nlen, -1)
+        }
         ^touched_u: [U32]{}
         ^touched_af: [U32]{}
         ^touched_up: [U32]{}
@@ -4031,14 +4084,11 @@ priv core_failing_run: fn(trace_sink: trace.CompilerTraceSink?, indexes: [CoreIt
         loop m in touched_um { found.um_head[m] = um_hd[Int{m}] }
     }
     if trace_sink == .Val(sink) { sink.begin("sema.bodies.core_facts.signatures.payloads.failures.files", "", -1, -1) }
-    ^chunks: [CoreFailingChunk]{}
-    if fail_workers > 1 {
-        ^plain_out: [U32:Bool]{}
-        chunks = core_fail_files_and_plain(metadata, indexes, plans, weights, program, found, fields, names, files, sources, fn_offsets, fail_workers, ^plain_out)
-        program.plain = ^^plain_out
+    if !plain_built { program.plain = core_build_plain_map(metadata) }
+    chunks: if fail_workers > 1 {
+        core_fail_files_steal(indexes, plans, weights, program, found, fields, names, files, sources, fn_offsets, fail_workers)
     } else {
-        program.plain = core_build_plain_map(metadata)
-        chunks = failing_files_range(indexes, plans, weights, program, found, fields, names, files, sources, fn_offsets, 0, sources.len(), 1)
+        failing_files_range(indexes, plans, weights, program, found, fields, names, files, sources, fn_offsets, 0, sources.len(), 1)
     }
     if trace_sink == .Val(sink) { sink.end("sema.bodies.core_facts.signatures.payloads.failures.files", sources.len()) }
     ^edges: 0
@@ -6405,7 +6455,7 @@ priv core_scatter_mod_symbols: fn(raw: ^^CoreSymbolScatterIn) -> CoreSymbolScatt
 // `core_symbols_impls_range` weights modules by `program.items.len()`.
 priv core_symbols_compute_ro: fn(graph: RegistrationGraph, own: [[U32:U32]], program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, item_first: [Int], item_row: [U32], blank_cols: ^^CoreSymbolColumns, workers: Int) -> CoreSymbolsComputeOut {
     sym_workers: if workers > 20 { 20 } else if workers < 1 { 1 } else { workers }
-    lanes: if graph.modules.len() >= 256 { sym_workers * 3 } else { sym_workers }
+    lanes: sym_workers
     fn_len: program.func_result.len()
     type_len: program.type_kind.len()
     ^mod_chunks: core_symbols_modules_range(graph, own, program, files, names, item_first, item_row, type_len, fn_len, 0, graph.modules.len(), lanes)
@@ -6437,10 +6487,12 @@ priv core_symbols_compute_ro: fn(graph: RegistrationGraph, own: [[U32:U32]], pro
     }
     ^scattered_opt: CoreSymbolScatterOut?{None}
     ^impl_chunks: [CoreImplSymbolsChunk]{}
+    impl_w: if sym_workers >= 4 { sym_workers /% 2 } else { 1 }
+    resolve_w: if sym_workers >= 4 { sym_workers - impl_w - 1 } else { sym_workers }
     symbols_phase2_group: #Task(.Group) {
         scatter_task: #Task core_scatter_mod_symbols(^^scatter_in)
-        impl_task: #Task core_symbols_impls_range(graph, own, program, files, names, type_sym_to_walk, 0, graph.modules.len(), sym_workers)
-        core_resolve_ids(graph, empty_delta, program, names.texts, ^columns.ids, sym_workers)
+        impl_task: #Task core_symbols_impls_range(graph, own, program, files, names, type_sym_to_walk, 0, graph.modules.len(), impl_w)
+        core_resolve_ids(graph, empty_delta, program, names.texts, ^columns.ids, resolve_w)
         impl_chunks = threads_mod.compiler_threads_joined(impl_task)
         scattered_opt = Val(threads_mod.compiler_threads_joined(scatter_task))
     }
@@ -6470,6 +6522,12 @@ priv core_symbols_compute_ro: fn(graph: RegistrationGraph, own: [[U32:U32]], pro
 priv core_lending_wave_parallel: fn(program: shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], indexes: [CoreItemIndex], method_plans: [[CoreMethodPlan]], item_first: [Int], item_row: [U32], fn_offsets: [U32], weights: [Int], cur_fn: U32, pool_limit: Int, spot_workers: Int, nc: Int, nf: Int, runs: ^^[CorePureEvalCache], lending: String) -> CoreLendingWaveOut {
     fn_len: program.func_result.len()
     type_len: program.type_kind.len()
+    // Partition the pool cleanly so `lending.solve` (critical path) gets the
+    // majority of cores without 3x oversubscription from `spots` + `positions`.
+    spot_w: if pool_limit >= 12 && spot_workers > 3 { 3 } else if pool_limit >= 6 && spot_workers > 2 { 2 } else { spot_workers }
+    pos_w: if pool_limit >= 12 { 4 } else if pool_limit >= 6 { 2 } else { 1 }
+    lending_avail: pool_limit - spot_w - pos_w
+    lending_w: if lending_avail >= 4 { lending_avail } else if pool_limit >= 4 { pool_limit /% 2 } else { pool_limit }
     ^spots: [[U32]]{}
     ^lending_opt: CoreLendingOut?{None}
     ^positions_opt: CorePureEvalCache?{None}
@@ -6477,12 +6535,12 @@ priv core_lending_wave_parallel: fn(program: shared5.Program, names: names_mod.N
     ^open_fields: CoreOpenFieldsPart{}
     ^blank_opt: CoreSymbolColumns?{None}
     lending_wave_group: #Task(.Group) {
-        spots_task: #Task marker_spots_range(program, names, files, sources, 0, sources.len(), spot_workers)
-        positions_task: #Task core_positions_and_fn_index(sources, program, indexes, method_plans, item_first, item_row, ^^runs, nc, nf, pool_limit)
+        spots_task: #Task marker_spots_range(program, names, files, sources, 0, sources.len(), spot_w)
+        positions_task: #Task core_positions_and_fn_index(sources, program, indexes, method_plans, item_first, item_row, ^^runs, nc, nf, pos_w)
         plain_task: #Task core_plain_flags(program)
         open_task: #Task core_open_fields_partitioned(indexes, program, sources, nf)
         blank_task: #Task core_blank_symbols(fn_len, nc, type_len)
-        lending_opt = Val(core_lending_solve_ro(program, files, names, sources, indexes, fn_offsets, cur_fn, weights, lending, pool_limit))
+        lending_opt = Val(core_lending_solve_ro(program, files, names, sources, indexes, fn_offsets, cur_fn, weights, lending, lending_w))
         blank_opt = Val(threads_mod.compiler_threads_joined(blank_task))
         open_fields = threads_mod.compiler_threads_joined(open_task)
         plain = threads_mod.compiler_threads_joined(plain_task)
@@ -7503,7 +7561,7 @@ priv core_lending_preintern_only: fn(names: ^names_mod.NameTable, lending: Strin
     }
 }
 
-priv core_lending_prepare_seed_ro: fn(program: shared5.Program, names: names_mod.NameTable, lending: String) -> CoreLendingSeed {
+priv core_lending_prepare_seed_ro: fn(program: shared5.Program, names: names_mod.NameTable, lending: String, workers: Int{1}) -> CoreLendingSeed {
     use_builtin: lending == CORE_LENDING_BUILTIN_SENTINEL
     ncount: names_mod.name_count(names)
     base_val: U32{ncount * 2}
@@ -7511,16 +7569,40 @@ priv core_lending_prepare_seed_ro: fn(program: shared5.Program, names: names_mod
     method_val: if program.method_name.len() > 0 { base_val + program.method_first } else { U32{0} }
     room_count: Int{types_val} + program.type_kind.len()
     half_room: (room_count + 1) /% 2
-    zero_u8: core_fill_u8(room_count, U8{0})
-    zero_u32: core_fill_u32(room_count, U32{0})
-    zero_half: core_fill_u32(half_room, U32{0})
-    zero_nlink: core_fill_u32(ncount + 1, U32{0})
-    zero_nhead: core_fill_u32(ncount + 2, U32{0})
+    ^zero_u8: [U8]{}
+    ^zero_u32: [U32]{}
+    ^zero_half: [U32]{}
+    ^zero_nlink: [U32]{}
+    ^zero_nhead: [U32]{}
     ^known: shared5.lending_new()
-    known.lends = zero_u8.copy()
-    known.holds = zero_u8.copy()
-    known.nominal = zero_u8.copy()
-    known.whole = zero_u8.copy()
+    if workers >= 4 && room_count >= 16384 {
+        seed_alloc_group: #Task(.Group) {
+            t_u32: #Task core_fill_u32(room_count, U32{0})
+            t_half: #Task core_fill_u32(half_room, U32{0})
+            t_nhead: #Task core_fill_u32(ncount + 2, U32{0})
+            t_u8_a: #Task core_fill_u8(room_count, U8{0})
+            t_u8_b: #Task core_fill_u8(room_count, U8{0})
+            zero_u8 = core_fill_u8(room_count, U8{0})
+            known.lends = zero_u8.copy()
+            known.holds = zero_u8.copy()
+            zero_nlink = core_fill_u32(ncount + 1, U32{0})
+            known.nominal = threads_mod.compiler_threads_joined(t_u8_a)
+            known.whole = threads_mod.compiler_threads_joined(t_u8_b)
+            zero_u32 = threads_mod.compiler_threads_joined(t_u32)
+            zero_half = threads_mod.compiler_threads_joined(t_half)
+            zero_nhead = threads_mod.compiler_threads_joined(t_nhead)
+        }
+    } else {
+        zero_u8 = core_fill_u8(room_count, U8{0})
+        zero_u32 = core_fill_u32(room_count, U32{0})
+        zero_half = core_fill_u32(half_room, U32{0})
+        zero_nlink = core_fill_u32(ncount + 1, U32{0})
+        zero_nhead = core_fill_u32(ncount + 2, U32{0})
+        known.lends = zero_u8.copy()
+        known.holds = zero_u8.copy()
+        known.nominal = zero_u8.copy()
+        known.whole = zero_u8.copy()
+    }
     ^base_lends_idx: [U32]{}
     ^base_holds_idx: [U32]{}
     if use_builtin {
@@ -7675,7 +7757,7 @@ priv core_lending_solve_known: fn(program: shared5.Program, files: [shared5.File
 }
 
 priv core_lending_solve_ro: fn(program: shared5.Program, files: [shared5.File], names: names_mod.NameTable, sources: [shared5.Source], indexes: [CoreItemIndex], fn_offsets: [U32], cur_fn: U32, weights: [Int], lending: String, workers: Int) -> CoreLendingOut {
-    seed: core_lending_prepare_seed_ro(program, names, lending)
+    seed: core_lending_prepare_seed_ro(program, names, lending, workers)
     known: core_lending_solve_known(program, files, names, sources, fn_offsets, cur_fn, weights, ^^seed, workers)
     ^func_fresh: program.func_fresh.copy()
     loop at in 0..<sources.len() {
@@ -12117,16 +12199,40 @@ priv CoreValueSeed: struct {
     plain_string: Bool{false},
 }
 
+priv core_seed_list_numbers_fit_range: fn(items: [foundation.TComptimeValue], elem: U32, from: Int, count: Int, workers: Int) -> Bool {
+    if count <= 0 { return true }
+    if workers <= 1 || count < 2048 {
+        loop ii in from..<(from + count) {
+            number: core_landed_number(items[ii]) ?? return false
+            if !core_number_in_reach(elem, number) { return false }
+        }
+        return true
+    }
+    lw: workers /% 2
+    mid: count * lw /% workers
+    ^left_ok: false
+    ^right_ok: false
+    seed_nums_group: #Task(.Group) {
+        head: #Task core_seed_list_numbers_fit_range(items, elem, from, mid, lw)
+        right_ok = core_seed_list_numbers_fit_range(items, elem, from + mid, count - mid, workers - lw)
+        left_ok = threads_mod.compiler_threads_joined(head)
+    }
+    left_ok && right_ok
+}
+
 // Same acceptance as core_value_numbers followed by core_numbers_fit.
 // The seed pass needs only the verdict, so never materialize a second
 // copy of a landed list or widen a byte buffer to an Int array.
-priv core_seed_numbers_fit: fn(program: shared5.Program, ty: U32, value: foundation.TComptimeValue) -> Bool {
+priv core_seed_numbers_fit: fn(program: shared5.Program, ty: U32, value: foundation.TComptimeValue, workers: Int{1}) -> Bool {
     list: program.type_kind[Int{ty}] == shared5.KIND_LIST
     elem: if list { program.type_row[Int{ty}] } else { ty }
     if value == .List(items) {
         if !list && items.len() != 1 { return false }
         if items.len() == 0 { return true }
         if elem != shared5.TYPE_INT && elem != shared5.TYPE_BOOL && elem != shared5.TYPE_CHAR && !shared5.type_sized(elem) { return false }
+        if workers > 1 && items.len() >= 4096 {
+            return core_seed_list_numbers_fit_range(items, elem, 0, items.len(), workers)
+        }
         loop ii in 0..<items.len() {
             number: core_landed_number(items[ii]) ?? return false
             if !core_number_in_reach(elem, number) { return false }
@@ -12150,7 +12256,7 @@ priv core_seed_numbers_fit: fn(program: shared5.Program, ty: U32, value: foundat
 }
 
 // Classify one landed `TComptimeValue` borrowed zero-copy via `landed.each`.
-priv core_value_seed_landed: fn(program: shared5.Program, ty: U32, val: foundation.TComptimeValue, seed: ^CoreValueSeed) {
+priv core_value_seed_landed: fn(program: shared5.Program, ty: U32, val: foundation.TComptimeValue, seed: ^CoreValueSeed, workers: Int{1}) {
     if core_landed_number(val) == .Val(num) && core_number_in_reach(ty, num) {
         if ty != shared5.TYPE_INT || (num >= -CORE_SMALL_INT_HI - 1 && num <= CORE_SMALL_INT_HI) {
             seed.settled = true
@@ -12168,7 +12274,7 @@ priv core_value_seed_landed: fn(program: shared5.Program, ty: U32, val: foundati
         seed.accepted = true
     } else if val == .Bytes(_) && program.type_kind[Int{ty}] == shared5.KIND_LIST && program.type_row[Int{ty}] == shared5.TYPE_SIZED {
         seed.accepted = true
-    } else if core_seed_numbers_fit(program, ty, val) {
+    } else if core_seed_numbers_fit(program, ty, val, workers) {
         seed.accepted = true
     } else { seed.check_type = true }
 }
@@ -12191,7 +12297,7 @@ priv CoreValueSeedCtx: struct {
 priv core_value_seed_row_val: fn(ctx: ^CoreValueSeedCtx, row: Int, val: foundation.TComptimeValue) {
     ty: ctx.program.const_type[row]
     ^seed: CoreValueSeed{}
-    core_value_seed_landed(ctx.program, ty, val, ^seed)
+    core_value_seed_landed(ctx.program, ty, val, ^seed, ctx.workers)
     if seed.check_type {
         if core_landed_fits_parallel(ctx.program, ctx.type_id, ctx.names, ty, val, 12, ^ctx.type_ok_cache, ctx.workers) {
             seed.accepted = true

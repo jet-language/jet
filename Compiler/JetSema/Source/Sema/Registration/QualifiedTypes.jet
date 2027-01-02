@@ -78,6 +78,54 @@ priv qualified_u32_hash: fn(id: U32) -> Int {
     Int{h ~ (h >> U32{16})}
 }
 
+priv qualified_fill_ints: fn(n: Int, val: Int) -> [Int] {
+    if n <= 0 { return [Int]{} }
+    ^out: [Int]{}
+    out.try_reserve(n) !! ()
+    ^rem: n
+    ^chunk: [Int]{val}
+    loop rem > 0 {
+        if (rem & 1) != 0 {
+            if rem == 1 {
+                out.extend(^^chunk)
+                break
+            }
+            dup: chunk.copy()
+            out.extend(^^dup)
+        }
+        rem = rem >> 1
+        if rem > 0 {
+            extra: chunk.copy()
+            chunk.extend(^^extra)
+        }
+    }
+    out
+}
+
+priv qualified_fill_u32s: fn(n: Int, val: U32) -> [U32] {
+    if n <= 0 { return [U32]{} }
+    ^out: [U32]{}
+    out.try_reserve(n) !! ()
+    ^rem: n
+    ^chunk: [U32]{val}
+    loop rem > 0 {
+        if (rem & 1) != 0 {
+            if rem == 1 {
+                out.extend(^^chunk)
+                break
+            }
+            dup: chunk.copy()
+            out.extend(^^dup)
+        }
+        rem = rem >> 1
+        if rem > 0 {
+            extra: chunk.copy()
+            chunk.extend(^^extra)
+        }
+    }
+    out
+}
+
 priv QualifiedKeysScratch: struct {
     names: [String],
     name_ids: [U32],
@@ -96,31 +144,18 @@ priv QualifiedKeysScratch: struct {
 
 priv qualified_keys_scratch_new: fn() -> QualifiedKeysScratch {
     init_cap: 512
-    ^seen_type_stamp: [U32]{}
-    ^seen_type_key: [U32]{}
-    ^seen_name_stamp: [U32]{}
-    ^seen_name_key: [U32]{}
-    seen_type_stamp.try_reserve(init_cap) !! ()
-    seen_type_key.try_reserve(init_cap) !! ()
-    seen_name_stamp.try_reserve(init_cap) !! ()
-    seen_name_key.try_reserve(init_cap) !! ()
-    loop _ in 0..<init_cap {
-        seen_type_stamp.push(U32{0})
-        seen_type_key.push(U32{0})
-        seen_name_stamp.push(U32{0})
-        seen_name_key.push(U32{0})
-    }
+    zeros: qualified_fill_u32s(init_cap, U32{0})
     QualifiedKeysScratch{
         names: [String]{},
         name_ids: [U32]{},
         seen_names: names_mod.name_table_sized(1),
         param_names: names_mod.name_table_sized(32),
-        seen_type_stamp: ^^seen_type_stamp,
-        seen_type_key: ^^seen_type_key,
+        seen_type_stamp: zeros.copy(),
+        seen_type_key: zeros.copy(),
         seen_type_mask: init_cap - 1,
         seen_type_used: 0,
-        seen_name_stamp: ^^seen_name_stamp,
-        seen_name_key: ^^seen_name_key,
+        seen_name_stamp: zeros.copy(),
+        seen_name_key: ^^zeros,
         seen_name_mask: init_cap - 1,
         seen_name_used: 0,
         stamp: U32{1},
@@ -139,14 +174,8 @@ priv qualified_seen_type_mark: fn(scratch: ^QualifiedKeysScratch, id: U32) -> Bo
             if scratch.seen_type_used * 2 >= scratch.seen_type_stamp.len() {
                 new_cap: scratch.seen_type_stamp.len() * 2
                 new_mask: new_cap - 1
-                ^ns: [U32]{}
-                ^nk: [U32]{}
-                ns.try_reserve(new_cap) !! ()
-                nk.try_reserve(new_cap) !! ()
-                loop _ in 0..<new_cap {
-                    ns.push(U32{0})
-                    nk.push(U32{0})
-                }
+                ^ns: qualified_fill_u32s(new_cap, U32{0})
+                ^nk: ns.copy()
                 loop i in 0..<scratch.seen_type_stamp.len() {
                     if scratch.seen_type_stamp[i] == stamp {
                         k: scratch.seen_type_key[i]
@@ -179,14 +208,8 @@ priv qualified_seen_name_mark: fn(scratch: ^QualifiedKeysScratch, id: U32) -> Bo
             if scratch.seen_name_used * 2 >= scratch.seen_name_stamp.len() {
                 new_cap: scratch.seen_name_stamp.len() * 2
                 new_mask: new_cap - 1
-                ^ns: [U32]{}
-                ^nk: [U32]{}
-                ns.try_reserve(new_cap) !! ()
-                nk.try_reserve(new_cap) !! ()
-                loop _ in 0..<new_cap {
-                    ns.push(U32{0})
-                    nk.push(U32{0})
-                }
+                ^ns: qualified_fill_u32s(new_cap, U32{0})
+                ^nk: ns.copy()
                 loop i in 0..<scratch.seen_name_stamp.len() {
                     if scratch.seen_name_stamp[i] == stamp {
                         k: scratch.seen_name_key[i]
@@ -227,38 +250,24 @@ priv qualified_types_scratch_sized: fn(base_types: Int) -> QualifiedTypesScratch
     memo_cap: 512
     key_cap: 64
     none_ty: foundation.type_none()
-    ^memo_stamp: [U32]{}
-    ^memo_key: [U32]{}
+    memo_zeros: qualified_fill_u32s(memo_cap, U32{0})
+    key_zeros: qualified_fill_u32s(key_cap, U32{0})
     ^memo_val: [foundation.TypeID]{}
-    memo_stamp.try_reserve(memo_cap) !! ()
-    memo_key.try_reserve(memo_cap) !! ()
     memo_val.try_reserve(memo_cap) !! ()
-    loop _ in 0..<memo_cap {
-        memo_stamp.push(U32{0})
-        memo_key.push(U32{0})
-        memo_val.push(none_ty)
-    }
-    ^key_stamp: [U32]{}
-    ^key_id: [U32]{}
+    loop _ in 0..<memo_cap { memo_val.push(none_ty) }
     ^key_ty: [foundation.TypeID]{}
-    key_stamp.try_reserve(key_cap) !! ()
-    key_id.try_reserve(key_cap) !! ()
     key_ty.try_reserve(key_cap) !! ()
-    loop _ in 0..<key_cap {
-        key_stamp.push(U32{0})
-        key_id.push(U32{0})
-        key_ty.push(none_ty)
-    }
+    loop _ in 0..<key_cap { key_ty.push(none_ty) }
     QualifiedTypesScratch{
         base_types: base_types,
         keys_loaded: false,
-        memo_stamp: ^^memo_stamp,
-        memo_key: ^^memo_key,
+        memo_stamp: memo_zeros.copy(),
+        memo_key: ^^memo_zeros,
         memo_val: ^^memo_val,
         memo_mask: memo_cap - 1,
         memo_used: 0,
-        key_stamp: ^^key_stamp,
-        key_id: ^^key_id,
+        key_stamp: key_zeros.copy(),
+        key_id: ^^key_zeros,
         key_ty: ^^key_ty,
         key_mask: key_cap - 1,
         cur_stamp: U32{1},
@@ -2229,9 +2238,7 @@ priv qualified_reserve_interner: fn(interner: ^foundation.Interner, extra_types:
             if capacity < 2 { capacity = 2 }
             loop capacity < needed_t { capacity *= 2 }
             mask: capacity - 1
-            ^slots: [Int]{}
-            slots.try_reserve(capacity) !! ()
-            loop _ in 0..<capacity { slots.push(0) }
+            ^slots: qualified_fill_ints(capacity, 0)
             loop row in 1..<interner.types.kind.len() {
                 hash: interner.types.hashes[row]
                 ^slot: hash & mask
@@ -2250,9 +2257,7 @@ priv qualified_reserve_interner: fn(interner: ^foundation.Interner, extra_types:
             if capacity < 2 { capacity = 2 }
             loop capacity < needed_n { capacity *= 2 }
             mask: capacity - 1
-            ^slots: [Int]{}
-            slots.try_reserve(capacity) !! ()
-            loop _ in 0..<capacity { slots.push(0) }
+            ^slots: qualified_fill_ints(capacity, 0)
             loop row in 0..<interner.nodes.rows.len() {
                 hash: interner.nodes.hashes[row]
                 ^slot: hash & mask
@@ -2275,9 +2280,7 @@ priv qualified_reserve_interner: fn(interner: ^foundation.Interner, extra_types:
             if capacity < 2 { capacity = 2 }
             loop capacity < needed { capacity *= 2 }
             mask: capacity - 1
-            ^slots: [Int]{}
-            slots.try_reserve(capacity) !! ()
-            loop _ in 0..<capacity { slots.push(0) }
+            ^slots: qualified_fill_ints(capacity, 0)
             loop id in 0..<interner.names.texts.len() {
                 hash: interner.names.hashes[id]
                 ^slot: hash & mask
@@ -2288,6 +2291,51 @@ priv qualified_reserve_interner: fn(interner: ^foundation.Interner, extra_types:
             interner.names.mask = mask
         }
     }
+}
+
+priv QualifiedR1RemapJob: struct {
+    part_idx: Int,
+    keys: [QualifiedKeys],
+    remap: foundation.InternerRemap?,
+}
+
+priv qualified_r1_remap_one: fn(job_in: ^^QualifiedR1RemapJob) -> QualifiedR1RemapJob {
+    ^job: ^^job_in
+    if ^^job.remap == .Val(remap) {
+        loop ki in 0..<job.keys.len() {
+            loop ti in 0..<job.keys[ki].types.len() {
+                job.keys[ki].types[ti] = foundation.type_id_remap(job.keys[ki].types[ti], remap)
+            }
+        }
+    }
+    ^^job
+}
+
+priv qualified_r1_remap_tree: fn(jobs_in: ^^[QualifiedR1RemapJob]) -> [QualifiedR1RemapJob] {
+    ^jobs: ^^jobs_in
+    n: jobs.len()
+    if n == 0 { return [QualifiedR1RemapJob]{} }
+    if n == 1 {
+        one: jobs.pop() ?? return [QualifiedR1RemapJob]{}
+        return [QualifiedR1RemapJob]{qualified_r1_remap_one(^^one)}
+    }
+    mid: n /% 2
+    ^right: [QualifiedR1RemapJob]{}
+    right.try_reserve(n - mid) !! ()
+    loop i in mid..<n {
+        r: replace(^jobs[i], QualifiedR1RemapJob{part_idx: -1, keys: [QualifiedKeys]{}, remap: None})
+        right.push(^^r)
+    }
+    loop jobs.len() > mid { ^_: jobs.pop() }
+    ^left_done: [QualifiedR1RemapJob]{}
+    ^right_done: [QualifiedR1RemapJob]{}
+    sema_qualified_r1_remap_group: #Task(.Group) {
+        head: #Task ^^right { qualified_r1_remap_tree(^^right) }
+        left_done = qualified_r1_remap_tree(^^jobs)
+        right_done = threads_mod.compiler_threads_joined(head)
+    }
+    left_done.extend(^^right_done)
+    ^^left_done
 }
 
 priv registration_qualified_apply_import_part: fn(owned: ^shared3.RegistrationGraph, part_in: ^^QualifiedImportPart) {
@@ -2614,23 +2662,33 @@ registration_canonicalize_qualified_types_in_place: fn(owned: ^RegistrationGraph
             qualified_reserve_interner(^owned.interner, r1_est_types, r1_est_children, r1_est_nodes, r1_est_names, r1_est_bytes)
         }
         r1_spent.try_reserve(key_parts.len()) !! ()
+        ^r1_jobs: [QualifiedR1RemapJob]{}
+        r1_jobs.try_reserve(key_parts.len()) !! ()
+        ^r1_need_remap: 0
         loop p in 0..<key_parts.len() {
             ^part: threads_mod.compiler_threads_slot_taken(replace(^key_parts[p], QualifiedKeysPart?{None}))
+            ^part_remap: foundation.InternerRemap?{None}
             if part.delta.pop() == .Val(d) {
                 ^mut_d: ^^d
                 if type_id_ops.delta_has_rows(mut_d) {
                     remap: foundation.interner_merge_delta(^owned.interner, ^mut_d)
                     if remap.types.len() > 0 && !type_id_ops.interner_remap_types_is_identity(remap) {
-                        loop ki in 0..<part.keys.len() {
-                            loop ti in 0..<part.keys[ki].types.len() {
-                                part.keys[ki].types[ti] = foundation.type_id_remap(part.keys[ki].types[ti], remap)
-                            }
-                        }
+                        part_remap = Val(^^remap)
+                        r1_need_remap += 1
                     }
                     r1_spent.push(^^mut_d)
                 }
             }
-            loop (off, key) in ^^part.keys {
+            r1_jobs.push(QualifiedR1RemapJob{part_idx: p, keys: ^^part.keys, remap: ^^part_remap})
+        }
+        r1_done: if r1_need_remap >= 2 {
+            qualified_r1_remap_tree(^^r1_jobs)
+        } else {
+            [loop job in ^^r1_jobs { qualified_r1_remap_one(^^job) }]
+        }
+        loop job in ^^r1_done {
+            p: job.part_idx
+            loop (off, key) in ^^job.keys {
                 loop jobs.keys.len() < rows[bounds[p] + off] { jobs.keys.push(qualified_keys_empty()) }
                 jobs.keys.push(^^key)
             }
@@ -2757,6 +2815,7 @@ registration_canonicalize_qualified_types_in_place: fn(owned: ^RegistrationGraph
         }
         need_cache: any_imp_work > 0
         ^apply_workers: if changed_chunks <= 1 || changed_mods < 4 { 0 } else if workers > 1 { workers - 1 } else { 0 }
+        if apply_workers > 8 { apply_workers = 8 }
         if apply_workers > changed_chunks { apply_workers = changed_chunks }
         if apply_workers <= 0 {
             loop p in 0..<type_parts.len() {
@@ -2874,6 +2933,7 @@ registration_canonicalize_qualified_types_in_place: fn(owned: ^RegistrationGraph
                 qualified_reserve_interner(^owned.interner, imp_est_types, imp_est_children, imp_est_nodes, imp_est_names, imp_est_bytes)
             }
             ^imp_apply_workers: if imp_changed_chunks <= 1 || imp_total_patches < 512 { 0 } else if imp_workers > 1 { imp_workers - 1 } else { 0 }
+            if imp_apply_workers > 8 { imp_apply_workers = 8 }
             if imp_apply_workers > imp_changed_chunks { imp_apply_workers = imp_changed_chunks }
             if imp_apply_workers <= 0 {
                 loop p in 0..<imp_parts.len() {

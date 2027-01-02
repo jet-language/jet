@@ -124,7 +124,7 @@ opt_simplify: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Repor
     shared3.with2(m, ^f, ^scratch, ^report)
 }
 
-priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, report: ^shared3.Report, converge: Bool, tiny: Bool) -> Bool {
+priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, report: ^shared3.Report, converge: Bool, tiny: Bool, feat: U64{shared3.OPT_FEAT_ZERO}) -> Bool {
     // Bare returns and trivial wrappers returning a literal, load, address
     // or ordinary call have no folding, cleanup or dead code to discover.
     op_n: f.op.len()
@@ -158,6 +158,9 @@ priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fac
     ^fresh: false
     ^prev_reshaped: 0
     ^prev_short: 0
+    has_feat: (feat & shared3.OPT_FEAT_VALID) != shared3.OPT_FEAT_ZERO
+    no_common_r0: has_feat && (feat & shared3.OPT_FEAT_COMMON) == shared3.OPT_FEAT_ZERO
+    no_ctrl_r0: has_feat && (feat & shared3.OPT_FEAT_CTRL) == shared3.OPT_FEAT_ZERO
     // Neither candidate sites nor facts are valid across functions.
     work.loops = false
     loop round < ROUNDS {
@@ -191,7 +194,8 @@ priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fac
         work.earlier.clear()
         work.drops.clear()
         work.leaves.clear()
-        ^changed: opt_fold(m, ^f, ^facts, ^report, ^work)
+        skip_common: tiny || (round == 0 && no_common_r0)
+        ^changed: opt_fold(m, ^f, ^facts, ^report, ^work, !skip_common)
         unreach: if work.exits && (round == 0 || work.fold_ctrl || prev_reshaped > 0 || prev_short > 0) { opt_unreachable(^f, ^report) } else { 0 }
         changed += unreach
         refilled: work.fold_ctrl || unreach > 0 || work.fold_killed_multi
@@ -205,8 +209,8 @@ priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fac
         changed += fused
         ^common_retry: false
         common_changed: if refilled {
-            opt_common(m, ^f, ^facts, ^work, tiny || work.common_dups == 0, ^common_retry)
-        } else if !tiny && work.common_dups != 0 {
+            opt_common(m, ^f, ^facts, ^work, skip_common || work.common_dups == 0, ^common_retry)
+        } else if !skip_common && work.common_dups != 0 {
             opt_common_cands(m, ^f, ^facts, ^work, ^common_retry)
         } else { 0 }
         if common_changed > 0 { work.copies = true }
@@ -240,9 +244,10 @@ priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fac
             fresh = true
             break
         }
-        struct_changed: if facts.parent.len() > 1 && (work.has_br0 || work.has_empty_ctrl || work.fold_ctrl || unreach > 0 || work.killed_in_ctrl) { opt_structure(^f, ^report, ^work.open) } else { 0 }
+        ctrl_possible: round > 0 || !no_ctrl_r0 || work.fold_ctrl
+        struct_changed: if ctrl_possible && facts.parent.len() > 1 && (work.has_br0 || work.has_empty_ctrl || work.fold_ctrl || unreach > 0 || work.killed_in_ctrl) { opt_structure(^f, ^report, ^work.open) } else { 0 }
         ^reshaped: struct_changed
-        if work.blocks && (round == 0 || work.fold_ctrl || unreach > 0 || prev_reshaped > 0 || prev_short > 0 || struct_changed > 0) {
+        if ctrl_possible && work.blocks && (round == 0 || work.fold_ctrl || unreach > 0 || prev_reshaped > 0 || prev_short > 0 || struct_changed > 0) {
             reshaped += opt_unwrap(^f, ^work.open, ^work.open_hit, ^work.dead_blocks, ^work.targeted)
         }
         changed += reshaped
@@ -253,7 +258,7 @@ priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fac
         if has_nops {
             if fresh { shared3.compact_facts(^f, ^facts) } else { shared3.compact(^f) }
         }
-        short_changed: if work.branches && work.has_live_transfers { opt_short_circuits(^f, ^facts, fresh, ^report) } else { 0 }
+        short_changed: if ctrl_possible && work.branches && work.has_live_transfers { opt_short_circuits(^f, ^facts, fresh, ^report) } else { 0 }
         if short_changed > 0 { fresh = false }
         changed += short_changed
         prev_reshaped = reshaped
@@ -519,6 +524,19 @@ priv opt_fold_dec_use: fn(facts: ^shared3.Facts, slot: Int) {
 }
 
 #Inline(Always)
+priv opt_fold_dec_use_retry: fn(f: shared3.Function, facts: ^shared3.Facts, slot: Int, pcount: Int, retry: ^Bool) {
+    if slot < 0 || slot >= facts.uses.len() { return }
+    next: facts.uses[slot] - 1
+    facts.uses[slot] = next
+    if !retry && next == 1 && slot >= pcount && facts.defs[slot] == 1 {
+        def: facts.def_at[slot]
+        if def >= 0 && f.op[def] == .Const && f.a[def] >= 2 && (f.a[def] & (f.a[def] - 1)) == 0 {
+            retry = true
+        }
+    }
+}
+
+#Inline(Always)
 priv opt_fold_inc_use: fn(facts: ^shared3.Facts, slot: Int) {
     if slot >= 0 && slot < facts.uses.len() { facts.uses[slot] = facts.uses[slot] + 1 }
 }
@@ -555,13 +573,14 @@ priv opt_fold_to_copy: fn(f: ^shared3.Function, facts: ^shared3.Facts, at: Int, 
     work.transfers.push(at)
 }
 
-priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, work: ^OptRound) -> Int {
+priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, work: ^OptRound, track_common: Bool{true}) -> Int {
     // Only folding an If reads the nesting. The folds before the first one
     // change no Block, Loop, If, Else or End, so it is taken there.
     ^nesting: OptNesting{end: [Int]{}, els: [Int]{}}
     ^changed: 0
     ^common_seen: 0
     ^common_dups: 0
+    ^has_const: false
     op_n: f.op.len()
     pcount: f.param_count
     empty_name: names.name_empty()
@@ -570,12 +589,13 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
         if dst_cur >= 0 && facts.def_at[dst_cur] != at { work.earlier.push(at) }
         op: f.op[at]
         if op == {
-            .Const | .ConstText | .ConstBigInt | .DropList | .Close | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Else | .End | .IntBig -> {}
+            .Const -> { has_const = true }
+            .ConstText | .ConstBigInt | .DropList | .Close | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Else | .End | .IntBig -> {}
             .Load | .Store | .StreamStore | .CopyBytes -> { work.has_mem_ops = true }
-            .Rem -> { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 5) }
-            .FloorDiv -> { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 6) }
-            .Mod -> { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 7) }
-            .Sqrt -> { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 14) }
+            .Rem -> { if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 5) } }
+            .FloorDiv -> { if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 6) } }
+            .Mod -> { if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 7) } }
+            .Sqrt -> { if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 14) } }
             .Nop -> { work.nops = true }
             .Loop -> {
                 work.loops = true
@@ -594,7 +614,7 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             .Offset -> {
                 work.offsets = true
                 work.offset_sites.push(at)
-                opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 15)
+                if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 15) }
             }
             .Drop -> {
                 // A parameter has no reaching instruction and propagation
@@ -648,6 +668,7 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                         if nxt == .End || nxt == .Else || nxt == .Nop { work.has_empty_ctrl = true }
                     }
                 }
+                if !has_const { skip }
                 value: opt_const_at(f, facts, f.a[at], at) ?? skip
                 if op == .If && nesting.end.len() == 0 { nesting = opt_nesting(f) }
                 if op == .BrIf && value != 0 && f.b[at] == 0 { work.has_br0 = true }
@@ -660,11 +681,11 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             }
             .Not -> {
                 if f.dst[at] < 0 { skip }
-                if opt_const_at(f, facts, f.a[at], at) == .Val(value) {
+                if has_const && opt_const_at(f, facts, f.a[at], at) == .Val(value) {
                     if m.types[f.slot_type[f.a[at]]].kind == .Bool {
-                        opt_fold_dec_use(^facts, f.a[at])
+                        opt_fold_dec_use_retry(f, ^facts, f.a[at], pcount, ^work.fold_retry)
                         opt_set_const(^f, at, if value != 0 { 0 } else { 1 })
-                        if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                        has_const = true
                         report.folded += 1
                         changed += 1
                         skip
@@ -674,8 +695,12 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             }
             .Neg -> {
                 if f.dst[at] < 0 { skip }
+                if !has_const {
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 13) }
+                    skip
+                }
                 value: opt_const_at(f, facts, f.a[at], at) ?? {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 13)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 13) }
                     skip
                 }
                 ty: opt_type(m, f, f.a[at])
@@ -685,12 +710,12 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                     folded = shared3.opt_word(ty, 0 - value, f.c[at] != shared3.OVERFLOW_WRAP)
                 }
                 result: folded ?? {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 13)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 13) }
                     skip
                 }
-                opt_fold_dec_use(^facts, f.a[at])
+                opt_fold_dec_use_retry(f, ^facts, f.a[at], pcount, ^work.fold_retry)
                 opt_set_const(^f, at, result)
-                if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                has_const = true
                 report.folded += 1
                 changed += 1
             }
@@ -702,13 +727,14 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                 if f.a[at] == work.cached_scalars && f.c[at] == 1 {
                     arg0: f.args[f.b[at]]
                     if opt_fold_text(m, ^f, facts, work.cached_scalars, at, ^report) {
-                        opt_fold_dec_use(^facts, arg0)
-                        if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                        opt_fold_dec_use_retry(f, ^facts, arg0, pcount, ^work.fold_retry)
+                        has_const = true
                         report.folded += 1
                         changed += 1
                         skip
                     }
                 }
+                if !has_const { skip }
                 if work.cached_fixed == -3 { work.cached_fixed = shared3.interned_name(m, "jet_int_checked_fixed") ?? -2 }
                 if f.a[at] != work.cached_fixed || f.c[at] != 5 { skip }
                 first_arg: f.b[at]
@@ -737,14 +763,15 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                     null_test: kind == .Pointer && (op == .Eq || op == .Ne)
                     if kind != .Int && kind != .Word && kind != .Bool && kind != .Char && !null_test { skip }
                     // A value against itself (never Float: NaN).
-                    opt_fold_dec_use(^facts, left_slot)
-                    opt_fold_dec_use(^facts, right_slot)
+                    opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                    opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                     opt_set_const(^f, at, if op == .Eq || op == .Le || op == .Ge { 1 } else { 0 })
-                    if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                    has_const = true
                     report.folded += 1
                     changed += 1
                     skip
                 }
+                if !has_const { skip }
                 l: opt_const_at(f, facts, left_slot, at) ?? skip
                 r: opt_const_at(f, facts, right_slot, at) ?? skip
                 ty_row: f.slot_type[left_slot]
@@ -760,27 +787,31 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                     .Gt -> l > r
                     .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> l >= r
                 }
-                opt_fold_dec_use(^facts, left_slot)
-                opt_fold_dec_use(^facts, right_slot)
+                opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                 opt_set_const(^f, at, if holds { 1 } else { 0 })
-                if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                has_const = true
                 report.folded += 1
                 changed += 1
             }
             .Shl | .Shr | .Div -> {
                 ccode: if op == .Shl { 11 } else if op == .Shr { 12 } else { 4 }
                 if f.dst[at] < 0 { skip }
+                if !has_const {
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
+                    skip
+                }
                 r: opt_const_at(f, facts, f.b[at], at) ?? {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 if (op == .Div && r != 1) || (op != .Div && r != 0) {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 kind: m.types[f.slot_type[f.a[at]]].kind
                 if kind != .Int && kind != .Word {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 opt_fold_to_copy(^f, ^facts, at, f.a[at], f.b[at], ^work)
@@ -792,26 +823,26 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                 if f.dst[at] < 0 { skip }
                 left_slot: f.a[at]
                 right_slot: f.b[at]
-                left: opt_const_at(f, facts, left_slot, at)
-                right: opt_const_at(f, facts, right_slot, at)
+                left: if has_const { opt_const_at(f, facts, left_slot, at) } else { None }
+                right: if has_const { opt_const_at(f, facts, right_slot, at) } else { None }
                 has_l: left != None
                 has_r: right != None
                 if !has_l && !has_r && left_slot != right_slot {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 ty_row: f.slot_type[left_slot]
                 kind: m.types[ty_row].kind
                 if kind != .Int && kind != .Word {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 if !has_l && !has_r {
                     if op == .Sub || op == .BitXor {
-                        opt_fold_dec_use(^facts, left_slot)
-                        opt_fold_dec_use(^facts, right_slot)
+                        opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                        opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                         opt_set_const(^f, at, 0)
-                        if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                        has_const = true
                         report.folded += 1
                         changed += 1
                         skip
@@ -821,7 +852,7 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                         changed += 1
                         skip
                     }
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 l: left ?? 0
@@ -834,19 +865,19 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                             folded: if op == .BitAnd { l & r } else if op == .BitOr { l | r } else { l ~ r }
                             if ty.kind == .Int {
                                 if constants.int_inline(folded) {
-                                    opt_fold_dec_use(^facts, left_slot)
-                                    opt_fold_dec_use(^facts, right_slot)
+                                    opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                                    opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                                     opt_set_const(^f, at, folded)
-                                    if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                                    has_const = true
                                     report.folded += 1
                                     changed += 1
                                     skip
                                 }
                             } else if shared3.opt_word(ty, folded, false) == .Val(wval) {
-                                opt_fold_dec_use(^facts, left_slot)
-                                opt_fold_dec_use(^facts, right_slot)
+                                opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                                opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                                 opt_set_const(^f, at, wval)
-                                if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                                has_const = true
                                 report.folded += 1
                                 changed += 1
                                 skip
@@ -854,20 +885,20 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                         }
                     } else {
                         value: opt_fold_value(ty, op, l, r, !shared3.overflow_wraps(f.c[at])) ?? {
-                            opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                            if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                             skip
                         }
-                        opt_fold_dec_use(^facts, left_slot)
-                        opt_fold_dec_use(^facts, right_slot)
+                        opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                        opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                         opt_set_const(^f, at, value)
-                        if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                        has_const = true
                         report.folded += 1
                         changed += 1
                         skip
                     }
                 }
                 if op == .Mul && ((has_r && r >= 2 && (r & (r - 1)) == 0) || (has_l && l >= 2 && (l & (l - 1)) == 0)) && opt_floor_multiple(^f, ^facts, at, opt_type(m, f, left_slot)) {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 8)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, 8) }
                     work.fold_retry = true
                     report.folded += 1
                     changed += 1
@@ -887,15 +918,15 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                 } else if op == .Mul && has_l && l == 1 {
                     opt_fold_to_copy(^f, ^facts, at, right_slot, left_slot, ^work)
                 } else if (op == .Mul || op == .BitAnd) && (zero_l || zero_r) {
-                    opt_fold_dec_use(^facts, left_slot)
-                    opt_fold_dec_use(^facts, right_slot)
+                    opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                    opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                     opt_set_const(^f, at, 0)
-                    if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                    has_const = true
                 } else if (op == .Sub || op == .BitXor) && left_slot == right_slot {
-                    opt_fold_dec_use(^facts, left_slot)
-                    opt_fold_dec_use(^facts, right_slot)
+                    opt_fold_dec_use_retry(f, ^facts, left_slot, pcount, ^work.fold_retry)
+                    opt_fold_dec_use_retry(f, ^facts, right_slot, pcount, ^work.fold_retry)
                     opt_set_const(^f, at, 0)
-                    if facts.defs[f.dst[at]] == 1 && facts.uses[f.dst[at]] > 0 { work.fold_retry = true }
+                    has_const = true
                 } else if (op == .BitAnd || op == .BitOr) && left_slot == right_slot {
                     opt_fold_to_copy(^f, ^facts, at, left_slot, right_slot, ^work)
                 } else if op == .BitAnd && all_ones && has_r && r == -1 {
@@ -903,7 +934,7 @@ priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
                 } else if op == .BitAnd && all_ones && has_l && l == -1 {
                     opt_fold_to_copy(^f, ^facts, at, right_slot, left_slot, ^work)
                 } else {
-                    opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode)
+                    if track_common { opt_fold_note_common(^common_seen, ^common_dups, ^work.common_cands, at, ccode) }
                     skip
                 }
                 report.folded += 1
@@ -3339,9 +3370,9 @@ opt_scratch: fn() -> OptScratch {
     OptScratch{facts: empty_facts(), work: OptRound{}, ssa: empty2()}
 }
 
-with2: fn(m: Module, f: ^Function, scratch: ^OptScratch, report: ^Report, tiny: Bool{false}) {
+with2: fn(m: Module, f: ^Function, scratch: ^OptScratch, report: ^Report, tiny: Bool{false}, feat: U64{OPT_FEAT_ZERO}) {
     converge: scratch.converge
-    scratch.facts_fresh = opt_sweeps(m, ^f, ^scratch.facts, ^scratch.work, ^report, converge, tiny)
+    scratch.facts_fresh = opt_sweeps(m, ^f, ^scratch.facts, ^scratch.work, ^report, converge, tiny, feat)
 }
 
 opt_structural: fn(op: Op2) -> Bool {

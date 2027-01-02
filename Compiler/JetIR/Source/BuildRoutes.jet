@@ -777,9 +777,16 @@ list_extend: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, lis
         stride > 0 -> {
             list_len: shared3.load_word(p, ^m, ^b, list, 0)
             source_len: shared3.load_word(p, ^m, ^b, source, 0)
-            empty_dest: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, list_len, zero)
-            shared3.open_if(^b.f, empty_dest, b.line)
             list_cap: shared3.load_word(p, ^m, ^b, list, 8)
+            empty_dest: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, list_len, zero)
+            small_cap: shared3.bool_op(p, ^m, ^b, shared3.Op2.Le, list_cap, capacity)
+            bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+            steal_buf: shared3.temp2(m, ^b, bool_row)
+            shared3.emit2(^b.f, shared3.Op2.Const, steal_buf, 0, -1, -1, b.line)
+            shared3.open_if(^b.f, empty_dest, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Copy, steal_buf, small_cap, -1, -1, b.line)
+            shared3.end2(^b.f, b.line)
+            shared3.open_if(^b.f, steal_buf, b.line)
             list_data: shared3.load_word(p, ^m, ^b, list, 16)
             source_data: shared3.load_word(p, ^m, ^b, source, 16)
             shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, source_len, b.line)
@@ -1434,17 +1441,22 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 }
                 // A move or fresh source gives up its elements and buffer;
                 // a read of a place its holder keeps only lends them.
-                joined: if concat { shared3.copy_value(^m, p, ^b, subject, span) } else { subject }
+                // A fresh receiver in `a + b` is extended directly without a
+                // redundant copy + make_unique clone.
+                take_subject: concat && b.fresh[subject] && !shared3.lent2(b, subject) && b.views.get(subject) == None
+                joined: if concat && !take_subject { shared3.copy_value(^m, p, ^b, subject, span) } else { subject }
                 if concat {
-                    guard: shared3.ir_guard_pending(^m, p, ^b, joined, span)
-                    if guard >= 0 { guards.push(guard) }
+                    if !take_subject {
+                        guard: shared3.ir_guard_pending(^m, p, ^b, joined, span)
+                        if guard >= 0 { guards.push(guard) }
+                    }
                     shared3.make_unique(^m, p, ^b, joined)
                 }
                 owned: b.fresh[source] && !shared3.lent2(b, source) && b.views.get(source) == None
                 list_extend(^m, p, ^b, joined, element, source, owned)
                 shared3.unguard_operands(^b, guards)
                 if !concat { return -1 }
-                shared3.release3(m, ^b, subject)
+                if !take_subject { shared3.release3(m, ^b, subject) }
                 return joined
             }
             .TryReserve -> {
