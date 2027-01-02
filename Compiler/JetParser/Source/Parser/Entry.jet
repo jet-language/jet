@@ -440,11 +440,14 @@ parse_tokens: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> foundation
     shared.parse_prepared(prepared, [foundation.Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables, true)
 }
 
+// Reserve only the dense AST columns once per file or chunk; keep wide/sparse
+// pools (`list_type`, `typed_lit_bodies`, `list_expr_field`, etc.) lazy so
+// small/chunked files never over-allocate hundreds of MB of unused capacity.
 priv reserve_state_ast: fn(ast: ^foundation.ASTTables, token_count: Int) {
     if token_count < 64 { return }
     expr_cap: token_count >> 2
     stmt_cap: token_count >> 4
-    extra_cap: token_count >> 3
+    extra_cap: token_count >> 2
     ast.expr_tag.try_reserve(expr_cap) !! ()
     ast.expr_span_start.try_reserve(expr_cap) !! ()
     ast.expr_span_end.try_reserve(expr_cap) !! ()
@@ -455,8 +458,11 @@ priv reserve_state_ast: fn(ast: ^foundation.ASTTables, token_count: Int) {
     ast.stmt_a.try_reserve(stmt_cap) !! ()
     ast.stmt_b.try_reserve(stmt_cap) !! ()
     ast.extra.try_reserve(extra_cap) !! ()
-    ast.list_expr.try_reserve(extra_cap) !! ()
+    ast.list_expr.try_reserve(token_count >> 3) !! ()
     ast.list_stmt.try_reserve(stmt_cap) !! ()
+    ast.list_call_arg.try_reserve(stmt_cap) !! ()
+    ast.calls.try_reserve(token_count >> 5) !! ()
+    ast.bindings.try_reserve(token_count >> 5) !! ()
 }
 
 priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: ^[Int], source: ^[U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool, declares_hooks: Bool, source_offset: Int{0}) -> foundation.ParseResult {
@@ -476,7 +482,7 @@ priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: 
     reserve_state_ast(^state.ast[0], state.tokens.len())
     if !declares_hooks { state.marker_scopes = shared.marker_scopes2(state.tokens, state.tables[0]) }
     state.bound_size_rows = shared.bound_size_rows(state.tokens, state.tables[0])
-    ^program: parse_program(^state)
+    ^program: parse_program(^state, reserved: true)
     program.has_scope_member = state.has_scope_member
     program.block_spans = ^^state.block_spans
     program.else_arms = ^^state.else_arms
@@ -1132,10 +1138,17 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
     no_global: tables.global_mask == 0
     ^low_level: false
     ^depth: 0
+    ^interesting_mask: (U64{1} << U64{lexer.TOKEN_IDENT}) | (U64{1} << U64{lexer.TOKEN_LPAREN}) | (U64{1} << U64{lexer.TOKEN_RPAREN}) | (U64{1} << U64{lexer.TOKEN_LBRACKET}) | (U64{1} << U64{lexer.TOKEN_RBRACKET}) | (U64{1} << U64{lexer.TOKEN_STAR})
+    if tables.literals.len() > 0 {
+        interesting_mask = interesting_mask | (U64{1} << U64{lexer.TOKEN_STRING}) | (U64{1} << U64{lexer.TOKEN_RAW_STRING})
+    }
     #Raw("0 <= index < count == tokens.len(), total_names == ident_seen.len(), and token.literal < tables.literals.len() when >= 0") {
         #Unchecked(bounds) {
             loop index in 0..<count {
                 kind: tokens[index].kind
+                if kind <= 0 || kind > lexer.TOKEN_LBRACKET || ((interesting_mask >> U64{kind}) & U64{1}) == (U64{0}) {
+                    skip
+                }
                 if {
                     depth > 0 -> {
                         if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LPAREN { depth += 1 }
@@ -1167,9 +1180,13 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
                         }
                         if !low_level && has_ll_idents {
                             if {
-                                id == uninit_id || id == ptr_id -> { low_level = true }
+                                id == uninit_id || id == ptr_id -> {
+                                    low_level = true
+                                    interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
+                                }
                                 has_asm_ffi && id == asm_id && index >= 2 && tokens[index - 1].kind == lexer.TOKEN_LPAREN && tokens[index - 2].kind == lexer.TOKEN_IDENT && names.name_index(tokens[index - 2].decoded) == ffi_id -> {
                                     low_level = true
+                                    interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
                                 }
                             }
                         }
@@ -1198,11 +1215,17 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
                     }
                     !low_level && kind == lexer.TOKEN_STAR -> {
                         if {
-                            index == 0 -> { low_level = true }
+                            index == 0 -> {
+                                low_level = true
+                                interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
+                            }
                             else -> {
                                 before: tokens[index - 1].kind
                                 value_end: before == lexer.TOKEN_IDENT || before == lexer.TOKEN_RAW_STRING || before == lexer.TOKEN_STRING || before == lexer.TOKEN_INT || before == lexer.TOKEN_FLOAT || before == lexer.TOKEN_UNIT_NUMBER || before == lexer.TOKEN_CHAR || before == lexer.TOKEN_TRUE || before == lexer.TOKEN_FALSE || before == lexer.TOKEN_SELF || before == lexer.TOKEN_RPAREN || before == lexer.TOKEN_RBRACKET || before == lexer.TOKEN_RBRACE
-                                if !value_end { low_level = true }
+                                if !value_end {
+                                    low_level = true
+                                    interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
+                                }
                             }
                         }
                     }
@@ -1273,7 +1296,7 @@ parse_slot_part: fn(marker_scopes: [shared.MarkerScope2], source_end: Int, allow
     ^state: shared.State{tokens: ^^chunk_tokens, tables: [lexer.TokenTables]{^^data.tables}, position: 0, diagnostics: [foundation.Diagnostic]{}, source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: ^^data.line_starts, sources: [[U8]]{^^data.source}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids, has_paste: has_paste, has_fences: has_fences, has_pipe: has_pipe_flag}
     reserve_state_ast(^state.ast[0], state.tokens.len())
     if marker_scopes.len() > 0 { state.marker_scopes = marker_scopes.copy() }
-    program: parse_program(^state)
+    program: parse_program(^state, reserved: true)
     post: chunk_post_scan(state.tokens, state.tables[0], state.sources[0], state.source_offset, program.imports, program.items)
     has_reexport: shared.has_reexport_candidate(state.tables[0], program.items)
     kept_tables: ^^state.tables
@@ -2156,7 +2179,8 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
             }
         }
     }
-    has_markers: marker_aliases.len() > 0
+    ^remaining_markers: marker_spelling_ids.len()
+    ^markers_active: remaining_markers > 0
     needs_low_level: has_candidates && has_core_mem_import(tables, imports)
     uninit_id: if needs_low_level { if lexer.token_find_name(tables, "uninit") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
     ptr_id: if needs_low_level { if lexer.token_find_name(tables, "Ptr") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
@@ -2177,11 +2201,27 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
     if count >= 32 { closes.try_reserve((count >> 4) + 8) !! () }
     ^opens: [Int]{}
     opens.try_reserve(16) !! ()
+    ^interesting_mask: (U64{1} << U64{lexer.TOKEN_LPAREN}) | (U64{1} << U64{lexer.TOKEN_RPAREN})
+    if tables.literals.len() > 0 {
+        interesting_mask = interesting_mask | (U64{1} << U64{lexer.TOKEN_STRING}) | (U64{1} << U64{lexer.TOKEN_RAW_STRING})
+    }
+    if has_debug_name || remaining_candidates > 0 || markers_active || (needs_low_level && has_ll_idents) {
+        interesting_mask = interesting_mask | (U64{1} << U64{lexer.TOKEN_IDENT})
+    }
+    if markers_active {
+        interesting_mask = interesting_mask | (U64{1} << U64{lexer.TOKEN_LBRACKET}) | (U64{1} << U64{lexer.TOKEN_RBRACKET})
+    }
+    if needs_low_level {
+        interesting_mask = interesting_mask | (U64{1} << U64{lexer.TOKEN_STAR})
+    }
     #Raw("0 <= index < count == tokens.len(), total_names == candidate_ids.len() == used_ids.len(), and name/slot indices come from valid tokens/closes pushes") {
         #Unchecked(bounds) {
             loop index in 0..<count {
                 kind: tokens[index].kind
-                if has_markers {
+                if kind <= 0 || kind > lexer.TOKEN_LBRACKET || ((interesting_mask >> U64{kind}) & U64{1}) == (U64{0}) {
+                    skip
+                }
+                if markers_active {
                     if {
                         depth > 0 -> {
                             if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LPAREN { depth += 1 }
@@ -2196,7 +2236,7 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
                     if has_debug_name && !has_debug_call && tokens[index].decoded == debug_name && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
                         has_debug_call = true
                     }
-                    if remaining_candidates > 0 || has_markers || (needs_low_level && !low_level && has_ll_idents) {
+                    if remaining_candidates > 0 || markers_active || (needs_low_level && !low_level && has_ll_idents) {
                         decoded: tokens[index].decoded
                         local_id: if no_global { names.name_index(decoded) } else { names.name_index(tokens_mod.token_local_name(tables, decoded)) }
                         if remaining_candidates > 0 && local_id < total_names && candidate_ids[local_id] && !used_ids[local_id] {
@@ -2206,12 +2246,13 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
                                 used.push(lexer.token_decoded(tables, tokens[index]))
                             }
                         }
-                        if has_markers && index > 0 && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_DOT {
+                        if markers_active && index > 0 && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_DOT {
                             before: tokens[index - 1].kind
                             if before == lexer.TOKEN_HASH || (depth == 1 && (before == lexer.TOKEN_LBRACKET || before == lexer.TOKEN_COMMA)) {
                                 loop pos in 0..<marker_spelling_ids.len() {
                                     if !marker_matched[pos] && marker_spelling_ids[pos] == local_id {
                                         marker_matched[pos] = true
+                                        remaining_markers -= 1
                                         if names.name_find(tables.names, marker_aliases[pos]) == .Val(alias_name) {
                                             alias_idx: names.name_index(alias_name)
                                             if !used_ids[alias_idx] {
@@ -2224,16 +2265,25 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
                                         }
                                     }
                                 }
+                                if remaining_markers == 0 {
+                                    markers_active = false
+                                    interesting_mask = interesting_mask & (~((U64{1} << U64{lexer.TOKEN_LBRACKET}) | (U64{1} << U64{lexer.TOKEN_RBRACKET})))
+                                }
                             }
                         }
                         if needs_low_level && !low_level && has_ll_idents {
                             id: names.name_index(decoded)
                             if id == uninit_id || id == ptr_id {
                                 low_level = true
+                                interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
                             } else if has_asm_ffi && id == asm_id && index >= 2 && tokens[index - 1].kind == lexer.TOKEN_LPAREN && tokens[index - 2].kind == lexer.TOKEN_IDENT && names.name_index(tokens[index - 2].decoded) == ffi_id {
                                 low_level = true
+                                interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
                             }
                         }
+                    }
+                    if remaining_candidates == 0 && !markers_active && (!needs_low_level || low_level || !has_ll_idents) && (!has_debug_name || has_debug_call) {
+                        interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_IDENT}))
                     }
                 } else if kind == lexer.TOKEN_LPAREN {
                     if index > 0 {
@@ -2258,10 +2308,14 @@ priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source
                 } else if needs_low_level && !low_level && kind == lexer.TOKEN_STAR {
                     if index == 0 {
                         low_level = true
+                        interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
                     } else {
                         before: tokens[index - 1].kind
                         value_end: before == lexer.TOKEN_IDENT || before == lexer.TOKEN_RAW_STRING || before == lexer.TOKEN_STRING || before == lexer.TOKEN_INT || before == lexer.TOKEN_FLOAT || before == lexer.TOKEN_UNIT_NUMBER || before == lexer.TOKEN_CHAR || before == lexer.TOKEN_TRUE || before == lexer.TOKEN_FALSE || before == lexer.TOKEN_SELF || before == lexer.TOKEN_RPAREN || before == lexer.TOKEN_RBRACKET || before == lexer.TOKEN_RBRACE
-                        if !value_end { low_level = true }
+                        if !value_end {
+                            low_level = true
+                            interesting_mask = interesting_mask & (~(U64{1} << U64{lexer.TOKEN_STAR}))
+                        }
                     }
                 } else if (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && tokens[index].literal >= 0 && tables.literals[tokens[index].literal].interpolations > 0 {
                     loop part in tables.literals[tokens[index].literal].string_parts {
@@ -2563,40 +2617,12 @@ debug_line_between_at: fn(source: [U8], source_offset: Int, start: Int, end: Int
 // Reserve the dense columns once per file or chunk. Sparse auxiliary
 // tables stay lazy and every column can grow past its estimate.
 reserve_nodes: fn(tables: ^foundation.ASTTables, tokens: Int) {
-    if tokens < 64 { return }
-    expressions: tokens /% 3
-    statements: tokens /% 12
-    patterns: tokens /% 48
-    tables.expr_tag.try_reserve(expressions) !! ()
-    tables.expr_span_start.try_reserve(expressions) !! ()
-    tables.expr_span_end.try_reserve(expressions) !! ()
-    tables.expr_fact_id.try_reserve(expressions) !! ()
-    tables.expr_a.try_reserve(expressions) !! ()
-    tables.expr_b.try_reserve(expressions) !! ()
-    tables.stmt_tag.try_reserve(statements) !! ()
-    tables.stmt_a.try_reserve(statements) !! ()
-    tables.stmt_b.try_reserve(statements) !! ()
-    tables.pattern_tag.try_reserve(patterns) !! ()
-    tables.pattern_a.try_reserve(patterns) !! ()
-    tables.pattern_b.try_reserve(patterns) !! ()
-    tables.extra.try_reserve(tokens) !! ()
-    tables.ints.try_reserve(tokens /% 8) !! ()
-    tables.list_expr.try_reserve(tokens /% 12) !! ()
-    tables.list_stmt.try_reserve(statements) !! ()
-    tables.list_call_arg.try_reserve(statements) !! ()
-    tables.list_type.try_reserve(tokens /% 12) !! ()
-    tables.list_expr_field.try_reserve(tokens /% 12) !! ()
-    tables.list_enum_lit_arg.try_reserve(tokens /% 24) !! ()
-    tables.list_str_part.try_reserve(tokens /% 32) !! ()
-    tables.list_switch_arm.try_reserve(patterns) !! ()
-    tables.typed_lit_bodies.try_reserve(tokens /% 12) !! ()
-    tables.calls.try_reserve(tokens /% 16) !! ()
-    tables.bindings.try_reserve(tokens /% 24) !! ()
+    reserve_state_ast(^tables, tokens)
 }
 
-parse_program: fn(state: ^shared.State) -> foundation.Program {
+parse_program: fn(state: ^shared.State, reserved: Bool{false}) -> foundation.Program {
     ^program: items_mod.ast_program()
-    reserve_nodes(^state.ast[0], state.tokens.len())
+    if !reserved { reserve_nodes(^state.ast[0], state.tokens.len()) }
     if state.tokens.len() >= 64 {
         state.block_spans.try_reserve(state.tokens.len() /% 48) !! ()
         state.scratch_exprs.try_reserve(32) !! ()

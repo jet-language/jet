@@ -649,89 +649,224 @@ core_family_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTabl
     Val(role.owner.copy())
 }
 
+#Inline(Always)
+priv is_word_byte: fn(b: U8) -> Bool {
+    b >= (U8{128}) || b == (U8{95}) || (b >= (U8{97}) && b <= (U8{122})) || (b >= (U8{65}) && b <= (U8{90})) || (b >= (U8{48}) && b <= (U8{57}))
+}
+
+#Inline(Always)
 priv spell_record: fn(spellings: ^shared4.Spellings, start: Int, key: Int) {
     if spellings.rest_only {
-        loop spellings.seen.len() <= key { spellings.seen.push(false) }
-        if spellings.seen[key] { return }
-        spellings.seen[key] = true
+        if key < spellings.seen.len() {
+            if spellings.seen[key] { return }
+            spellings.seen[key] = true
+        } else {
+            loop spellings.seen.len() <= key { spellings.seen.push(false) }
+            spellings.seen[key] = true
+        }
     } else {
         spellings.starts.push(start)
     }
     spellings.keys.push(key)
 }
 
-unit_spellings_tokens: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables, spellings: ^shared4.Spellings, local: ^[Int]) {
-    loop (index, token) in tokens {
-        kind: token.kind
-        if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT || kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT {
-            skip
-        }
-        if (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && token.literal >= 0 {
-            loop part in tables.literals[token.literal].string_parts {
-                if part.kind == lexer.STRING_PART_INTERPOLATION {
-                    unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
-                }
+priv spell_dot_after_comment: fn(tokens: [lexer.Token], from: Int, count: Int) -> Bool {
+    if from < 0 || count > tokens.len() { return false }
+    ^at: from
+    #Raw("0 <= from <= at < count <= tokens.len()") {
+        #Unchecked(bounds) {
+            loop at < count && (tokens[at].kind == lexer.TOKEN_LINE_COMMENT || tokens[at].kind == lexer.TOKEN_BLOCK_COMMENT) {
+                at += 1
             }
-            skip
+            at < count && tokens[at].kind == lexer.TOKEN_DOT
         }
-        start: token.span.start
-        end: if token.span.end < source.len() { token.span.end } else { source.len() }
-        if start >= end { skip }
-        first: source[start]
-        if !shared3_mod.source_word_byte(first) {
-            if kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING || kind == lexer.TOKEN_CHAR || end - start > 3 {
-                spell_span(source, start, end, ^spellings)
-            }
-            skip
-        }
-        text: Int{token.text.id}
-        if text > 0 && text < local.len() && local[text] >= 0 {
-            spell_push(source, start, end, local[text], ^spellings, spell_dot(tokens, index, -1), spell_dot(tokens, index, 1))
-            skip
-        }
-        ^whole: text > 0 && !(first >= (U8{48}) && first <= (U8{57}))
-        ^cursor: start + 1
-        loop whole && cursor < end {
-            if !shared3_mod.source_word_byte(source[cursor]) { whole = false }
-            cursor += 1
-        }
-        if !whole {
-            spell_span(source, start, end, ^spellings)
-            skip
-        }
-        loop local.len() <= text { local.push(-1) }
-        if local[text] < 0 {
-            local[text] = (Int{names_mod.name_intern_bytes(^spellings.table, source, start, end).id})
-        }
-        spell_push(source, start, end, local[text], ^spellings, spell_dot(tokens, index, -1), spell_dot(tokens, index, 1))
     }
 }
 
-// Whether the parser's neighbouring code token of `tokens[index]` (comments
-// are trivia) in direction `step` is a member `.`: `xs./*note*/repeat(2)`
-// calls `repeat` on `xs` as `xs.repeat(2)` does. Only the adjacent comments
-// are read, never the rest of the unit.
-priv spell_dot: fn(tokens: [lexer.Token], index: Int, step: Int) -> Bool {
-    ^at: index + step
-    loop at >= 0 && at < tokens.len() && (tokens[at].kind == lexer.TOKEN_LINE_COMMENT || tokens[at].kind == lexer.TOKEN_BLOCK_COMMENT) { at += step }
-    if at < 0 || at >= tokens.len() { return false }
-    tokens[at].kind == lexer.TOKEN_DOT || (step < 0 && tokens[at].kind == lexer.TOKEN_QUESTION_DOT)
+priv spell_dot_before_at: fn(tokens: [lexer.Token], index: Int) -> Bool {
+    if index <= 0 || index > tokens.len() { return false }
+    ^at: index - 1
+    #Raw("0 <= at < tokens.len()") {
+        #Unchecked(bounds) {
+            loop at >= 0 && (tokens[at].kind == lexer.TOKEN_LINE_COMMENT || tokens[at].kind == lexer.TOKEN_BLOCK_COMMENT) {
+                at -= 1
+            }
+            at >= 0 && (tokens[at].kind == lexer.TOKEN_DOT || tokens[at].kind == lexer.TOKEN_QUESTION_DOT)
+        }
+    }
+}
+
+priv spell_token_slow_impl: fn(
+    source: [U8],
+    tokens: [lexer.Token],
+    tok_count: Int,
+    tables: lexer.TokenTables,
+    ncount: Int,
+    no_global: Bool,
+    index: Int,
+    kind: Int,
+    start: Int,
+    end: Int,
+    text: Int,
+    dot_before: Bool,
+    spellings: ^shared4.Spellings,
+    local: ^[Int],
+) {
+    first: source[start]
+    if !is_word_byte(first) {
+        if kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING || kind == lexer.TOKEN_CHAR || end - start > 3 {
+            spell_span(source, start, end, ^spellings)
+        }
+        return
+    }
+    ^whole: text > 0 && !(first >= (U8{48}) && first <= (U8{57}))
+    if whole && start + 1 < end && end <= source.len() {
+        #Raw("0 <= start + 1 <= cursor < end <= source.len()") {
+            #Unchecked(bounds) {
+                ^cursor: start + 1
+                loop cursor < end {
+                    if !is_word_byte(source[cursor]) {
+                        whole = false
+                        break
+                    }
+                    cursor += 1
+                }
+            }
+        }
+    }
+    if !whole {
+        spell_span(source, start, end, ^spellings)
+        return
+    }
+    loop local.len() <= text { local.push(-1) }
+    if local[text] < 0 {
+        interned: if no_global && text < ncount && end == tokens[index].span.end && names_mod.name_byte_len_of(tables.names, text) == end - start {
+            names_mod.name_intern_from(^spellings.table, tables.names, text)
+        } else {
+            names_mod.name_intern_bytes(^spellings.table, source, start, end)
+        }
+        local[text] = Int{interned.id}
+    }
+    ^dot_after: false
+    if index + 1 < tok_count {
+        nk: tokens[index + 1].kind
+        if nk == lexer.TOKEN_DOT {
+            dot_after = true
+        } else if nk == lexer.TOKEN_LINE_COMMENT || nk == lexer.TOKEN_BLOCK_COMMENT {
+            dot_after = spell_dot_after_comment(tokens, index + 2, tok_count)
+        }
+    }
+    spell_push(source, start, end, local[text], ^spellings, dot_before, dot_after)
+}
+
+unit_spellings_tokens: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables, spellings: ^shared4.Spellings, local: ^[Int]) {
+    tok_count: tokens.len()
+    if tok_count == 0 { return }
+    src_len: source.len()
+    ncount: names_mod.name_count(tables.names)
+    no_global: tables.global_mask == 0
+    ^prev_dot: false
+    ^local_len: local.len()
+    #Raw("0 <= index < tok_count == tokens.len(), start < end <= src_len == source.len(), and token.literal < tables.literals.len() when >= 0") {
+        #Unchecked(bounds) {
+            loop index in 0..<tok_count {
+                kind: tokens[index].kind
+                if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT {
+                    skip
+                }
+                if (kind >= lexer.TOKEN_RPAREN && kind <= lexer.TOKEN_EQ) || (kind >= lexer.TOKEN_COLON && kind <= lexer.TOKEN_CARET_CARET) {
+                    prev_dot = kind == lexer.TOKEN_DOT || kind == lexer.TOKEN_QUESTION_DOT
+                    skip
+                }
+                if kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT {
+                    prev_dot = false
+                    skip
+                }
+                if kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING {
+                    prev_dot = false
+                    lit: tokens[index].literal
+                    if lit == -2 { skip }
+                    if lit >= 0 {
+                        if tables.literals[lit].interpolations > 0 {
+                            loop part in tables.literals[lit].string_parts {
+                                if part.kind == lexer.STRING_PART_INTERPOLATION {
+                                    unit_spellings_tokens(source, part.tokens, tables, ^spellings, ^local)
+                                    local_len = local.len()
+                                }
+                            }
+                        }
+                        skip
+                    }
+                    start: tokens[index].span.start
+                    end: if tokens[index].span.end < src_len { tokens[index].span.end } else { src_len }
+                    if start >= 0 && start < end { spell_span(source, start, end, ^spellings) }
+                    skip
+                }
+                start: tokens[index].span.start
+                end: if tokens[index].span.end < src_len { tokens[index].span.end } else { src_len }
+                if start < 0 || start >= end {
+                    prev_dot = false
+                    skip
+                }
+                text: Int{tokens[index].text.id}
+                if text > 0 && text < local_len && local[text] >= 0 {
+                    ^dot_after: false
+                    if index + 1 < tok_count {
+                        nk: tokens[index + 1].kind
+                        if nk == lexer.TOKEN_DOT {
+                            dot_after = true
+                        } else if nk == lexer.TOKEN_LINE_COMMENT || nk == lexer.TOKEN_BLOCK_COMMENT {
+                            dot_after = spell_dot_after_comment(tokens, index + 2, tok_count)
+                        }
+                    }
+                    spell_push(source, start, end, local[text], ^spellings, prev_dot, dot_after)
+                    prev_dot = false
+                    skip
+                }
+                spell_token_slow_impl(source, tokens, tok_count, tables, ncount, no_global, index, kind, start, end, text, prev_dot, ^spellings, ^local)
+                local_len = local.len()
+                prev_dot = false
+            }
+        }
+    }
 }
 
 // Each maximal run of word bytes in `source[start..<end]` that doesn't start
 // with a digit.
 spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^shared4.Spellings) {
+    if start < 0 || end > source.len() || start >= end { return }
     ^cursor: start
-    loop cursor < end {
-        if !shared3_mod.source_word_byte(source[cursor]) {
-            cursor += 1
-            skip
+    #Raw("0 <= start <= cursor < end <= source.len()") {
+        #Unchecked(bounds) {
+            loop cursor < end {
+                if !is_word_byte(source[cursor]) {
+                    cursor += 1
+                    skip
+                }
+                word_start: cursor
+                loop cursor < end && is_word_byte(source[cursor]) { cursor += 1 }
+                if source[word_start] >= (U8{48}) && source[word_start] <= (U8{57}) { skip }
+                word: Int{names_mod.name_intern_bytes(^spellings.table, source, word_start, cursor).id}
+                spell_push(source, word_start, cursor, word, ^spellings)
+            }
         }
-        word_start: cursor
-        loop cursor < end && shared3_mod.source_word_byte(source[cursor]) { cursor += 1 }
-        if source[word_start] >= (U8{48}) && source[word_start] <= (U8{57}) { skip }
-        word: Int{names_mod.name_intern_bytes(^spellings.table, source, word_start, cursor).id}
-        spell_push(source, word_start, cursor, word, ^spellings)
+    }
+}
+
+priv spell_push_marker: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^shared4.Spellings) {
+    prev: source[start - 1]
+    if prev == (U8{35}) {
+        marker: Int{names_mod.name_intern_bytes(^spellings.table, source, start - 1, end).id}
+        spell_record(^spellings, start, (marker << 2) | 2)
+    } else if prev == (U8{91}) || prev == (U8{44}) || prev == (U8{32}) || prev == (U8{33}) {
+        ^before: start - 1
+        loop before > 0 && (source[before] == (U8{32}) || source[before] == (U8{9}) || source[before] == (U8{10}) || source[before] == (U8{13}) || source[before] == (U8{33})) {
+            before -= 1
+        }
+        if source[before] == (U8{35}) || source[before] == (U8{91}) || source[before] == (U8{44}) {
+            marker: Int{names_mod.name_intern(^spellings.table, "#{names_mod.name_text(spellings.table, names_mod.Name{id: U32{word}})}").id}
+            spell_record(^spellings, start, (marker << 2) | 2)
+        }
     }
 }
 
@@ -741,26 +876,14 @@ spell_span: fn(source: [U8], start: Int, end: Int, spellings: ^shared4.Spellings
 // (or `dot_after`). A qualified marker's library part (`Builtin` in
 // `#Builtin.Role`) is also a path head spelled with its `#`, the word a
 // deferred import's marker spelling waits for (JetDriverReachEdge.marker).
+#Inline(Always)
 spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^shared4.Spellings, dot_before: Bool{false}, dot_after: Bool{false}) {
     ^kind: 0
     if dot_before || (start > 0 && source[start - 1] == (U8{46})) { kind = 1 }
     if dot_after || (end < source.len() && source[end] == (U8{46})) { kind += 2 }
-    spell_record(^spellings, start, word * 4 + kind)
+    spell_record(^spellings, start, (word << 2) | kind)
     if kind == 2 && start > 0 {
-        prev: source[start - 1]
-        if prev == (U8{35}) {
-            marker: Int{names_mod.name_intern_bytes(^spellings.table, source, start - 1, end).id}
-            spell_record(^spellings, start, marker * 4 + kind)
-        } else if prev == (U8{91}) || prev == (U8{44}) || prev == (U8{32}) || prev == (U8{33}) {
-            ^before: start - 1
-            loop before > 0 && (source[before] == (U8{32}) || source[before] == (U8{9}) || source[before] == (U8{10}) || source[before] == (U8{13}) || source[before] == (U8{33})) {
-                before -= 1
-            }
-            if source[before] == (U8{35}) || source[before] == (U8{91}) || source[before] == (U8{44}) {
-                marker: Int{names_mod.name_intern(^spellings.table, "#{names_mod.name_text(spellings.table, names_mod.Name{id: U32{word}})}").id}
-                spell_record(^spellings, start, marker * 4 + kind)
-            }
-        }
+        spell_push_marker(source, start, end, word, ^spellings)
     }
 }
 
@@ -1500,11 +1623,65 @@ Spellings: struct {
     seen: [Bool]{[Bool]{}},
 }
 
+// Shared spelling helpers for the fused words+demand single-pass token scan.
+spell_init: fn(tokens_len: Int, tables: lexer.TokenTables, rest_only: Bool) -> Spellings {
+    distinct_est: if tables.names.prefix_count > 0 { tables.names.hashes.len() + 64 } else { names_mod.name_count(tables.names) }
+    table_slots: if distinct_est * 2 < 256 { 256 } else { distinct_est * 2 }
+    ^starts: [Int]{}
+    ^keys: [Int]{}
+    ^seen: [Bool]{}
+    if rest_only {
+        keys.try_reserve(distinct_est + 32) !! ()
+        seen.try_reserve((distinct_est + 64) * 4) !! ()
+    } else if tokens_len > 0 {
+        cap: (tokens_len >> 1) + 16
+        starts.try_reserve(cap) !! ()
+        keys.try_reserve(cap) !! ()
+    }
+    Spellings{table: names_mod.name_table_sized(table_slots), starts: ^^starts, keys: ^^keys, rest_only: rest_only, seen: ^^seen}
+}
+
+#Inline(Always)
+spell_push_inline: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^Spellings, dot_before: Bool, dot_after: Bool) {
+    spell_push(source, start, end, word, ^spellings, dot_before, dot_after)
+}
+
+spell_token_slow: fn(
+    source: [U8],
+    tokens: [lexer.Token],
+    tok_count: Int,
+    tables: lexer.TokenTables,
+    ncount: Int,
+    no_global: Bool,
+    index: Int,
+    kind: Int,
+    start: Int,
+    end: Int,
+    text: Int,
+    dot_before: Bool,
+    spellings: ^Spellings,
+    local: ^[Int],
+) {
+    spell_token_slow_impl(source, tokens, tok_count, tables, ncount, no_global, index, kind, start, end, text, dot_before, ^spellings, ^local)
+}
+
+spell_span_shared: fn(source: [U8], start: Int, end: Int, spellings: ^Spellings) {
+    spell_span(source, start, end, ^spellings)
+}
+
+spell_dot_before_shared: fn(tokens: [lexer.Token], index: Int) -> Bool {
+    spell_dot_before_at(tokens, index)
+}
+
+spell_dot_after_comment_shared: fn(tokens: [lexer.Token], from: Int, count: Int) -> Bool {
+    spell_dot_after_comment(tokens, from, count)
+}
+
 // User units have neither held declarations nor quiet spans. Their sole
 // reach row can be completed during lexing, without retaining a byte offset
 // and key for every occurrence across the ordered name merge.
 unit_rest_words: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables) -> UnitWords {
-    ^spellings: Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}, rest_only: true}
+    ^spellings: spell_init(tokens.len(), tables, true)
     ncount: names_mod.name_count(tables.names)
     ^local: [Int]{}
     local.try_reserve(ncount) !! ()
@@ -1525,9 +1702,12 @@ unit_rest_words: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTabl
 // token's bytes (a character, a unit number) are read as maximal runs of
 // word bytes. A word that starts with a digit spells nothing.
 unit_spellings: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTables) -> Spellings {
-    ^spellings: Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
+    ^spellings: spell_init(tokens.len(), tables, false)
     // Per lexer name id, its word in `spellings.table`, or -1 before.
+    ncount: names_mod.name_count(tables.names)
     ^local: [Int]{}
+    local.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount { local.push(-1) }
     unit_spellings_tokens(source, tokens, tables, ^spellings, ^local)
     spellings
 }

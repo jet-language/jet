@@ -275,13 +275,13 @@ guards_told: fn(body: ^Body, file: File, names: names_mod.NameTable, tables: fou
 
 // Whether `left`, that a guard's statements always leave, shows in their form:
 // a call that never comes back does only as `panic`.
-leaves_plainly: fn(tables: foundation.ASTTables, statements: [foundation.StmtNode]) -> Bool {
-    if statements.len() == 0 { return false }
-    row: Int{statements[statements.len() - 1].id - tables.stmt_base}
+leaves_plainly: fn(tables: foundation.ASTTables, start: Int, count: Int) -> Bool {
+    if count == 0 { return false }
+    row: Int{tables.list_stmt[start + count - 1].id - tables.stmt_base}
     if tables.stmt_tag[row] != .Expr { return true }
     node: bare(tables, tables.stmt_a[row])
     tag: tables.expr_tag[Int{node - tables.expr_base}]
-    tag == .Todo || (tag == .Call && foundation.ast_expr_call(tables, foundation.ExprNode{id: node}).call.name == names_mod.NAME_PANIC)
+    tag == .Todo || (tag == .Call && tables.calls[Int{tables.expr_a[Int{node - tables.expr_base}]}].name == names_mod.NAME_PANIC)
 }
 
 // `name == None` (op 13, either way round) or `name != None` (op 14), in any
@@ -678,7 +678,8 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     }
     // `^name: 1` and then `if test { name = 2 }` is one value written as two
     // (L0540), unless the test or the value reads the name.
-    once: if arms == 1 && plain && !other && body.fresh_end == body.stmt_kind.len() && body.loop_depth == 0 && tables.list_switch_arm[first].body.len() == 1 { sets_only(body, tables, tables.list_switch_arm[first].body[0].id, body.fresh_name) } else { false }
+    first_body: tables.list_switch_arm[first].body
+    once: if arms == 1 && plain && !other && body.fresh_end == body.stmt_kind.len() && body.loop_depth == 0 && first_body.len == U32{1} { sets_only(body, tables, tables.list_stmt[Int{first_body.start}].id, body.fresh_name) } else { false }
     set: Int{body.fresh_name}
     ^all_leave: true
     refined: body.refined.len()
@@ -705,7 +706,8 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         }
         inner_expr: body.table_expr
         inner_row: body.table_row
-        left: scope(^body, ^program, file, names, tables, tables.list_switch_arm[nth].body, 0, tables.list_switch_arm[nth].body.len(), tail, mark)
+        arm_body: tables.list_switch_arm[nth].body
+        left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{arm_body.start}, Int{arm_body.len}, tail, mark)
         if left < 0 { return -1 }
         body.table_expr = inner_expr
         body.table_row = inner_row
@@ -733,7 +735,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             if !covered { return refuse(^body, 1782) }
         } else if !open_set && body.node_type[subject] != TYPE_BOOL {
             last_arm: tables.list_switch_arm[first + arms - 1]
-            last_body_catch: last_arm.body.len() > 0 && has_catch_all(file, arm_stmt_end(tables, last_arm.body[last_arm.body.len() - 1].id), true)
+            last_body_catch: last_arm.body.len > U32{0} && has_catch_all(file, arm_stmt_end(tables, tables.list_stmt[Int{last_arm.body.start + last_arm.body.len} - 1].id), true)
             catch_ok: has_catch_all(file, last_arm.span.end, true) || last_body_catch || (tables.extra[base + 4] > U32{0} && has_catch_all_before(file, arm_stmt_start(tables, tables.list_stmt[Int{tables.extra[base + 3]}].id)))
             if covered || !catch_ok { return refuse(^body, 1783) }
         }
@@ -765,7 +767,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     }
     if tail && !all_leave { return refuse(^body, 179) }
     if plain && arms > 1 { arms_told(^body, program, file, names, tables, row, first, arms, if lists_conditions(file, tables.expr_span_start[subject_row]) { category } else { U32{0} }) }
-    if arms == 1 && !other && category != U32{0} && all_left && leaves_plainly(tables, tables.list_switch_arm[first].body) { body.guard_leaves[U32{row} + tables.stmt_base] = true }
+    if arms == 1 && !other && category != U32{0} && all_left && leaves_plainly(tables, Int{first_body.start}, Int{first_body.len}) { body.guard_leaves[U32{row} + tables.stmt_base] = true }
     if all_leave { 1 } else { 0 }
 }
 
@@ -843,7 +845,7 @@ arms_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTa
     if !same && !cases { return }
     view: foundation.ast_stmt_switch(tables, foundation.StmtNode{id: U32{row} + tables.stmt_base})
     span: view.span
-    listed: foundation.ast_view_owned(view.arms)
+    listed: view.arms
     if same { stmt_lint_same_subject_table(tables, listed, views.ast_list_owned(view.else_body), span, file.source, foundation.ASTTables{}, names, ^body.reports) }
     if !cases { return }
     before: body.reports.len()

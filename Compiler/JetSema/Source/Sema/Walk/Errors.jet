@@ -334,9 +334,12 @@ failing_mark_body: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], table
                     if bi >= 0 && bi < tables.bindings.len() {
                         fidx.live_bind_body[bi] = body_idx
                         expr_stack.push(tables.bindings[bi].init.id)
-                        if tables.bindings[bi].pattern == .Val(.Refutable(_, fb, _, _)) {
-                            if inside_loop && fb == .Return(.Val(v), _) { fidx.loop_local_return[v.id] = true }
-                            failing_mark_or_fallback(fb, ^expr_stack, ^stmt_stack)
+                        bex: tables.bindings[bi].extra
+                        if bex != U32{0} {
+                            if tables.binding_extras[Int{bex - U32{1}}].pattern == .Val(.Refutable(_, fb, _, _)) {
+                                if inside_loop && fb == .Return(.Val(v), _) { fidx.loop_local_return[v.id] = true }
+                                failing_mark_or_fallback(fb, ^expr_stack, ^stmt_stack)
+                            }
                         }
                     }
                 }
@@ -357,8 +360,9 @@ failing_mark_body: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], table
                     if afirst >= 0 && afirst + acount <= tables.list_switch_arm.len() {
                         loop ai in afirst..<(afirst + acount) {
                             expr_stack.push(tables.list_switch_arm[ai].cond.id)
-                            loop bsi in 0..<tables.list_switch_arm[ai].body.len() {
-                                stmt_stack.push(tables.list_switch_arm[ai].body[bsi].id)
+                            ab: tables.list_switch_arm[ai].body
+                            loop bsi in Int{ab.start}..<Int{ab.start + ab.len} {
+                                stmt_stack.push(tables.list_stmt[bsi].id)
                             }
                         }
                     }
@@ -441,8 +445,9 @@ failing_mark_body: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], table
                     if afirst >= 0 && afirst + acount <= tables.list_switch_arm.len() {
                         loop ai in afirst..<(afirst + acount) {
                             expr_stack.push(tables.list_switch_arm[ai].cond.id)
-                            loop bsi in 0..<tables.list_switch_arm[ai].body.len() {
-                                stmt_stack.push(tables.list_switch_arm[ai].body[bsi].id)
+                            ab: tables.list_switch_arm[ai].body
+                            loop bsi in Int{ab.start}..<Int{ab.start + ab.len} {
+                                stmt_stack.push(tables.list_stmt[bsi].id)
                             }
                         }
                     }
@@ -542,7 +547,8 @@ failing_mark_body: fn(fidx: ^FailingFileIdx, comptime_bodies: ^[Int:Bool], table
                 .Call -> {
                     ci: Int{tables.expr_a[erow]}
                     if ci >= 0 && ci < tables.calls.len() {
-                        loop ai in 0..<tables.calls[ci].args.len() { expr_stack.push(tables.calls[ci].args[ai].expr.id) }
+                        ar: tables.calls[ci].args
+                        loop ai in Int{ar.start}..<Int{ar.start + ar.len} { expr_stack.push(tables.list_call_arg[ai].expr.id) }
                     }
                 }
                 .Binary -> {
@@ -904,29 +910,31 @@ failing_file_idx_ensure: fn(fidx: ^FailingFileIdx, found: Failing, tables: found
                 fidx.bind_next[bi] = fidx.bind_head.get(key) ?? -1
                 fidx.bind_head[key] = bi
             }
-            if tables.bindings[bi].pattern == .Val(bpat) {
-                if bpat == .Tuple(elems, _) {
-                    loop el in elems {
-                        bound_id: if el.rename == .Val(r) { r.name.id } else { el.name.id }
-                        if bound_id != U32{0} {
-                            dkey: (b << 32) | Int{bound_id}
-                            didx: fidx.dbind_bi.len()
-                            fidx.dbind_bi.push(bi)
-                            fidx.dbind_field.push(el.name.id)
-                            fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
-                            fidx.dbind_head[dkey] = didx
+            if tables.bindings[bi].extra != U32{0} {
+                if tables.binding_extras[Int{tables.bindings[bi].extra - U32{1}}].pattern == .Val(bpat) {
+                    if bpat == .Tuple(elems, _) {
+                        loop el in elems {
+                            bound_id: if el.rename == .Val(r) { r.name.id } else { el.name.id }
+                            if bound_id != U32{0} {
+                                dkey: (b << 32) | Int{bound_id}
+                                didx: fidx.dbind_bi.len()
+                                fidx.dbind_bi.push(bi)
+                                fidx.dbind_field.push(el.name.id)
+                                fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
+                                fidx.dbind_head[dkey] = didx
+                            }
                         }
-                    }
-                } else if bpat == .Struct(_, _, sfields, _, _) {
-                    loop sf in sfields {
-                        bound_id: if sf.rename == .Val(r) { r.name.id } else { sf.name.id }
-                        if bound_id != U32{0} {
-                            dkey: (b << 32) | Int{bound_id}
-                            didx: fidx.dbind_bi.len()
-                            fidx.dbind_bi.push(bi)
-                            fidx.dbind_field.push(sf.name.id)
-                            fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
-                            fidx.dbind_head[dkey] = didx
+                    } else if bpat == .Struct(_, _, sfields, _, _) {
+                        loop sf in sfields {
+                            bound_id: if sf.rename == .Val(r) { r.name.id } else { sf.name.id }
+                            if bound_id != U32{0} {
+                                dkey: (b << 32) | Int{bound_id}
+                                didx: fidx.dbind_bi.len()
+                                fidx.dbind_bi.push(bi)
+                                fidx.dbind_field.push(sf.name.id)
+                                fidx.dbind_next.push(fidx.dbind_head.get(dkey) ?? -1)
+                                fidx.dbind_head[dkey] = didx
+                            }
                         }
                     }
                 }
@@ -1803,9 +1811,12 @@ failing_option_inner_type: fn(program: Program, fields: [U32], found: Failing, f
             bi = fidx.bind_next[bi]
         }
         if best_bind >= 0 {
-            if tables.bindings[best_bind].ty == .Val(.Option(inner)) {
-                aty: failing_ast_type(program, file, names, inner, 4)
-                if aty != TYPE_NONE { return aty }
+            bex: tables.bindings[best_bind].extra
+            if bex != U32{0} {
+                if tables.binding_extras[Int{bex - U32{1}}].ty == .Val(.Option(inner)) {
+                    aty: failing_ast_type(program, file, names, inner, 4)
+                    if aty != TYPE_NONE { return aty }
+                }
             }
             return failing_option_inner_type(program, fields, found, ^fidx, body, file, names, tables, tables.bindings[best_bind].init.id, depth - 1)
         }
@@ -1985,9 +1996,12 @@ failing_expr_type_uncached: fn(program: Program, fields: [U32], found: Failing, 
             }
             picked_bind: if best_bind >= 0 { best_bind } else { any_bind }
             if picked_bind >= 0 {
-                if tables.bindings[picked_bind].ty == .Val(bty) {
-                    aty: failing_ast_type(program, file, names, bty, 4)
-                    if aty != TYPE_NONE { return aty }
+                bex: tables.bindings[picked_bind].extra
+                if bex != U32{0} {
+                    if tables.binding_extras[Int{bex - U32{1}}].ty == .Val(bty) {
+                        aty: failing_ast_type(program, file, names, bty, 4)
+                        if aty != TYPE_NONE { return aty }
+                    }
                 }
                 return failing_expr_type(program, fields, found, ^fidx, body, file, names, tables, tables.bindings[picked_bind].init.id, depth - 1)
             }
@@ -2014,8 +2028,8 @@ failing_expr_type_uncached: fn(program: Program, fields: [U32], found: Failing, 
                         dcall: tables.calls[Int{tables.expr_a[drow]}]
                         if names_mod.name_text(names, dcall.name) == "channel" {
                             dfname: names_mod.name_text(names, names_mod.Name{id: dfield})
-                            if (dfname == "sender" || dfname == "receiver") && dcall.type_args.len() == 1 {
-                                el_ty: failing_ast_type(program, file, names, dcall.type_args[0], 4)
+                            if (dfname == "sender" || dfname == "receiver") && dcall.type_args.len == U32{1} {
+                                el_ty: failing_ast_type(program, file, names, tables.list_type[Int{dcall.type_args.start}], 4)
                                 chead: if dfname == "sender" { program.heads.sender } else { program.heads.receiver }
                                 if el_ty != TYPE_NONE {
                                     if program.core_first.get((Int{chead} << 32) | Int{el_ty}) == .Val(cty) { return cty }
@@ -2240,11 +2254,14 @@ failing_receiver_core_try: fn(program: Program, fields: [U32], found: Failing, f
                 bcur = fidx.bind_next[bcur]
             }
             if bbest_bi >= 0 {
-                if tables.bindings[bbest_bi].ty == .Val(bty) {
-                    bhead: failing_ast_core_head(program, names, bty)
-                    if bhead != U32{0} {
-                        mrow_b: method_row(program.methods, OWNER_NAMED + bhead, member, argc)
-                        if mrow_b >= 0 { return failing_core_result_plain(program, names, mrow_b) }
+                bex: tables.bindings[bbest_bi].extra
+                if bex != U32{0} {
+                    if tables.binding_extras[Int{bex - U32{1}}].ty == .Val(bty) {
+                        bhead: failing_ast_core_head(program, names, bty)
+                        if bhead != U32{0} {
+                            mrow_b: method_row(program.methods, OWNER_NAMED + bhead, member, argc)
+                            if mrow_b >= 0 { return failing_core_result_plain(program, names, mrow_b) }
+                        }
                     }
                 }
             }
@@ -2390,9 +2407,12 @@ failing_file: fn(program: Program, found: ^Failing, fields: [U32], names: names_
     }
     loop bi in 0..<tables.bindings.len() {
         if fidx.live_bind_body[bi] < 0 { skip }
-        if tables.bindings[bi].pattern == .Val(.Refutable(_, fb, _, _)) {
-            if fb == .Return(.Val(value), _) && fidx.loop_local_return.get(value.id) == None {
-                failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, U32{value.id})
+        bex: tables.bindings[bi].extra
+        if bex != U32{0} {
+            if tables.binding_extras[Int{bex - U32{1}}].pattern == .Val(.Refutable(_, fb, _, _)) {
+                if fb == .Return(.Val(value), _) && fidx.loop_local_return.get(value.id) == None {
+                    failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, err_id, U32{value.id})
+                }
             }
         }
     }
@@ -2608,7 +2628,8 @@ failing_mixed: fn(failure_rows: [Int], found: ^Failing, program: Program, fields
             if tables.calls[at].name.id != wrong.id { skip }
             body: fidx.live_expr_body[row]
             if body < 0 { skip }
-            if tables.calls[at].args.len() == 1 && failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.calls[at].args[0].expr.id, 8) { skip }
+            ar: tables.calls[at].args
+            if ar.len == U32{1} && failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, tables.list_call_arg[Int{ar.start}].expr.id, 8) { skip }
             failing_note(^found, body, U32{0})
         } else if kind == .Err {
             body: fidx.live_expr_body[row]
@@ -3040,9 +3061,12 @@ failing_plain_err_arg_uncached: fn(program: Program, fields: [U32], found: ^Fail
                 if bpos > use_pos { skip }
                 matched = true
                 if bpos > latest_bind_pos { latest_bind_pos = bpos }
-                if tables.bindings[cur_bi].ty == .Val(bty) {
-                    if bty == .String { skip }
-                    if bty == .Named(tname) && (tname == "Err" || core_error_family_text(tname)) { skip }
+                bex: tables.bindings[cur_bi].extra
+                if bex != U32{0} {
+                    if tables.binding_extras[Int{bex - U32{1}}].ty == .Val(bty) {
+                        if bty == .String { skip }
+                        if bty == .Named(tname) && (tname == "Err" || core_error_family_text(tname)) { skip }
+                    }
                 }
                 init_id: tables.bindings[cur_bi].init.id
                 if !failing_plain_err_arg(program, fields, ^found, ^fidx, body, file, names, tables, init_id, depth - 1) {
@@ -3273,7 +3297,10 @@ failing_last_slice: fn(program: Program, found: ^Failing, fields: [U32], fidx: ^
         failing_value(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.stmt_a[row])
     } else if tables.stmt_tag[row] == .Switch {
         base: Int{tables.stmt_a[row]}
-        loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} { failing_last(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_switch_arm[at].body) }
+        loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} {
+            arm_body: tables.list_switch_arm[at].body
+            failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, Int{arm_body.start}, Int{arm_body.len})
+        }
         else_start: Int{tables.extra[base + 3]}
         else_count: Int{tables.extra[base + 4]}
         if else_count > 0 { failing_last_slice(program, ^found, fields, ^fidx, file, names, comptime_bodies, tables, wrong, tables.list_stmt, else_start, else_count) }
@@ -3480,14 +3507,16 @@ handed_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         name: tables.calls[at].name
         good: names_mod.name_text(names, name) == "Ok"
         if (good || names_mod.name_text(names, name) == "Err") && body.name_local[Int{name.id}] == U32{0} && file_decl(program, file, name.id) == U32{0} {
+            ar: tables.calls[at].args
             // `Ok()` has nothing to hold.
-            if good && tables.calls[at].args.len() == 0 && tables.calls[at].type_args.len() == 0 && body.returns == TYPE_UNIT {
+            if good && ar.len == U32{0} && tables.calls[at].type_args.len == U32{0} && body.returns == TYPE_UNIT {
                 empty: node_add(^body, NODE_VALUE, type_result(^program, body.returns, body.fails), U32{0}, U32{0}, node)
                 result_settled(^body, empty)
                 return empty
             }
-            if tables.calls[at].type_args.len() > 0 || tables.calls[at].args.len() != 1 || tables.calls[at].args[0].label != None || tables.calls[at].args[0].spread { return refuse(^body, 495) }
-            argument: tables.calls[at].args[0]
+            if tables.calls[at].type_args.len > U32{0} || ar.len != U32{1} { return refuse(^body, 495) }
+            argument: tables.list_call_arg[Int{ar.start}]
+            if argument.label != None || argument.spread { return refuse(^body, 495) }
             if !argument_plain(argument) {
                 // Ok(^^name) owns its payload. Use the same whole-name and
                 // explicit-take checks as a collection retaining an argument.

@@ -660,7 +660,10 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
     }
     if tag == .Call && kind == KIND_OPTION {
         cat: Int{tables.expr_a[row]}
-        return tables.calls[cat].type_args.len() == 0 && tables.calls[cat].args.len() == 1 && tables.calls[cat].args[0].mark == None && tables.calls[cat].args[0].label == None && !tables.calls[cat].args[0].spread && tables.calls[cat].args[0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") && default_settled(^program, file, names, tables, program.type_row[Int{ty}], tables.calls[cat].args[0].expr.id)
+        ar: tables.calls[cat].args
+        if tables.calls[cat].type_args.len != U32{0} || ar.len != U32{1} { return false }
+        a0: Int{ar.start}
+        return tables.list_call_arg[a0].mark == None && tables.list_call_arg[a0].label == None && !tables.list_call_arg[a0].spread && tables.list_call_arg[a0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") && default_settled(^program, file, names, tables, program.type_row[Int{ty}], tables.list_call_arg[a0].expr.id)
     }
     if tag == .TupleLit && kind == KIND_STRUCT && program.core_home.get(ty) == None {
         at_t: Int{tables.expr_a[row]}
@@ -903,8 +906,12 @@ default_made: fn(program: ^Program, columns: Columns, file: File, names: names_m
     }
     if tag == .Call && kind == KIND_OPTION {
         cat: Int{tables.expr_a[row]}
-        if tables.calls[cat].type_args.len() == 0 && tables.calls[cat].args.len() == 1 && tables.calls[cat].args[0].mark == None && tables.calls[cat].args[0].label == None && !tables.calls[cat].args[0].spread && tables.calls[cat].args[0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") {
-            return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], tables.calls[cat].args[0].expr.id, budget - 1)
+        ar: tables.calls[cat].args
+        if tables.calls[cat].type_args.len == U32{0} && ar.len == U32{1} {
+            a0: Int{ar.start}
+            if tables.list_call_arg[a0].mark == None && tables.list_call_arg[a0].label == None && !tables.list_call_arg[a0].spread && tables.list_call_arg[a0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !name_declared(program, file, names, "Val") {
+                return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], tables.list_call_arg[a0].expr.id, budget - 1)
+            }
         }
         return U8{0}
     }
@@ -1572,8 +1579,9 @@ default_callee: fn(program: Program, file: File, tables: foundation.ASTTables, n
     ^argument: foundation.CallArg?{None}
     ^decl: U32{0}
     if tables.expr_tag[row] == .Call {
-        if tables.calls[at].type_args.len() != 0 || tables.calls[at].args.len() > 1 { return None }
-        if tables.calls[at].args.len() == 1 { argument = Val(tables.calls[at].args[0].copy()) }
+        ar: tables.calls[at].args
+        if tables.calls[at].type_args.len != U32{0} || ar.len > U32{1} { return None }
+        if ar.len == U32{1} { argument = Val(tables.list_call_arg[Int{ar.start}].copy()) }
         decl = file_decl(program, file, tables.calls[at].name.id)
     } else if tables.expr_tag[row] == .MethodCall {
         base: Int{tables.extra[at] - tables.expr_base}
@@ -2026,7 +2034,7 @@ called_result: fn(program: Program, file: File, names: names_mod.NameTable, tabl
     ^decl: U32{0}
     if tables.expr_tag[row] == .Call {
         call: Int{tables.expr_a[row]}
-        if tables.calls[call].type_args.len() != 0 { return TYPE_NONE }
+        if tables.calls[call].type_args.len != U32{0} { return TYPE_NONE }
         decl = file_decl(program, file, tables.calls[call].name.id)
     } else if tables.expr_tag[row] == .MethodCall {
         at: Int{tables.expr_a[row]}
@@ -2158,13 +2166,13 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
     ^count: 0
     if tables.expr_tag[row] == .Call {
         call: tables.calls[Int{tables.expr_a[row]}]
-        if call.type_args.len() != 0 { return TYPE_NONE }
+        if call.type_args.len != U32{0} { return TYPE_NONE }
         decl = file_decl(program, file, call.name.id)
-        count = call.args.len()
+        count = Int{call.args.len}
         // Only admit paths whose normalised spelling can be checked here.
         if prepared && decl == U32{0} && file_alias(file, call.name.id) == U32{0} && count == 1 && names_mod.name_text(names, call.name) == "embed_file" {
-            arg: call.args[0]
-            if arg.mark == None && arg.label == None && !arg.spread && arg.convention == .Read && input_path_known(program, file, names, tables, arg.expr.id) { return TYPE_STRING }
+            a0: Int{call.args.start}
+            if tables.list_call_arg[a0].mark == None && tables.list_call_arg[a0].label == None && !tables.list_call_arg[a0].spread && tables.list_call_arg[a0].convention == .Read && input_path_known(program, file, names, tables, tables.list_call_arg[a0].expr.id) { return TYPE_STRING }
         }
     } else if tables.expr_tag[row] == .MethodCall {
         at: Int{tables.expr_a[row]}
@@ -2190,11 +2198,12 @@ constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tabl
     // What the call leaves out stands in the function's head.
     loop index in count..<arity { if program.param_default[first + index] == U32{0} || program.param_type[first + index] & PARAM_WRITE != U32{0} { return TYPE_NONE } }
     at: Int{tables.expr_a[row]}
+    arg_start: if tables.expr_tag[row] == .Call { Int{tables.calls[at].args.start} } else { Int{tables.extra[at + 6]} }
     loop index in 0..<count {
-        arg: if tables.expr_tag[row] == .Call { tables.calls[at].args[index].copy() } else { tables.list_call_arg[Int{tables.extra[at + 6]} + index].copy() }
+        arg_row: arg_start + index
         into: program.param_type[first + index]
-        if arg.mark != None || arg.label != None || arg.spread || arg.convention != .Read || into == TYPE_NONE || into & PARAM_TYPE != into { return TYPE_NONE }
-        if simple_constant(program, file, names, tables, arg.expr.id, prepared, budget - 1) != into { return TYPE_NONE }
+        if tables.list_call_arg[arg_row].mark != None || tables.list_call_arg[arg_row].label != None || tables.list_call_arg[arg_row].spread || tables.list_call_arg[arg_row].convention != .Read || into == TYPE_NONE || into & PARAM_TYPE != into { return TYPE_NONE }
+        if simple_constant(program, file, names, tables, tables.list_call_arg[arg_row].expr.id, prepared, budget - 1) != into { return TYPE_NONE }
     }
     result
 }

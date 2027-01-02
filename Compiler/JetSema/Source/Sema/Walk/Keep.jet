@@ -2088,8 +2088,13 @@ priv core_ast_stmt_code_in: fn(program: shared5.Program, facts: CoreFacts, file:
         .Expr -> core_ast_expr_code_in(program, facts, file, tables, tables.stmt_a[row], depth - 1)
         .Val -> {
             bidx: Int{tables.stmt_a[row]}
-            if !shared5.binding_markers_plain(tables.bindings[bidx].markers, facts.names) || tables.bindings[bidx].reactive_upgrade || tables.bindings[bidx].meta != None || tables.bindings[bidx].is_comptime || tables.bindings[bidx].ct != None || tables.bindings[bidx].uninit || tables.bindings[bidx].arena_view || tables.bindings[bidx].string_view { return 11306 }
-            core_ast_expr_code_in(program, facts, file, tables, tables.bindings[bidx].init.id, depth - 1)
+            fb: tables.bindings[bidx]
+            if fb.reactive_upgrade || fb.is_comptime || fb.uninit || fb.arena_view || fb.string_view { return 11306 }
+            if fb.extra != U32{0} {
+                ex_idx: Int{fb.extra - U32{1}}
+                if !shared5.binding_markers_plain(tables.binding_extras[ex_idx].markers, facts.names) || tables.binding_extras[ex_idx].meta != None || tables.binding_extras[ex_idx].ct != None { return 11306 }
+            }
+            core_ast_expr_code_in(program, facts, file, tables, fb.init.id, depth - 1)
         }
         .Assign -> {
             base: Int{tables.stmt_a[row]}
@@ -2122,7 +2127,8 @@ priv core_ast_stmt_code_in: fn(program: shared5.Program, facts: CoreFacts, file:
                 if tables.list_switch_arm[ai].through != None { return 11309 }
                 ca: core_ast_expr_code_in(program, facts, file, tables, tables.list_switch_arm[ai].cond.id, depth - 1)
                 if ca != 0 { return ca }
-                cb: core_ast_stmts_code_in(program, facts, file, tables, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1)
+                arm_body: tables.list_switch_arm[ai].body
+                cb: core_ast_stmts_code_in(program, facts, file, tables, tables.list_stmt, Int{arm_body.start}, Int{arm_body.len}, depth - 1)
                 if cb != 0 { return cb }
             }
             else_start: tables.extra[base + 3]
@@ -2297,9 +2303,10 @@ priv core_ast_expr_code_in: fn(program: shared5.Program, facts: CoreFacts, file:
         }
         .Call -> {
             cidx: Int{tables.expr_a[row]}
-            loop ai in 0..<tables.calls[cidx].args.len() {
-                if tables.calls[cidx].args[ai].spread { return 11094 }
-                ca: core_ast_expr_code_in(program, facts, file, tables, tables.calls[cidx].args[ai].expr.id, depth - 1)
+            ar: tables.calls[cidx].args
+            loop ai in Int{ar.start}..<Int{ar.start + ar.len} {
+                if tables.list_call_arg[ai].spread { return 11094 }
+                ca: core_ast_expr_code_in(program, facts, file, tables, tables.list_call_arg[ai].expr.id, depth - 1)
                 if ca != 0 { return ca }
             }
             0
@@ -2571,8 +2578,13 @@ core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8]
         .Expr -> core_ast_expr_ok(tables, names, source, tables.stmt_a[row], depth - 1)
         .Val -> {
             bidx: Int{tables.stmt_a[row]}
-            if tables.bindings[bidx].markers.len() > 0 || tables.bindings[bidx].reactive_upgrade || tables.bindings[bidx].meta != None || tables.bindings[bidx].is_comptime || tables.bindings[bidx].ct != None || tables.bindings[bidx].uninit || tables.bindings[bidx].arena_view || tables.bindings[bidx].string_view { return false }
-            core_ast_expr_ok(tables, names, source, tables.bindings[bidx].init.id, depth - 1)
+            fb: tables.bindings[bidx]
+            if fb.reactive_upgrade || fb.is_comptime || fb.uninit || fb.arena_view || fb.string_view { return false }
+            if fb.extra != U32{0} {
+                ex_idx: Int{fb.extra - U32{1}}
+                if tables.binding_extras[ex_idx].markers.len() > 0 || tables.binding_extras[ex_idx].meta != None || tables.binding_extras[ex_idx].ct != None { return false }
+            }
+            core_ast_expr_ok(tables, names, source, fb.init.id, depth - 1)
         }
         .Assign -> {
             base: Int{tables.stmt_a[row]}
@@ -2601,7 +2613,8 @@ core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8]
             loop ai in arms_start..<(arms_start + arms_len) {
                 if tables.list_switch_arm[ai].through != None { return false }
                 if !core_ast_expr_ok(tables, names, source, tables.list_switch_arm[ai].cond.id, depth - 1) { return false }
-                if !core_ast_stmts_ok(tables, names, source, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1) { return false }
+                arm_body: tables.list_switch_arm[ai].body
+                if !core_ast_stmts_ok(tables, names, source, tables.list_stmt, Int{arm_body.start}, Int{arm_body.len}, depth - 1) { return false }
             }
             else_start: tables.extra[base + 3]
             if else_start != foundation.AST_NO_RANGE {
@@ -2731,8 +2744,9 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], source: [U8]
         }
         .Call -> {
             cidx: Int{tables.expr_a[row]}
-            loop ai in 0..<tables.calls[cidx].args.len() {
-                if tables.calls[cidx].args[ai].spread || !core_ast_expr_ok(tables, names, source, tables.calls[cidx].args[ai].expr.id, depth - 1) { return false }
+            ar: tables.calls[cidx].args
+            loop ai in Int{ar.start}..<Int{ar.start + ar.len} {
+                if tables.list_call_arg[ai].spread || !core_ast_expr_ok(tables, names, source, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
             }
             true
         }
@@ -5392,10 +5406,12 @@ priv core_default_runtime_rewrite: fn(graph: RegistrationGraph, mc_size: ^[Int],
     ^arg_val: 0
     if etag == .Call {
         at: Int{graph.modules[mi].program.tables.expr_a[erow]}
-        if graph.modules[mi].program.tables.calls[at].type_args.len() != 0 || graph.modules[mi].program.tables.calls[at].args.len() > 1 { return false }
-        if graph.modules[mi].program.tables.calls[at].args.len() == 1 {
-            if graph.modules[mi].program.tables.calls[at].args[0].spread || graph.modules[mi].program.tables.calls[at].args[0].label != None || graph.modules[mi].program.tables.calls[at].args[0].mark != None || graph.modules[mi].program.tables.calls[at].args[0].convention != .Read { return false }
-            arg_val = core_default_int_lit(program, facts, mi, graph.modules[mi].program.tables, graph.modules[mi].program.tables.calls[at].args[0].expr.id) ?? return false
+        ar: graph.modules[mi].program.tables.calls[at].args
+        if graph.modules[mi].program.tables.calls[at].type_args.len != U32{0} || ar.len > U32{1} { return false }
+        if ar.len == U32{1} {
+            a0: Int{ar.start}
+            if graph.modules[mi].program.tables.list_call_arg[a0].spread || graph.modules[mi].program.tables.list_call_arg[a0].label != None || graph.modules[mi].program.tables.list_call_arg[a0].mark != None || graph.modules[mi].program.tables.list_call_arg[a0].convention != .Read { return false }
+            arg_val = core_default_int_lit(program, facts, mi, graph.modules[mi].program.tables, graph.modules[mi].program.tables.list_call_arg[a0].expr.id) ?? return false
             has_arg = true
         }
         decl: shared5.file_decl(program, facts.files[mi], graph.modules[mi].program.tables.calls[at].name.id)

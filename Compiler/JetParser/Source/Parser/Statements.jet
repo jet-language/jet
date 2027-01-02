@@ -168,8 +168,7 @@ loop_body_can_break_inner: fn(tables: foundation.ASTTables, statements: [foundat
             }
             .Switch -> {
                 switch_view: foundation.ast_stmt_switch(tables, stmt)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(switch_view.arms)
+                arms: switch_view.arms
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 else_body: views.ast_list_owned(switch_view.else_body)
                 found_in_arms: loop arm in arms {
@@ -1079,13 +1078,12 @@ parse_if_hole_table: fn(state: ^shared.State, header: foundation.ExprNode, cond:
     loop state.else_arms.len() > saved_else_arms { ^_: state.else_arms.pop() }
     if foundation.ast_stmt_kind(state.ast[0], parsed) == .Switch {
         switch_view: foundation.ast_stmt_switch(state.ast[0], parsed)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        arms: foundation.ast_view_owned(switch_view.arms)
+        arms: switch_view.arms
         else_body: views.ast_list_owned(switch_view.else_body)
         span: switch_view.span
         bool_id: shared.node_id(^state)
         switch_subject: views.ast_add_expr_bool(^state.ast[0], true, start, bool_id)
-        return views.ast_add_stmt_switch(^state.ast[0], switch_subject, arms, else_body, span)
+        return views.ast_add_stmt_switch(^state.ast[0], switch_subject, arms.copy(), else_body, span)
     }
     parsed
 }
@@ -1643,12 +1641,10 @@ parse_prep_if: fn(state: ^shared.State) -> foundation.StmtNode {
             span: foundation.Span{start: start.span.start, end: shared.previous_end2(state)}
             if foundation.ast_stmt_kind(state.ast[0], dispatch) == .Switch {
                 switch_view: foundation.ast_stmt_switch(state.ast[0], dispatch)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 dispatch_subject: switch_view.subject
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: foundation.ast_view_owned(switch_view.arms)
+                arms: switch_view.arms
                 else_body: views.ast_list_owned(switch_view.else_body)
-                return views.ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, else_body, span)
+                return views.ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms.copy(), else_body, span)
             }
             return dispatch
         }
@@ -3546,6 +3542,12 @@ parse_binding_statement: fn(state: ^State) -> foundation.StmtNode {
             interned_name_2495_0: intern(^state, binding_name)
             return views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Layout{name: interned_name_2495_0, name_span: name.span}, body, cover(name.span, value.span))
         }
+    }
+    // Plain `x: expr` / `^x: expr` binding fast path: push directly to `FlatBinding`
+    // without allocating/constructing a 300-byte `Binding` temporary.
+    if !(mutable && expr_kind == .TypedLit) {
+        finish_statement(^state)
+        return foundation.ast_add_stmt_val_plain(^state.ast[0], name.decoded, name.span, mutable && !window, value.expr, Val(sigil.span))
     }
     ^binding: statements_mod.ast_binding(name.decoded, name.span, mutable && !window, value.expr, Val(sigil.span))
     // `^name: Type{ uninit }` — `uninit` only as the

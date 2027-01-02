@@ -88,6 +88,9 @@ SWAR_BSLASH: U64{0x5c5c5c5c5c5c5c5c}
 SWAR_LBRACE: U64{0x7b7b7b7b7b7b7b7b}
 SWAR_RBRACE: U64{0x7d7d7d7d7d7d7d7d}
 SWAR_BACKTICK: U64{0x6060606060606060}
+SWAR_SQUOTE: U64{0x2727272727272727}
+SWAR_SEMI: U64{0x3b3b3b3b3b3b3b3b}
+SWAR_LBRACKET: U64{0x5b5b5b5b5b5b5b5b}
 
 // Standard SWAR zero-byte test: the lowest set bit (`trailing_zeros() >> 3`)
 // identifies the exact lane `0..7` of the first 0x00 byte in `v`.
@@ -106,6 +109,15 @@ swar_is_zero_byte: fn(v: U64) -> U64 {
 #Inline(Always)
 literal_stop_mask: fn(w: U64) -> U64 {
     swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE) | swar_has_zero(w ~ SWAR_RBRACE) | swar_has_zero(w ~ SWAR_LF)
+}
+
+// First special byte in a `Type{...}` DSL-hostility scan (matches `DSL_SAFE`).
+#Inline(Always)
+dsl_stop_mask: fn(w: U64, line_mask: U64, block_mask: U64) -> U64 {
+    m0: swar_has_zero(w ~ SWAR_DQUOTE) | swar_has_zero(w ~ SWAR_SQUOTE) | swar_has_zero(w ~ SWAR_SEMI) | swar_has_zero(w ~ SWAR_LBRACKET)
+    m1: swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_BACKTICK) | swar_has_zero(w ~ SWAR_LBRACE) | swar_has_zero(w ~ SWAR_RBRACE)
+    m2: swar_has_zero(w ~ line_mask) | swar_has_zero(w ~ block_mask)
+    m0 | m1 | m2
 }
 
 #Inline(Always)
@@ -232,16 +244,40 @@ priv lex_structural_mask32: fn(address: I64, length: I64) -[Raw]> U64 {
     mask
 }
 
-// Little-endian 8-byte unaligned word load; caller guarantees `0 <= i` and `i + 8 <= source.len()`.
+// Little-endian 8-byte aligned word load; caller guarantees 8-byte alignment and 8 readable bytes.
+#Inline(Always)
+aligned_load_u64: fn(address: I64) -[Raw]> U64 {
+    #Raw("caller guarantees 8-byte aligned address with 8 readable bytes") {
+        mem.from_addr<U64>(U64{address}).*
+    }
+}
+
+// Little-endian 8-byte unaligned word load with strictly naturally aligned
+// memory accesses and zero runtime `jet_rt_mem_move` calls.
 #Inline(Always)
 simd_load_u64: fn(address: I64) -[Raw]> U64 {
     #Raw("caller guarantees 8 readable bytes at address") {
         if (address & I64{7}) == I64{0} {
             return mem.from_addr<U64>(U64{address}).*
         }
-        ^out: U64{0}
-        mem.copy(mem.from_addr<U8>(mem.address_of(out)), mem.from_addr<U8>(U64{address}), 8)
-        out
+        if (address & I64{3}) == I64{0} {
+            lo: U64{mem.from_addr<U32>(U64{address}).*}
+            hi: U64{mem.from_addr<U32>(U64{wrapping(address + I64{4})}).*}
+            return lo | (hi << U64{32})
+        }
+        if (address & I64{1}) == I64{0} {
+            w0: U64{mem.from_addr<U16>(U64{address}).*}
+            w1: U64{mem.from_addr<U16>(U64{wrapping(address + I64{2})}).*}
+            w2: U64{mem.from_addr<U16>(U64{wrapping(address + I64{4})}).*}
+            w3: U64{mem.from_addr<U16>(U64{wrapping(address + I64{6})}).*}
+            return w0 | (w1 << U64{16}) | (w2 << U64{32}) | (w3 << U64{48})
+        }
+        b0: U64{mem.from_addr<U8>(U64{address}).*}
+        w1: U64{mem.from_addr<U16>(U64{wrapping(address + I64{1})}).*}
+        w2: U64{mem.from_addr<U16>(U64{wrapping(address + I64{3})}).*}
+        w3: U64{mem.from_addr<U16>(U64{wrapping(address + I64{5})}).*}
+        b7: U64{mem.from_addr<U8>(U64{wrapping(address + I64{7})}).*}
+        b0 | (w1 << U64{8}) | (w2 << U64{24}) | (w3 << U64{40}) | (b7 << U64{56})
     }
 }
 
@@ -518,19 +554,41 @@ word_kind_fast: fn(source: [U8], start: Int, end: Int, b0: U8, previous_kind: In
     word_kind_fast_base(source, (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} }), start, end, b0, previous_kind)
 }
 
-// 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`.
+// 32-byte + 8-byte aligned SWAR scan forward to the next LF (`\n`, 0x0A) or `count`.
 skip_to_newline_base: fn(source: [U8], base: I64, start: Int, count: Int) -> Int {
     ^i: start
     limit: if count < source.len() { count } else { source.len() }
     if i < 0 { i = 0 }
     #Raw("0 <= i and limit <= source.len(); alignment prologue ensures 8-byte aligned U64 loads inside limit") {
         #Unchecked(bounds) {
-            loop i < limit && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                if source[i] == (U8{10}) { return i }
-                i += 1
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < limit { a_end } else { limit }
+                loop i < al {
+                    if source[i] == (U8{10}) { return i }
+                    i += 1
+                }
+            }
+            loop i + 32 <= limit {
+                w0: aligned_load_u64(wrapping(base + I64{i}))
+                w1: aligned_load_u64(wrapping(base + I64{i + 8}))
+                w2: aligned_load_u64(wrapping(base + I64{i + 16}))
+                w3: aligned_load_u64(wrapping(base + I64{i + 24}))
+                h0: swar_has_zero(w0 ~ SWAR_LF)
+                h1: swar_has_zero(w1 ~ SWAR_LF)
+                h2: swar_has_zero(w2 ~ SWAR_LF)
+                h3: swar_has_zero(w3 ~ SWAR_LF)
+                if (h0 | h1 | h2 | h3) != (U64{0}) {
+                    if h0 != (U64{0}) { return i + (h0.trailing_zeros() >> 3) }
+                    if h1 != (U64{0}) { return i + 8 + (h1.trailing_zeros() >> 3) }
+                    if h2 != (U64{0}) { return i + 16 + (h2.trailing_zeros() >> 3) }
+                    return i + 24 + (h3.trailing_zeros() >> 3)
+                }
+                i += 32
             }
             loop i + 8 <= limit {
-                w: simd_load_u64(wrapping(base + I64{i}))
+                w: aligned_load_u64(wrapping(base + I64{i}))
                 hit: swar_has_zero(w ~ SWAR_LF)
                 if hit != (U64{0}) { return i + (hit.trailing_zeros() >> 3) }
                 i += 8
@@ -545,7 +603,7 @@ skip_to_newline: fn(source: [U8], start: Int, count: Int) -> Int {
     skip_to_newline_base(source, (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} }), start, count)
 }
 
-// 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`,
+// 32-byte + 8-byte aligned SWAR scan forward to the next LF (`\n`, 0x0A) or `count`,
 // setting `has_non_ascii` if any scanned byte before the LF has bit 7 set.
 skip_to_newline_ascii_base: fn(source: [U8], base: I64, start: Int, count: Int, has_non_ascii: ^Bool) -> Int {
     ^i: start
@@ -554,17 +612,58 @@ skip_to_newline_ascii_base: fn(source: [U8], base: I64, start: Int, count: Int, 
     ^seen_hi: U64{0}
     #Raw("0 <= i and limit <= source.len(); alignment prologue ensures 8-byte aligned U64 loads inside limit") {
         #Unchecked(bounds) {
-            loop i < limit && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                b: source[i]
-                if b == (U8{10}) {
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < limit { a_end } else { limit }
+                loop i < al {
+                    b: source[i]
+                    if b == (U8{10}) {
+                        if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
+                        return i
+                    }
+                    seen_hi = seen_hi | U64{b}
+                    i += 1
+                }
+            }
+            loop i + 32 <= limit {
+                w0: aligned_load_u64(wrapping(base + I64{i}))
+                w1: aligned_load_u64(wrapping(base + I64{i + 8}))
+                w2: aligned_load_u64(wrapping(base + I64{i + 16}))
+                w3: aligned_load_u64(wrapping(base + I64{i + 24}))
+                h0: swar_has_zero(w0 ~ SWAR_LF)
+                h1: swar_has_zero(w1 ~ SWAR_LF)
+                h2: swar_has_zero(w2 ~ SWAR_LF)
+                h3: swar_has_zero(w3 ~ SWAR_LF)
+                if (h0 | h1 | h2 | h3) != (U64{0}) {
+                    if h0 != (U64{0}) {
+                        off: h0.trailing_zeros() >> 3
+                        if off > 0 { seen_hi = seen_hi | (w0 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                        i += off
+                    } else if h1 != (U64{0}) {
+                        seen_hi = seen_hi | w0
+                        off: h1.trailing_zeros() >> 3
+                        if off > 0 { seen_hi = seen_hi | (w1 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                        i += 8 + off
+                    } else if h2 != (U64{0}) {
+                        seen_hi = seen_hi | w0 | w1
+                        off: h2.trailing_zeros() >> 3
+                        if off > 0 { seen_hi = seen_hi | (w2 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                        i += 16 + off
+                    } else {
+                        seen_hi = seen_hi | w0 | w1 | w2
+                        off: h3.trailing_zeros() >> 3
+                        if off > 0 { seen_hi = seen_hi | (w3 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                        i += 24 + off
+                    }
                     if (seen_hi & SWAR_HI) != (U64{0}) { has_non_ascii = true }
                     return i
                 }
-                seen_hi = seen_hi | U64{b}
-                i += 1
+                seen_hi = seen_hi | w0 | w1 | w2 | w3
+                i += 32
             }
             loop i + 8 <= limit {
-                w: simd_load_u64(wrapping(base + I64{i}))
+                w: aligned_load_u64(wrapping(base + I64{i}))
                 hit: swar_has_zero(w ~ SWAR_LF)
                 if hit != (U64{0}) {
                     off: hit.trailing_zeros() >> 3
@@ -605,20 +704,29 @@ identifier_end_ascii_base: fn(source: [U8], base: I64, start: Int, is_ascii: ^Bo
     count: source.len()
     #Raw("alignment prologue ensures 8-byte aligned U64 loads inside source.len(), and IDENT_CONT has 256 U8 entries") {
         #Unchecked(bounds) {
+            if i < count {
+                b_first: source[i]
+                if IDENT_CONT[Int{b_first}] == (U8{0}) && b_first < (U8{128}) { return i }
+            }
             ^hit_non_ascii: false
-            loop i < count && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                b: source[i]
-                if IDENT_CONT[Int{b}] != (U8{0}) {
-                    i += 1
-                    skip
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < count { a_end } else { count }
+                loop i < al {
+                    b: source[i]
+                    if IDENT_CONT[Int{b}] != (U8{0}) {
+                        i += 1
+                        skip
+                    }
+                    if b < (U8{128}) { return i }
+                    hit_non_ascii = true
+                    break
                 }
-                if b < (U8{128}) { return i }
-                hit_non_ascii = true
-                break
             }
             if !hit_non_ascii {
                 loop i + 8 <= count {
-                    w: simd_load_u64(wrapping(base + I64{i}))
+                    w: aligned_load_u64(wrapping(base + I64{i}))
                     bad: non_ident_lanes(w)
                     if bad != (U64{0}) {
                         i += bad.trailing_zeros() >> 3
@@ -700,12 +808,17 @@ priv decimal_end_base: fn(source: [U8], base: I64, start: Int) -> Int {
     if i < 0 || i >= count { return i }
     #Raw("0 <= i <= count == source.len(); alignment prologue ensures 8-byte aligned U64 loads, and DEC_DIGIT_US has 256 U8 entries") {
         #Unchecked(bounds) {
-            loop i < count && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                if DEC_DIGIT_US[Int{source[i]}] == (U8{0}) { return i }
-                i += 1
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < count { a_end } else { count }
+                loop i < al {
+                    if DEC_DIGIT_US[Int{source[i]}] == (U8{0}) { return i }
+                    i += 1
+                }
             }
             loop i + 8 <= count {
-                hit: decimal_stop_mask(simd_load_u64(wrapping(base + I64{i})))
+                hit: decimal_stop_mask(aligned_load_u64(wrapping(base + I64{i})))
                 if hit != (U64{0}) { return i + (hit.trailing_zeros() >> 3) }
                 i += 8
             }
@@ -727,10 +840,19 @@ base_number_end: fn(source: [U8], start: Int) -> Int {
     ^i: start + 2
     if marker == (U8{120}) || marker == (U8{88}) {
         base: (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} })
-        #Raw("0 <= i <= count == source.len(), so i + 0..7 and tail i lie in bounds, and HEX_OR_US has 256 U8 entries") {
+        #Raw("0 <= i <= count == source.len(); alignment prologue ensures 8-byte aligned U64 loads, and HEX_OR_US has 256 U8 entries") {
             #Unchecked(bounds) {
+                rem: Int{wrapping(base + I64{i}) & I64{7}}
+                if rem != 0 {
+                    a_end: i + (8 - rem)
+                    al: if a_end < count { a_end } else { count }
+                    loop i < al {
+                        if HEX_OR_US[Int{source[i]}] == (U8{0}) { return i }
+                        i += 1
+                    }
+                }
                 loop i + 8 <= count {
-                    w: simd_load_u64(wrapping(base + I64{i}))
+                    w: aligned_load_u64(wrapping(base + I64{i}))
                     if (w & SWAR_HI) != (U64{0}) { break }
                     wl: w | SWAR_SPACE
                     is_h: wrapping(wl + U64{0x1f1f1f1f1f1f1f1f}) & (~wrapping(wl + U64{0x1919191919191919}))
@@ -837,45 +959,61 @@ raw_fence_scan_base: fn(source: [U8], base: I64, start: Int, has_non_ascii: ^Boo
             cursor = start + fence_len
             loop cursor < count {
                 ^hit_bt: false
-                loop cursor + 32 <= count {
-                    w0: simd_load_u64(wrapping(base + I64{cursor}))
-                    w1: simd_load_u64(wrapping(base + I64{cursor + 8}))
-                    w2: simd_load_u64(wrapping(base + I64{cursor + 16}))
-                    w3: simd_load_u64(wrapping(base + I64{cursor + 24}))
-                    h0: swar_has_zero(w0 ~ SWAR_BACKTICK)
-                    h1: swar_has_zero(w1 ~ SWAR_BACKTICK)
-                    h2: swar_has_zero(w2 ~ SWAR_BACKTICK)
-                    h3: swar_has_zero(w3 ~ SWAR_BACKTICK)
-                    if (h0 | h1 | h2 | h3) != (U64{0}) {
-                        if h0 != (U64{0}) {
-                            off: h0.trailing_zeros() >> 3
-                            if off > 0 { seen_hi = seen_hi | (w0 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                            cursor += off
-                        } else if h1 != (U64{0}) {
-                            seen_hi = seen_hi | w0
-                            off: h1.trailing_zeros() >> 3
-                            if off > 0 { seen_hi = seen_hi | (w1 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                            cursor += 8 + off
-                        } else if h2 != (U64{0}) {
-                            seen_hi = seen_hi | w0 | w1
-                            off: h2.trailing_zeros() >> 3
-                            if off > 0 { seen_hi = seen_hi | (w2 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                            cursor += 16 + off
-                        } else {
-                            seen_hi = seen_hi | w0 | w1 | w2
-                            off: h3.trailing_zeros() >> 3
-                            if off > 0 { seen_hi = seen_hi | (w3 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
-                            cursor += 24 + off
+                rem: Int{wrapping(base + I64{cursor}) & I64{7}}
+                if rem != 0 {
+                    a_end: cursor + (8 - rem)
+                    al: if a_end < count { a_end } else { count }
+                    loop cursor < al {
+                        b: source[cursor]
+                        if b == (U8{96}) {
+                            hit_bt = true
+                            break
                         }
-                        hit_bt = true
-                        break
+                        seen_hi = seen_hi | U64{b}
+                        cursor += 1
                     }
-                    seen_hi = seen_hi | w0 | w1 | w2 | w3
-                    cursor += 32
+                }
+                if !hit_bt {
+                    loop cursor + 32 <= count {
+                        w0: aligned_load_u64(wrapping(base + I64{cursor}))
+                        w1: aligned_load_u64(wrapping(base + I64{cursor + 8}))
+                        w2: aligned_load_u64(wrapping(base + I64{cursor + 16}))
+                        w3: aligned_load_u64(wrapping(base + I64{cursor + 24}))
+                        h0: swar_has_zero(w0 ~ SWAR_BACKTICK)
+                        h1: swar_has_zero(w1 ~ SWAR_BACKTICK)
+                        h2: swar_has_zero(w2 ~ SWAR_BACKTICK)
+                        h3: swar_has_zero(w3 ~ SWAR_BACKTICK)
+                        if (h0 | h1 | h2 | h3) != (U64{0}) {
+                            if h0 != (U64{0}) {
+                                off: h0.trailing_zeros() >> 3
+                                if off > 0 { seen_hi = seen_hi | (w0 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                                cursor += off
+                            } else if h1 != (U64{0}) {
+                                seen_hi = seen_hi | w0
+                                off: h1.trailing_zeros() >> 3
+                                if off > 0 { seen_hi = seen_hi | (w1 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                                cursor += 8 + off
+                            } else if h2 != (U64{0}) {
+                                seen_hi = seen_hi | w0 | w1
+                                off: h2.trailing_zeros() >> 3
+                                if off > 0 { seen_hi = seen_hi | (w2 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                                cursor += 16 + off
+                            } else {
+                                seen_hi = seen_hi | w0 | w1 | w2
+                                off: h3.trailing_zeros() >> 3
+                                if off > 0 { seen_hi = seen_hi | (w3 & wrapping((U64{1} << U64{off * 8}) - U64{1})) }
+                                cursor += 24 + off
+                            }
+                            hit_bt = true
+                            break
+                        }
+                        seen_hi = seen_hi | w0 | w1 | w2 | w3
+                        cursor += 32
+                    }
                 }
                 if !hit_bt {
                     loop cursor + 8 <= count {
-                        w: simd_load_u64(wrapping(base + I64{cursor}))
+                        w: aligned_load_u64(wrapping(base + I64{cursor}))
                         hit: swar_has_zero(w ~ SWAR_BACKTICK)
                         if hit != (U64{0}) {
                             off: hit.trailing_zeros() >> 3
@@ -1093,18 +1231,43 @@ dsl_body_if_hostile_base: fn(source: [U8], base: I64, open_brace: Int, count: In
     ^saw_nested_semi_or_line_comment: false
     ^seen_newline: false
     ^nl_checked_to: open_brace + 1
+    line_mask: wrapping(U64{shared.LINE_COMMENT_FIRST} * SWAR_LO)
+    block_mask: wrapping(U64{shared.BLOCK_OPEN_FIRST} * SWAR_LO)
     loop j < limit {
         if j >= 0 {
-            #Raw("0 <= j and j + 8 <= limit <= source.len(), and DSL_SAFE has 256 U8 entries") {
+            #Raw("0 <= j <= limit <= source.len(); alignment prologue ensures 8-byte aligned U64 loads, and DSL_SAFE has 256 U8 entries") {
                 #Unchecked(bounds) {
-                    loop j + 8 <= limit && (DSL_SAFE[Int{source[j]}] & DSL_SAFE[Int{source[j + 1]}] & DSL_SAFE[Int{source[j + 2]}] & DSL_SAFE[Int{source[j + 3]}] & DSL_SAFE[Int{source[j + 4]}] & DSL_SAFE[Int{source[j + 5]}] & DSL_SAFE[Int{source[j + 6]}] & DSL_SAFE[Int{source[j + 7]}]) != (U8{0}) {
-                        j += 8
+                    ^hit_dsl: false
+                    if !scalar && j + 8 <= limit {
+                        rem: Int{wrapping(base + I64{j}) & I64{7}}
+                        if rem != 0 {
+                            a_end: j + (8 - rem)
+                            al: if a_end < limit { a_end } else { limit }
+                            loop j < al {
+                                if DSL_SAFE[Int{source[j]}] == (U8{0}) {
+                                    hit_dsl = true
+                                    break
+                                }
+                                j += 1
+                            }
+                        }
+                        if !hit_dsl {
+                            loop j + 8 <= limit {
+                                w: aligned_load_u64(wrapping(base + I64{j}))
+                                hit: dsl_stop_mask(w, line_mask, block_mask)
+                                if hit != (U64{0}) {
+                                    j += hit.trailing_zeros() >> 3
+                                    hit_dsl = true
+                                    break
+                                }
+                                j += 8
+                            }
+                        }
                     }
-                    if j + 4 <= limit && (DSL_SAFE[Int{source[j]}] & DSL_SAFE[Int{source[j + 1]}] & DSL_SAFE[Int{source[j + 2]}] & DSL_SAFE[Int{source[j + 3]}]) != (U8{0}) {
-                        j += 4
-                    }
-                    loop j < limit && DSL_SAFE[Int{source[j]}] != (U8{0}) {
-                        j += 1
+                    if !hit_dsl {
+                        loop j < limit && DSL_SAFE[Int{source[j]}] != (U8{0}) {
+                            j += 1
+                        }
                     }
                 }
             }
@@ -1201,17 +1364,22 @@ dsl_body_if_hostile_base: fn(source: [U8], base: I64, open_brace: Int, count: In
                             #Unchecked(bounds) {
                                 if !scalar {
                                     ^hit_s: false
-                                    loop k < limit && (wrapping(base + I64{k}) & I64{7}) != I64{0} {
-                                        sb: source[k]
-                                        if sb < (U8{128}) && PLAIN_STR_SAFE[Int{sb}] == (U8{0}) {
-                                            hit_s = true
-                                            break
+                                    rem: Int{wrapping(base + I64{k}) & I64{7}}
+                                    if rem != 0 {
+                                        a_end: k + (8 - rem)
+                                        al: if a_end < limit { a_end } else { limit }
+                                        loop k < al {
+                                            sb: source[k]
+                                            if sb < (U8{128}) && PLAIN_STR_SAFE[Int{sb}] == (U8{0}) {
+                                                hit_s = true
+                                                break
+                                            }
+                                            k += 1
                                         }
-                                        k += 1
                                     }
                                     if !hit_s {
                                         loop k + 8 <= limit {
-                                            w: simd_load_u64(wrapping(base + I64{k}))
+                                            w: aligned_load_u64(wrapping(base + I64{k}))
                                             hit: swar_has_zero(w ~ SWAR_DQUOTE) | literal_stop_mask(w)
                                             if hit != (U64{0}) {
                                                 k += hit.trailing_zeros() >> 3
@@ -1462,23 +1630,32 @@ skip_to_newline_range: fn(source: [U8], start: Int, count: Int) -> Int {
     skip_to_newline(source, start, count)
 }
 
-// Unrolled 32-byte + 8-byte SWAR check that every byte in `source[start..<end]` is ASCII (< 0x80).
+// Unrolled 32-byte + 8-byte aligned SWAR check that every byte in `source[start..<end]` is ASCII (< 0x80).
 simd_range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
     if start < 0 || start >= end || end > source.len() { return true }
     base: (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} })
     ^i: start
-    #Raw("0 <= start <= i <= end <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
+    #Raw("0 <= start <= i <= end <= source.len(); alignment prologue ensures 8-byte aligned U64 loads inside end") {
         #Unchecked(bounds) {
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < end { a_end } else { end }
+                loop i < al {
+                    if source[i] >= (U8{128}) { return false }
+                    i += 1
+                }
+            }
             loop i + 32 <= end {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
+                w0: aligned_load_u64(wrapping(base + I64{i}))
+                w1: aligned_load_u64(wrapping(base + I64{i + 8}))
+                w2: aligned_load_u64(wrapping(base + I64{i + 16}))
+                w3: aligned_load_u64(wrapping(base + I64{i + 24}))
                 if ((w0 | w1 | w2 | w3) & SWAR_HI) != (U64{0}) { return false }
                 i += 32
             }
             loop i + 8 <= end {
-                if (simd_load_u64(wrapping(base + I64{i})) & SWAR_HI) != (U64{0}) { return false }
+                if (aligned_load_u64(wrapping(base + I64{i})) & SWAR_HI) != (U64{0}) { return false }
                 i += 8
             }
             loop i < end {
@@ -1490,19 +1667,28 @@ simd_range_is_ascii: fn(source: [U8], start: Int, end: Int) -> Bool {
     true
 }
 
-// Unrolled 32-byte + 8-byte SWAR search for the first non-ASCII byte (>= 0x80) in
+// Unrolled 32-byte + 8-byte aligned SWAR search for the first non-ASCII byte (>= 0x80) in
 // `source[start..<end]`, returning `end` when the range is pure ASCII.
 simd_find_non_ascii: fn(source: [U8], start: Int, end: Int) -> Int {
     if start < 0 || start >= end || end > source.len() { return end }
     base: (if source.len() == 0 { I64{0} } else { I64{mem.address_of(source[0])} })
     ^i: start
-    #Raw("0 <= start <= i <= end <= source.len(), so i + 0..31, i + 0..7, and tail i lie in bounds") {
+    #Raw("0 <= start <= i <= end <= source.len(); alignment prologue ensures 8-byte aligned U64 loads inside end") {
         #Unchecked(bounds) {
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < end { a_end } else { end }
+                loop i < al {
+                    if source[i] >= (U8{128}) { return i }
+                    i += 1
+                }
+            }
             loop i + 32 <= end {
-                w0: simd_load_u64(wrapping(base + I64{i}))
-                w1: simd_load_u64(wrapping(base + I64{i + 8}))
-                w2: simd_load_u64(wrapping(base + I64{i + 16}))
-                w3: simd_load_u64(wrapping(base + I64{i + 24}))
+                w0: aligned_load_u64(wrapping(base + I64{i}))
+                w1: aligned_load_u64(wrapping(base + I64{i + 8}))
+                w2: aligned_load_u64(wrapping(base + I64{i + 16}))
+                w3: aligned_load_u64(wrapping(base + I64{i + 24}))
                 if ((w0 | w1 | w2 | w3) & SWAR_HI) != (U64{0}) {
                     h0: w0 & SWAR_HI
                     if h0 != (U64{0}) { return i + (h0.trailing_zeros() >> 3) }
@@ -1516,7 +1702,7 @@ simd_find_non_ascii: fn(source: [U8], start: Int, end: Int) -> Int {
                 i += 32
             }
             loop i + 8 <= end {
-                hi: simd_load_u64(wrapping(base + I64{i})) & SWAR_HI
+                hi: aligned_load_u64(wrapping(base + I64{i})) & SWAR_HI
                 if hi != (U64{0}) { return i + (hi.trailing_zeros() >> 3) }
                 i += 8
             }
@@ -1536,16 +1722,54 @@ swar_has_lf: fn(source: [U8], start: Int, end: Int) -> Bool {
     skip_to_newline(source, start, end) < end
 }
 
-// 32-byte mask + 8-byte SWAR recorder appending `pos + 1` to `line_starts` for every LF
+// 32-byte + 8-byte aligned SWAR recorder appending `pos + 1` to `line_starts` for every LF
 // (`\n`, 0x0A) at `pos` in `source[start..<end]`.
 swar_record_newlines_base: fn(source: [U8], base: I64, start: Int, end: Int, line_starts: ^[Int]) {
     if start >= end { return }
     ^i: if start < 0 { 0 } else { start }
     limit: if end < source.len() { end } else { source.len() }
-    #Raw("0 <= i <= limit <= source.len(), so i + 0..7 and tail i lie in bounds") {
+    #Raw("0 <= i <= limit <= source.len(); alignment prologue ensures 8-byte aligned U64 loads inside limit") {
         #Unchecked(bounds) {
+            rem: Int{wrapping(base + I64{i}) & I64{7}}
+            if rem != 0 {
+                a_end: i + (8 - rem)
+                al: if a_end < limit { a_end } else { limit }
+                loop i < al {
+                    if source[i] == (U8{10}) { line_starts.push(i + 1) }
+                    i += 1
+                }
+            }
+            loop i + 32 <= limit {
+                w0: aligned_load_u64(wrapping(base + I64{i}))
+                w1: aligned_load_u64(wrapping(base + I64{i + 8}))
+                w2: aligned_load_u64(wrapping(base + I64{i + 16}))
+                w3: aligned_load_u64(wrapping(base + I64{i + 24}))
+                ^h0: swar_is_zero_byte(w0 ~ SWAR_LF)
+                ^h1: swar_is_zero_byte(w1 ~ SWAR_LF)
+                ^h2: swar_is_zero_byte(w2 ~ SWAR_LF)
+                ^h3: swar_is_zero_byte(w3 ~ SWAR_LF)
+                if (h0 | h1 | h2 | h3) != (U64{0}) {
+                    loop h0 != (U64{0}) {
+                        line_starts.push(i + (h0.trailing_zeros() >> 3) + 1)
+                        h0 = h0 & wrapping(h0 - U64{1})
+                    }
+                    loop h1 != (U64{0}) {
+                        line_starts.push(i + 8 + (h1.trailing_zeros() >> 3) + 1)
+                        h1 = h1 & wrapping(h1 - U64{1})
+                    }
+                    loop h2 != (U64{0}) {
+                        line_starts.push(i + 16 + (h2.trailing_zeros() >> 3) + 1)
+                        h2 = h2 & wrapping(h2 - U64{1})
+                    }
+                    loop h3 != (U64{0}) {
+                        line_starts.push(i + 24 + (h3.trailing_zeros() >> 3) + 1)
+                        h3 = h3 & wrapping(h3 - U64{1})
+                    }
+                }
+                i += 32
+            }
             loop i + 8 <= limit {
-                w: simd_load_u64(wrapping(base + I64{i}))
+                w: aligned_load_u64(wrapping(base + I64{i}))
                 ^hit: swar_is_zero_byte(w ~ SWAR_LF)
                 loop hit != (U64{0}) {
                     off: hit.trailing_zeros() >> 3
@@ -1661,17 +1885,22 @@ plain_string_scan_base: fn(source: [U8], base: I64, start: Int, raw_head: Bool, 
             #Unchecked(bounds) {
                 ^stopped: false
                 if !scalar {
-                    loop i < count && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                        b_pre: source[i]
-                        if PLAIN_STR_SAFE[Int{b_pre}] == (U8{0}) && (!has_non_ascii || b_pre < (U8{128})) {
-                            stopped = true
-                            break
+                    rem: Int{wrapping(base + I64{i}) & I64{7}}
+                    if rem != 0 {
+                        a_end: i + (8 - rem)
+                        al: if a_end < count { a_end } else { count }
+                        loop i < al {
+                            b_pre: source[i]
+                            if PLAIN_STR_SAFE[Int{b_pre}] == (U8{0}) && (!has_non_ascii || b_pre < (U8{128})) {
+                                stopped = true
+                                break
+                            }
+                            i += 1
                         }
-                        i += 1
                     }
                     if !stopped {
                         loop i + 8 <= count {
-                            w: simd_load_u64(wrapping(base + I64{i}))
+                            w: aligned_load_u64(wrapping(base + I64{i}))
                             // Once the range is known to contain UTF-8, ordinary
                             // non-ASCII bytes need no scalar decoding. Structural
                             // ASCII bytes never occur inside a UTF-8 sequence.
@@ -1757,18 +1986,32 @@ triple_string_end_ascii_base: fn(source: [U8], base: I64, start: Int, raw_head: 
     if i < 0 { i = 0 }
     loop i < count {
         if depth == 0 {
-            #Raw("0 <= i and i + 8 <= count == source.len(), and TRIPLE_STR_SAFE has 256 U8 entries") {
+            #Raw("0 <= i <= count == source.len(); alignment prologue ensures 8-byte aligned U64 loads, and TRIPLE_STR_SAFE has 256 U8 entries") {
                 #Unchecked(bounds) {
                     ^stopped: false
-                    loop i + 8 <= count {
-                        w: simd_load_u64(wrapping(base + I64{i}))
-                        hit: (w & SWAR_HI) | swar_has_zero(w ~ SWAR_DQUOTE) | swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE)
-                        if hit != (U64{0}) {
-                            i += hit.trailing_zeros() >> 3
-                            stopped = true
-                            break
+                    rem: Int{wrapping(base + I64{i}) & I64{7}}
+                    if rem != 0 {
+                        a_end: i + (8 - rem)
+                        al: if a_end < count { a_end } else { count }
+                        loop i < al {
+                            if TRIPLE_STR_SAFE[Int{source[i]}] == (U8{0}) {
+                                stopped = true
+                                break
+                            }
+                            i += 1
                         }
-                        i += 8
+                    }
+                    if !stopped {
+                        loop i + 8 <= count {
+                            w: aligned_load_u64(wrapping(base + I64{i}))
+                            hit: (w & SWAR_HI) | swar_has_zero(w ~ SWAR_DQUOTE) | swar_has_zero(w ~ SWAR_BSLASH) | swar_has_zero(w ~ SWAR_LBRACE)
+                            if hit != (U64{0}) {
+                                i += hit.trailing_zeros() >> 3
+                                stopped = true
+                                break
+                            }
+                            i += 8
+                        }
                     }
                     if !stopped {
                         loop i < count && TRIPLE_STR_SAFE[Int{source[i]}] != (U8{0}) {
@@ -1927,26 +2170,44 @@ scan_block_comment_scan_base: fn(source: [U8], base: I64, start: Int, has_newlin
     #Raw("0 <= i and i + 8 <= count == source.len(), so i + 0..7 and i + 1 < count lie in bounds") {
         #Unchecked(bounds) {
             loop i < count && depth > I64{0} {
-                loop i + 8 <= count {
-                    w: simd_load_u64(wrapping(base + I64{i}))
-                    hit: swar_has_zero(w ~ open1_mask) | swar_has_zero(w ~ close1_mask)
-                    if hit != (U64{0}) {
-                        off: hit.trailing_zeros() >> 3
-                        if off > 0 {
-                            mask: wrapping((U64{1} << U64{off * 8}) - U64{1})
-                            seen_hi = seen_hi | (w & mask)
-                            if !has_newline && (swar_has_zero(w ~ SWAR_LF) & mask) != (U64{0}) {
-                                has_newline = true
-                            }
+                ^hit_bc: false
+                rem: Int{wrapping(base + I64{i}) & I64{7}}
+                if rem != 0 {
+                    a_end: i + (8 - rem)
+                    al: if a_end < count { a_end } else { count }
+                    loop i < al {
+                        b_pre: source[i]
+                        if b_pre == open1 || b_pre == close1 {
+                            hit_bc = true
+                            break
                         }
-                        i += off
-                        break
+                        seen_hi = seen_hi | U64{b_pre}
+                        if b_pre == (U8{10}) { has_newline = true }
+                        i += 1
                     }
-                    seen_hi = seen_hi | w
-                    if !has_newline && swar_has_zero(w ~ SWAR_LF) != (U64{0}) {
-                        has_newline = true
+                }
+                if !hit_bc {
+                    loop i + 8 <= count {
+                        w: aligned_load_u64(wrapping(base + I64{i}))
+                        hit: swar_has_zero(w ~ open1_mask) | swar_has_zero(w ~ close1_mask)
+                        if hit != (U64{0}) {
+                            off: hit.trailing_zeros() >> 3
+                            if off > 0 {
+                                mask: wrapping((U64{1} << U64{off * 8}) - U64{1})
+                                seen_hi = seen_hi | (w & mask)
+                                if !has_newline && (swar_has_zero(w ~ SWAR_LF) & mask) != (U64{0}) {
+                                    has_newline = true
+                                }
+                            }
+                            i += off
+                            break
+                        }
+                        seen_hi = seen_hi | w
+                        if !has_newline && swar_has_zero(w ~ SWAR_LF) != (U64{0}) {
+                            has_newline = true
+                        }
+                        i += 8
                     }
-                    i += 8
                 }
                 if i >= count { break }
                 b: source[i]
@@ -2039,7 +2300,7 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
         // Fast-skip ASCII whitespace runs (single space fast path + SWAR 8-byte space/tab runs).
         ^b0: U8{0}
         ^cls: U8{0}
-        #Raw("0 <= i < limit <= source.len(), so guarded 32- and 8-byte loads lie in bounds, and ASCII_WS_MASK/DISPATCH_CLASS have 256 U8 entries") {
+        #Raw("0 <= i < limit <= source.len(), so aligned 8-byte loads lie in bounds, and DISPATCH_CLASS has 256 U8 entries") {
             #Unchecked(bounds) {
                 b0 = source[i]
                 cls = DISPATCH_CLASS[Int{b0}]
@@ -2053,53 +2314,64 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                         }
                     }
                     if i < limit && cls == (U8{1}) {
-                        ws_m: ASCII_WS_MASK[Int{b0}]
-                        if ws_m == (U8{3}) {
-                            gap_had_nl = true
-                            if record_lines { line_starts.push(i + 1) }
-                        }
-                        i += 1
                         loop i < limit {
-                            m0: ASCII_WS_MASK[Int{source[i]}]
-                            if m0 == (U8{0}) { break }
-                            if m0 == (U8{3}) {
+                            b_ws: source[i]
+                            if b_ws == (U8{10}) {
                                 gap_had_nl = true
                                 if record_lines { line_starts.push(i + 1) }
                                 i += 1
                                 skip
                             }
-                            // Align to 8 bytes over spaces/tabs so short indents finish
-                            // directly and longer runs use 100% aligned U64 loads.
-                            loop i < limit && (wrapping(base + I64{i}) & I64{7}) != I64{0} {
-                                sb: source[i]
-                                if sb != (U8{32}) && sb != (U8{9}) { break }
+                            if b_ws == (U8{32}) || b_ws == (U8{9}) {
                                 i += 1
-                            }
-                            if (wrapping(base + I64{i}) & I64{7}) == I64{0} {
-                                loop i + 8 <= limit {
-                                    w: simd_load_u64(wrapping(base + I64{i}))
-                                    if w == SWAR_SPACE {
-                                        i += 8
-                                        skip
+                                ^stopped_ws: false
+                                rem: Int{wrapping(base + I64{i}) & I64{7}}
+                                if rem != 0 {
+                                    a_end: i + (8 - rem)
+                                    al: if a_end < limit { a_end } else { limit }
+                                    loop i < al {
+                                        sb: source[i]
+                                        if sb != (U8{32}) && sb != (U8{9}) {
+                                            stopped_ws = true
+                                            break
+                                        }
+                                        i += 1
                                     }
-                                    sp_tab: swar_is_zero_byte(w ~ SWAR_SPACE) | swar_is_zero_byte(w ~ SWAR_TAB)
-                                    if sp_tab == SWAR_HI {
-                                        i += 8
-                                        skip
-                                    }
-                                    non_st: (~sp_tab) & SWAR_HI
-                                    i += non_st.trailing_zeros() >> 3
-                                    break
                                 }
+                                if !stopped_ws {
+                                    loop i + 8 <= limit {
+                                        w: aligned_load_u64(wrapping(base + I64{i}))
+                                        if w == SWAR_SPACE {
+                                            i += 8
+                                            skip
+                                        }
+                                        sp_tab: swar_is_zero_byte(w ~ SWAR_SPACE) | swar_is_zero_byte(w ~ SWAR_TAB)
+                                        if sp_tab == SWAR_HI {
+                                            i += 8
+                                            skip
+                                        }
+                                        non_st: (~sp_tab) & SWAR_HI
+                                        i += non_st.trailing_zeros() >> 3
+                                        stopped_ws = true
+                                        break
+                                    }
+                                    if !stopped_ws {
+                                        loop i < limit {
+                                            sb: source[i]
+                                            if sb != (U8{32}) && sb != (U8{9}) { break }
+                                            i += 1
+                                        }
+                                    }
+                                }
+                                if i >= limit { break }
+                                if source[i] > (U8{13}) { break }
+                                skip
                             }
-                            if i >= limit { break }
-                            m: ASCII_WS_MASK[Int{source[i]}]
-                            if m == (U8{0}) { break }
-                            if m == (U8{3}) {
-                                gap_had_nl = true
-                                if record_lines { line_starts.push(i + 1) }
+                            if b_ws >= (U8{11}) && b_ws <= (U8{13}) {
+                                i += 1
+                                skip
                             }
-                            i += 1
+                            break
                         }
                         if i < limit {
                             b0 = source[i]
@@ -2178,21 +2450,39 @@ raw_token_facts_range_with_overrides_lines: fn(source: [U8], config_surface: Boo
                             m == (U8{120}) || m == (U8{88}) -> {
                                 is_base = true
                                 n += 2
-                                loop n + 8 <= count {
-                                    w: simd_load_u64(wrapping(base + I64{n}))
-                                    if (w & SWAR_HI) != (U64{0}) { break }
-                                    wl: w | SWAR_SPACE
-                                    is_h: wrapping(wl + U64{0x1f1f1f1f1f1f1f1f}) & (~wrapping(wl + U64{0x1919191919191919}))
-                                    is_d: wrapping(w + U64{0x5050505050505050}) & (~wrapping(w + U64{0x4646464646464646}))
-                                    is_u: wrapping(w + U64{0x2121212121212121}) & (~wrapping(w + U64{0x2020202020202020}))
-                                    ok: (is_h | is_d | is_u) & SWAR_HI
-                                    if ok != SWAR_HI {
-                                        n += ((~ok) & SWAR_HI).trailing_zeros() >> 3
-                                        break
+                                ^hit_hex: false
+                                rem: Int{wrapping(base + I64{n}) & I64{7}}
+                                if rem != 0 {
+                                    a_end: n + (8 - rem)
+                                    al: if a_end < count { a_end } else { count }
+                                    loop n < al {
+                                        if HEX_OR_US[Int{source[n]}] == (U8{0}) {
+                                            hit_hex = true
+                                            break
+                                        }
+                                        n += 1
                                     }
-                                    n += 8
                                 }
-                                loop n < count && HEX_OR_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                                if !hit_hex {
+                                    loop n + 8 <= count {
+                                        w: aligned_load_u64(wrapping(base + I64{n}))
+                                        if (w & SWAR_HI) != (U64{0}) { break }
+                                        wl: w | SWAR_SPACE
+                                        is_h: wrapping(wl + U64{0x1f1f1f1f1f1f1f1f}) & (~wrapping(wl + U64{0x1919191919191919}))
+                                        is_d: wrapping(w + U64{0x5050505050505050}) & (~wrapping(w + U64{0x4646464646464646}))
+                                        is_u: wrapping(w + U64{0x2121212121212121}) & (~wrapping(w + U64{0x2020202020202020}))
+                                        ok: (is_h | is_d | is_u) & SWAR_HI
+                                        if ok != SWAR_HI {
+                                            n += ((~ok) & SWAR_HI).trailing_zeros() >> 3
+                                            hit_hex = true
+                                            break
+                                        }
+                                        n += 8
+                                    }
+                                    if !hit_hex {
+                                        loop n < count && HEX_OR_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                                    }
+                                }
                             }
                             m == (U8{111}) || m == (U8{79}) -> {
                                 is_base = true

@@ -1892,7 +1892,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             rows: nodes_mod.ast_expr_call_rows(tables, expression)
             // Arguments survive recursive table growth; type arguments are
             // read from the original row only when the call survives folding.
-            call: {name: tables.calls[rows.call].name, name_span: tables.calls[rows.call].name_span, args: tables.calls[rows.call].args.copy()}
+            call: {name: tables.calls[rows.call].name, name_span: tables.calls[rows.call].name_span, args: foundation.ast_call_row_args(tables, rows.call).copy()}
             node: rows.id
             raw_call_name: names_mod.ast_name_text(ast_names, call.name)
             if expansion.reserved_pastes && call.args.len() >= 1 && raw_call_name == "__call" {
@@ -1902,7 +1902,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                         arg: call.args[arg_index]
                         call_args.push(foundation.CallArg{label: arg.label.copy(), convention: arg.convention, expr: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, arg.expr), spread: arg.spread, span: arg.span, flags: arg.flags.copy()})
                     }
-                    type_args: derive_expand_types(type_table, ^type_delta, ^expansion, tables.calls[rows.call].type_args)
+                    type_args: derive_expand_types(type_table, ^type_delta, ^expansion, foundation.ast_call_row_type_args(tables, rows.call).copy())
                     return foundation.ast_add_expr_call(^tables, foundation.Call{name: names_mod.name_intern(^ast_names, fn_name), name_span: call.name_span, type_args: type_args, args: call_args}, node)
                 }
             }
@@ -1944,7 +1944,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                 }
             }
             name: names_mod.name_intern(^ast_names, derive_expand_name(^expansion, raw_call_name, call.name_span))
-            type_args: derive_expand_types(type_table, ^type_delta, ^expansion, tables.calls[rows.call].type_args)
+            type_args: derive_expand_types(type_table, ^type_delta, ^expansion, foundation.ast_call_row_type_args(tables, rows.call).copy())
             args: derive_expand_call_args(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, call.args)
             return foundation.ast_add_expr_call(^tables, foundation.Call{name: name, name_span: call.name_span, type_args: type_args, args: args}, node)
         }
@@ -2762,10 +2762,12 @@ derive_expand_place: fn(type_table: foundation.Interner, type_delta: ^[foundatio
             foundation.ExprNode{id: place.id}
         }
         kind == .Call -> {
-            call: tables.calls[nodes_mod.ast_expr_call_rows(tables, place).call]
-            if expansion.reserved_pastes && call.args.len() == 1 && names_mod.ast_name_text(ast_names, call.name) == "__ident" {
-                if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
-                    span: call.name_span
+            call_row: nodes_mod.ast_expr_call_rows(tables, place).call
+            call_name: tables.calls[call_row].name
+            call_args_range: tables.calls[call_row].args
+            if expansion.reserved_pastes && call_args_range.len == U32{1} && names_mod.ast_name_text(ast_names, call_name) == "__ident" {
+                if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, tables.list_call_arg[Int{call_args_range.start}].expr) == .Val(.Str(text)) {
+                    span: tables.calls[call_row].name_span
                     return foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), span, foundation.AST_NODE_GENERATED)
                 }
             }
@@ -2810,7 +2812,7 @@ derive_expand_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation
         }
         .Switch -> {
             subject: foundation.ast_stmt_switch(tables, stmt).subject
-            arms: foundation.ast_view_owned(foundation.ast_stmt_switch(tables, stmt).arms)
+            arms: foundation.ast_stmt_switch(tables, stmt).arms
             else_body: views.ast_list_owned(foundation.ast_stmt_switch(tables, stmt).else_body)
             span: foundation.ast_stmt_switch(tables, stmt).span
             expanded_subject: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, subject)
@@ -2820,7 +2822,7 @@ derive_expand_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation
         }
         .ComptimeSwitch -> {
             subject: foundation.ast_stmt_comptime_switch(tables, stmt).subject
-            arms: foundation.ast_view_owned(foundation.ast_stmt_comptime_switch(tables, stmt).arms)
+            arms: foundation.ast_stmt_comptime_switch(tables, stmt).arms
             else_body: views.ast_list_owned(foundation.ast_stmt_comptime_switch(tables, stmt).else_body)
             span: foundation.ast_stmt_comptime_switch(tables, stmt).span
             expanded_subject: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, subject)
@@ -3669,8 +3671,8 @@ derive_exec_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
             derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, cond), "a template `if` condition that is not a Bool"))
         }
         .Call -> {
-            call: tables.calls[nodes_mod.ast_expr_call_rows(tables, expression).call]
-            if call.name == (names_mod.Name{id: U32{385}}) { derive_reject(type_table, ^type_delta, ast_names, tables, ^expansion, call.args, call.name_span) } else {
+            call_row: nodes_mod.ast_expr_call_rows(tables, expression).call
+            if tables.calls[call_row].name == (names_mod.Name{id: U32{385}}) { derive_reject(type_table, ^type_delta, ast_names, tables, ^expansion, foundation.ast_call_row_args(tables, call_row).copy(), tables.calls[call_row].name_span) } else {
                 derive_exec_value(type_table, ^type_delta, ast_names, tables, ^expansion, expression)
             }
         }
@@ -6223,9 +6225,10 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         }
         .Absent -> Val(foundation.CtValue.Failed{report: foundation.CtReport.Clean{ty: foundation.Type.Named{name: "Void"}}})
         .Call -> {
-            call: tables.calls[nodes_mod.ast_expr_call_rows(tables, expression).call]
-            if names_mod.ast_name_text(ast_names, call.name) == "Val" && call.args.len() == 1 {
-                inner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) ?? return None
+            call_row: nodes_mod.ast_expr_call_rows(tables, expression).call
+            call_args_range: tables.calls[call_row].args
+            if names_mod.ast_name_text(ast_names, tables.calls[call_row].name) == "Val" && call_args_range.len == U32{1} {
+                inner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, tables.list_call_arg[Int{call_args_range.start}].expr) ?? return None
                 return Val(foundation.CtValue.Present{value: inner})
             }
             None

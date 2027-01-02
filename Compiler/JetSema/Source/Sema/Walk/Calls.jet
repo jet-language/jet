@@ -476,51 +476,54 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     name: Int{name_id}
     if body.name_local[name] != U32{0} { return fn_call(^body, ^program, file, names, tables, at, Int{body.name_local[name]} - 1, node) }
     decl: file_decl_cached(^body, program, file, name_id)
+    ar: tables.calls[at].args
+    arg_start: Int{ar.start}
+    count: Int{ar.len}
+    tr: tables.calls[at].type_args
     if decl & U32{7} == DECL_FUNC {
         fn_row: Int{decl >> 3}
-        if tables.calls[at].type_args.len() == 0 {
-            return expr_arguments_plain(^body, ^program, file, names, tables, fn_row, tables.calls[at].args, 0, tables.calls[at].args.len(), node, -1, 0)
+        if tr.len == U32{0} {
+            return expr_arguments_plain(^body, ^program, file, names, tables, fn_row, tables.list_call_arg, arg_start, count, node, -1, 0)
         }
         program.resolving = true
-        given_opt: generic_given(^program, file, names, fn_row, tables.calls[at].type_args)
+        given_opt: generic_given_range(^program, file, names, fn_row, tables.list_type, Int{tr.start}, Int{tr.len})
         program.resolving = false
         given: given_opt ?? return refuse(^body, 138)
-        return expr_arguments(^body, ^program, file, names, tables, fn_row, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given, -1, 0)
+        return expr_arguments(^body, ^program, file, names, tables, fn_row, tables.list_call_arg, arg_start, count, node, given, -1, 0)
     }
-    if tables.calls[at].type_args.len() > 0 {
+    if tr.len > U32{0} {
         is_channel: if body.name_ids.ready { name_id == body.name_ids.id_channel } else { names.texts[name] == "channel" }
         if decl != U32{0} || file_alias_cached(^body, file, name_id) != U32{0} || !is_channel { return refuse(^body, 138) }
         return channel_made(^body, ^program, file, names, tables, at, node)
     }
-    if decl == U32{0} && tables.calls[at].args.len() == 1 {
+    if decl == U32{0} && count == 1 {
         is_val: if body.name_ids.ready { name_id == body.name_ids.id_val } else { names.texts[name] == "Val" }
         if is_val {
             inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
-            return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
+            return option_val(^body, ^program, file, names, tables, tables.list_call_arg[arg_start].expr.id, node, inner)
         }
     }
     if decl != U32{0} || file_alias_cached(^body, file, name_id) != U32{0} { return refuse(^body, 128) }
-    count: tables.calls[at].args.len()
     ids_ready: body.name_ids.ready
     is_approx: if ids_ready { name_id == body.name_ids.id_approx } else { names.texts[name] == "approx" }
     // Explicit approximation uses the rounding cast, including for wide Int.
     // Keep ordinary numeric constructors on their exactness-checked path.
-    if is_approx && count == 1 && argument_plain(tables.calls[at].args[0]) {
-        operand: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_NONE)
+    if is_approx && count == 1 && argument_plain(tables.list_call_arg[arg_start]) {
+        operand: expr(^body, ^program, file, names, tables, tables.list_call_arg[arg_start].expr.id, TYPE_NONE)
         if operand < 0 { return -1 }
         if !type_number(body.node_type[operand]) { return refuse(^body, 139) }
         return node_add(^body, NODE_CONVERT, TYPE_FLOAT, U32{operand}, U32{0}, node)
     }
     is_panic: if ids_ready { name_id == body.name_ids.id_panic } else { names.texts[name] == "panic" }
-    if is_panic && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
+    if is_panic && count == 1 && argument_plain(tables.list_call_arg[arg_start]) { return call_panic(^body, ^program, file, names, tables, tables.list_call_arg[arg_start].expr.id, node) }
     if program.memory_linked && count == 2 {
         is_swap: if ids_ready { name_id == body.name_ids.id_swap } else { names.texts[name] == "swap" }
         is_replace: if ids_ready { name_id == body.name_ids.id_replace } else { names.texts[name] == "replace" }
-        if is_swap || is_replace { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], is_swap, node) }
+        if is_swap || is_replace { return call_exchange(^body, ^program, file, names, tables, tables.list_call_arg[arg_start], tables.list_call_arg[arg_start + 1], is_swap, node) }
     }
     name_read: tables.calls[at].name
     if (name_read == names_mod.NAME_ASSERT && (count == 1 || count == 2)) || (name_read == names_mod.NAME_ASSERT_EQ && count == 2) {
-        if !argument_plain(tables.calls[at].args[0]) || (count == 2 && !argument_plain(tables.calls[at].args[1])) { return refuse(^body, 139) }
+        if !argument_plain(tables.list_call_arg[arg_start]) || (count == 2 && !argument_plain(tables.list_call_arg[arg_start + 1])) { return refuse(^body, 139) }
         return call_assert(^body, ^program, file, names, tables, at, count, name_read == names_mod.NAME_ASSERT_EQ, node)
     }
     is_print: if ids_ready { name_id == body.name_ids.id_print } else { names.texts[name] == "print" }
@@ -533,7 +536,7 @@ expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         names.texts[name] == "saturating" -> 2
         else -> -1
     }
-    if word >= 0 && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_overflow(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, word, node) }
+    if word >= 0 && count == 1 && argument_plain(tables.list_call_arg[arg_start]) { return call_overflow(^body, ^program, file, names, tables, tables.list_call_arg[arg_start].expr.id, word, node) }
     refuse(^body, 139)
 }
 
@@ -571,7 +574,8 @@ ends_settled: fn(names: names_mod.NameTable, tables: foundation.ASTTables, list:
         if tables.stmt_tag[last] == .Switch {
             base: Int{tables.stmt_a[last]}
             loop nth in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} {
-                if ends_settled(names, tables, tables.list_switch_arm[nth].body, 0, tables.list_switch_arm[nth].body.len(), U32{0}) { return true }
+                arm_body: tables.list_switch_arm[nth].body
+                if ends_settled(names, tables, tables.list_stmt, Int{arm_body.start}, Int{arm_body.len}, U32{0}) { return true }
             }
             return false
         }
@@ -593,23 +597,25 @@ EFFECT_IO: #run method_effect_index("IO")
 // `print(a, b)`: every value on a line of its own, only read. Its row is a
 // text of type unit.
 call_print: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, node: U32) -> Int {
-    count: tables.calls[at].args.len()
+    ar: tables.calls[at].args
+    arg_start: Int{ar.start}
+    count: Int{ar.len}
     if count == 0 {
         told(^body, "E0103", tables.calls[at].name_span, "`print` needs at least one thing to print", "printing nothing isn't meaningful", "e.g. print(\"hello\")")
         return mistake(^body)
     }
-    loop index in 0..<count { if !argument_plain(tables.calls[at].args[index]) { return refuse(^body, 139) } }
+    loop index in 0..<count { if !argument_plain(tables.list_call_arg[arg_start + index]) { return refuse(^body, 139) } }
     start: reserve_children(^body, count)
     ^failed: false
     ^own: false
     loop index in 0..<count {
-        value: expr(^body, ^program, file, names, tables, tables.calls[at].args[index].expr.id, TYPE_NONE)
+        value: expr(^body, ^program, file, names, tables, tables.list_call_arg[arg_start + index].expr.id, TYPE_NONE)
         if value < 0 { return -1 }
         ty: body.node_type[value]
         if !shown_cached(^body, program, ty) {
             // Text and what only a loop reads say more than this in E0112.
             if ty != TYPE_UNIT { return refuse(^body, 30601) }
-            told(^body, "E0112", row_span(tables, tables.calls[at].args[index].expr.id), "`print` doesn't know how to show `Unit`", "print shows values that have a display", "print one of its parts instead")
+            told(^body, "E0112", row_span(tables, tables.list_call_arg[arg_start + index].expr.id), "`print` doesn't know how to show `Unit`", "print shows values that have a display", "print one of its parts instead")
             failed = true
         }
         if ty >= TYPE_USER && shows_own_cached(^body, program, names, ty, false) { own = true }
@@ -625,13 +631,14 @@ call_print: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
 // `panic(text)`, also after `??` and `!!`.
 // `assert(condition)`, `assert(condition, text)`, `assert_eq(one, other)`.
 call_assert: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, count: Int, equal: Bool, node: U32) -> Int {
+    arg_start: Int{tables.calls[at].args.start}
     start: reserve_children(^body, count)
-    first: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_NONE)
+    first: expr(^body, ^program, file, names, tables, tables.list_call_arg[arg_start].expr.id, TYPE_NONE)
     if first < 0 { return -1 }
     ty: body.node_type[first]
     body.list[start] = U32{first}
     if count == 2 {
-        second: expr(^body, ^program, file, names, tables, tables.calls[at].args[1].expr.id, if equal { ty } else { TYPE_NONE })
+        second: expr(^body, ^program, file, names, tables, tables.list_call_arg[arg_start + 1].expr.id, if equal { ty } else { TYPE_NONE })
         if second < 0 { return -1 }
         body.list[start + 1] = U32{second}
         if !equal {

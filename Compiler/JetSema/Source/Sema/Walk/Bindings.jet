@@ -20,18 +20,32 @@ binding_plain: fn(binding: foundation.Binding, names: names_mod.NameTable) -> Bo
     binding_markers_plain(binding.markers, names) && !binding.reactive_upgrade && binding.meta == None && binding.pattern == None && !binding.is_comptime && binding.ct == None && !binding.uninit && !binding.arena_view && !binding.string_view
 }
 
+// Flat-row equivalent of `binding_plain` for `tables.bindings[at]` with zero allocation.
+binding_row_plain: fn(tables: foundation.ASTTables, at: Int, names: names_mod.NameTable) -> Bool {
+    fb: tables.bindings[at]
+    if fb.reactive_upgrade || fb.is_comptime || fb.uninit || fb.arena_view || fb.string_view { return false }
+    if fb.extra == U32{0} { return true }
+    ex_idx: Int{fb.extra - U32{1}}
+    binding_markers_plain(tables.binding_extras[ex_idx].markers, names) && tables.binding_extras[ex_idx].meta == None && tables.binding_extras[ex_idx].pattern == None && tables.binding_extras[ex_idx].ct == None
+}
+
 // `name: value` and `^name: value`.
 statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
     at: Int{tables.stmt_a[row]}
-    if tables.bindings[at].pattern != None { return statement_parts(^body, ^program, file, names, tables, at) }
-    if !binding_plain(tables.bindings[at], names) { return refuse(^body, 162) }
+    if foundation.ast_binding_row_has_pattern(tables, at) { return statement_parts(^body, ^program, file, names, tables, at) }
+    if !binding_row_plain(tables, at, names) { return refuse(^body, 162) }
     ^want: TYPE_NONE
-    if tables.bindings[at].ty == .Val(written) {
-        program.resolving = true
-        want = type_written(^program, file, names, written)
-        program.resolving = false
+    ^has_ty: false
+    if tables.bindings[at].extra != U32{0} {
+        ex_idx: Int{tables.bindings[at].extra - U32{1}}
+        if tables.binding_extras[ex_idx].ty == .Val(written) {
+            has_ty = true
+            program.resolving = true
+            want = type_written(^program, file, names, written)
+            program.resolving = false
+        }
     }
-    if tables.bindings[at].ty != None && want == TYPE_NONE { return refuse(^body, 163) }
+    if has_ty && want == TYPE_NONE { return refuse(^body, 163) }
     if !tables.bindings[at].mutable { body.binding_expr = tables.bindings[at].init.id }
     body.whole_expr = bare(tables, tables.bindings[at].init.id)
     ^value: expr(^body, ^program, file, names, tables, tables.bindings[at].init.id, want)
@@ -60,7 +74,7 @@ statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if !local_add(^body, program, file, tables.bindings[at].name.id, ty, flags, U32{0}) { return -1 }
     own_add(^body, OWN_BIND, 192, U32{value}, U32{body.local_name.len() - 1}, body.block)
     stmt_add(^body, STMT_LET, value, body.local_name.len() - 1)
-    if tables.bindings[at].mutable && tables.bindings[at].ty == None && literal_start(tables, tables.bindings[at].init.id) {
+    if tables.bindings[at].mutable && !has_ty && literal_start(tables, tables.bindings[at].init.id) {
         body.fresh_end = body.stmt_kind.len()
         body.fresh_name = U32{body.local_name.len() - 1}
     }

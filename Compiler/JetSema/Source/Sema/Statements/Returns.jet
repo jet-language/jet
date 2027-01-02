@@ -832,11 +832,14 @@ stmt_return_expr_is_carrier: fn(type_delta: ^[foundation.InternerDelta], tables:
                 if overlay.ast_over_owns_expr(check.tables_own, value) {
                     call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
                     call_name: check.tables_own.calls[call_idx].name
-                    if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, check.tables_own.calls[call_idx], required, check.scopes) != None {
-                        return true
-                    }
-                    if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, check.tables_own.calls[call_idx], required, check.scopes) {
-                        return true
+                    if call_name == names.NAME_OK || call_name == names.NAME_ERR {
+                        call_mat: foundation.ast_call_row_materialize(check.tables_own, call_idx)
+                        if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, call_mat, required, check.scopes) != None {
+                            return true
+                        }
+                        if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, call_mat, required, check.scopes) {
+                            return true
+                        }
                     }
                     if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
                     if scope_resolve_index(check.scopes, name_text2(program, check.context, call_name)) == .Val(index) {
@@ -847,11 +850,14 @@ stmt_return_expr_is_carrier: fn(type_delta: ^[foundation.InternerDelta], tables:
                 } else {
                     call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
                     call_name: tables.calls[call_idx].name
-                    if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables.calls[call_idx], required, check.scopes) != None {
-                        return true
-                    }
-                    if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, tables.calls[call_idx], required, check.scopes) {
-                        return true
+                    if call_name == names.NAME_OK || call_name == names.NAME_ERR {
+                        call_mat: foundation.ast_call_row_materialize(tables, call_idx)
+                        if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, call_mat, required, check.scopes) != None {
+                            return true
+                        }
+                        if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, call_mat, required, check.scopes) {
+                            return true
+                        }
                     }
                     if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
                     if scope_resolve_index(check.scopes, name_text2(program, check.context, call_name)) == .Val(index) {
@@ -995,10 +1001,12 @@ stmt_check_returned_value: fn(type_delta: ^[foundation.InternerDelta], tables: f
         } else if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Call {
             ok_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
                 call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
-                if check.tables_own.calls[call_idx].name == names.NAME_OK && check.tables_own.calls[call_idx].args.len() == 1 { Val(check.tables_own.calls[call_idx].args[0].expr) } else { None }
+                args: foundation.ast_call_row_args(check.tables_own, call_idx)
+                if check.tables_own.calls[call_idx].name == names.NAME_OK && args.len() == 1 { Val(args[0].expr) } else { None }
             } else {
                 call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
-                if tables.calls[call_idx].name == names.NAME_OK && tables.calls[call_idx].args.len() == 1 { Val(tables.calls[call_idx].args[0].expr) } else { None }
+                args: foundation.ast_call_row_args(tables, call_idx)
+                if tables.calls[call_idx].name == names.NAME_OK && args.len() == 1 { Val(args[0].expr) } else { None }
             }
             if ok_arg == .Val(arg_expr) {
                 ^ok_checked: stmt_check_ok_view_payload(^type_delta, tables, arg_expr, return_type, program, environment, ^check)
@@ -1090,12 +1098,14 @@ stmt_never_contract_returns_err: fn(type_delta: ^[foundation.InternerDelta], tab
     if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Call {
         err_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
             call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
-            if check.tables_own.calls[call_idx].name != names.NAME_ERR || check.tables_own.calls[call_idx].args.len() != 1 || check.tables_own.calls[call_idx].args[0].label != None { return false }
-            check.tables_own.calls[call_idx].args[0].expr
+            args: foundation.ast_call_row_args(check.tables_own, call_idx)
+            if check.tables_own.calls[call_idx].name != names.NAME_ERR || args.len() != 1 || args[0].label != None { return false }
+            args[0].expr
         } else {
             call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
-            if tables.calls[call_idx].name != names.NAME_ERR || tables.calls[call_idx].args.len() != 1 || tables.calls[call_idx].args[0].label != None { return false }
-            tables.calls[call_idx].args[0].expr
+            args: foundation.ast_call_row_args(tables, call_idx)
+            if tables.calls[call_idx].name != names.NAME_ERR || args.len() != 1 || args[0].label != None { return false }
+            args[0].expr
         }
         if scope_resolve_index(check.scopes, name_text2(program, check.context, names.NAME_ERR)) == .Val(index) {
             if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
@@ -1137,12 +1147,14 @@ stmt_return_err_infers_failure: fn(type_delta: ^[foundation.InternerDelta], tabl
         kind == .Call -> {
             err_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
                 call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
-                if check.tables_own.calls[call_idx].name != names.NAME_ERR || check.tables_own.calls[call_idx].args.len() != 1 || check.tables_own.calls[call_idx].args[0].label != None { return }
-                check.tables_own.calls[call_idx].args[0].expr
+                args: foundation.ast_call_row_args(check.tables_own, call_idx)
+                if check.tables_own.calls[call_idx].name != names.NAME_ERR || args.len() != 1 || args[0].label != None { return }
+                args[0].expr
             } else {
                 call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
-                if tables.calls[call_idx].name != names.NAME_ERR || tables.calls[call_idx].args.len() != 1 || tables.calls[call_idx].args[0].label != None { return }
-                tables.calls[call_idx].args[0].expr
+                args: foundation.ast_call_row_args(tables, call_idx)
+                if tables.calls[call_idx].name != names.NAME_ERR || args.len() != 1 || args[0].label != None { return }
+                args[0].expr
             }
             if scope_resolve_index(check.scopes, name_text2(program, check.context, names.NAME_ERR)) == .Val(index) {
                 if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") { return }
@@ -1215,10 +1227,16 @@ stmt_is_written_carrier: fn(type_table: foundation.Interner, type_delta: [founda
         .Call -> {
             if overlay.ast_over_owns_expr(own, value) {
                 call_idx: Int{own.expr_a[Int{value.id - own.expr_base}]}
-                expression_contextual_result_call(type_table, type_delta, ast_names, own.calls[call_idx], expected, scopes) != None || call_default_err_candidate(ast_names, own.calls[call_idx], expected, scopes)
+                call_name: own.calls[call_idx].name
+                if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
+                call_mat: foundation.ast_call_row_materialize(own, call_idx)
+                expression_contextual_result_call(type_table, type_delta, ast_names, call_mat, expected, scopes) != None || call_default_err_candidate(ast_names, call_mat, expected, scopes)
             } else {
                 call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
-                expression_contextual_result_call(type_table, type_delta, ast_names, tables.calls[call_idx], expected, scopes) != None || call_default_err_candidate(ast_names, tables.calls[call_idx], expected, scopes)
+                call_name: tables.calls[call_idx].name
+                if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
+                call_mat: foundation.ast_call_row_materialize(tables, call_idx)
+                expression_contextual_result_call(type_table, type_delta, ast_names, call_mat, expected, scopes) != None || call_default_err_candidate(ast_names, call_mat, expected, scopes)
             }
         }
         .EnumLit -> {

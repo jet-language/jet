@@ -1777,8 +1777,12 @@ priv core_default_settled_ro: fn(program: shared5.Program, file: shared5.File, n
     }
     if tag == .Call && kind == shared5.KIND_OPTION {
         cat: Int{tables.expr_a[row]}
-        if tables.calls[cat].type_args.len() == 0 && tables.calls[cat].args.len() == 1 && tables.calls[cat].args[0].mark == None && tables.calls[cat].args[0].label == None && !tables.calls[cat].args[0].spread && tables.calls[cat].args[0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !shared5.name_declared(program, file, names, "Val") {
-            return core_default_settled_ro(program, file, names, tables, program.type_row[Int{ty}], tables.calls[cat].args[0].expr.id)
+        ar: tables.calls[cat].args
+        if tables.calls[cat].type_args.len == U32{0} && ar.len == U32{1} {
+            a0: Int{ar.start}
+            if tables.list_call_arg[a0].mark == None && tables.list_call_arg[a0].label == None && !tables.list_call_arg[a0].spread && tables.list_call_arg[a0].convention == .Read && names_mod.name_text(names, tables.calls[cat].name) == "Val" && !shared5.name_declared(program, file, names, "Val") {
+                return core_default_settled_ro(program, file, names, tables, program.type_row[Int{ty}], tables.list_call_arg[a0].expr.id)
+            }
         }
         return U8{0}
     }
@@ -9932,8 +9936,9 @@ priv core_value_expr_safe: fn(program: shared5.Program, type_id: [foundation.Typ
         if tag == .Call {
             cidx: Int{tables.expr_a[row]}
             nid: Int{tables.calls[cidx].name.id}
-            if tables.calls[cidx].args.len() == 1 && !tables.calls[cidx].args[0].spread && nid >= 0 && nid < names.texts.len() && names.texts[nid] == "Val" && shared5.file_decl(program, file, tables.calls[cidx].name.id) == U32{0} {
-                return core_value_expr_safe(program, type_id, file, names, tables, const_ok, const_settled, const_number, const_plain_str, default_writable, tables.calls[cidx].args[0].expr.id, inner_ty, depth - 1, for_default, ^type_ok_cache)
+            ar: tables.calls[cidx].args
+            if ar.len == U32{1} && !tables.list_call_arg[Int{ar.start}].spread && nid >= 0 && nid < names.texts.len() && names.texts[nid] == "Val" && shared5.file_decl(program, file, tables.calls[cidx].name.id) == U32{0} {
+                return core_value_expr_safe(program, type_id, file, names, tables, const_ok, const_settled, const_number, const_plain_str, default_writable, tables.list_call_arg[Int{ar.start}].expr.id, inner_ty, depth - 1, for_default, ^type_ok_cache)
             }
         }
         if tag == .EnumLit {
@@ -10778,11 +10783,17 @@ priv core_pure_eval_stmts: fn(graph: RegistrationGraph, program: shared5.Program
         stag: graph.modules[mod_idx].program.tables.stmt_tag[srow]
         if stag == .Val {
             bidx: Int{graph.modules[mod_idx].program.tables.stmt_a[srow]}
-            if graph.modules[mod_idx].program.tables.bindings[bidx].pattern != None || graph.modules[mod_idx].program.tables.bindings[bidx].is_comptime || graph.modules[mod_idx].program.tables.bindings[bidx].uninit {
+            bextra: graph.modules[mod_idx].program.tables.bindings[bidx].extra
+            if (bextra != U32{0} && graph.modules[mod_idx].program.tables.binding_extras[Int{bextra - U32{1}}].pattern != None) || graph.modules[mod_idx].program.tables.bindings[bidx].is_comptime || graph.modules[mod_idx].program.tables.bindings[bidx].uninit {
                 loop env_names.len() > mark { ^_: env_names.pop(); ^_: env_vals.pop() }
                 return CorePureStmtRes{ok: false, has_ret: false, ret_val: foundation.TComptimeValue.Unit, last_val: foundation.TComptimeValue.Unit, jumped: U8{0}}
             }
-            want_ty: if graph.modules[mod_idx].program.tables.bindings[bidx].ty == .Val(bt) { core_pure_resolve_type(program, files[mod_idx], names, bt, 8) } else { shared5.TYPE_NONE }
+            ^want_ty: shared5.TYPE_NONE
+            if bextra != U32{0} {
+                if graph.modules[mod_idx].program.tables.binding_extras[Int{bextra - U32{1}}].ty == .Val(bt) {
+                    want_ty = core_pure_resolve_type(program, files[mod_idx], names, bt, 8)
+                }
+            }
             init_id: graph.modules[mod_idx].program.tables.bindings[bidx].init.id
             iv: core_pure_eval_expr(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, mod_idx, init_id, want_ty, ^env_names, ^env_vals, ^budget, call_depth) ?? {
                 loop env_names.len() > mark { ^_: env_names.pop(); ^_: env_vals.pop() }
@@ -11643,10 +11654,12 @@ priv core_pure_eval_expr: fn(graph: RegistrationGraph, program: shared5.Program,
     if tag == .Call {
         cidx: Int{graph.modules[mod_idx].program.tables.expr_a[row]}
         cname: graph.modules[mod_idx].program.tables.calls[cidx].name
-        argc: graph.modules[mod_idx].program.tables.calls[cidx].args.len()
-        if Int{cname.id} < names.texts.len() && names.texts[Int{cname.id}] == "Val" && argc == 1 && !graph.modules[mod_idx].program.tables.calls[cidx].args[0].spread && shared5.file_decl(program, files[mod_idx], cname.id) == U32{0} {
+        ar: graph.modules[mod_idx].program.tables.calls[cidx].args
+        arg_start: Int{ar.start}
+        argc: Int{ar.len}
+        if Int{cname.id} < names.texts.len() && names.texts[Int{cname.id}] == "Val" && argc == 1 && !graph.modules[mod_idx].program.tables.list_call_arg[arg_start].spread && shared5.file_decl(program, files[mod_idx], cname.id) == U32{0} {
             inner_ty: if expected_ty != shared5.TYPE_NONE && Int{expected_ty} < program.type_kind.len() && program.type_kind[Int{expected_ty}] == shared5.KIND_OPTION { program.type_row[Int{expected_ty}] } else { shared5.TYPE_NONE }
-            iv: core_pure_eval_expr(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, mod_idx, graph.modules[mod_idx].program.tables.calls[cidx].args[0].expr.id, inner_ty, ^env_names, ^env_vals, ^budget, call_depth) ?? return None
+            iv: core_pure_eval_expr(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, mod_idx, graph.modules[mod_idx].program.tables.list_call_arg[arg_start].expr.id, inner_ty, ^env_names, ^env_vals, ^budget, call_depth) ?? return None
             return Val(foundation.TComptimeValue.Present{value: iv})
         }
         decl: shared5.file_decl(program, files[mod_idx], cname.id)
@@ -11655,10 +11668,11 @@ priv core_pure_eval_expr: fn(graph: RegistrationGraph, program: shared5.Program,
         ^avals: [foundation.TComptimeValue]{}
         ^albls: [U32]{}
         loop k in 0..<argc {
-            if graph.modules[mod_idx].program.tables.calls[cidx].args[k].spread { return None }
-            av: core_pure_eval_expr(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, mod_idx, graph.modules[mod_idx].program.tables.calls[cidx].args[k].expr.id, core_pure_arg_type(program, fn_row, k, graph.modules[mod_idx].program.tables.calls[cidx].args[k]), ^env_names, ^env_vals, ^budget, call_depth) ?? return None
+            ak: arg_start + k
+            if graph.modules[mod_idx].program.tables.list_call_arg[ak].spread { return None }
+            av: core_pure_eval_expr(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, mod_idx, graph.modules[mod_idx].program.tables.list_call_arg[ak].expr.id, core_pure_arg_type(program, fn_row, k, graph.modules[mod_idx].program.tables.list_call_arg[ak]), ^env_names, ^env_vals, ^budget, call_depth) ?? return None
             avals.push(av)
-            albls.push(if graph.modules[mod_idx].program.tables.calls[cidx].args[k].label == .Val(cl) { cl.name.id } else { U32{0} })
+            albls.push(if graph.modules[mod_idx].program.tables.list_call_arg[ak].label == .Val(cl) { cl.name.id } else { U32{0} })
         }
         return core_pure_call_fn(graph, program, files, names, func_module, const_symbol, const_settled, const_number, landed, cache, ^memo, fn_row, avals, albls, ^budget, call_depth)
     }

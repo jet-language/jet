@@ -15,6 +15,7 @@ use {
     names_mod: jet_foundation.names
     parser: jet_parser.shared
     remap_mod: jet_foundation.remap
+    scan: jet_lexer.scan
     terminators: jet_lexer.terminators
     threads_mod: jet_foundation.threads
     tokens_mod: jet_lexer.tokens
@@ -144,6 +145,27 @@ lex_user_unit_catalog: fn(text: String, threads: threads_mod.CompilerThreads, co
     lex_user_unit_bytes_catalog(text, [U8]{}, true, threads, compilation_names, catalog, retain_demand: retain_demand, do_resolve: do_resolve)!
 }
 
+#Inline(Always)
+priv bytes_package_match: fn(source: [U8], n: Int, pos: Int) -> Bool {
+    if pos < 0 || pos + 6 >= n || n > source.len() { return false }
+    #Raw("0 <= pos and pos + 6 < n <= source.len()") {
+        #Unchecked(bounds) {
+            if source[pos + 1] != (U8{97}) || source[pos + 2] != (U8{99}) || source[pos + 3] != (U8{107}) || source[pos + 4] != (U8{97}) || source[pos + 5] != (U8{103}) || source[pos + 6] != (U8{101}) {
+                return false
+            }
+            if pos > 0 {
+                pb: source[pos - 1]
+                if (pb >= (U8{97}) && pb <= (U8{122})) || (pb >= (U8{65}) && pb <= (U8{90})) || (pb >= (U8{48}) && pb <= (U8{57})) || pb == (U8{95}) {
+                    return false
+                }
+            }
+            if pos + 7 >= n { return true }
+            nb: source[pos + 7]
+            nb == (U8{32}) || nb == (U8{9}) || nb == (U8{10}) || nb == (U8{12}) || nb == (U8{13}) || nb == (U8{58}) || nb == (U8{47}) || nb >= (U8{128})
+        }
+    }
+}
+
 // Fast SWAR check for whether `source` can possibly contain an inline
 // `package: { ... }` declaration (whole-word `package` followed by whitespace,
 // `:`, `/`, non-ASCII, or EOF). Rejects `priv(package)`, `package.jet`,
@@ -157,40 +179,27 @@ priv bytes_may_declare_package: fn(source: [U8]) -> Bool {
     p_splat: U64{0x7070707070707070}
     limit: n - 6
     ^i: 0
-    #Raw("0 <= i <= limit == n - 6, so i + 0..7 in SWAR loop and i + 0..6 on match lie in bounds") {
+    #Raw("0 <= i <= n == source.len(), so swar_load64 at i + 8 <= n and scalar checks at i < limit lie in bounds") {
         #Unchecked(bounds) {
-            loop i < limit {
-                if i + 8 <= n {
-                    w: U64{source[i]} | (U64{source[i + 1]} << U64{8}) | (U64{source[i + 2]} << U64{16}) | (U64{source[i + 3]} << U64{24}) | (U64{source[i + 4]} << U64{32}) | (U64{source[i + 5]} << U64{40}) | (U64{source[i + 6]} << U64{48}) | (U64{source[i + 7]} << U64{56})
-                    v: w ~ p_splat
-                    hit: wrapping(v - lo) & (~v) & hi
-                    if hit == (U64{0}) {
-                        i += 8
-                        skip
-                    }
-                    i += hit.trailing_zeros() >> 3
-                    if i >= limit { break }
-                } else {
-                    if source[i] != (U8{112}) {
-                        i += 1
-                        skip
-                    }
-                }
-                if source[i + 1] == (U8{97}) && source[i + 2] == (U8{99}) && source[i + 3] == (U8{107}) && source[i + 4] == (U8{97}) && source[i + 5] == (U8{103}) && source[i + 6] == (U8{101}) {
-                    ^prev_ok: true
-                    if i > 0 {
-                        pb: source[i - 1]
-                        if (pb >= (U8{97}) && pb <= (U8{122})) || (pb >= (U8{65}) && pb <= (U8{90})) || (pb >= (U8{48}) && pb <= (U8{57})) || pb == (U8{95}) {
-                            prev_ok = false
-                        }
-                    }
-                    if prev_ok {
-                        if i + 7 >= n { return true }
-                        nb: source[i + 7]
-                        if nb == (U8{32}) || nb == (U8{9}) || nb == (U8{10}) || nb == (U8{12}) || nb == (U8{13}) || nb == (U8{58}) || nb == (U8{47}) || nb >= (U8{128}) {
+            loop i + 8 <= n {
+                w: scan.swar_load64(source, i)
+                v: w ~ p_splat
+                if (wrapping(v - lo) & (~v) & hi) != (U64{0}) {
+                    ^hits: scan.swar_is_zero_byte(v)
+                    loop hits != (U64{0}) {
+                        pos: i + (hits.trailing_zeros() >> 3)
+                        if pos >= limit { return false }
+                        if source[pos + 1] == (U8{97}) && bytes_package_match(source, n, pos) {
                             return true
                         }
+                        hits = hits & wrapping(hits - U64{1})
                     }
+                }
+                i += 8
+            }
+            loop i < limit {
+                if source[i] == (U8{112}) && source[i + 1] == (U8{97}) && bytes_package_match(source, n, i) {
+                    return true
                 }
                 i += 1
             }
@@ -223,8 +232,7 @@ lex_user_unit_bytes_catalog: fn(text: String, source_in: ^^[U8], has_package_wor
     if shared4.has_errors2(lexed.lexed.diagnostics) {
         return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.lexed.diagnostics.copy()}, demand: shared4.empty_core_identifier_demand(), lines: lines, tokens: tokens, line_starts: ^^lexed.line_starts})}
     }
-    words: shared4.unit_rest_words(source, lexed.lexed.tokens, lexed.lexed.tables)
-    scanned: shared4.collect_core_identifier_demand_threads_catalog(^^lexed.lexed, lexed.runs, retain_demand, true, threads, catalog)!
+    scanned: shared4.collect_words_and_demand_threads_catalog(source, ^^lexed.lexed, lexed.runs, retain_demand, true, threads, catalog)!
     ^resolve: [names_mod.NameResolve]{}
     if do_resolve {
         resolve.push(names_mod.name_table_resolve(compilation_names, scanned.lexed.tables.names))
@@ -238,7 +246,7 @@ lex_user_unit_bytes_catalog: fn(text: String, source_in: ^^[U8], has_package_wor
         runs: ^^lexed.runs,
         lines: lines,
         tokens: tokens,
-        words: Val(words),
+        words: Val(^^scanned.words),
         demand: Val(^^scanned.demand),
     }
 }
@@ -256,8 +264,7 @@ priv analyze_direct_chunk_one: fn(
     native_iter_override: Bool,
 ) -> DirectChunkAnalysis {
     ^demand: shared4.empty_core_identifier_demand()
-    shared4.collect_core_identifier_demand_with_catalog(chunk.tokens, chunk.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
-    words: shared4.unit_rest_words(source, chunk.tokens, chunk.tables)
+    words: shared4.collect_words_and_demand_with_catalog(source, chunk.tokens, chunk.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
     DirectChunkAnalysis{demand: ^^demand, words: ^^words}
 }
 
@@ -286,8 +293,7 @@ priv prepare_and_analyze_direct_one: fn(
     native_iter_override: Bool,
 ) -> DirectPreparedAndAnalyzed {
     ^demand: shared4.empty_core_identifier_demand()
-    shared4.collect_core_identifier_demand_with_catalog(input.tokens, input.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
-    words: shared4.unit_rest_words(source, input.tokens, input.tables)
+    words: shared4.collect_words_and_demand_with_catalog(source, input.tokens, input.tables, catalog, ^demand, true, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: true)
     prepared: entry_mod.prepare_direct_slot(source, slot, ^^input)
     DirectPreparedAndAnalyzed{prepared: ^^prepared, analysis: DirectChunkAnalysis{demand: ^^demand, words: ^^words}}
 }
@@ -445,11 +451,8 @@ lex_core_text_catalog: fn(text: String, text_bytes: ^^[U8], module_name: String,
     lexed: chunks.lex_generated_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
     lines: if lazy { rows.lines } else { lexed.line_starts.len() - 1 }
-    ^spellings: shared4.Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
-    if !lazy {
-        spellings = shared4.unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
-    }
-    ^scanned: shared4.collect_core_identifier_demand_threads_catalog(^^lexed.lexed, lexed.runs, !lazy, entry, threads, catalog)!
+    ^scanned: shared4.collect_spellings_and_demand_threads_catalog(source, ^^lexed.lexed, lexed.runs, !lazy, entry, threads, catalog)!
+    spellings: ^^scanned.spellings
     ^demand: ^^scanned.demand
     if lazy {
         demand = ^^rows.demand
@@ -756,6 +759,10 @@ prelude_checked_items: fn(ast_names: names_mod.NameTable, tables: foundation.AST
 }
 
 shared4: module {
+merge_unit_rest_words_shared: fn(parts: ^^[UnitWords]) -> UnitWords {
+    merge_unit_rest_words(^^parts)
+}
+
 // One thread; the entry the `Never!` source queries call (no thread spawn).
 // A `core_source` text is lexed as the loader lexes Core, whose reserved
 // `__` names are its own, so a question about what a Core source declares
@@ -1063,9 +1070,8 @@ parse_user_direct_chunks: fn(
             unit: ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: ^^diagnostics}, demand: empty_core_identifier_demand(), lines: line_count, tokens: tok_count, line_starts: ^^only.line_starts}
             return ParseLocalResult{unit: ^^unit, late_hashes: [Int]{}, nested_imports: [ScopedImport]{}, has_code_module: false}
         }
-        words: unit_rest_words(source, only.tokens, only.tables)
         ^demand: empty_core_identifier_demand()
-        collect_core_identifier_demand_with_catalog(only.tokens, only.tables, catalog, ^demand, true)
+        words: collect_words_and_demand_with_catalog(source, only.tokens, only.tables, catalog, ^demand, true)
         ^parsed: entry_mod.parse_unit_threads(lexer.Lexed{tokens: ^^only.tokens, tables: ^^only.tables, diagnostics: ^^diagnostics}, ^source, ^only.line_starts, [Int]{0, tok_count}, threads_mod.compiler_threads_single())!
         ext: extract_nested_scoped_imports(parsed.names, ^parsed.program.items)
         late_hashes: entry_mod.defer_local_names_hashed(^parsed)

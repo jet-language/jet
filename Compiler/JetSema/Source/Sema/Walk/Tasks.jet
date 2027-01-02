@@ -117,19 +117,22 @@ task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
 }
 
 channel_made: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, node: U32) -> Int {
-    count: tables.calls[at].args.len()
-    if tables.calls[at].type_args.len() != 1 || count > 1 { return refuse(^body, 138) }
+    ar: tables.calls[at].args
+    tr: tables.calls[at].type_args
+    count: Int{ar.len}
+    if tr.len != U32{1} || count > 1 { return refuse(^body, 138) }
     program.resolving = true
-    item: type_written(^program, file, names, tables.calls[at].type_args[0])
+    item: type_written(^program, file, names, tables.list_type[Int{tr.start}])
     program.resolving = false
     if item == TYPE_NONE || item == TYPE_UNIT || item == TYPE_ABSENT || item == TYPE_NEVER || view_inside(program, item, 8) { return refuse(^body, 138) }
     first: names_mod.name_find(names, "sender") ?? return refuse(^body, 138)
     second: names_mod.name_find(names, "receiver") ?? return refuse(^body, 138)
     ^room: -1
     if count == 1 {
-        if tables.calls[at].args[0].label == .Val(label) { if names_mod.name_text(names, label.name) != "capacity" { return refuse(^body, 138) } }
-        if tables.calls[at].args[0].spread || tables.calls[at].args[0].mark != None || tables.calls[at].args[0].convention != foundation.AccessConvention.Read { return refuse(^body, 138) }
-        room = expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_INT)
+        a0: Int{ar.start}
+        if tables.list_call_arg[a0].label == .Val(label) { if names_mod.name_text(names, label.name) != "capacity" { return refuse(^body, 138) } }
+        if tables.list_call_arg[a0].spread || tables.list_call_arg[a0].mark != None || tables.list_call_arg[a0].convention != foundation.AccessConvention.Read { return refuse(^body, 138) }
+        room = expr(^body, ^program, file, names, tables, tables.list_call_arg[a0].expr.id, TYPE_INT)
         if room < 0 { return -1 }
         if !fits(program, ^body, tables, room, TYPE_INT) { return refuse(^body, 138) }
         // A written capacity holds at least one value (E0395).
@@ -149,7 +152,9 @@ channel_made: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
 // `{one, other}: expr` and `Point{x, y}: expr`: every field of the record or
 // struct gets a name (or an unnamed local for `_` / `..`).
 statement_parts: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int) -> Int {
-    if !binding_markers_plain(tables.bindings[at].markers, names) || tables.bindings[at].reactive_upgrade || tables.bindings[at].meta != None || tables.bindings[at].is_comptime || tables.bindings[at].ct != None || tables.bindings[at].uninit || tables.bindings[at].arena_view || tables.bindings[at].string_view || tables.bindings[at].ty != None { return refuse(^body, 162) }
+    if tables.bindings[at].extra == U32{0} { return refuse(^body, 162) }
+    ex_idx: Int{tables.bindings[at].extra - U32{1}}
+    if !binding_markers_plain(tables.binding_extras[ex_idx].markers, names) || tables.bindings[at].reactive_upgrade || tables.binding_extras[ex_idx].meta != None || tables.bindings[at].is_comptime || tables.binding_extras[ex_idx].ct != None || tables.bindings[at].uninit || tables.bindings[at].arena_view || tables.bindings[at].string_view || tables.binding_extras[ex_idx].ty != None { return refuse(^body, 162) }
     init: tables.bindings[at].init.id
     body.whole_expr = init
     value: expr(^body, ^program, file, names, tables, init, TYPE_NONE)
@@ -167,7 +172,7 @@ statement_parts: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     mark: body.local_name.len()
     fields: reserve_children(^body, cnt + 1)
     body.list[fields] = U32{value}
-    if tables.bindings[at].pattern == .Val(.Tuple(elements, _)) {
+    if tables.binding_extras[ex_idx].pattern == .Val(.Tuple(elements, _)) {
         if !is_record || elements.len() != cnt { return refuse(^body, 162) }
         takes(^body, value, 162)
         loop (nth, element) in elements {
@@ -190,7 +195,7 @@ statement_parts: fn(body: ^Body, program: ^Program, file: File, names: names_mod
             body.name_at = U32{if element.rename == .Val(rename) { rename.span.start } else { element.span.start }}
             if !local_add(^body, program, file, name, program.field_type[field], if tables.bindings[at].mutable || element.mutable { LOCAL_CHANGEABLE } else { U8{0} }, U32{0}) { return -1 }
         }
-    } else if tables.bindings[at].pattern == .Val(.Struct(type_name, _, elements, rest, _)) {
+    } else if tables.binding_extras[ex_idx].pattern == .Val(.Struct(type_name, _, elements, rest, _)) {
         if is_record || program.external_close { return refuse(^body, 162) }
         decl: decl_written(program, file, names, names_mod.name_text(names, type_name))
         if decl & U32{7} != DECL_TYPE || decl >> 3 != ty { return refuse(^body, 162) }
@@ -404,7 +409,7 @@ task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
                 binding: Int{tables.stmt_a[start]}
                 name: tables.bindings[binding].name
                 read: Int{bare(tables, tail) - tables.expr_base}
-                if binding_plain(tables.bindings[binding], names) && !tables.bindings[binding].mutable && tables.bindings[binding].ty == None && tables.bindings[binding].markers.len() == 0 && name != names_mod.NAME_UNDERSCORE && name.id != U32{0} && body.name_local[Int{name.id}] == U32{0} && file_decl(program, file, name.id) == U32{0} && tables.expr_tag[read] == .Ident && tables.expr_a[read] == name.id { returned_name = name.id }
+                if binding_row_plain(tables, binding, names) && !tables.bindings[binding].mutable && !foundation.ast_binding_row_has_ty(tables, binding) && !foundation.ast_binding_row_has_markers(tables, binding) && name != names_mod.NAME_UNDERSCORE && name.id != U32{0} && body.name_local[Int{name.id}] == U32{0} && file_decl(program, file, name.id) == U32{0} && tables.expr_tag[read] == .Ident && tables.expr_a[read] == name.id { returned_name = name.id }
             }
             if count == 1 || returned_name != U32{0} {
                 inner: if count == 1 { tail } else { tables.bindings[Int{tables.stmt_a[start]}].init.id }

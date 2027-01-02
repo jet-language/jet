@@ -10,6 +10,7 @@ use {
     diagnostics_mod: jet_foundation.diagnostics
     items: jet_foundation.items
     names_mod: jet_foundation.names
+    nodes_mod: jet_foundation.nodes
     payload: jet_lexer.payload
     tokens: jet_lexer.tokens
 }
@@ -742,6 +743,23 @@ drain_scratch_call_args: fn(state: ^State, mark: Int) -> [foundation.CallArg] {
     }
     out.reverse()
     out
+}
+
+// Move `state.scratch_call_args[mark..]` directly into `state.ast[0].list_call_arg`
+// in source order with ZERO temporary `[CallArg]` heap allocation.
+drain_scratch_call_args_to_ast: fn(state: ^State, mark: Int) -> nodes_mod.NodeRange {
+    end: state.scratch_call_args.len()
+    count: end - mark
+    start: U32{state.ast[0].list_call_arg.len()}
+    if count <= 0 { return nodes_mod.NodeRange{start: start, len: U32{0}} }
+    state.ast[0].list_call_arg.try_reserve(count) !! ()
+    empty_arg: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: foundation.ExprNode{id: U32{0}}, span: foundation.Span{start: 0, end: 0}, flags: foundation.CallArgFlags{}, label: None, spread: false}
+    loop i in mark..<end {
+        moved: replace(^state.scratch_call_args[i], empty_arg.copy())
+        state.ast[0].list_call_arg.push(^^moved)
+    }
+    loop state.scratch_call_args.len() > mark { ^_: state.scratch_call_args.pop() }
+    nodes_mod.NodeRange{start: start, len: U32{count}}
 }
 
 // One authored piece of a classic branch chain: an arm's condition and body,

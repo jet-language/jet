@@ -45,13 +45,44 @@ fixed_spelling_table: fn() -> [U8] {
     ^table: [U8]{}
     table.try_reserve(128) !! ()
     loop kind in 0..<128 {
-        ok: (kind >= shared.TOKEN_TRUE && kind <= shared.TOKEN_SHR) || (kind >= shared.TOKEN_DOT && kind <= shared.TOKEN_LBRACKET) || kind == shared.TOKEN_BANG || kind == shared.TOKEN_UNIFIED_ARROW || kind == shared.TOKEN_EQ || (kind >= shared.TOKEN_KW_FN && kind <= shared.TOKEN_KW_MODULE) || (kind >= shared.TOKEN_COLON && kind <= shared.TOKEN_CARET_CARET)
+        ok: !shared.fixed_spelling_text(kind).is_empty()
         table.push(if ok { U8{1} } else { U8{0} })
     }
     table
 }
 
 FIXED_SPELLING_TABLE: #run fixed_spelling_table()
+
+fixed_spelling_hashes: fn() -> [Int] {
+    ^table: [Int]{}
+    table.try_reserve(128) !! ()
+    loop kind in 0..<128 {
+        spelling: shared.fixed_spelling_text(kind)
+        h: if !spelling.is_empty() {
+            raw: spelling.bytes()
+            names.name_hash(raw, 0, raw.len())
+        } else {
+            0
+        }
+        table.push(h)
+    }
+    table
+}
+
+FIXED_SPELLING_HASHES: #run fixed_spelling_hashes()
+
+small_int_name_ids: fn() -> [Int] {
+    comp: names.name_table_compilation()
+    ^table: [Int]{}
+    table.try_reserve(129) !! ()
+    loop v in 0..<129 {
+        id: if names.name_find(comp, "{v}") == .Val(found) { names.name_index(found) } else { 0 }
+        table.push(id)
+    }
+    table
+}
+
+SMALL_INT_NAME_IDS: #run small_int_name_ids()
 
 ascii_ws_table: fn() -> [U8] {
     ^table: [U8]{}
@@ -117,12 +148,19 @@ fixed_spelling_kind: fn(kind: Int) -> Bool {
 }
 
 intern_fixed_spelling: fn(tables: ^shared.TokenTables, kind: Int, source: [U8], start: Int, end: Int, source_len: Int) -> names.Name {
-    cached: tables.spellings[kind]
-    if cached > 0 && names.name_byte_len_of(tables.names, cached) == end - start && end <= source_len {
-        return names.Name{id: U32{cached}}
+    if kind >= 0 && kind < tables.spellings.len() && kind < 128 && FIXED_SPELLING_TABLE[kind] != (U8{0}) && end <= source_len {
+        cached: tables.spellings[kind]
+        if cached > 0 { return names.Name{id: U32{cached}} }
+        if start >= 0 && start < end {
+            text: names.name_intern_bytes_hashed(^tables.names, source, start, end, FIXED_SPELLING_HASHES[kind])
+            tables.spellings[kind] = names.name_index(text)
+            return text
+        }
     }
     text: intern_source(^tables, source, start, end)
-    tables.spellings[kind] = names.name_index(text)
+    if kind >= 0 && kind < tables.spellings.len() && kind < 128 && FIXED_SPELLING_TABLE[kind] != (U8{0}) && end <= source_len {
+        tables.spellings[kind] = names.name_index(text)
+    }
     text
 }
 
@@ -486,12 +524,11 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
     ^tokens: [shared.Token]{}
     reserve_tokens: fact_count + (if emit_terminators { (fact_count >> 2) + 8 } else { 0 })
     tokens.try_reserve(reserve_tokens) !! ()
-    if fact_count > 32 && tables.literals.len() == 0 {
-        tables.literals.try_reserve((fact_count >> 4) + 8) !! ()
-    }
     if fact_count > 32 && tables.int_literals.len() == 0 {
         tables.int_literals.try_reserve((fact_count >> 3) + 8) !! ()
     }
+    spellings_len: tables.spellings.len()
+    has_wk_prefix: tables.names.prefix_count == names.NAME_WELL_KNOWN_COUNT && tables.global_mask == 0
     ^diagnostics: [foundation.Diagnostic]{}
     ^cursor: from
     ^index: 0
@@ -604,7 +641,19 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
         if {
             taken -> {}
             kind >= 0 && kind < 128 && FIXED_SPELLING_TABLE[kind] != (U8{0}) -> {
-                text: intern_fixed_spelling(^tables, kind, source, start, end, source_len)
+                ^cached: -1
+                if kind < spellings_len && end <= source_len {
+                    #Raw("0 <= kind < spellings_len == tables.spellings.len()") {
+                        #Unchecked(bounds) {
+                            cached = tables.spellings[kind]
+                        }
+                    }
+                }
+                text: if cached > 0 {
+                    names.Name{id: U32{cached}}
+                } else {
+                    intern_fixed_spelling(^tables, kind, source, start, end, source_len)
+                }
                 if kind == shared.TOKEN_HASH {
                     preintern_marker_paths(source, facts, index, fact_count, ^tables)
                 } else if kind == shared.TOKEN_PIPE_GT {
@@ -631,21 +680,42 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
                 tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
             kind == shared.TOKEN_INT -> {
-                bounded_end: if end > source_len { source_len } else { end }
-                text: if start >= 0 && start < bounded_end { names.name_intern_bytes(^tables.names, source, start, bounded_end) } else { names.name_empty() }
-                if end > start && end <= source_len {
-                    if parse_integer_bytes(source, start, end) == .Val(parsed_int) {
+                if start >= 0 && end > start && end <= source_len {
+                    len: end - start
+                    if len == 1 && source[start] >= (U8{48}) && source[start] <= (U8{57}) {
+                        parsed_int: Int{source[start] - (U8{48})}
+                        cached_id: if has_wk_prefix { SMALL_INT_NAME_IDS[parsed_int] } else { 0 }
+                        text: if cached_id > 0 { names.Name{id: U32{cached_id}} } else { names.name_intern_bytes(^tables.names, source, start, end) }
+                        int_idx: tables.int_literals.len()
+                        tables.int_literals.push(parsed_int)
+                        tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -(int_idx + 3)})
+                    } else if parse_integer_bytes(source, start, end) == .Val(parsed_int) {
+                        ^cached_id: 0
+                        if has_wk_prefix && parsed_int >= 10 && parsed_int <= 128 && ((len == 2 && parsed_int <= 99) || (len == 3 && parsed_int >= 100)) {
+                            cached_id = SMALL_INT_NAME_IDS[parsed_int]
+                        }
+                        text: if cached_id > 0 { names.Name{id: U32{cached_id}} } else { names.name_intern_bytes(^tables.names, source, start, end) }
                         int_idx: tables.int_literals.len()
                         tables.int_literals.push(parsed_int)
                         tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -(int_idx + 3)})
                     } else {
+                        text: names.name_intern_bytes(^tables.names, source, start, end)
                         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
                         tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: number.decoded, literal: number.literal})
                     }
                 } else {
+                    bounded_end: if end > source_len { source_len } else { end }
+                    text: if start >= 0 && start < bounded_end { names.name_intern_bytes(^tables.names, source, start, bounded_end) } else { names.name_empty() }
                     number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
                     tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: number.decoded, literal: number.literal})
                 }
+            }
+            kind == shared.TOKEN_STRING && (flags & shared.FACT_PLAIN_STR_OK) != 0 && start >= 0 && end >= start + 2 && end <= source_len -> {
+                text: names.name_intern_bytes(^tables.names, source, start, end)
+                c_start: start + 1
+                c_end: end - 1
+                decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
+                tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: decoded_name, literal: -2})
             }
             kind == shared.TOKEN_LINE_COMMENT -> {
                 // Only doc comments (`///`, `//!`) carry token text payloads;
@@ -1832,25 +1902,7 @@ for: fn(kind: Int, source: [U8], facts: [shared.RawFact], index: Int, text: name
             c_start: start + 1
             c_end: end - 1
             decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
-            return {
-                decoded: decoded_name,
-                keep: true,
-                literal: literal_row(
-                    ^tables,
-                    text_literal(
-                        0,
-                        [shared.StringPart]{
-                            shared.StringPart{
-                                kind: shared.STRING_PART_TEXT,
-                                span: foundation.Span{start: c_start, end: c_end},
-                                text: decoded_name,
-                                byte: 0,
-                                tokens: [shared.Token]{},
-                            },
-                        },
-                    ),
-                ),
-            }
+            return {decoded: decoded_name, keep: true, literal: -2}
         }
         triple: end - start >= 6 && source[start] == (U8{34}) && source[start + 1] == (U8{34}) && source[start + 2] == (U8{34})
         if triple && shared.raw_foreign_body_at(source, facts, index) {
@@ -1895,25 +1947,7 @@ for: fn(kind: Int, source: [U8], facts: [shared.RawFact], index: Int, text: name
             }
             if scan_at == c_end {
                 decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
-                return {
-                    decoded: decoded_name,
-                    keep: true,
-                    literal: literal_row(
-                        ^tables,
-                        text_literal(
-                            0,
-                            [shared.StringPart]{
-                                shared.StringPart{
-                                    kind: shared.STRING_PART_TEXT,
-                                    span: foundation.Span{start: c_start, end: c_end},
-                                    text: decoded_name,
-                                    byte: 0,
-                                    tokens: [shared.Token]{},
-                                },
-                            },
-                        ),
-                    ),
-                }
+                return {decoded: decoded_name, keep: true, literal: -2}
             }
         }
         ^unreported: [shared.TextEscape]{}
@@ -1922,6 +1956,25 @@ for: fn(kind: Int, source: [U8], facts: [shared.RawFact], index: Int, text: name
         return {decoded: names.name_intern(^tables.names, decoded.decoded), keep: true, literal: literal_row(^tables, text_literal(decoded.interpolations, ^^decoded.parts))}
     }
     if kind == shared.TOKEN_RAW_STRING {
+        if start >= 0 && end >= start + 2 && end <= source.len() && source[start] == (U8{96}) && source[start + 1] != (U8{96}) {
+            c_start: start + 1
+            c_end: end - 1
+            ^padded: false
+            if c_end > c_start + 1 && source[c_start] == (U8{32}) && source[c_end - 1] == (U8{32}) {
+                ^cursor: c_start
+                loop cursor < c_end {
+                    if source[cursor] != (U8{32}) {
+                        padded = true
+                        break
+                    }
+                    cursor += 1
+                }
+            }
+            if !padded {
+                decoded_name: if c_end > c_start { names.name_intern_bytes(^tables.names, source, c_start, c_end) } else { names.name_empty() }
+                return {decoded: decoded_name, keep: true, literal: -2}
+            }
+        }
         raw: decode_raw_string_bytes(source, start, end, ^tables)
         return {decoded: raw.decoded, keep: true, literal: literal_row(^tables, text_literal(0, ^^raw.parts))}
     }

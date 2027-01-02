@@ -1093,15 +1093,19 @@ ast_copy_expr: fn(src: common.ASTTables, own: common.ASTTables, node: common.Exp
         }
         .Call -> {
             owned_here: own.expr_tag.len() > 0 && node.id >= own.expr_base && Int{node.id - own.expr_base} < own.expr_tag.len()
-            c0: if owned_here {
+            if owned_here {
                 row: Int{node.id - own.expr_base}
-                ast_copy_call(src, own, own.calls[Int{own.expr_a[row]}], ^dst)
+                fc: own.calls[Int{own.expr_a[row]}]
+                c_types: own.list_type[Int{fc.type_args.start}..<Int{fc.type_args.start + fc.type_args.len}].copy()
+                c_args: [loop i in Int{fc.args.start}..<Int{fc.args.start + fc.args.len} { ast_copy_call_arg(src, own, own.list_call_arg[i], ^dst) }]
+                common.ast_add_expr_call_flat(^dst, fc.name, fc.name_span, ^^c_types, ^^c_args, own.expr_fact_id[row])
             } else {
                 row: Int{node.id - src.expr_base}
-                ast_copy_call(src, own, src.calls[Int{src.expr_a[row]}], ^dst)
+                fc: src.calls[Int{src.expr_a[row]}]
+                c_types: src.list_type[Int{fc.type_args.start}..<Int{fc.type_args.start + fc.type_args.len}].copy()
+                c_args: [loop i in Int{fc.args.start}..<Int{fc.args.start + fc.args.len} { ast_copy_call_arg(src, own, src.list_call_arg[i], ^dst) }]
+                common.ast_add_expr_call_flat(^dst, fc.name, fc.name_span, ^^c_types, ^^c_args, src.expr_fact_id[row])
             }
-            c1: if owned_here { common.ast_expr_id(own, node) } else { common.ast_expr_id(src, node) }
-            common.ast_add_expr_call(^dst, c0, c1)
         }
         .Unary -> {
             v: common.ast_over_expr_unary(src, own, node)
@@ -1775,7 +1779,7 @@ ast_expr_equal: fn(t1: common.ASTTables, a: common.ExprNode, t2: common.ASTTable
         .Call -> {
             ra: Int{a.id - t1.expr_base}
             rb: Int{b.id - t2.expr_base}
-            if !(ast_equal_call(t1, t1.calls[Int{t1.expr_a[ra]}], t2, t2.calls[Int{t2.expr_a[rb]}])) { return false }
+            if !(ast_equal_flat_call(t1, Int{t1.expr_a[ra]}, t2, Int{t2.expr_a[rb]})) { return false }
             true
         }
         .Unary -> {
@@ -2596,7 +2600,7 @@ ast_stmt_debug: fn(t: common.ASTTables, node: common.StmtNode) -> String {
         }
         .Switch -> {
             v: common.ast_stmt_switch(t, node)
-            "Switch {{ subject: {v.subject:Debug}, arms: {common.ast_view_owned(v.arms):Debug}, else_body: {ast_list_owned(v.else_body):Debug}, span: {v.span:Debug} }}"
+            "Switch {{ subject: {v.subject:Debug}, arms: {v.arms:Debug}, else_body: {ast_list_owned(v.else_body):Debug}, span: {v.span:Debug} }}"
         }
         .Jump -> {
             v: common.ast_stmt_jump(t, node)
@@ -2624,7 +2628,7 @@ ast_stmt_debug: fn(t: common.ASTTables, node: common.StmtNode) -> String {
         }
         .ComptimeSwitch -> {
             v: common.ast_stmt_comptime_switch(t, node)
-            "ComptimeSwitch {{ subject: {v.subject:Debug}, arms: {common.ast_view_owned(v.arms):Debug}, else_body: {ast_list_owned(v.else_body):Debug}, span: {v.span:Debug} }}"
+            "ComptimeSwitch {{ subject: {v.subject:Debug}, arms: {v.arms:Debug}, else_body: {ast_list_owned(v.else_body):Debug}, span: {v.span:Debug} }}"
         }
         .ComptimeBlock -> {
             v: common.ast_stmt_comptime_block(t, node)
@@ -2966,8 +2970,10 @@ ast_copy_expr_pair: fn(src: common.ASTTables, own: common.ASTTables, pair: commo
 
 ast_copy_call_arg_flags: fn(src: common.ASTTables, own: common.ASTTables, flags: common.CallArgFlags, dst: ^common.ASTTables) -> common.CallArgFlags {
     ^out: flags.copy()
-    if flags.template_items == .Val(items) {
-        out.template_items = Val([loop item in items { ast_copy_derive_body_item(src, own, item, ^dst) }])
+    if flags.rare.len() > 0 {
+        if flags.rare[0].template_items == .Val(items) {
+            out.rare[0].template_items = Val([loop item in items { ast_copy_derive_body_item(src, own, item, ^dst) }])
+        }
     }
     out
 }
@@ -3655,6 +3661,19 @@ ast_equal_call: fn(t1: common.ASTTables, a: common.Call, t2: common.ASTTables, b
     true
 }
 
+ast_equal_flat_call: fn(t1: common.ASTTables, row_a: Int, t2: common.ASTTables, row_b: Int) -> Bool {
+    a: t1.calls[row_a]
+    b: t2.calls[row_b]
+    if a.name != b.name || a.name_span != b.name_span || a.type_args.len != b.type_args.len || a.args.len != b.args.len { return false }
+    loop i in 0..<Int{a.type_args.len} {
+        if t1.list_type[Int{a.type_args.start} + i] != t2.list_type[Int{b.type_args.start} + i] { return false }
+    }
+    loop i in 0..<Int{a.args.len} {
+        if !ast_equal_call_arg(t1, t1.list_call_arg[Int{a.args.start} + i], t2, t2.list_call_arg[Int{b.args.start} + i]) { return false }
+    }
+    true
+}
+
 ast_equal_expr_field: fn(t1: common.ASTTables, a: common.ExprField, t2: common.ASTTables, b: common.ExprField) -> Bool {
     a.name == b.name && a.name_span == b.name_span && ast_expr_equal(t1, a.value, t2, b.value)
 }
@@ -3962,6 +3981,7 @@ ASTTableOffsets: struct {
     lambdas: U32{U32{0}},
     ct_values: U32{U32{0}},
     bindings: U32{U32{0}},
+    binding_extras: U32{U32{0}},
     loop_heads: U32{U32{0}},
     marked_kinds: U32{U32{0}},
     markers: U32{U32{0}},
@@ -4009,6 +4029,7 @@ ast_table_offsets_add: fn(totals: ^ASTTableOffsets, t: common.ASTTables) {
     totals.lambdas = totals.lambdas + U32{t.lambdas.len()}
     totals.ct_values = totals.ct_values + U32{t.ct_values.len()}
     totals.bindings = totals.bindings + U32{t.bindings.len()}
+    totals.binding_extras = totals.binding_extras + U32{t.binding_extras.len()}
     totals.loop_heads = totals.loop_heads + U32{t.loop_heads.len()}
     totals.marked_kinds = totals.marked_kinds + U32{t.marked_kinds.len()}
     totals.markers = totals.markers + U32{t.markers.len()}
@@ -4072,6 +4093,7 @@ ast_tables_reserve_more: fn(t: ^common.ASTTables, more: ASTTableOffsets) {
     if more.lambdas > U32{0} { t.lambdas.try_reserve(Int{more.lambdas}) !! () }
     if more.ct_values > U32{0} { t.ct_values.try_reserve(Int{more.ct_values}) !! () }
     if more.bindings > U32{0} { t.bindings.try_reserve(Int{more.bindings}) !! () }
+    if more.binding_extras > U32{0} { t.binding_extras.try_reserve(Int{more.binding_extras}) !! () }
     if more.loop_heads > U32{0} { t.loop_heads.try_reserve(Int{more.loop_heads}) !! () }
     if more.marked_kinds > U32{0} { t.marked_kinds.try_reserve(Int{more.marked_kinds}) !! () }
     if more.markers > U32{0} { t.markers.try_reserve(Int{more.markers}) !! () }
@@ -4134,8 +4156,10 @@ priv reloc_str_part: fn(part: ^common.StrPart, eo: U32) {
 
 priv reloc_call_arg: fn(arg: ^common.CallArg, eo: U32, so: U32, po: U32) {
     arg.expr = reloc_expr(arg.expr, eo)
-    if arg.flags.template_items.in_place() == .Val(items) {
-        loop i in 0..<items.len() { reloc_derive_body_item(^items[i], eo, so, po) }
+    if arg.flags.rare.len() > 0 {
+        if arg.flags.rare[0].template_items.in_place() == .Val(items) {
+            loop i in 0..<items.len() { reloc_derive_body_item(^items[i], eo, so, po) }
+        }
     }
 }
 
@@ -4254,6 +4278,18 @@ priv reloc_binding: fn(binding: ^common.Binding, eo: U32, so: U32, po: U32) {
     }
     binding.init = reloc_expr(binding.init, eo)
     reloc_opt_ct_value(^binding.ct, eo, so)
+}
+
+priv reloc_binding_extra: fn(ex: ^common.BindingExtra, eo: U32, so: U32, po: U32) {
+    reloc_markers(^ex.markers, eo, so)
+    reloc_opt_meta_attr(^ex.meta, eo)
+    if ex.pattern.in_place() == .Val(bp) {
+        if bp.in_place() == .Refutable(pattern, fallback, _, _) {
+            pattern = reloc_pattern(pattern, po)
+            reloc_or_fallback(^fallback, eo, so, po)
+        }
+    }
+    reloc_opt_ct_value(^ex.ct, eo, so)
 }
 
 priv reloc_for_kind: fn(kind: ^common.ForKind, eo: U32) {
@@ -4852,7 +4888,7 @@ priv ast_tables_relocate_in_place: fn(tables: ^common.ASTTables, off: ASTTableOf
     }
     loop i in 0..<tables.list_switch_arm.len() {
         tables.list_switch_arm[i].cond = reloc_expr(tables.list_switch_arm[i].cond, eo)
-        reloc_stmt_list(^tables.list_switch_arm[i].body, so)
+        tables.list_switch_arm[i].body.start = tables.list_switch_arm[i].body.start + off.list_stmt
     }
     loop i in 0..<tables.list_pat_slot.len() { reloc_pat_slot(^tables.list_pat_slot[i], eo, po) }
     loop i in 0..<tables.list_struct_pat_field.len() { reloc_struct_pat_field(^tables.list_struct_pat_field[i], eo, po) }
@@ -4860,12 +4896,19 @@ priv ast_tables_relocate_in_place: fn(tables: ^common.ASTTables, off: ASTTableOf
         tables.list_map_pat_entry[i].key = reloc_expr(tables.list_map_pat_entry[i].key, eo)
         reloc_pat_slot(^tables.list_map_pat_entry[i].slot, eo, po)
     }
-    loop i in 0..<tables.calls.len() { reloc_call(^tables.calls[i], eo, so, po) }
+    loop i in 0..<tables.calls.len() {
+        tables.calls[i].type_args.start = tables.calls[i].type_args.start + off.list_type
+        tables.calls[i].args.start = tables.calls[i].args.start + off.list_call_arg
+    }
     loop i in 0..<tables.typed_lit_bodies.len() { reloc_typed_lit_body(^tables.typed_lit_bodies[i], eo) }
     loop i in 0..<tables.or_fallbacks.len() { reloc_or_fallback(^tables.or_fallbacks[i], eo, so, po) }
     loop i in 0..<tables.lambdas.len() { reloc_lambda(^tables.lambdas[i], eo, so) }
     loop i in 0..<tables.ct_values.len() { reloc_ct_value(^tables.ct_values[i], eo, so) }
-    loop i in 0..<tables.bindings.len() { reloc_binding(^tables.bindings[i], eo, so, po) }
+    loop i in 0..<tables.bindings.len() {
+        tables.bindings[i].init = reloc_expr(tables.bindings[i].init, eo)
+        tables.bindings[i].extra = reloc_opt_word(tables.bindings[i].extra, off.binding_extras)
+    }
+    loop i in 0..<tables.binding_extras.len() { reloc_binding_extra(^tables.binding_extras[i], eo, so, po) }
     loop i in 0..<tables.loop_heads.len() { reloc_loop_head(^tables.loop_heads[i], eo, so, po) }
     loop i in 0..<tables.marked_kinds.len() { reloc_marked_kind(^tables.marked_kinds[i], eo, so) }
     loop i in 0..<tables.markers.len() { reloc_marker(^tables.markers[i], eo, so) }
@@ -4917,6 +4960,7 @@ ast_tables_merge_relocate: fn(
         lambdas: U32{dst.lambdas.len()},
         ct_values: U32{dst.ct_values.len()},
         bindings: U32{dst.bindings.len()},
+        binding_extras: U32{dst.binding_extras.len()},
         loop_heads: U32{dst.loop_heads.len()},
         marked_kinds: U32{dst.marked_kinds.len()},
         markers: U32{dst.markers.len()},
@@ -4962,19 +5006,20 @@ ast_tables_merge_relocate: fn(
     common.compiler_transfer_rows<common.EnumLitArg>(^dst.list_enum_lit_arg, ^src_program.tables.list_enum_lit_arg)
     common.compiler_transfer_rows<common.TupleField>(^dst.list_tuple_field, ^src_program.tables.list_tuple_field)
     common.compiler_transfer_rows<common.PipeStep>(^dst.list_pipe_step, ^src_program.tables.list_pipe_step)
-    common.compiler_transfer_rows<common.SwitchArm>(^dst.list_switch_arm, ^src_program.tables.list_switch_arm)
+    common.compiler_transfer_rows<common.FlatSwitchArm>(^dst.list_switch_arm, ^src_program.tables.list_switch_arm)
     common.compiler_transfer_rows<common.NamedSpan>(^dst.list_named_span, ^src_program.tables.list_named_span)
     common.compiler_transfer_rows<common.PatSlot>(^dst.list_pat_slot, ^src_program.tables.list_pat_slot)
     common.compiler_transfer_rows<common.StructPatField>(^dst.list_struct_pat_field, ^src_program.tables.list_struct_pat_field)
     common.compiler_transfer_rows<common.MapPatEntry>(^dst.list_map_pat_entry, ^src_program.tables.list_map_pat_entry)
     common.compiler_transfer_rows<common.IndexKind>(^dst.index_kinds, ^src_program.tables.index_kinds)
-    common.compiler_transfer_rows<common.Call>(^dst.calls, ^src_program.tables.calls)
+    common.compiler_transfer_rows<common.FlatCall>(^dst.calls, ^src_program.tables.calls)
     common.compiler_transfer_rows<common.TypedLitBody>(^dst.typed_lit_bodies, ^src_program.tables.typed_lit_bodies)
     common.compiler_transfer_rows<common.TryConvert>(^dst.try_converts, ^src_program.tables.try_converts)
     common.compiler_transfer_rows<common.OrFallback>(^dst.or_fallbacks, ^src_program.tables.or_fallbacks)
     common.compiler_transfer_rows<common.Lambda>(^dst.lambdas, ^src_program.tables.lambdas)
     common.compiler_transfer_rows<common.CtValue>(^dst.ct_values, ^src_program.tables.ct_values)
-    common.compiler_transfer_rows<common.Binding>(^dst.bindings, ^src_program.tables.bindings)
+    common.compiler_transfer_rows<common.FlatBinding>(^dst.bindings, ^src_program.tables.bindings)
+    common.compiler_transfer_rows<common.BindingExtra>(^dst.binding_extras, ^src_program.tables.binding_extras)
     common.compiler_transfer_rows<common.LoopHead>(^dst.loop_heads, ^src_program.tables.loop_heads)
     common.compiler_transfer_rows<common.MarkedKind>(^dst.marked_kinds, ^src_program.tables.marked_kinds)
     common.compiler_transfer_rows<common.Marker>(^dst.markers, ^src_program.tables.markers)
@@ -5223,7 +5268,28 @@ ast_expr_call: fn(tables: ASTTables, node: ExprNode) -> ExprCallView {
     row: Int{node.id - tables.expr_base}
     if tables.expr_tag[row] != .Call { ast_view_kind_mismatch("ast_expr_call", "Call") }
     w0: tables.expr_a[row]
-    ExprCallView{call: tables.calls[Int{w0}].copy(), id: tables.expr_fact_id[row]}
+    ExprCallView{call: ast_call_row_materialize(tables, Int{w0}), id: tables.expr_fact_id[row]}
+}
+
+ExprCallFlatView: struct {
+    name: names_mod.Name,
+    name_span: Span,
+    type_args: View<Type>,
+    args: View<CallArg>,
+    id: Int,
+}
+
+ast_expr_call_flat: fn(tables: ASTTables, node: ExprNode) -> ExprCallFlatView from tables {
+    row: Int{node.id - tables.expr_base}
+    if tables.expr_tag[row] != .Call { ast_view_kind_mismatch("ast_expr_call_flat", "Call") }
+    fc: tables.calls[Int{tables.expr_a[row]}]
+    ExprCallFlatView{
+        name: fc.name,
+        name_span: fc.name_span,
+        type_args: tables.list_type[Int{fc.type_args.start}..<Int{fc.type_args.start + fc.type_args.len}],
+        args: tables.list_call_arg[Int{fc.args.start}..<Int{fc.args.start + fc.args.len}],
+        id: tables.expr_fact_id[row],
+    }
 }
 
 ExprUnaryView: struct {
@@ -5739,7 +5805,7 @@ ast_stmt_val: fn(tables: ASTTables, node: StmtNode) -> StmtValView {
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .Val { ast_view_kind_mismatch("ast_stmt_val", "Val") }
     w0: tables.stmt_a[row]
-    StmtValView{binding: tables.bindings[Int{w0}].copy()}
+    StmtValView{binding: ast_binding_row_materialize(tables, Int{w0})}
 }
 
 StmtAssignView: struct {
@@ -5770,7 +5836,7 @@ ast_stmt_return: fn(tables: ASTTables, node: StmtNode) -> StmtReturnView {
 
 StmtSwitchView: struct {
     subject: ExprNode,
-    arms: View<SwitchArm>,
+    arms: [SwitchArm],
     else_body: View<StmtNode>?,
     span: Span,
 }
@@ -5779,7 +5845,21 @@ ast_stmt_switch: fn(tables: ASTTables, node: StmtNode) -> StmtSwitchView from ta
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .Switch { ast_view_kind_mismatch("ast_stmt_switch", "Switch") }
     base: Int{tables.stmt_a[row]}
-    StmtSwitchView{subject: ExprNode{id: tables.extra[base + 0]}, arms: tables.list_switch_arm[Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]}], else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
+    StmtSwitchView{subject: ExprNode{id: tables.extra[base + 0]}, arms: ast_switch_arms_materialize(tables, tables.extra[base + 1], tables.extra[base + 2]), else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
+}
+
+StmtSwitchFlatView: struct {
+    subject: ExprNode,
+    arms: View<FlatSwitchArm>,
+    else_body: View<StmtNode>?,
+    span: Span,
+}
+
+ast_stmt_switch_flat: fn(tables: ASTTables, node: StmtNode) -> StmtSwitchFlatView from tables {
+    row: Int{node.id - tables.stmt_base}
+    if tables.stmt_tag[row] != .Switch { ast_view_kind_mismatch("ast_stmt_switch_flat", "Switch") }
+    base: Int{tables.stmt_a[row]}
+    StmtSwitchFlatView{subject: ExprNode{id: tables.extra[base + 0]}, arms: tables.list_switch_arm[Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]}], else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
 }
 
 StmtJumpView: struct {
@@ -5873,7 +5953,7 @@ ast_stmt_comptime_if: fn(tables: ASTTables, node: StmtNode) -> StmtComptimeIfVie
 
 StmtComptimeSwitchView: struct {
     subject: ExprNode,
-    arms: View<SwitchArm>,
+    arms: [SwitchArm],
     else_body: View<StmtNode>?,
     span: Span,
 }
@@ -5882,7 +5962,14 @@ ast_stmt_comptime_switch: fn(tables: ASTTables, node: StmtNode) -> StmtComptimeS
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .ComptimeSwitch { ast_view_kind_mismatch("ast_stmt_comptime_switch", "ComptimeSwitch") }
     base: Int{tables.stmt_a[row]}
-    StmtComptimeSwitchView{subject: ExprNode{id: tables.extra[base + 0]}, arms: tables.list_switch_arm[Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]}], else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
+    StmtComptimeSwitchView{subject: ExprNode{id: tables.extra[base + 0]}, arms: ast_switch_arms_materialize(tables, tables.extra[base + 1], tables.extra[base + 2]), else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
+}
+
+ast_stmt_comptime_switch_flat: fn(tables: ASTTables, node: StmtNode) -> StmtSwitchFlatView from tables {
+    row: Int{node.id - tables.stmt_base}
+    if tables.stmt_tag[row] != .ComptimeSwitch { ast_view_kind_mismatch("ast_stmt_comptime_switch_flat", "ComptimeSwitch") }
+    base: Int{tables.stmt_a[row]}
+    StmtSwitchFlatView{subject: ExprNode{id: tables.extra[base + 0]}, arms: tables.list_switch_arm[Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]}], else_body: if tables.extra[base + 3] == AST_NO_RANGE { None } else { Val(tables.list_stmt[Int{tables.extra[base + 3]}..<Int{tables.extra[base + 3] + tables.extra[base + 4]}]) }, span: Span{start: Int{tables.extra[base + 5]}, end: Int{tables.extra[base + 6]}}}
 }
 
 StmtComptimeBlockView: struct {
@@ -6126,6 +6213,54 @@ ast_add_expr_call: fn(tables: ^ASTTables, call: ^^Call, id: Int) -> ExprNode {
     node_span: call.name_span
     w0: ast_push_call(^tables, call)
     ast_push_expr_row(^tables, ASTExprKind.Call, node_span, id, w0, U32{0})
+}
+
+ast_add_expr_call_flat: fn(tables: ^ASTTables, name: names_mod.Name, name_span: Span, type_args: ^^[Type], args: ^^[CallArg], id: Int) -> ExprNode {
+    tr: ast_push_list_type(^tables, type_args)
+    ar: ast_push_list_call_arg(^tables, args)
+    w0: ast_push_call_flat(^tables, name, name_span, tr, ar)
+    ast_push_expr_row(^tables, ASTExprKind.Call, name_span, id, w0, U32{0})
+}
+
+ast_add_stmt_val_plain: fn(tables: ^ASTTables, name: names_mod.Name, name_span: Span, mutable: Bool, init: ExprNode, sigil_span: Span?) -> StmtNode {
+    w0: ast_push_binding_plain(^tables, name, name_span, mutable, init, sigil_span)
+    ast_push_stmt_row(^tables, ASTStmtKind.Val, w0, U32{0})
+}
+
+ast_add_stmt_switch_flat: fn(tables: ^ASTTables, subject: ExprNode, arms: ^^[FlatSwitchArm], else_body: ^^[StmtNode]?, span: Span) -> StmtNode {
+    r1: ast_push_list_switch_arm_flat(^tables, arms)
+    r2: ast_push_opt_list_stmt(^tables, else_body)
+    w0: subject.id
+    w1: r1.start
+    w2: r1.len
+    w3: r2.start
+    w4: r2.len
+    w5: ast_enc_span_start(span)
+    w6: ast_enc_span_end(span)
+    extra_base: U32{tables.extra.len()}
+    tables.extra.push(w0)
+    tables.extra.push(w1)
+    tables.extra.push(w2)
+    tables.extra.push(w3)
+    tables.extra.push(w4)
+    tables.extra.push(w5)
+    tables.extra.push(w6)
+    ast_push_stmt_row(^tables, ASTStmtKind.Switch, extra_base, U32{7})
+}
+
+ast_add_expr_method_call_ranges: fn(tables: ^ASTTables, receiver: ExprNode, method: names_mod.Name, method_span: Span, owner_type_args: ^^[Type], type_args: ^^[Type], args_start: U32, args_len: U32, id: Int) -> ExprNode {
+    r3: ast_push_list_type(^tables, owner_type_args)
+    r4: ast_push_list_type(^tables, type_args)
+    extra_base: U32{tables.extra.len()}
+    tables.extra.push(receiver.id)
+    tables.extra.push(method.id)
+    tables.extra.push(r3.start)
+    tables.extra.push(r3.len)
+    tables.extra.push(r4.start)
+    tables.extra.push(r4.len)
+    tables.extra.push(args_start)
+    tables.extra.push(args_len)
+    ast_push_expr_row(^tables, ASTExprKind.MethodCall, method_span, id, extra_base, U32{8})
 }
 
 ast_add_expr_method_call: fn(tables: ^ASTTables, receiver: ExprNode, method: names_mod.Name, method_span: Span, owner_type_args: ^^[Type], type_args: ^^[Type], args: ^^[CallArg], id: Int) -> ExprNode {

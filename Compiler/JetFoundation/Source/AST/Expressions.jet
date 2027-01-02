@@ -42,24 +42,8 @@ CallMark: struct {
 }
 
 // The flags of an argument no pass has marked. A constant, so every argument
-// built with it borrows one static box instead of allocating its own.
-AST_EMPTY_CALL_ARG_FLAGS: common.CallArgFlags{
-    owned_last_use: false,
-    shared_access_desugar: false,
-    template_items: None,
-    c_callback_symbol: false,
-    c_callback_function_key: None,
-    c_callback_managed: false,
-    c_callback_plan_digest: None,
-    c_callback_identity: None,
-    trusted_html: false,
-    source_index: None,
-    binder_slot: None,
-    binder_label: None,
-    binder_refs: [common.BinderRef]{},
-    binder_site: None,
-    authority_boundary: false,
-}
+// built with it borrows one static empty struct instead of allocating.
+AST_EMPTY_CALL_ARG_FLAGS: common.CallArgFlags{}
 
 ast_empty_lambda_meta: fn() -> common.LambdaMeta {
     common.LambdaMeta{
@@ -314,22 +298,32 @@ CallLabel: struct {
     span: Span,
 }
 
+// Rare auxiliary flags for a `CallArg`. Stored in `CallArgFlags.rare`
+// (0 elements for 99.99% of arguments -> zero heap allocation and zero
+// String/List copy/drop overhead per CallArg).
+CallArgRareFlags: struct {
+    template_items: [DeriveBodyItem]?{None},
+    c_callback_function_key: String?{None},
+    c_callback_plan_digest: String?{None},
+    c_callback_identity: String?{None},
+    source_index: Int?{None},
+    binder_slot: Int?{None},
+    binder_label: String?{None},
+    binder_refs: [BinderRef]{[BinderRef]{}},
+    binder_site: Int?{None},
+    // The span of a written `name.move()` argument before call checking
+    // unwraps it to its bare place, so call-mark checking can refuse
+    // whole-name `name.move()` into a `^^` parameter (E0225).
+    written_move_span: Span?{None},
+}
+
 CallArgFlags: struct {
-    owned_last_use: Bool,
-    shared_access_desugar: Bool,
-    template_items: [DeriveBodyItem]?,
-    c_callback_symbol: Bool,
-    c_callback_function_key: String?,
-    c_callback_managed: Bool,
-    c_callback_plan_digest: String?,
-    c_callback_identity: String?,
-    trusted_html: Bool,
-    source_index: Int?,
-    binder_slot: Int?,
-    binder_label: String?,
-    binder_refs: [BinderRef],
-    binder_site: Int?,
-    authority_boundary: Bool,
+    owned_last_use: Bool{false},
+    shared_access_desugar: Bool{false},
+    c_callback_symbol: Bool{false},
+    c_callback_managed: Bool{false},
+    trusted_html: Bool{false},
+    authority_boundary: Bool{false},
     // The operand of `Shared{<expr>}`: its Move convention is the cell's own
     // ownership, not a written `.move()`, so a bare name there is an unmarked
     // owning position (Calls/Static.jet).
@@ -337,10 +331,122 @@ CallArgFlags: struct {
     // A default the parameter writes `Type{#run value}`, which this call
     // computes while building (Calls/Checking.jet).
     run_default: Bool{false},
-    // The span of a written `name.move()` argument before call checking
-    // unwraps it to its bare place, so call-mark checking can refuse
-    // whole-name `name.move()` into a `^^` parameter (E0225).
-    written_move_span: Span?{None},
+    // Rare auxiliary flags (0 elements for 99.99% of call arguments).
+    rare: [CallArgRareFlags]{[CallArgRareFlags]{}},
+}
+
+#Inline(Always) call_arg_flags_has_rare: fn(flags: CallArgFlags) -> Bool { flags.rare.len() > 0 }
+
+#Inline(Always) call_arg_flags_has_template_items: fn(flags: CallArgFlags) -> Bool {
+    flags.rare.len() > 0 && flags.rare[0].template_items != None
+}
+
+#Inline(Always) call_arg_flags_template_items: fn(flags: CallArgFlags) -> [DeriveBodyItem]? {
+    if flags.rare.len() > 0 { flags.rare[0].template_items.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_c_callback_function_key: fn(flags: CallArgFlags) -> String? {
+    if flags.rare.len() > 0 { flags.rare[0].c_callback_function_key.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_c_callback_plan_digest: fn(flags: CallArgFlags) -> String? {
+    if flags.rare.len() > 0 { flags.rare[0].c_callback_plan_digest.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_c_callback_identity: fn(flags: CallArgFlags) -> String? {
+    if flags.rare.len() > 0 { flags.rare[0].c_callback_identity.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_source_index: fn(flags: CallArgFlags) -> Int? {
+    if flags.rare.len() > 0 { flags.rare[0].source_index.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_binder_slot: fn(flags: CallArgFlags) -> Int? {
+    if flags.rare.len() > 0 { flags.rare[0].binder_slot.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_binder_label: fn(flags: CallArgFlags) -> String? {
+    if flags.rare.len() > 0 { flags.rare[0].binder_label.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_binder_refs_len: fn(flags: CallArgFlags) -> Int {
+    if flags.rare.len() > 0 { flags.rare[0].binder_refs.len() } else { 0 }
+}
+
+#Inline(Always) call_arg_flags_binder_refs: fn(flags: CallArgFlags) -> [BinderRef] {
+    if flags.rare.len() > 0 { flags.rare[0].binder_refs.copy() } else { [BinderRef]{} }
+}
+
+#Inline(Always) call_arg_flags_binder_site: fn(flags: CallArgFlags) -> Int? {
+    if flags.rare.len() > 0 { flags.rare[0].binder_site.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_written_move_span: fn(flags: CallArgFlags) -> Span? {
+    if flags.rare.len() > 0 { flags.rare[0].written_move_span.copy() } else { None }
+}
+
+#Inline(Always) call_arg_flags_ensure_rare: fn(flags: ^CallArgFlags) {
+    if flags.rare.len() == 0 { flags.rare.push(CallArgRareFlags{}) }
+}
+
+#Inline(Always) call_arg_flags_set_template_items: fn(flags: ^CallArgFlags, items: ^^[DeriveBodyItem]?) {
+    if items == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].template_items = ^^items
+}
+
+#Inline(Always) call_arg_flags_set_c_callback_function_key: fn(flags: ^CallArgFlags, key: ^^String?) {
+    if key == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].c_callback_function_key = ^^key
+}
+
+#Inline(Always) call_arg_flags_set_c_callback_plan_digest: fn(flags: ^CallArgFlags, digest: ^^String?) {
+    if digest == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].c_callback_plan_digest = ^^digest
+}
+
+#Inline(Always) call_arg_flags_set_c_callback_identity: fn(flags: ^CallArgFlags, identity: ^^String?) {
+    if identity == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].c_callback_identity = ^^identity
+}
+
+#Inline(Always) call_arg_flags_set_source_index: fn(flags: ^CallArgFlags, idx: Int?) {
+    if idx == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].source_index = idx.copy()
+}
+
+#Inline(Always) call_arg_flags_set_binder_slot: fn(flags: ^CallArgFlags, slot: Int?) {
+    if slot == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].binder_slot = slot.copy()
+}
+
+#Inline(Always) call_arg_flags_set_binder_label: fn(flags: ^CallArgFlags, label: ^^String?) {
+    if label == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].binder_label = ^^label
+}
+
+#Inline(Always) call_arg_flags_set_binder_refs: fn(flags: ^CallArgFlags, refs: ^^[BinderRef]) {
+    if refs.len() == 0 && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].binder_refs = ^^refs
+}
+
+#Inline(Always) call_arg_flags_set_binder_site: fn(flags: ^CallArgFlags, site: Int?) {
+    if site == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].binder_site = site.copy()
+}
+
+#Inline(Always) call_arg_flags_set_written_move_span: fn(flags: ^CallArgFlags, span: Span?) {
+    if span == None && flags.rare.len() == 0 { return }
+    call_arg_flags_ensure_rare(^flags)
+    flags.rare[0].written_move_span = span.copy()
 }
 
 BinderRef: struct {

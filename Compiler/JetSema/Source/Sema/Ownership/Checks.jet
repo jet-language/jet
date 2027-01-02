@@ -2649,11 +2649,11 @@ ownership_written_order: fn(args: [foundation.CallArg]) -> [Int] {
     ^order: [Int]{}
     if args.len() > 0 { order.try_reserve(args.len()) !! () }
     loop index in 0..<args.len() {
-        turn: args[index].flags.source_index ?? args.len() + index
+        turn: foundation.call_arg_flags_source_index(args[index].flags) ?? args.len() + index
         ^at: order.len()
         loop at > 0 {
             before: order[at - 1]
-            if (args[before].flags.source_index ?? args.len() + before) <= turn { break }
+            if (foundation.call_arg_flags_source_index(args[before].flags) ?? args.len() + before) <= turn { break }
             at -= 1
         }
         order.insert(at, index)
@@ -2688,7 +2688,7 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
     ^in_order: true
     ^prev_turn: -1
     loop i in 0..<args.len() {
-        turn: args[i].flags.source_index ?? args.len() + i
+        turn: foundation.call_arg_flags_source_index(args[i].flags) ?? args.len() + i
         if turn < prev_turn {
             in_order = false
             break
@@ -2698,7 +2698,7 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
     order: if in_order { [Int]{} } else { ownership_written_order(args) }
     loop position in 0..<args.len() {
         index: if in_order { position } else { order[position] }
-        param_slot: args[index].flags.binder_slot ?? index
+        param_slot: foundation.call_arg_flags_binder_slot(args[index].flags) ?? index
         if param_slot < 0 || param_slot >= params.len() {
             complete = false
             skip
@@ -2708,10 +2708,11 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
         // the caller's checks.
         ^binder_rooted: false
         ^places: [shared3.OwnershipPlace]{}
-        if args[index].flags.binder_refs.len() == 0 {
+        if foundation.call_arg_flags_binder_refs_len(args[index].flags) == 0 {
             places = shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, args[index].expr, scopes, state)
         } else {
-            binder_names: [loop ri in 0..<args[index].flags.binder_refs.len() { foundation.ast_over_name_text(program.registration_graph.interner.names, own, args[index].flags.binder_refs[ri].name) }]
+            brefs: foundation.call_arg_flags_binder_refs(args[index].flags)
+            binder_names: [loop ri in 0..<brefs.len() { foundation.ast_over_name_text(program.registration_graph.interner.names, own, brefs[ri].name) }]
             raw_places: shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, args[index].expr, scopes, state)
             loop pi in 0..<raw_places.len() {
                 if binder_names.contains(raw_places[pi].root) {
@@ -3981,7 +3982,7 @@ priv ownership_collect_branch_locals_stmt: fn(ast_names: names_mod.NameTable, ta
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
-            arms: foundation.ast_view_owned(switch_view.arms)
+            arms: switch_view.arms
             else_body: views.ast_list_owned(switch_view.else_body)
             loop arm in arms {
                 ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
@@ -3992,7 +3993,7 @@ priv ownership_collect_branch_locals_stmt: fn(ast_names: names_mod.NameTable, ta
         }
         .ComptimeSwitch -> {
             switch_view: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
-            arms: foundation.ast_view_owned(switch_view.arms)
+            arms: switch_view.arms
             else_body: views.ast_list_owned(switch_view.else_body)
             loop arm in arms {
                 ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
@@ -4176,7 +4177,7 @@ priv ownership_collect_inline_stmt_views: fn(type_table: foundation.Interner, ty
             }
             .Switch -> {
                 switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
-                arms: foundation.ast_view_owned(switch_view.arms)
+                arms: switch_view.arms
                 else_body: views.ast_list_owned(switch_view.else_body)
                 arm_tail: emit_tail && index == last_index
                 loop arm in arms {
@@ -4189,7 +4190,7 @@ priv ownership_collect_inline_stmt_views: fn(type_table: foundation.Interner, ty
             }
             .ComptimeSwitch -> {
                 switch_view: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
-                arms: foundation.ast_view_owned(switch_view.arms)
+                arms: switch_view.arms
                 else_body: views.ast_list_owned(switch_view.else_body)
                 arm_tail: emit_tail && index == last_index
                 loop arm in arms {
@@ -5642,7 +5643,7 @@ priv ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.InternerD
         }
         .Switch -> {
             subject: foundation.ast_over_stmt_switch(tables, own, statement).subject
-            arms: foundation.ast_view_owned(foundation.ast_over_stmt_switch(tables, own, statement).arms)
+            arms: foundation.ast_over_stmt_switch(tables, own, statement).arms
             else_body: views.ast_list_owned(foundation.ast_over_stmt_switch(tables, own, statement).else_body)
             shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
             switch_mark: bound.stack.len()
@@ -6571,7 +6572,7 @@ ownership_check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: f
         }
         .Switch -> {
             subject: foundation.ast_over_stmt_switch(tables, own, statement).subject
-            arms: foundation.ast_view_owned(foundation.ast_over_stmt_switch(tables, own, statement).arms)
+            arms: foundation.ast_over_stmt_switch(tables, own, statement).arms
             else_body: views.ast_list_owned(foundation.ast_over_stmt_switch(tables, own, statement).else_body)
             ^valid: shared3.ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, subject, scopes, ^diagnostics)
             before: shared3.ownership_state_snapshot(state)
@@ -10036,7 +10037,7 @@ ownership_call_access_conflict: fn(accesses: [OwnershipCallAccess], place: Owner
 }
 
 ownership_param_for_arg: fn(params: [CallParam], arg: foundation.CallArg, source_index: Int) -> CallParam? {
-    slot: arg.flags.binder_slot.copy() ?? source_index
+    slot: foundation.call_arg_flags_binder_slot(arg.flags) ?? source_index
     if slot < 0 || slot >= params.len() { return None }
     Val(params[slot].copy())
 }

@@ -41,6 +41,7 @@
 use {
     foundation: jet_foundation.common
     lexer: jet_lexer.shared
+    tokens_mod: jet_lexer.tokens
 }
 use names_mod: jet_foundation.names
 
@@ -58,6 +59,7 @@ COLON_FRAME_CODE: 3
 // File scope or a module body: a container where a module instance may sit.
 COLON_FRAME_MODULE: 4
 
+#Inline(Always)
 colon_is_trivia: fn(kind: Int) -> Bool {
     kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT
 }
@@ -65,17 +67,26 @@ colon_is_trivia: fn(kind: Int) -> Bool {
 // The next code token at or after `from`, or `tokens.len()`.
 colon_code_at: fn(tokens: [lexer.Token], from: Int) -> Int {
     ^index: from
-    loop index < tokens.len() && colon_is_trivia(tokens[index].kind) { index += 1 }
+    count: tokens.len()
+    if index >= 0 && index < count {
+        #Raw("0 <= index < count == tokens.len()") {
+            #Unchecked(bounds) {
+                loop index < count && colon_is_trivia(tokens[index].kind) { index += 1 }
+            }
+        }
+    }
     index
 }
 
 // A word that may name a declaration: an identifier or a keyword that also
 // spells a member name (`in`).
+#Inline(Always)
 colon_word: fn(kind: Int) -> Bool {
     kind == lexer.TOKEN_IDENT || kind == lexer.TOKEN_KW_IN
 }
 
 // The declaration keywords a colon head may carry.
+#Inline(Always)
 colon_head_keyword: fn(kind: Int) -> Bool {
     kind == lexer.TOKEN_KW_FN || kind == lexer.TOKEN_KW_STRUCT || kind == lexer.TOKEN_KW_ENUM || kind == lexer.TOKEN_KW_TRAIT || kind == lexer.TOKEN_KW_MODULE
 }
@@ -86,6 +97,7 @@ COLON_HEAD_COMPTIME_BLOCK: -2
 // The frame a declaration's body brace opens, by the declaration's keyword.
 // A `#loop` or `#if` among declarations generates
 // declarations, so its bodies keep the enclosing frame.
+#Inline(Always)
 colon_body_frame: fn(head: Int, frame: Int) -> Int {
     if head == lexer.TOKEN_KW_STRUCT || head == lexer.TOKEN_KW_ENUM { return COLON_FRAME_SHAPE }
     if head == lexer.TOKEN_KW_MODULE { return COLON_FRAME_MODULE }
@@ -97,6 +109,30 @@ colon_body_frame: fn(head: Int, frame: Int) -> Int {
     }
     COLON_FRAME_CODE
 }
+
+priv colon_code_fast_skip_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(128) !! ()
+    loop k in 0..<128 {
+        special: k == lexer.TOKEN_IDENT || k == lexer.TOKEN_LPAREN || k == lexer.TOKEN_LBRACKET || k == lexer.TOKEN_LBRACE || k == lexer.TOKEN_RPAREN || k == lexer.TOKEN_RBRACKET || k == lexer.TOKEN_RBRACE || k == lexer.TOKEN_LINE_COMMENT || k == lexer.TOKEN_BLOCK_COMMENT || k == lexer.TOKEN_SEMI
+        table.push(if special { U8{0} } else { U8{1} })
+    }
+    table
+}
+
+priv COLON_CODE_FAST_SKIP: #run colon_code_fast_skip_table()
+
+priv colon_code_start_simple_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(128) !! ()
+    loop k in 0..<128 {
+        complex: k == lexer.TOKEN_KW_PRIV || k == lexer.TOKEN_PREP || k == lexer.TOKEN_HASH || k == lexer.TOKEN_DOLLAR || k == lexer.TOKEN_IDENT || k == lexer.TOKEN_KW_IN || k == lexer.TOKEN_KW_FN || k == lexer.TOKEN_KW_STRUCT || k == lexer.TOKEN_KW_ENUM || k == lexer.TOKEN_KW_TRAIT || k == lexer.TOKEN_KW_MODULE || k == lexer.TOKEN_KW_IMPL || k == lexer.TOKEN_LINE_COMMENT || k == lexer.TOKEN_BLOCK_COMMENT
+        table.push(if complex { U8{0} } else { U8{1} })
+    }
+    table
+}
+
+priv COLON_CODE_START_SIMPLE: #run colon_code_start_simple_table()
 
 // A statement head's part in a marker declaration: none, the `impl Marker`
 // block, or the `expand` template written in it.
@@ -301,6 +337,9 @@ colon_rotate: fn(tokens: ^[lexer.Token], head: Int, keyword: Int, colon: Int) {
 
 // Whether `token` spells a snake-case name.
 colon_snake: fn(tables: lexer.TokenTables, token: lexer.Token) -> Bool {
+    local_id: names_mod.name_index(tokens_mod.token_local_name(tables, token.decoded))
+    fb: names_mod.name_first_byte_of(tables.names, local_id)
+    if fb >= 0 { return (fb >= 97 && fb <= 122) || fb == 95 }
     bytes: lexer.token_decoded(tables, token).bytes()
     bytes.len() > 0 && ((bytes[0] >= 97 && bytes[0] <= 122) || bytes[0] == 95)
 }
@@ -362,6 +401,7 @@ colon_mark_instances: fn(tokens: ^^[lexer.Token], candidates: [shared.ColonInsta
     ^others: [Int:Bool]{}
     loop id in declared_other_names { others[id] = true }
     ^chosen: [Bool]{}
+    chosen.try_reserve(candidates.len()) !! ()
     loop _ in candidates { chosen.push(false) }
     ^any: false
     ^changed: true
@@ -380,6 +420,7 @@ colon_mark_instances: fn(tokens: ^^[lexer.Token], candidates: [shared.ColonInsta
     }
     if !any { return ^^tokens }
     ^marked: [lexer.Token]{}
+    marked.try_reserve(tokens.len() + candidates.len()) !! ()
     ^next_candidate: 0
     loop index in 0..<tokens.len() {
         loop next_candidate < candidates.len() && candidates[next_candidate].head < index {
@@ -411,6 +452,7 @@ colon_keyword_first: fn(tokens: [lexer.Token], head: Int, frame: Int) -> Bool {
 
 // The frames whose members may share a line: file scope and module,
 // container and shape bodies.
+#Inline(Always)
 colon_member_frame: fn(frame: Int) -> Bool {
     frame == COLON_FRAME_MODULE || frame == COLON_FRAME_CONTAINER || frame == COLON_FRAME_SHAPE
 }
@@ -497,19 +539,21 @@ colon_read_keyword_slip: fn(tokens: ^[lexer.Token], tables: lexer.TokenTables, h
     if word >= tokens.len() || tokens[word].kind != lexer.TOKEN_IDENT { return }
     after: colon_code_at(tokens, word + 1)
     if after >= tokens.len() { return }
+    after_kind: tokens[after].kind
+    if after_kind != lexer.TOKEN_LBRACE && after_kind != lexer.TOKEN_LPAREN { return }
     name: lexer.token_decoded(tables, tokens[head]).bytes()
     spelled: lexer.token_decoded(tables, tokens[word]).bytes()
     if name.len() == 0 { return }
     pascal: name[0] >= 65 && name[0] <= 90
     snake: (name[0] >= 97 && name[0] <= 122) || name[0] == 95
-    if tokens[after].kind == lexer.TOKEN_LBRACE {
+    if after_kind == lexer.TOKEN_LBRACE {
         if pascal && shared.one_slip(spelled, "struct".bytes()) { tokens[word].kind = lexer.TOKEN_KW_STRUCT }
         if pascal && shared.one_slip(spelled, "enum".bytes()) { tokens[word].kind = lexer.TOKEN_KW_ENUM }
         if pascal && shared.one_slip(spelled, "trait".bytes()) { tokens[word].kind = lexer.TOKEN_KW_TRAIT }
         if snake && shared.one_slip(spelled, "module".bytes()) { tokens[word].kind = lexer.TOKEN_KW_MODULE }
         return
     }
-    if !snake || tokens[after].kind != lexer.TOKEN_LPAREN || !colon_fn_slip(spelled) { return }
+    if !snake || !colon_fn_slip(spelled) { return }
     arrow_value: colon_code_at(tokens, colon_skip_group(tokens, after))
     if arrow_value >= tokens.len() { return }
     effect_arrow: tokens[arrow_value].kind == lexer.TOKEN_MINUS && arrow_value + 1 < tokens.len() && tokens[arrow_value + 1].kind == lexer.TOKEN_LBRACKET
@@ -533,24 +577,73 @@ colon_unclosed_head_at: fn(tokens: [lexer.Token], index: Int) -> Bool {
     keyword < tokens.len() && colon_head_keyword(tokens[keyword].kind)
 }
 
+// Zero-allocation check for whether any `(`, `[`, or `{` remains unclosed at
+// EOF starting from `from..<count` with running depths `(init_p, init_b, init_c)`.
+priv colon_has_never_closed_from: fn(tokens: [lexer.Token], from: Int, count: Int, init_p: Int, init_b: Int, init_c: Int) -> Bool {
+    if from < 0 || count > tokens.len() { return true }
+    ^p: init_p
+    ^b: init_b
+    ^c: init_c
+    #Raw("0 <= from <= i < count <= tokens.len()") {
+        #Unchecked(bounds) {
+            loop i in from..<count {
+                kind: tokens[i].kind
+                if kind >= lexer.TOKEN_RPAREN && kind <= lexer.TOKEN_RBRACE {
+                    if kind == lexer.TOKEN_RPAREN {
+                        if p > 0 { p -= 1 }
+                    } else if kind == lexer.TOKEN_RBRACKET {
+                        if b > 0 { b -= 1 }
+                    } else {
+                        if c > 0 { c -= 1 }
+                    }
+                } else if kind >= lexer.TOKEN_LBRACE && kind <= lexer.TOKEN_LBRACKET {
+                    if kind == lexer.TOKEN_LBRACE {
+                        c += 1
+                    } else if kind == lexer.TOKEN_LPAREN {
+                        p += 1
+                    } else {
+                        b += 1
+                    }
+                }
+            }
+        }
+    }
+    (p | b | c) != 0
+}
+
 // The indexes of the `(`, `[` and `{` no closer of their own kind matches.
 colon_never_closed: fn(tokens: [lexer.Token]) -> [Int] {
+    count: tokens.len()
+    if !colon_has_never_closed_from(tokens, 0, count, 0, 0, 0) { return [Int]{} }
     ^parens: [Int]{}
     ^brackets: [Int]{}
     ^braces: [Int]{}
-    loop index in 0..<tokens.len() {
-        kind: tokens[index].kind
-        if {
-            kind == lexer.TOKEN_LPAREN -> parens.push(index)
-            kind == lexer.TOKEN_LBRACKET -> brackets.push(index)
-            kind == lexer.TOKEN_LBRACE -> braces.push(index)
-            kind == lexer.TOKEN_RPAREN -> { ^_: parens.pop() }
-            kind == lexer.TOKEN_RBRACKET -> { ^_: brackets.pop() }
-            kind == lexer.TOKEN_RBRACE -> { ^_: braces.pop() }
-            else -> {}
+    #Raw("0 <= index < count == tokens.len()") {
+        #Unchecked(bounds) {
+            loop index in 0..<count {
+                kind: tokens[index].kind
+                if kind >= lexer.TOKEN_RPAREN && kind <= lexer.TOKEN_RBRACE {
+                    if kind == lexer.TOKEN_RPAREN {
+                        ^_: parens.pop()
+                    } else if kind == lexer.TOKEN_RBRACKET {
+                        ^_: brackets.pop()
+                    } else {
+                        ^_: braces.pop()
+                    }
+                } else if kind >= lexer.TOKEN_LBRACE && kind <= lexer.TOKEN_LBRACKET {
+                    if kind == lexer.TOKEN_LBRACE {
+                        braces.push(index)
+                    } else if kind == lexer.TOKEN_LPAREN {
+                        parens.push(index)
+                    } else {
+                        brackets.push(index)
+                    }
+                }
+            }
         }
     }
     ^all: [Int]{}
+    all.try_reserve(parens.len() + brackets.len() + braces.len()) !! ()
     loop index in parens { all.push(index) }
     loop index in brackets { all.push(index) }
     loop index in braces { all.push(index) }
@@ -573,6 +666,7 @@ colon_is_never_closed: fn(never_closed: [Int], open: Int) -> Bool {
 }
 
 // Whether `closer` is the closer of the `opener` kind.
+#Inline(Always)
 colon_closes: fn(opener: Int, closer: Int) -> Bool {
     (opener == lexer.TOKEN_LPAREN && closer == lexer.TOKEN_RPAREN) || (opener == lexer.TOKEN_LBRACKET && closer == lexer.TOKEN_RBRACKET) || (opener == lexer.TOKEN_LBRACE && closer == lexer.TOKEN_RBRACE)
 }
@@ -719,190 +813,326 @@ local2: fn(tokens: ^[lexer.Token], tables: lexer.TokenTables) -> ColonLocal {
     ^closed: -1
     // I47: the openers never closed before the end of the chunk, read once
     // and only when a declaration head turns up inside an open delimiter.
-    ^never_closed: [Int]?{None}
+    ^never_closed_checked: false
+    ^never_closed_empty: false
+    ^never_closed_list: [Int]{}
+    ^nc_p: 0
+    ^nc_b: 0
+    ^nc_c: 0
     count: tokens.len()
-    loop index < count {
-        current: tokens[index].kind
-        // A `name: fn` / `struct` / `enum` / `trait` / `module` head inside
-        // delimiters that are all never closed is the next file-scope
-        // declaration: the unclosed ones end before it, so it and every
-        // declaration after it read as they would in a well-formed file.
-        if current == lexer.TOKEN_IDENT && saved.len() > 0 && index + 2 < count {
-            k1: tokens[index + 1].kind
-            maybe_unclosed: if k1 == lexer.TOKEN_COLON {
-                k2: tokens[index + 2].kind
-                colon_head_keyword(k2) || (colon_is_trivia(k2) && colon_unclosed_head_at(tokens, index))
-            } else if colon_is_trivia(k1) {
-                colon_unclosed_head_at(tokens, index)
-            } else {
-                false
-            }
-            if maybe_unclosed {
-                if never_closed == None { never_closed = Val(colon_never_closed(tokens)) }
-                if colon_all_never_closed(saved, never_closed ?? [Int]{}) {
-                    loop saved.len() > 0 { ^_: saved.pop() }
-                    frame = COLON_FRAME_MODULE
-                    marker_body = false
-                    head_kind = -1
-                    head_marker = COLON_MARKER_NONE
-                    opened = false
-                    angles = 0
+    #Raw("0 <= index < count == tokens.len(), saved/previous/head/keyword bounds checked before indexing, and COLON_CODE_FAST_SKIP/COLON_CODE_START_SIMPLE have 128 entries") {
+        #Unchecked(bounds) {
+            loop index < count {
+                if frame == COLON_FRAME_GROUP || (!at_start && frame == COLON_FRAME_CODE) {
+                    loop index < count {
+                        k: tokens[index].kind
+                        if k >= 0 && k < 128 && COLON_CODE_FAST_SKIP[k] != (U8{0}) {
+                            previous = index
+                            index += 1
+                            skip
+                        }
+                        if k == lexer.TOKEN_IDENT {
+                            if never_closed_empty || saved.len() == 0 || index + 2 >= count {
+                                previous = index
+                                index += 1
+                                skip
+                            }
+                            k1: tokens[index + 1].kind
+                            if k1 != lexer.TOKEN_COLON && k1 != lexer.TOKEN_LINE_COMMENT && k1 != lexer.TOKEN_BLOCK_COMMENT {
+                                previous = index
+                                index += 1
+                                skip
+                            }
+                            if k1 == lexer.TOKEN_COLON {
+                                k2: tokens[index + 2].kind
+                                if !colon_head_keyword(k2) && !colon_is_trivia(k2) {
+                                    previous = index
+                                    index += 1
+                                    skip
+                                }
+                            }
+                            break
+                        }
+                        if k == lexer.TOKEN_SEMI && frame == COLON_FRAME_GROUP {
+                            previous = index
+                            index += 1
+                            skip
+                        }
+                        break
+                    }
+                    if index >= count { break }
+                }
+                current: tokens[index].kind
+                // A `name: fn` / `struct` / `enum` / `trait` / `module` head inside
+                // delimiters that are all never closed is the next file-scope
+                // declaration: the unclosed ones end before it, so it and every
+                // declaration after it read as they would in a well-formed file.
+                if !never_closed_empty && current == lexer.TOKEN_IDENT && saved.len() > 0 && index + 2 < count {
+                    k1: tokens[index + 1].kind
+                    maybe_unclosed: if k1 == lexer.TOKEN_COLON {
+                        k2: tokens[index + 2].kind
+                        colon_head_keyword(k2) || (colon_is_trivia(k2) && colon_unclosed_head_at(tokens, index))
+                    } else if colon_is_trivia(k1) {
+                        colon_unclosed_head_at(tokens, index)
+                    } else {
+                        false
+                    }
+                    if maybe_unclosed {
+                        if !never_closed_checked {
+                            never_closed_checked = true
+                            if !colon_has_never_closed_from(tokens, index, count, nc_p, nc_b, nc_c) {
+                                never_closed_empty = true
+                            } else {
+                                never_closed_list = colon_never_closed(tokens)
+                                never_closed_empty = never_closed_list.len() == 0
+                            }
+                        }
+                        if !never_closed_empty && colon_all_never_closed(saved, never_closed_list) {
+                            loop saved.len() > 0 { ^_: saved.pop() }
+                            frame = COLON_FRAME_MODULE
+                            marker_body = false
+                            head_kind = -1
+                            head_marker = COLON_MARKER_NONE
+                            opened = false
+                            angles = 0
+                            at_start = true
+                            closed = -1
+                        }
+                    }
+                }
+                if colon_is_trivia(current) {
+                    index += 1
+                    skip
+                }
+                if !at_start && index > head_end && colon_member_frame(frame) && colon_member_break(tokens, index, previous) {
                     at_start = true
-                    closed = -1
                 }
-            }
-        }
-        if colon_is_trivia(current) {
-            index += 1
-            skip
-        }
-        if !at_start && index > head_end && colon_member_frame(frame) && colon_member_break(tokens, index, previous) {
-            at_start = true
-        }
-        // A prepared binding inside a prepared value's braces ends that value,
-        // as if its `}` came first.
-        if at_start && run_id >= 0 && frame == COLON_FRAME_CODE && saved.len() > 0 && colon_prepared_value_open(tokens, saved[saved.len() - 1].open, run_id) && colon_prepared_binding_at(tokens, index, run_id) {
-            top: saved.pop() ?? ColonSaved{frame: COLON_FRAME_MODULE, open: -1, head_kind: -1, head_marker: COLON_MARKER_NONE, angles: 0, marker_body: false, opened: false}
-            frame = top.frame
-            marker_body = top.marker_body
-            head_kind = top.head_kind
-            head_marker = top.head_marker
-            opened = top.opened
-            angles = top.angles
-            closed = top.open
-        }
-        if at_start && frame != COLON_FRAME_GROUP {
-            at_start = false
-            angles = 0
-            head: colon_head_at(tokens, index)
-            if frame == COLON_FRAME_MODULE { colon_read_keyword_slip(^tokens, tables, head) }
-            colon: colon_head_colon(tokens, head)
-            if {
-                colon >= 0 -> {
-                    keyword: colon_code_at(tokens, colon + 1)
-                    rotate: if {
-                        tokens[keyword].kind != lexer.TOKEN_KW_FN -> true
-                        frame == COLON_FRAME_CONTAINER || frame == COLON_FRAME_MODULE -> true
-                        frame == COLON_FRAME_SHAPE -> colon_fn_has_body(tokens, keyword)
-                        else -> false
-                    }
-                    if rotate { colon_rotate(^tokens, head, keyword, colon) }
-                    if keyword > head_end { head_end = keyword }
+                // A prepared binding inside a prepared value's braces ends that value,
+                // as if its `}` came first.
+                if at_start && run_id >= 0 && frame == COLON_FRAME_CODE && saved.len() > 0 && colon_prepared_value_open(tokens, saved[saved.len() - 1].open, run_id) && colon_prepared_binding_at(tokens, index, run_id) {
+                    top: saved.pop() ?? ColonSaved{frame: COLON_FRAME_MODULE, open: -1, head_kind: -1, head_marker: COLON_MARKER_NONE, angles: 0, marker_body: false, opened: false}
+                    frame = top.frame
+                    marker_body = top.marker_body
+                    head_kind = top.head_kind
+                    head_marker = top.head_marker
+                    opened = top.opened
+                    angles = top.angles
+                    closed = top.open
                 }
-                else -> {
-                    if head > head_end { head_end = head }
-                    if colon_keyword_first(tokens, head, frame) {
-                        tokens[head].kind = lexer.TOKEN_IDENT
-                    }
-                    if frame == COLON_FRAME_MODULE {
-                        if colon_instance_at(tokens, tables, head) == .Val(candidate) {
-                            candidates.push(candidate)
+                ^kind: current
+                if at_start && frame != COLON_FRAME_GROUP {
+                    if frame == COLON_FRAME_CODE && current >= 0 && current < 128 && COLON_CODE_START_SIMPLE[current] != (U8{0}) {
+                        at_start = false
+                        angles = 0
+                        if index > head_end { head_end = index }
+                        head_kind = current
+                        head_marker = COLON_MARKER_NONE
+                        opened = false
+                    } else if frame == COLON_FRAME_CODE && current == lexer.TOKEN_IDENT {
+                        ^simple_ident: true
+                        if index + 1 < count {
+                            k1: tokens[index + 1].kind
+                            if k1 == lexer.TOKEN_COLON {
+                                if index + 2 < count {
+                                    k2: tokens[index + 2].kind
+                                    if colon_head_keyword(k2) || colon_is_trivia(k2) { simple_ident = false }
+                                }
+                            } else if k1 == lexer.TOKEN_DOT || k1 == lexer.TOKEN_MINUS || colon_is_trivia(k1) {
+                                simple_ident = false
+                            }
                         }
+                        if simple_ident {
+                            at_start = false
+                            angles = 0
+                            if index > head_end { head_end = index }
+                            head_kind = current
+                            head_marker = COLON_MARKER_NONE
+                            opened = false
+                            previous = index
+                            index += 1
+                            skip
+                        }
+                        at_start = false
+                        angles = 0
+                        head: colon_head_at(tokens, index)
+                        colon: colon_head_colon(tokens, head)
+                        if colon >= 0 {
+                            keyword: colon_code_at(tokens, colon + 1)
+                            if tokens[keyword].kind != lexer.TOKEN_KW_FN { colon_rotate(^tokens, head, keyword, colon) }
+                            if keyword > head_end { head_end = keyword }
+                        } else {
+                            if head > head_end { head_end = head }
+                        }
+                        head_kind = if head < count { tokens[head].kind } else { -1 }
+                        if colon_head_keyword(head_kind) {
+                            declared: colon_declared_name(tokens, head)
+                            if declared >= 0 {
+                                if head_kind == lexer.TOKEN_KW_MODULE { declared_modules.push(declared) } else {
+                                    declared_others.push(declared)
+                                }
+                            }
+                        }
+                        head_marker = if has_marker_words { colon_marker_head(tokens, head, head_kind, marker_id, derive_id, expand_id) } else { COLON_MARKER_NONE }
+                        opened = false
+                        kind = tokens[index].kind
+                    } else {
+                        at_start = false
+                        angles = 0
+                        head: colon_head_at(tokens, index)
+                        if frame == COLON_FRAME_MODULE { colon_read_keyword_slip(^tokens, tables, head) }
+                        colon: colon_head_colon(tokens, head)
+                        if {
+                            colon >= 0 -> {
+                                keyword: colon_code_at(tokens, colon + 1)
+                                rotate: if {
+                                    tokens[keyword].kind != lexer.TOKEN_KW_FN -> true
+                                    frame == COLON_FRAME_CONTAINER || frame == COLON_FRAME_MODULE -> true
+                                    frame == COLON_FRAME_SHAPE -> colon_fn_has_body(tokens, keyword)
+                                    else -> false
+                                }
+                                if rotate { colon_rotate(^tokens, head, keyword, colon) }
+                                if keyword > head_end { head_end = keyword }
+                            }
+                            else -> {
+                                if head > head_end { head_end = head }
+                                if colon_keyword_first(tokens, head, frame) {
+                                    tokens[head].kind = lexer.TOKEN_IDENT
+                                }
+                                if frame == COLON_FRAME_MODULE {
+                                    if colon_instance_at(tokens, tables, head) == .Val(candidate) {
+                                        candidates.push(candidate)
+                                    }
+                                }
+                            }
+                        }
+                        head_kind = if head < count { tokens[head].kind } else { -1 }
+                        if colon_head_keyword(head_kind) {
+                            declared: colon_declared_name(tokens, head)
+                            if declared >= 0 {
+                                if head_kind == lexer.TOKEN_KW_MODULE { declared_modules.push(declared) } else {
+                                    declared_others.push(declared)
+                                }
+                            }
+                        }
+                        if head_kind == lexer.TOKEN_KW_LOOP || head_kind == lexer.TOKEN_KW_IF {
+                            loop at in index..<head {
+                                if tokens[at].kind == lexer.TOKEN_PREP { head_kind = COLON_HEAD_COMPTIME_BLOCK }
+                            }
+                        }
+                        head_marker = if has_marker_words { colon_marker_head(tokens, head, head_kind, marker_id, derive_id, expand_id) } else { COLON_MARKER_NONE }
+                        opened = false
+                        kind = tokens[index].kind
                     }
                 }
-            }
-            head_kind = if head < count { tokens[head].kind } else { -1 }
-            if colon_head_keyword(head_kind) {
-                declared: colon_declared_name(tokens, head)
-                if declared >= 0 {
-                    if head_kind == lexer.TOKEN_KW_MODULE { declared_modules.push(declared) } else {
-                        declared_others.push(declared)
-                    }
-                }
-            }
-            if head_kind == lexer.TOKEN_KW_LOOP || head_kind == lexer.TOKEN_KW_IF {
-                loop at in index..<head {
-                    if tokens[at].kind == lexer.TOKEN_PREP { head_kind = COLON_HEAD_COMPTIME_BLOCK }
-                }
-            }
-            head_marker = if has_marker_words { colon_marker_head(tokens, head, head_kind, marker_id, derive_id, expand_id) } else { COLON_MARKER_NONE }
-            opened = false
-        }
-        kind: tokens[index].kind
-        if {
-            kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE -> {
-                next_saved_opened: if kind == lexer.TOKEN_LBRACE { true } else { opened }
-                saved.push(ColonSaved{frame: frame, open: index, head_kind: head_kind, head_marker: head_marker, angles: angles, marker_body: marker_body, opened: next_saved_opened})
-                angles = 0
                 if {
-                    kind == lexer.TOKEN_LBRACE -> {
-                        body: frame != COLON_FRAME_GROUP && (!opened || head_kind == COLON_HEAD_COMPTIME_BLOCK)
-                        frame = if body { colon_body_frame(head_kind, frame) } else { COLON_FRAME_CODE }
-                        if body && marker_body && head_marker == COLON_MARKER_TEMPLATE {
-                            frame = COLON_FRAME_CONTAINER
+                    kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE -> {
+                        if kind == lexer.TOKEN_LBRACE {
+                            nc_c += 1
+                        } else if kind == lexer.TOKEN_LPAREN {
+                            nc_p += 1
+                        } else {
+                            nc_b += 1
                         }
-                        if generate_id >= 0 && previous >= 0 && tokens[previous].kind == lexer.TOKEN_RPAREN && colon_generate_call(tokens, closed, generate_id) {
-                            frame = COLON_FRAME_MODULE
+                        next_saved_opened: if kind == lexer.TOKEN_LBRACE { true } else { opened }
+                        saved.push(ColonSaved{frame: frame, open: index, head_kind: head_kind, head_marker: head_marker, angles: angles, marker_body: marker_body, opened: next_saved_opened})
+                        angles = 0
+                        if {
+                            kind == lexer.TOKEN_LBRACE -> {
+                                body: frame != COLON_FRAME_GROUP && (!opened || head_kind == COLON_HEAD_COMPTIME_BLOCK)
+                                frame = if body { colon_body_frame(head_kind, frame) } else { COLON_FRAME_CODE }
+                                if body && marker_body && head_marker == COLON_MARKER_TEMPLATE {
+                                    frame = COLON_FRAME_CONTAINER
+                                }
+                                if generate_id >= 0 && previous >= 0 && tokens[previous].kind == lexer.TOKEN_RPAREN && colon_generate_call(tokens, closed, generate_id) {
+                                    frame = COLON_FRAME_MODULE
+                                }
+                                if code_id >= 0 && previous >= 0 && colon_code_value(tokens, previous, code_id) {
+                                    frame = COLON_FRAME_MODULE
+                                }
+                                marker_body = body && head_marker == COLON_MARKER_IMPL
+                                at_start = true
+                            }
+                            else -> {
+                                frame = COLON_FRAME_GROUP
+                                marker_body = false
+                            }
                         }
-                        if code_id >= 0 && previous >= 0 && colon_code_value(tokens, previous, code_id) {
-                            frame = COLON_FRAME_MODULE
+                        head_kind = -1
+                        head_marker = COLON_MARKER_NONE
+                        opened = false
+                    }
+                    kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE -> {
+                        // I47: an opener no closer of its own kind matches ends before
+                        // a closer of another kind (`[a, b` and then the body's `}`),
+                        // so that closer closes the opener it matches and the
+                        // declarations after it stay at file scope.
+                        if saved.len() > 1 && !colon_closes(tokens[saved[saved.len() - 1].open].kind, kind) {
+                            if !never_closed_checked {
+                                never_closed_checked = true
+                                if !colon_has_never_closed_from(tokens, index, count, nc_p, nc_b, nc_c) {
+                                    never_closed_empty = true
+                                } else {
+                                    never_closed_list = colon_never_closed(tokens)
+                                    never_closed_empty = never_closed_list.len() == 0
+                                }
+                            }
+                            if !never_closed_empty {
+                                loop saved.len() > 1 && !colon_closes(tokens[saved[saved.len() - 1].open].kind, kind) && colon_is_never_closed(never_closed_list, saved[saved.len() - 1].open) {
+                                    ^_: saved.pop()
+                                }
+                            }
                         }
-                        marker_body = body && head_marker == COLON_MARKER_IMPL
+                        if kind == lexer.TOKEN_RBRACE {
+                            if nc_c > 0 { nc_c -= 1 }
+                        } else if kind == lexer.TOKEN_RPAREN {
+                            if nc_p > 0 { nc_p -= 1 }
+                        } else {
+                            if nc_b > 0 { nc_b -= 1 }
+                        }
+                        if {
+                            saved.len() > 0 -> {
+                                top: saved.pop() ?? ColonSaved{frame: COLON_FRAME_MODULE, open: -1, head_kind: -1, head_marker: COLON_MARKER_NONE, angles: 0, marker_body: false, opened: false}
+                                frame = top.frame
+                                marker_body = top.marker_body
+                                head_kind = top.head_kind
+                                head_marker = top.head_marker
+                                opened = top.opened
+                                angles = top.angles
+                                closed = top.open
+                            }
+                            else -> { closed = -1 }
+                        }
+                        // A member's body brace ends the member, so a one-line body's
+                        // next member (`{ get: fn(self) -> Int { 1 } put: fn… }`) starts
+                        // here; an `else` goes on with a `#if`.
+                        if kind == lexer.TOKEN_RBRACE && colon_member_frame(frame) {
+                            after: colon_code_at(tokens, index + 1)
+                            if after >= count || tokens[after].kind != lexer.TOKEN_KW_ELSE { at_start = true }
+                        }
+                    }
+                    (kind == lexer.TOKEN_SEMI && frame != COLON_FRAME_GROUP) || (kind == lexer.TOKEN_COMMA && angles == 0 && (frame == COLON_FRAME_SHAPE || frame == COLON_FRAME_CONTAINER)) -> {
+                        // A line break ends a statement, and the comma after a data
+                        // member of a type or trait body ends that member.
                         at_start = true
+                        head_kind = -1
+                        head_marker = COLON_MARKER_NONE
+                        opened = false
                     }
-                    else -> {
-                        frame = COLON_FRAME_GROUP
-                        marker_body = false
-                    }
-                }
-                head_kind = -1
-                head_marker = COLON_MARKER_NONE
-                opened = false
-            }
-            kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE -> {
-                // I47: an opener no closer of its own kind matches ends before
-                // a closer of another kind (`[a, b` and then the body's `}`),
-                // so that closer closes the opener it matches and the
-                // declarations after it stay at file scope.
-                if saved.len() > 1 && !colon_closes(tokens[saved[saved.len() - 1].open].kind, kind) {
-                    if never_closed == None { never_closed = Val(colon_never_closed(tokens)) }
-                    unclosed: never_closed ?? [Int]{}
-                    loop saved.len() > 1 && !colon_closes(tokens[saved[saved.len() - 1].open].kind, kind) && colon_is_never_closed(unclosed, saved[saved.len() - 1].open) {
-                        ^_: saved.pop()
+                    kind == lexer.TOKEN_LT || kind == lexer.TOKEN_GT || kind == lexer.TOKEN_SHR -> {
+                        // A member's head holds no comparison, so `<` and `>` there only
+                        // open and close type arguments.
+                        change: if {
+                            kind == lexer.TOKEN_LT -> 1
+                            kind == lexer.TOKEN_GT -> -1
+                            else -> -2
+                        }
+                        angles = if angles + change > 0 { angles + change } else { 0 }
                     }
                 }
-                if {
-                    saved.len() > 0 -> {
-                        top: saved.pop() ?? ColonSaved{frame: COLON_FRAME_MODULE, open: -1, head_kind: -1, head_marker: COLON_MARKER_NONE, angles: 0, marker_body: false, opened: false}
-                        frame = top.frame
-                        marker_body = top.marker_body
-                        head_kind = top.head_kind
-                        head_marker = top.head_marker
-                        opened = top.opened
-                        angles = top.angles
-                        closed = top.open
-                    }
-                    else -> { closed = -1 }
-                }
-                // A member's body brace ends the member, so a one-line body's
-                // next member (`{ get: fn(self) -> Int { 1 } put: fn… }`) starts
-                // here; an `else` goes on with a `#if`.
-                if kind == lexer.TOKEN_RBRACE && colon_member_frame(frame) {
-                    after: colon_code_at(tokens, index + 1)
-                    if after >= count || tokens[after].kind != lexer.TOKEN_KW_ELSE { at_start = true }
-                }
-            }
-            (kind == lexer.TOKEN_SEMI && frame != COLON_FRAME_GROUP) || (kind == lexer.TOKEN_COMMA && angles == 0 && (frame == COLON_FRAME_SHAPE || frame == COLON_FRAME_CONTAINER)) -> {
-                // A line break ends a statement, and the comma after a data
-                // member of a type or trait body ends that member.
-                at_start = true
-                head_kind = -1
-                head_marker = COLON_MARKER_NONE
-                opened = false
-            }
-            kind == lexer.TOKEN_LT || kind == lexer.TOKEN_GT || kind == lexer.TOKEN_SHR -> {
-                // A member's head holds no comparison, so `<` and `>` there only
-                // open and close type arguments.
-                change: if {
-                    kind == lexer.TOKEN_LT -> 1
-                    kind == lexer.TOKEN_GT -> -1
-                    else -> -2
-                }
-                angles = if angles + change > 0 { angles + change } else { 0 }
+                previous = index
+                index += 1
             }
         }
-        previous = index
-        index += 1
     }
     ColonLocal{candidates: ^^candidates, declared_modules: ^^declared_modules, declared_others: ^^declared_others, clean: saved.len() == 0 && frame == COLON_FRAME_MODULE}
 }
@@ -912,6 +1142,6 @@ colon_declarations: fn(input: ^^[lexer.Token], tables: lexer.TokenTables) -> [le
     ^tokens: ^^input
     local: local2(^tokens, tables)
     if local.candidates.len() == 0 { return ^^tokens }
-    colon_mark_instances(tokens, local.candidates, local.declared_modules, local.declared_others)
+    colon_mark_instances(^^tokens, local.candidates, local.declared_modules, local.declared_others)
 }
 }

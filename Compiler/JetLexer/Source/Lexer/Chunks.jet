@@ -536,18 +536,24 @@ remap_chunks: fn(chunks: ^[ChunkOutput], remapped: ^[ChunkOutput]) Err! {
 remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
     ^output: ^^input
     map: ^^output.map
+    map_len: map.len()
+    ^first: 0
+    loop first < map_len && names.name_index(map[first]) == first { first += 1 }
     base: output.literal_base
     int_base: output.int_literal_base
-    remap_tokens(^output.tokens, map, base, int_base)
+    remap_tokens(^output.tokens, map, base, int_base, first)
     loop row in 0..<output.tables.literals.len() {
-        output.tables.literals[row].suffix = remap_name(output.tables.literals[row].suffix, map)
-        output.tables.literals[row].head_decoded = remap_name(output.tables.literals[row].head_decoded, map)
+        sid: names.name_index(output.tables.literals[row].suffix)
+        if sid >= first && sid < map_len { output.tables.literals[row].suffix = map[sid] }
+        hid: names.name_index(output.tables.literals[row].head_decoded)
+        if hid >= first && hid < map_len { output.tables.literals[row].head_decoded = map[hid] }
         if output.tables.literals[row].head >= 0 {
             output.tables.literals[row].head = output.tables.literals[row].head + base
         }
         loop part_index in 0..<output.tables.literals[row].string_parts.len() {
-            output.tables.literals[row].string_parts[part_index].text = remap_name(output.tables.literals[row].string_parts[part_index].text, map)
-            remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base, int_base)
+            pid: names.name_index(output.tables.literals[row].string_parts[part_index].text)
+            if pid >= first && pid < map_len { output.tables.literals[row].string_parts[part_index].text = map[pid] }
+            remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base, int_base, first)
         }
     }
     output.map = ^^map
@@ -556,22 +562,25 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
 
 remap_name: fn(name: names.Name, map: [names.Name]) -> names.Name { map[names.name_index(name)] }
 
-remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int, int_base: Int) {
+remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int, int_base: Int, first: Int{0}) {
     count: tokens.len()
     map_len: map.len()
     ^index: 0
-    #Raw("index iterates 0..<count == tokens.len(), and text_id/decoded_id are checked < map_len before unchecked map reads") {
+    #Raw("index iterates 0..<count == tokens.len(), and text_id/decoded_id are checked >= first and < map_len before unchecked map reads") {
         #Unchecked(bounds) {
             loop index < count {
                 text_id: Int{tokens[index].text.id}
                 decoded_id: Int{tokens[index].decoded.id}
-                if text_id < map_len {
-                    mapped_text: map[text_id]
-                    tokens[index].text = mapped_text
-                    if decoded_id == text_id {
-                        tokens[index].decoded = mapped_text
-                    } else if decoded_id < map_len {
-                        tokens[index].decoded = map[decoded_id]
+                if text_id >= first || decoded_id >= first {
+                    if text_id == decoded_id {
+                        if text_id < map_len {
+                            mapped_text: map[text_id]
+                            tokens[index].text = mapped_text
+                            tokens[index].decoded = mapped_text
+                        }
+                    } else {
+                        if text_id >= first && text_id < map_len { tokens[index].text = map[text_id] }
+                        if decoded_id >= first && decoded_id < map_len { tokens[index].decoded = map[decoded_id] }
                     }
                 }
                 lit: tokens[index].literal

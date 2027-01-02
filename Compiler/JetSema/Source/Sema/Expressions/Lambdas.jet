@@ -451,26 +451,13 @@ expression_lambda_uses_outer: fn(type_table: foundation.Interner, type_delta: ^[
             false
         }
         .Call -> {
-            if overlay.ast_over_owns_expr(own, expr) {
-                row: Int{expr.id - own.expr_base}
-                call: own.calls[Int{own.expr_a[row]}]
-                ^index: 0
-                loop index < call.args.len() {
-                    if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
-                        return true
-                    }
-                    index += 1
+            call: foundation.ast_over_expr_call_flat(tables, own, expr)
+            ^index: 0
+            loop index < call.args.len() {
+                if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
+                    return true
                 }
-            } else {
-                row: Int{expr.id - tables.expr_base}
-                call: tables.calls[Int{tables.expr_a[row]}]
-                ^index: 0
-                loop index < call.args.len() {
-                    if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
-                        return true
-                    }
-                    index += 1
-                }
+                index += 1
             }
             false
         }
@@ -1126,15 +1113,6 @@ expression_lambda_bound_scan_empty: fn() -> LambdaBoundScan {
     LambdaBoundScan{mentions: 0, direct: 0, called: false, nested: false}
 }
 
-priv expression_lambda_bound_scan_call_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, call: foundation.Call, target: names_mod.Name, name: String, forward: Bool, scan: ^LambdaBoundScan) {
-    if lambda_name_matches(ast_names, own, call.name, target, name) { scan.called = true }
-    if forward {
-        loop argument in call.args {
-            if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
-        }
-    }
-}
-
 priv expression_lambda_bound_scan_node_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: names_mod.Name, name: String, forward: Bool, scan: ^LambdaBoundScan, value: foundation.ExprNode) {
     if foundation.ast_over_expr_kind(tables, own, value) == {
         .Ident -> {
@@ -1142,12 +1120,12 @@ priv expression_lambda_bound_scan_node_id: fn(ast_names: names_mod.NameTable, ta
             if lambda_name_matches(ast_names, own, ident_view.name, target, name) { scan.mentions += 1 }
         }
         .Call -> {
-            if overlay.ast_over_owns_expr(own, value) {
-                row: Int{value.id - own.expr_base}
-                expression_lambda_bound_scan_call_id(ast_names, tables, own, own.calls[Int{own.expr_a[row]}], target, name, forward, ^scan)
-            } else {
-                row: Int{value.id - tables.expr_base}
-                expression_lambda_bound_scan_call_id(ast_names, tables, own, tables.calls[Int{tables.expr_a[row]}], target, name, forward, ^scan)
+            call: foundation.ast_over_expr_call_flat(tables, own, value)
+            if lambda_name_matches(ast_names, own, call.name, target, name) { scan.called = true }
+            if forward {
+                loop argument in call.args {
+                    if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
+                }
             }
         }
         .CallValue -> {
@@ -1271,24 +1249,12 @@ expression_lambda_bound_expr_mut_use: fn(ast_names: names_mod.NameTable, tables:
             return expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name)
         }
         .Call -> {
-            if overlay.ast_over_owns_expr(own, expr) {
-                row: Int{expr.id - own.expr_base}
-                call: own.calls[Int{own.expr_a[row]}]
-                loop argument in call.args {
-                    if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
-                        return true
-                    }
-                    if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
+            call: foundation.ast_over_expr_call_flat(tables, own, expr)
+            loop argument in call.args {
+                if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
+                    return true
                 }
-            } else {
-                row: Int{expr.id - tables.expr_base}
-                call: tables.calls[Int{tables.expr_a[row]}]
-                loop argument in call.args {
-                    if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
-                        return true
-                    }
-                    if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
-                }
+                if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
             }
         }
         .CallValue -> {
@@ -1716,17 +1682,9 @@ priv expression_lambda_bound_collect_expr: fn(ast_names: names_mod.NameTable, ta
             expression_lambda_bound_record_name(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name, shadowed, ^out)
         }
         .Call -> {
-            if overlay.ast_over_owns_expr(own, expr) {
-                row: Int{expr.id - own.expr_base}
-                call: own.calls[Int{own.expr_a[row]}]
-                expression_lambda_bound_record_name(ast_names, own, call.name, shadowed, ^out)
-                loop argument in call.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
-            } else {
-                row: Int{expr.id - tables.expr_base}
-                call: tables.calls[Int{tables.expr_a[row]}]
-                expression_lambda_bound_record_name(ast_names, own, call.name, shadowed, ^out)
-                loop argument in call.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
-            }
+            call: foundation.ast_over_expr_call_flat(tables, own, expr)
+            expression_lambda_bound_record_name(ast_names, own, call.name, shadowed, ^out)
+            loop argument in call.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
         }
         .CallValue -> {
             call_value_view: foundation.ast_over_expr_call_value(tables, own, expr)
@@ -2890,7 +2848,7 @@ priv expression_lambda_rewrite_loop_label_statement: fn(tables: foundation.ASTTa
         }
         .Switch -> {
             subject: foundation.ast_over_stmt_switch(tables, own, statement).subject
-            ^arms: foundation.ast_view_owned(foundation.ast_over_stmt_switch(tables, own, statement).arms)
+            ^arms: foundation.ast_over_stmt_switch(tables, own, statement).arms
             ^else_body: views.ast_list_owned(foundation.ast_over_stmt_switch(tables, own, statement).else_body)
             span: foundation.ast_over_stmt_switch(tables, own, statement).span
             ^changed: false
@@ -2905,7 +2863,7 @@ priv expression_lambda_rewrite_loop_label_statement: fn(tables: foundation.ASTTa
         }
         .ComptimeSwitch -> {
             subject: foundation.ast_over_stmt_comptime_switch(tables, own, statement).subject
-            ^arms: foundation.ast_view_owned(foundation.ast_over_stmt_comptime_switch(tables, own, statement).arms)
+            ^arms: foundation.ast_over_stmt_comptime_switch(tables, own, statement).arms
             ^else_body: views.ast_list_owned(foundation.ast_over_stmt_comptime_switch(tables, own, statement).else_body)
             span: foundation.ast_over_stmt_comptime_switch(tables, own, statement).span
             ^changed: false
@@ -4569,20 +4527,10 @@ expression_lambda_bound_expr_use: fn(ast_names: names_mod.NameTable, tables: fou
             return lambda_name_is(ast_names, own, value, name)
         }
         .Call -> {
-            if overlay.ast_over_owns_expr(own, expr) {
-                row: Int{expr.id - own.expr_base}
-                call: own.calls[Int{own.expr_a[row]}]
-                if lambda_name_is(ast_names, own, call.name, name) { return true }
-                loop argument in call.args {
-                    if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
-                }
-            } else {
-                row: Int{expr.id - tables.expr_base}
-                call: tables.calls[Int{tables.expr_a[row]}]
-                if lambda_name_is(ast_names, own, call.name, name) { return true }
-                loop argument in call.args {
-                    if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
-                }
+            call: foundation.ast_over_expr_call_flat(tables, own, expr)
+            if lambda_name_is(ast_names, own, call.name, name) { return true }
+            loop argument in call.args {
+                if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
             }
         }
         .CallValue -> {

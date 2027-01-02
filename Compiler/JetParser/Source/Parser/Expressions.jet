@@ -940,6 +940,10 @@ priv parse_marker_value_block: fn(state: ^shared.State, marker: String) -> share
 // head's reading (parser_mark_head_body); any other text reads plain.
 parse_string: fn(state: ^shared.State, depth: Int) -> shared.ParsedExpr {
     token: shared.take_text(^state, state.position == state.head_text_at)
+    if token.literal == -2 {
+        str_id: shared.node_id(^state)
+        return shared.ParsedExpr{expr: views.ast_add_expr_str(^state.ast[0], [foundation.StrPart]{foundation.StrPart.Lit{text: token.decoded}}, token.span, str_id), span: token.span.copy()}
+    }
     if token.literal >= 0 && state.tables.len() > 0 {
         lit_idx: token.literal
         if state.tables[0].literals[lit_idx].interpolations == 0 {
@@ -3244,24 +3248,28 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                 if callee_kind == .Field {
                     method_sym = foundation.ast_expr_field(state.ast[0], expression.expr).member
                 }
-                ^args: [foundation.CallArg]{}
+                arg_mark: state.scratch_call_args.len()
                 if {
                     name_is_id(method_sym, state.words.id_take_pattern) -> {
                         bump(^state)
                         pattern: parse_take_pattern_literal(^state, depth + 1)
-                        args.push(foundation.CallArg{convention: foundation.AccessConvention.Read, expr: pattern.expr.copy(), span: pattern.span.copy(), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
+                        state.scratch_call_args.push(foundation.CallArg{convention: foundation.AccessConvention.Read, expr: pattern.expr.copy(), span: pattern.span.copy(), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
                         expect(^state, lexer.TOKEN_RPAREN, "`)` after the take_pattern literal")
                     }
-                    else -> { args = parse_call_args(^state, depth + 1, false) }
+                    else -> { parse_call_args_into_scratch(^state, depth + 1, false) }
                 }
                 generated_block: if name_is_id(method_sym, state.words.id_generate) && current_kind(^state) == lexer.TOKEN_LBRACE {
-                    parse_generate_template_arg(^state, "generate", ^args)
+                    ^gen_args: drain_scratch_call_args(^state, arg_mark)
+                    ok: parse_generate_template_arg(^state, "generate", ^gen_args)
+                    loop a in ^^gen_args { state.scratch_call_args.push(^^a) }
+                    ok
                 } else {
                     false
                 }
                 // Code arguments are `fn() { … }` lambdas inside
                 // the parentheses; a bare `{ }` after a direct call is E0335.
                 if allow_struct_lit && callee_kind != .OptField && !generated_block && current_kind(^state) == lexer.TOKEN_LBRACE {
+                    loop state.scratch_call_args.len() > arg_mark { ^_: state.scratch_call_args.pop() }
                     ^callee_text: "callee"
                     if callee_kind == .Ident || callee_kind == .Field {
                         callee_text = source_slice(state, expression.span.start, paren_start)
@@ -3278,9 +3286,10 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                         name: ident_view.name.copy()
                         name_span: ident_view.span
                         type_args: if call_type_args.len() > 0 { replace(^call_type_args, [foundation.Type]{}) } else { replace(^owner_type_args, [foundation.Type]{}) }
-                        call: foundation.Call{name: name, name_span: name_span, type_args: ^^type_args, args: ^^args}
+                        type_range: foundation.ast_push_list_type(^state.ast[0], ^^type_args)
+                        args_range: drain_scratch_call_args_to_ast(^state, arg_mark)
                         call_id: node_id(^state)
-                        expression = ParsedExpr{expr: foundation.ast_add_expr_call(^state.ast[0], ^^call, call_id), span: span}
+                        expression = ParsedExpr{expr: foundation.ast_add_expr_call_ranges(^state.ast[0], name, name_span, type_range, args_range, call_id), span: span}
                     }
                     .Field -> {
                         field_view: foundation.ast_expr_field(state.ast[0], expression.expr)
@@ -3290,9 +3299,10 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                         // A method call is spanned at its method name, the
                         // field path's trailing bytes; `span` covers the call.
                         method_span: foundation.Span{start: field_span.end - name_byte_len(state, method), end: field_span.end}
+                        args_range: drain_scratch_call_args_to_ast(^state, arg_mark)
                         method_call_id: node_id(^state)
                         expression = ParsedExpr{
-                            expr: foundation.ast_add_expr_method_call(^state.ast[0], receiver, method, method_span, replace(^owner_type_args, [foundation.Type]{}), replace(^call_type_args, [foundation.Type]{}), ^^args, method_call_id),
+                            expr: foundation.ast_add_expr_method_call_ranges(^state.ast[0], receiver, method, method_span, replace(^owner_type_args, [foundation.Type]{}), replace(^call_type_args, [foundation.Type]{}), args_range.start, args_range.len, method_call_id),
                             span: span,
                         }
                     }
@@ -3301,15 +3311,17 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
                         receiver: opt_field_view.base.copy()
                         method: opt_field_view.member.copy()
                         method_span: opt_field_view.member_span
+                        opt_args: drain_scratch_call_args(^state, arg_mark)
                         opt_method_call_id: node_id(^state)
                         expression = ParsedExpr{
-                            expr: views.ast_add_expr_opt_method_call(^state.ast[0], receiver, method, method_span, [foundation.Type]{}, ^^args, span, opt_method_call_id),
+                            expr: views.ast_add_expr_opt_method_call(^state.ast[0], receiver, method, method_span, [foundation.Type]{}, ^^opt_args, span, opt_method_call_id),
                             span: span,
                         }
                     }
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+                        cv_args: drain_scratch_call_args(^state, arg_mark)
                         call_value_id: node_id(^state)
-                        expression = ParsedExpr{expr: views.ast_add_expr_call_value(^state.ast[0], ^^expression.expr, ^^args, span, call_value_id), span: span}
+                        expression = ParsedExpr{expr: views.ast_add_expr_call_value(^state.ast[0], ^^expression.expr, ^^cv_args, span, call_value_id), span: span}
                     }
                 }
                 owner_type_args = [foundation.Type]{}
@@ -3662,20 +3674,19 @@ receiver_mark: fn(state: ^State, expr: foundation.ExprNode, access: foundation.P
     None
 }
 
-parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [foundation.CallArg] {
+parse_call_args_into_scratch: fn(state: ^State, depth: Int, allow_marker_labels: Bool) {
     expect(^state, lexer.TOKEN_LPAREN, "`(` before call arguments")
     if current_kind(^state) == lexer.TOKEN_RPAREN {
         bump(^state)
-        return [foundation.CallArg]{}
+        return
     }
-    arg_mark: state.scratch_call_args.len()
     loop {
         // A call cut off before its next argument reports its opener, not
         // a missing value at the cutoff.
         arg_tok: current2(^state)
         arg_kind: arg_tok.kind
         if (arg_kind == lexer.TOKEN_SEMI || arg_kind == lexer.TOKEN_EOF || is_closer(arg_kind)) && unclosed_delimiter(^state, "call") {
-            return drain_scratch_call_args(^state, arg_mark)
+            return
         }
         argument_span: arg_tok.span
         spread: arg_kind == lexer.TOKEN_DOT_DOT_DOT
@@ -3712,7 +3723,7 @@ parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [fo
         }
         if after_arg == lexer.TOKEN_RPAREN { break }
         if !semicolon_as_comma(^state) {
-            if unclosed_delimiter(^state, "call") { return drain_scratch_call_args(^state, arg_mark) }
+            if unclosed_delimiter(^state, "call") { return }
             token: current2(^state)
             add_error(^state, token.span, "expected `,` between call arguments", "call arguments are comma-separated", "add a comma or close the call")
             break
@@ -3720,7 +3731,12 @@ parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [fo
         bump(^state)
         if current_kind(^state) == lexer.TOKEN_RPAREN { break }
     }
-    expect(^state, lexer.TOKEN_RPAREN, "`)` after call arguments")
+    _: expect(^state, lexer.TOKEN_RPAREN, "`)` after call arguments")
+}
+
+parse_call_args: fn(state: ^State, depth: Int, allow_marker_labels: Bool) -> [foundation.CallArg] {
+    arg_mark: state.scratch_call_args.len()
+    parse_call_args_into_scratch(^state, depth, allow_marker_labels)
     drain_scratch_call_args(^state, arg_mark)
 }
 

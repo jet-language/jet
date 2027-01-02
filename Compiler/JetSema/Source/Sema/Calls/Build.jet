@@ -93,7 +93,7 @@ call_build_output: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     ^toolchain_at: -1
     ^options_at: -1
     loop (index, argument) in args {
-        if argument.spread || argument.flags.template_items != None {
+        if argument.spread || foundation.call_arg_flags_has_template_items(argument.flags) {
             check.diagnostics.push(shared3.error2("E0764", argument.span, "`Build.{method}` takes no spread or template argument", "an output's arguments are its name, sources, steps, dependencies, probes, toolchain and options", "write the argument itself"))
             return failed
         }
@@ -384,7 +384,7 @@ call_compiler_add_struct: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     loop argument in args {
         is_scope: if argument.label == .Val(written) { written.name == names_mod.Name{id: U32{218}} } else { false }
         takes: if argument.label == None { positional.len() < 2 } else { is_scope && scope == None }
-        if argument.spread || argument.flags.template_items != None || !takes {
+        if argument.spread || foundation.call_arg_flags_has_template_items(argument.flags) || !takes {
             check.diagnostics.push(shared3.error2("E0764", argument.span, "`Compiler.add_struct` doesn't take this argument", "`meta.add_struct` takes the struct's name, its fields and the `scope:` module it joins", "write `{shape}`"))
             return failed
         }
@@ -444,7 +444,7 @@ call_compiler_add_struct: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 // effect.
 call_compiler_find_type: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     failed: shared3.MethodSpecialCheck{handled: true, value: None}
-    if args.len() != 1 || args[0].label != None || args[0].spread || args[0].flags.template_items != None {
+    if args.len() != 1 || args[0].label != None || args[0].spread || foundation.call_arg_flags_has_template_items(args[0].flags) {
         check.diagnostics.push(shared3.error2("E0764", span, "`Compiler.find_type` takes one type's spelling", "`meta.find_type` reads one type's spelling as the program's root module reads it", "write `meta.find_type(\"Name\")`"))
         return failed
     }
@@ -487,7 +487,7 @@ call_compiler_rewrite_body: fn(type_delta: ^[foundation.InternerDelta], tables: 
         return failed
     }
     loop argument in args {
-        if argument.label != None || argument.spread || argument.flags.template_items != None {
+        if argument.label != None || argument.spread || foundation.call_arg_flags_has_template_items(argument.flags) {
             check.diagnostics.push(shared3.error2("E0764", argument.span, "`Compiler.rewrite_body` doesn't take this argument", "`meta.rewrite_body` takes a function's name and one `Code` value, both unlabeled", "write `{shape}`"))
             return failed
         }
@@ -582,7 +582,7 @@ call_compiler_allow_rewrite: fn(type_delta: ^[foundation.InternerDelta], tables:
     failed: shared3.MethodSpecialCheck{handled: true, value: None}
     shape: "meta.allow_rewrite(package: \"name\")"
     labeled: if args.len() == 1 && args[0].label == .Val(written) { shared3.name_is(program, check.context, written.name, "package") } else { false }
-    if !labeled || args[0].spread || args[0].flags.template_items != None {
+    if !labeled || args[0].spread || foundation.call_arg_flags_has_template_items(args[0].flags) {
         check.diagnostics.push(shared3.error2("E0764", span, "`Compiler.allow_rewrite` takes one `package:` name", "`meta.allow_rewrite` names the one dependency whose functions the value may rewrite", "write `{shape}`"))
         return failed
     }
@@ -1381,7 +1381,7 @@ call_build_option: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         return failed
     }
     loop argument in args {
-        if argument.label != None || argument.spread || argument.flags.template_items != None {
+        if argument.label != None || argument.spread || foundation.call_arg_flags_has_template_items(argument.flags) {
             check.diagnostics.push(shared3.error2("E3502", argument.span, "`b.{method}` takes positional arguments", "a build option is written as `.name`, and its value as its row spells it", "write `{shape}`"))
             return failed
         }
@@ -1632,11 +1632,12 @@ priv build_cn_tables_pools: fn(tables: foundation.ASTTables, out: ^[names_mod.Na
     loop el in tables.list_pat_slot { build_cn_patslot(el, ^out) }
     loop el in tables.list_struct_pat_field { build_cn_structpatfield(el, ^out) }
     loop el in tables.list_map_pat_entry { build_cn_mappatentry(el, ^out) }
-    loop el in tables.calls { build_cn_call(el, ^out) }
+    loop el in tables.calls { build_cn_flatcall(el, ^out) }
     loop el in tables.typed_lit_bodies { build_cn_typedlitbody(el, ^out) }
     loop el in tables.or_fallbacks { build_cn_orfallback(el, ^out) }
     loop el in tables.lambdas { build_cn_lambda(el, ^out) }
-    loop el in tables.bindings { build_cn_binding(el, ^out) }
+    loop el in tables.bindings { build_cn_flatbinding(el, ^out) }
+    loop el in tables.binding_extras { build_cn_bindingextra(el, ^out) }
     loop el in tables.loop_heads { build_cn_loophead(el, ^out) }
     loop el in tables.marked_kinds { build_cn_markedkind(el, ^out) }
     loop el in tables.markers { build_cn_marker(el, ^out) }
@@ -1677,6 +1678,16 @@ priv build_cn_binding: fn(value: foundation.Binding, out: ^[names_mod.Name]) {
     loop el in value.markers { build_cn_marker(el, ^out) }
     if value.meta == .Val(item) { build_cn_metaattr(item, ^out) }
     build_cn_name(value.name, ^out)
+    if value.pattern == .Val(item) { build_cn_bindpattern(item, ^out) }
+}
+
+priv build_cn_flatbinding: fn(value: foundation.FlatBinding, out: ^[names_mod.Name]) {
+    build_cn_name(value.name, ^out)
+}
+
+priv build_cn_bindingextra: fn(value: foundation.BindingExtra, out: ^[names_mod.Name]) {
+    loop el in value.markers { build_cn_marker(el, ^out) }
+    if value.meta == .Val(item) { build_cn_metaattr(item, ^out) }
     if value.pattern == .Val(item) { build_cn_bindpattern(item, ^out) }
 }
 
@@ -1727,6 +1738,10 @@ priv build_cn_bytetextpart: fn(value: foundation.ByteTextPart, out: ^[names_mod.
     }
 }
 
+priv build_cn_flatcall: fn(value: foundation.FlatCall, out: ^[names_mod.Name]) {
+    build_cn_name(value.name, ^out)
+}
+
 priv build_cn_call: fn(value: foundation.Call, out: ^[names_mod.Name]) {
     build_cn_name(value.name, ^out)
     loop el in value.args { build_cn_callarg(el, ^out) }
@@ -1738,8 +1753,9 @@ priv build_cn_callarg: fn(value: foundation.CallArg, out: ^[names_mod.Name]) {
 }
 
 priv build_cn_callargflags: fn(value: foundation.CallArgFlags, out: ^[names_mod.Name]) {
-    if value.template_items == .Val(items) { loop el in items { build_cn_derivebodyitem(el, ^out) } }
-    loop el in value.binder_refs { build_cn_binderref(el, ^out) }
+    if value.rare.len() == 0 { return }
+    if value.rare[0].template_items == .Val(items) { loop el in items { build_cn_derivebodyitem(el, ^out) } }
+    loop el in value.rare[0].binder_refs { build_cn_binderref(el, ^out) }
 }
 
 priv build_cn_calllabel: fn(value: foundation.CallLabel, out: ^[names_mod.Name]) {
@@ -2336,10 +2352,10 @@ call_try_build_context_method: fn(type_delta: ^[foundation.InternerDelta], table
     if method != "generate" && method != "contribute" {
         return MethodSpecialCheck{handled: false, value: None}
     }
-    into: method == "generate" && args.len() == 3 && args[2].label != None && args[1].flags.template_items == None
+    into: method == "generate" && args.len() == 3 && args[2].label != None && !foundation.call_arg_flags_has_template_items(args[1].flags)
     if args.len() != 2 && !into {
         loop argument in args {
-            if argument.flags.template_items == None {
+            if !foundation.call_arg_flags_has_template_items(argument.flags) {
                 ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check)
             }
         }
@@ -2348,7 +2364,7 @@ call_try_build_context_method: fn(type_delta: ^[foundation.InternerDelta], table
     }
     ^template_count: 0
     loop argument in args {
-        if argument.flags.template_items != None { template_count += 1 }
+        if foundation.call_arg_flags_has_template_items(argument.flags) { template_count += 1 }
     }
     if method == "generate" && template_count == 0 {
         return call_build_generate_code(^type_delta, tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
@@ -2363,7 +2379,7 @@ call_try_build_context_method: fn(type_delta: ^[foundation.InternerDelta], table
     ^params: [CallParam]{}
     ^ordinary: [foundation.CallArg]{}
     loop argument in args {
-        if argument.flags.template_items != None { skip }
+        if foundation.call_arg_flags_has_template_items(argument.flags) { skip }
         ordinary.push(argument.copy())
         ^required: foundation.Type?{None}
         if ordinary.len() == 1 { required = Val(foundation.type_syntax(program.registration_graph.interner, foundation.TYPE_ID_STRING)) }
@@ -2390,7 +2406,7 @@ call_try_build_context_method: fn(type_delta: ^[foundation.InternerDelta], table
     ^generated: [TExpr]{}
     if method == "generate" {
         loop argument in args {
-            body: argument.flags.template_items ?? skip
+            body: foundation.call_arg_flags_template_items(argument.flags) ?? skip
             splices: generate_splices(^type_delta, tables, body, argument.span, false, program, environment, ^check) ?? return failed
             generated.push(call_string(program.registration_graph.interner, ^check.context, splices.source.copy(), argument.span))
             ^splice_values: ^^splices.values
@@ -2425,7 +2441,7 @@ call_try_build_context_method: fn(type_delta: ^[foundation.InternerDelta], table
 // substituted.
 code_value2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     ^body: [foundation.DeriveBodyItem]?{None}
-    if call.args.len() == 1 { body = call.args[0].flags.template_items.copy() }
+    if call.args.len() == 1 { body = foundation.call_arg_flags_template_items(call.args[0].flags) }
     items_written: body ?? {
         check.diagnostics.push(error2("E3502", call.name_span, "`#code` needs one item block", "a `Code` value is the items written in its block", "write `#code {{ ... }}`"))
         return None
@@ -2533,7 +2549,7 @@ call_try_compiler_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     loop argument in args {
         is_scope: if argument.label == .Val(written) { written.name == names_mod.Name{id: U32{218}} } else { false }
         takes: if argument.label == None { code == None } else { is_scope && scope == None }
-        if argument.spread || argument.flags.template_items != None || !takes {
+        if argument.spread || foundation.call_arg_flags_has_template_items(argument.flags) || !takes {
             check.diagnostics.push(error2("E0764", argument.span, "`Compiler.add` doesn't take this argument", "`meta.add` takes one `Code` value or source text and the `scope:` module it joins", "write `{shape}`"))
             return failed
         }

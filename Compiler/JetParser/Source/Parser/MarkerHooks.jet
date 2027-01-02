@@ -17,7 +17,6 @@ use {
     jet_foundation.core_modules.[CORE_BARE_MARKERS]
     marker_hooks: jet_foundation.marker_hooks
     marker_source: jet_foundation.marker_source
-    names: jet_foundation.names
     registration_facts: jet_foundation.registration_facts
     terminators: jet_lexer.terminators
 }
@@ -112,6 +111,12 @@ MarkerBrace: struct {
     start: Int,
 }
 
+// Allocation-free brace stack entry used by `marker_scopes_chunk`.
+priv MarkerBraceSlot: struct {
+    owner_token: Int,
+    module_start: Int,
+}
+
 marker_scopes_shadow: fn(scopes: [shared.MarkerScope2], name: String, at: Int) -> Bool {
     loop scope in scopes {
         if scope.start <= at && at < scope.end && scope.name == name { return true }
@@ -176,42 +181,69 @@ marker_scopes2: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [MarkerS
 // carry their exact `start..<end` byte range, while file-scope markers leave
 // `end = -1` so the join fills in the whole file's end.
 marker_scopes_chunk: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [MarkerScope2] {
-    if names.name_find(tables.names, "Marker") == None { return [MarkerScope2]{} }
-    ^scopes: [MarkerScope2]{}
-    ^braces: [MarkerBrace]{}
-    // The two code tokens before the current one (-1 = none yet).
-    ^before: -1
-    ^last: -1
-    loop index in 0..<tokens.len() {
-        kind: tokens[index].kind
-        if is_trivia(kind) { skip }
-        opens_marker: kind == lexer.TOKEN_IDENT && last >= 0 && tokens[last].kind == lexer.TOKEN_KW_IMPL && braces.len() > 0 && braces[braces.len() - 1].owner != "" && lexer.token_decoded(tables, tokens[index]) == "Marker"
-        if {
-            kind == lexer.TOKEN_LBRACE -> {
-                head: if before >= 0 && tokens[last].kind == lexer.TOKEN_IDENT { tokens[before].kind } else { -1 }
-                owner: if head == lexer.TOKEN_KW_STRUCT { lexer.token_decoded(tables, tokens[last]) } else { "" }
-                braces.push(MarkerBrace{owner: owner, module: head == lexer.TOKEN_KW_MODULE, start: tokens[index].span.start})
-            }
-            kind == lexer.TOKEN_RBRACE -> {
-                if braces.pop() == .Val(closed) && closed.module {
-                    loop at in 0..<scopes.len() {
-                        if scopes[at].end < 0 && scopes[at].start == closed.start {
-                            scopes[at].end = tokens[index].span.end
-                        }
+    marker_name: lexer.token_find_name(tables, "Marker") ?? return [MarkerScope2]{}
+    count: tokens.len()
+    if count < 2 { return [MarkerScope2]{} }
+    // Fast zero-allocation pre-scan: 99.9%+ of units never declare `impl Marker`.
+    ^has_impl_marker: false
+    #Raw("0 <= i < count == tokens.len() and 0 <= p < i") {
+        #Unchecked(bounds) {
+            loop i in 1..<count {
+                if tokens[i].kind == lexer.TOKEN_IDENT && tokens[i].decoded == marker_name {
+                    ^p: i - 1
+                    loop p >= 0 && (tokens[p].kind == lexer.TOKEN_LINE_COMMENT || tokens[p].kind == lexer.TOKEN_BLOCK_COMMENT) {
+                        p -= 1
+                    }
+                    if p >= 0 && tokens[p].kind == lexer.TOKEN_KW_IMPL {
+                        has_impl_marker = true
+                        break
                     }
                 }
             }
-            opens_marker -> {
-                ^start: 0
-                loop at in 0..<(braces.len() - 1) {
-                    if braces[at].module { start = braces[at].start }
-                }
-                scopes.push(MarkerScope2{name: braces[braces.len() - 1].owner.copy(), start: start, end: -1})
-            }
-            else -> {}
         }
-        before = last
-        last = index
+    }
+    if !has_impl_marker { return [MarkerScope2]{} }
+    ^scopes: [MarkerScope2]{}
+    ^braces: [MarkerBraceSlot]{}
+    braces.try_reserve(16) !! ()
+    // The two code tokens before the current one (-1 = none yet).
+    ^before: -1
+    ^last: -1
+    #Raw("0 <= index < count == tokens.len(), and before/last/owner_token are checked >= 0 and < index") {
+        #Unchecked(bounds) {
+            loop index in 0..<count {
+                kind: tokens[index].kind
+                if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT { skip }
+                if kind == lexer.TOKEN_LBRACE {
+                    head: if before >= 0 && tokens[last].kind == lexer.TOKEN_IDENT { tokens[before].kind } else { -1 }
+                    owner_tok: if head == lexer.TOKEN_KW_STRUCT { last } else { -1 }
+                    mod_start: if head == lexer.TOKEN_KW_MODULE { tokens[index].span.start } else { -1 }
+                    braces.push(MarkerBraceSlot{owner_token: owner_tok, module_start: mod_start})
+                } else if kind == lexer.TOKEN_RBRACE {
+                    if braces.pop() == .Val(closed) && closed.module_start >= 0 {
+                        loop at in 0..<scopes.len() {
+                            if scopes[at].end < 0 && scopes[at].start == closed.module_start {
+                                scopes[at].end = tokens[index].span.end
+                            }
+                        }
+                    }
+                } else if kind == lexer.TOKEN_IDENT && tokens[index].decoded == marker_name && last >= 0 && tokens[last].kind == lexer.TOKEN_KW_IMPL && braces.len() > 0 {
+                    owner_tok: braces[braces.len() - 1].owner_token
+                    if owner_tok >= 0 {
+                        owner_name: lexer.token_decoded(tables, tokens[owner_tok])
+                        if owner_name != "" {
+                            ^start: 0
+                            loop at in 0..<(braces.len() - 1) {
+                                if braces[at].module_start >= 0 { start = braces[at].module_start }
+                            }
+                            scopes.push(MarkerScope2{name: ^^owner_name, start: start, end: -1})
+                        }
+                    }
+                }
+                before = last
+                last = index
+            }
+        }
     }
     scopes
 }

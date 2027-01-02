@@ -337,10 +337,12 @@ fn_made: fn(program: ^Program, key: String, taken: [U32], result: U32) -> U32 {
 // `visit(x)` where `visit` is a parameter that holds a function.
 fn_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, local: Int, node: U32) -> Int {
     ty: Int{body.local_type[local]}
-    if program.type_kind[ty] != KIND_FN || tables.calls[at].type_args.len() > 0 { return refuse(^body, 138) }
+    if program.type_kind[ty] != KIND_FN || tables.calls[at].type_args.len > U32{0} { return refuse(^body, 138) }
     row: Int{program.type_row[ty]}
     first: Int{program.fn_start[row]}
-    count: tables.calls[at].args.len()
+    ar: tables.calls[at].args
+    arg_start: Int{ar.start}
+    count: Int{ar.len}
     result: program.fn_result[row]
     success: if program.type_kind[Int{result}] == KIND_RESULT { program.type_row[Int{result}] } else { result }
     if count != Int{program.fn_start[row + 1]} - first || !(success == TYPE_UNIT || result_without_view(program, body, success)) { return refuse(^body, 138) }
@@ -350,9 +352,10 @@ fn_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
     ^written: false
     loop index in 0..<count {
         param: program.fn_param[first + index]
-        if param & PARAM_NAMED != U32{0} || tables.calls[at].args[index].label != None { return refuse(^body, 138) }
-        if param & (PARAM_WRITE | PARAM_TAKE) == U32{0} && !argument_plain(tables.calls[at].args[index]) { return refuse(^body, 138) }
-        argument: checked_argument(^body, tables.calls[at].args[index], param)
+        arg_row: arg_start + index
+        if param & PARAM_NAMED != U32{0} || tables.list_call_arg[arg_row].label != None { return refuse(^body, 138) }
+        if param & (PARAM_WRITE | PARAM_TAKE) == U32{0} && !argument_plain(tables.list_call_arg[arg_row]) { return refuse(^body, 138) }
+        argument: checked_argument(^body, tables.list_call_arg[arg_row], param)
         if argument == U32{0} { return -1 }
         into: param & PARAM_TYPE
         from: body.node_kind.len()
@@ -364,7 +367,7 @@ fn_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
             changes(^body, value, 134)
             written = true
         } else if param & PARAM_TAKE != U32{0} {
-            marked: tables.calls[at].args[index].mark != None || tables.calls[at].args[index].convention == foundation.AccessConvention.Move
+            marked: tables.list_call_arg[arg_row].mark != None || tables.list_call_arg[arg_row].convention == foundation.AccessConvention.Move
             if marked && (tables.expr_tag[Int{argument - tables.expr_base}] != .Ident || body.node_kind[value] != NODE_LOCAL) { return refuse(^body, 136) }
             if moved_name(names, tables, Int{argument - tables.expr_base}) { return refuse(^body, 136) }
             if !marked { value = lifted(^body, program, tables, value, into) }

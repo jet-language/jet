@@ -75,19 +75,20 @@ ast_tables_transfer: fn(to: ^common.ASTTables, from: ^common.ASTTables) {
     common.compiler_transfer_rows<common.EnumLitArg>(^to.list_enum_lit_arg, ^from.list_enum_lit_arg)
     common.compiler_transfer_rows<common.TupleField>(^to.list_tuple_field, ^from.list_tuple_field)
     common.compiler_transfer_rows<common.PipeStep>(^to.list_pipe_step, ^from.list_pipe_step)
-    common.compiler_transfer_rows<common.SwitchArm>(^to.list_switch_arm, ^from.list_switch_arm)
+    common.compiler_transfer_rows<common.FlatSwitchArm>(^to.list_switch_arm, ^from.list_switch_arm)
     common.compiler_transfer_rows<common.NamedSpan>(^to.list_named_span, ^from.list_named_span)
     common.compiler_transfer_rows<common.PatSlot>(^to.list_pat_slot, ^from.list_pat_slot)
     common.compiler_transfer_rows<common.StructPatField>(^to.list_struct_pat_field, ^from.list_struct_pat_field)
     common.compiler_transfer_rows<common.MapPatEntry>(^to.list_map_pat_entry, ^from.list_map_pat_entry)
     common.compiler_transfer_rows<common.IndexKind>(^to.index_kinds, ^from.index_kinds)
-    common.compiler_transfer_rows<common.Call>(^to.calls, ^from.calls)
+    common.compiler_transfer_rows<common.FlatCall>(^to.calls, ^from.calls)
     common.compiler_transfer_rows<common.TypedLitBody>(^to.typed_lit_bodies, ^from.typed_lit_bodies)
     common.compiler_transfer_rows<common.TryConvert>(^to.try_converts, ^from.try_converts)
     common.compiler_transfer_rows<common.OrFallback>(^to.or_fallbacks, ^from.or_fallbacks)
     common.compiler_transfer_rows<common.Lambda>(^to.lambdas, ^from.lambdas)
     common.compiler_transfer_rows<common.CtValue>(^to.ct_values, ^from.ct_values)
-    common.compiler_transfer_rows<common.Binding>(^to.bindings, ^from.bindings)
+    common.compiler_transfer_rows<common.FlatBinding>(^to.bindings, ^from.bindings)
+    common.compiler_transfer_rows<common.BindingExtra>(^to.binding_extras, ^from.binding_extras)
     common.compiler_transfer_rows<common.LoopHead>(^to.loop_heads, ^from.loop_heads)
     common.compiler_transfer_rows<common.MarkedKind>(^to.marked_kinds, ^from.marked_kinds)
     common.compiler_transfer_rows<common.Marker>(^to.markers, ^from.markers)
@@ -303,6 +304,45 @@ PatternNode: struct {
 // Sentinel start offset for an absent optional list (`[T]?` == None).
 AST_NO_RANGE: U32{4294967295}
 
+// Flat fixed-stride row in `ASTTables.calls`. Its `type_args` and `args` live
+// contiguously in `ASTTables.list_type` and `ASTTables.list_call_arg`,
+// eliminating two per-call heap vector allocations and copy/drop overhead.
+FlatCall: struct {
+    name: names.Name,
+    name_span: Span,
+    type_args: NodeRange,
+    args: NodeRange,
+}
+
+// Flat fixed-stride row in `ASTTables.list_switch_arm`. Its `body` lives
+// contiguously in `ASTTables.list_stmt`, eliminating one heap `[StmtNode]`
+// allocation per match arm.
+FlatSwitchArm: struct {
+    cond: ExprNode,
+    body: NodeRange,
+    span: Span,
+    through: Span?{None},
+}
+
+// Flat 48-byte POD row in `ASTTables.bindings`. Plain `x: expr` / `^x: expr`
+// bindings store `extra == U32{0}` with zero heap allocations and zero
+// copy/drop overhead; rare metadata (`markers`, `meta`, `pattern`, `ty`,
+// `ty_span`, `ct`) lives in `ASTTables.binding_extras[Int{extra - U32{1}}]`.
+FlatBinding: struct {
+    name: names.Name,
+    name_span: Span,
+    init: ExprNode,
+    sigil_span_start: U32{AST_NO_SPAN},
+    sigil_span_end: U32{U32{0}},
+    extra: U32{U32{0}},
+    mutable: Bool{false},
+    reactive_upgrade: Bool{false},
+    is_comptime: Bool{false},
+    uninit: Bool{false},
+    arena_view: Bool{false},
+    string_view: Bool{false},
+}
+
 // One `naming:` default of a package: the casing (`snake`) its types' names take
 // in `place`, a data format (`json`) or `db`.
 #!Equatable
@@ -364,7 +404,7 @@ ASTTables: struct {
     list_enum_lit_arg: [EnumLitArg]{[EnumLitArg]{}},
     list_tuple_field: [TupleField]{[TupleField]{}},
     list_pipe_step: [PipeStep]{[PipeStep]{}},
-    list_switch_arm: [SwitchArm]{[SwitchArm]{}},
+    list_switch_arm: [FlatSwitchArm]{[FlatSwitchArm]{}},
     list_named_span: [NamedSpan]{[NamedSpan]{}},
     list_pat_slot: [PatSlot]{[PatSlot]{}},
     list_struct_pat_field: [StructPatField]{[StructPatField]{}},
@@ -372,13 +412,14 @@ ASTTables: struct {
 
     // Flat typed auxiliary record side pools (indexed by 1 U32 word).
     index_kinds: [IndexKind]{[IndexKind]{}},
-    calls: [Call]{[Call]{}},
+    calls: [FlatCall]{[FlatCall]{}},
     typed_lit_bodies: [TypedLitBody]{[TypedLitBody]{}},
     try_converts: [TryConvert]{[TryConvert]{}},
     or_fallbacks: [OrFallback]{[OrFallback]{}},
     lambdas: [Lambda]{[Lambda]{}},
     ct_values: [CtValue]{[CtValue]{}},
-    bindings: [Binding]{[Binding]{}},
+    bindings: [FlatBinding]{[FlatBinding]{}},
+    binding_extras: [BindingExtra]{[BindingExtra]{}},
     loop_heads: [LoopHead]{[LoopHead]{}},
     marked_kinds: [MarkedKind]{[MarkedKind]{}},
     markers: [Marker]{[Marker]{}},
@@ -487,6 +528,40 @@ ASTPatternKind: enum {
     Map = 9,
     StrMatch = 10,
     BinMatch = 11,
+}
+
+// Pre-reserves dense SoA columns from `token_count` to eliminate repeated
+// realloc + memmove growth during parsing. Sparse auxiliary pools stay lazy.
+ast_tables_reserve_for_tokens: fn(t: ^ASTTables, token_count: Int) {
+    if token_count < 64 { return }
+    expressions: token_count /% 3
+    statements: token_count /% 12
+    patterns: token_count /% 48
+    t.expr_tag.try_reserve(expressions) !! ()
+    t.expr_span_start.try_reserve(expressions) !! ()
+    t.expr_span_end.try_reserve(expressions) !! ()
+    t.expr_fact_id.try_reserve(expressions) !! ()
+    t.expr_a.try_reserve(expressions) !! ()
+    t.expr_b.try_reserve(expressions) !! ()
+    t.stmt_tag.try_reserve(statements) !! ()
+    t.stmt_a.try_reserve(statements) !! ()
+    t.stmt_b.try_reserve(statements) !! ()
+    t.pattern_tag.try_reserve(patterns) !! ()
+    t.pattern_a.try_reserve(patterns) !! ()
+    t.pattern_b.try_reserve(patterns) !! ()
+    t.extra.try_reserve(token_count) !! ()
+    t.ints.try_reserve(token_count /% 8) !! ()
+    t.list_expr.try_reserve(token_count /% 12) !! ()
+    t.list_stmt.try_reserve(token_count /% 9) !! ()
+    t.list_call_arg.try_reserve(token_count /% 6) !! ()
+    t.list_type.try_reserve(token_count /% 10) !! ()
+    t.list_expr_field.try_reserve(token_count /% 12) !! ()
+    t.list_enum_lit_arg.try_reserve(token_count /% 24) !! ()
+    t.list_str_part.try_reserve(token_count /% 32) !! ()
+    t.list_switch_arm.try_reserve(patterns) !! ()
+    t.typed_lit_bodies.try_reserve(token_count /% 12) !! ()
+    t.calls.try_reserve(token_count /% 16) !! ()
+    t.bindings.try_reserve(token_count /% 24) !! ()
 }
 
 // --- Direct column readers (O(1), zero allocation) ---
@@ -802,9 +877,60 @@ ast_push_index_kind: fn(t: ^ASTTables, v: ^^IndexKind) -> U32 {
 }
 
 ast_push_call: fn(t: ^ASTTables, v: ^^Call) -> U32 {
+    call_name: v.name
+    call_span: v.name_span
+    type_args: ast_push_list_type(^t, ^^v.type_args)
+    args: ast_push_list_call_arg(^t, ^^v.args)
     idx: U32{t.calls.len()}
-    t.calls.push(v)
+    t.calls.push(FlatCall{name: call_name, name_span: call_span, type_args: type_args, args: args})
     idx
+}
+
+ast_push_call_flat: fn(t: ^ASTTables, name: names.Name, name_span: Span, type_args: NodeRange, args: NodeRange) -> U32 {
+    idx: U32{t.calls.len()}
+    t.calls.push(FlatCall{name: name, name_span: name_span, type_args: type_args, args: args})
+    idx
+}
+
+ast_add_expr_call_ranges: fn(t: ^ASTTables, name: names.Name, name_span: Span, type_args: NodeRange, args: NodeRange, id: Int) -> ExprNode {
+    w0: ast_push_call_flat(^t, name, name_span, type_args, args)
+    ast_push_expr_row(^t, ASTExprKind.Call, name_span, id, w0, U32{0})
+}
+
+#Inline(Always) ast_call_row_name: fn(t: ASTTables, call_row: Int) -> names.Name {
+    t.calls[call_row].name
+}
+
+#Inline(Always) ast_call_row_name_span: fn(t: ASTTables, call_row: Int) -> Span {
+    t.calls[call_row].name_span
+}
+
+#Inline(Always) ast_call_row_type_args_range: fn(t: ASTTables, call_row: Int) -> NodeRange {
+    t.calls[call_row].type_args
+}
+
+#Inline(Always) ast_call_row_args_range: fn(t: ASTTables, call_row: Int) -> NodeRange {
+    t.calls[call_row].args
+}
+
+#Inline(Always) ast_call_row_type_args: fn(t: ASTTables, call_row: Int) -> View<Type> from t {
+    r: t.calls[call_row].type_args
+    t.list_type[Int{r.start}..<Int{r.start + r.len}]
+}
+
+#Inline(Always) ast_call_row_args: fn(t: ASTTables, call_row: Int) -> View<CallArg> from t {
+    r: t.calls[call_row].args
+    t.list_call_arg[Int{r.start}..<Int{r.start + r.len}]
+}
+
+ast_call_row_materialize: fn(t: ASTTables, call_row: Int) -> Call {
+    fc: t.calls[call_row]
+    Call{
+        name: fc.name,
+        name_span: fc.name_span,
+        type_args: t.list_type[Int{fc.type_args.start}..<Int{fc.type_args.start + fc.type_args.len}].copy(),
+        args: t.list_call_arg[Int{fc.args.start}..<Int{fc.args.start + fc.args.len}].copy(),
+    }
 }
 
 ast_push_typed_lit_body: fn(t: ^ASTTables, v: ^^TypedLitBody) -> U32 {
@@ -860,9 +986,144 @@ ast_dec_opt_named_span: fn(t: ASTTables, w: U32) -> NamedSpan? {
 }
 
 ast_push_binding: fn(t: ^ASTTables, v: ^^Binding) -> U32 {
+    b_name: v.name
+    b_name_span: v.name_span
+    b_init: v.init
+    b_sigil_start: ast_enc_opt_span_start(v.sigil_span)
+    b_sigil_end: ast_enc_opt_span_end(v.sigil_span)
+    b_mutable: v.mutable
+    b_reactive_upgrade: v.reactive_upgrade
+    b_is_comptime: v.is_comptime
+    b_uninit: v.uninit
+    b_arena_view: v.arena_view
+    b_string_view: v.string_view
+    b_ty_span: v.ty_span
+    has_extra: v.markers.len() > 0 || v.meta != None || v.pattern != None || v.ty != None || b_ty_span != None || v.ct != None
+    extra_id: if has_extra {
+        ex_idx: U32{t.binding_extras.len()}
+        t.binding_extras.push(BindingExtra{
+            markers: ^^v.markers,
+            meta: ^^v.meta,
+            pattern: ^^v.pattern,
+            ty: ^^v.ty,
+            ty_span: b_ty_span.copy(),
+            ct: ^^v.ct,
+        })
+        ex_idx + U32{1}
+    } else {
+        U32{0}
+    }
     idx: U32{t.bindings.len()}
-    t.bindings.push(v)
+    t.bindings.push(FlatBinding{
+        name: b_name,
+        name_span: b_name_span,
+        init: b_init,
+        sigil_span_start: b_sigil_start,
+        sigil_span_end: b_sigil_end,
+        extra: extra_id,
+        mutable: b_mutable,
+        reactive_upgrade: b_reactive_upgrade,
+        is_comptime: b_is_comptime,
+        uninit: b_uninit,
+        arena_view: b_arena_view,
+        string_view: b_string_view,
+    })
     idx
+}
+
+ast_push_binding_plain: fn(t: ^ASTTables, name: names.Name, name_span: Span, mutable: Bool, init: ExprNode, sigil_span: Span?) -> U32 {
+    idx: U32{t.bindings.len()}
+    t.bindings.push(FlatBinding{
+        name: name,
+        name_span: name_span,
+        init: init,
+        sigil_span_start: ast_enc_opt_span_start(sigil_span),
+        sigil_span_end: ast_enc_opt_span_end(sigil_span),
+        extra: U32{0},
+        mutable: mutable,
+    })
+    idx
+}
+
+#Inline(Always) ast_binding_row_has_extra: fn(t: ASTTables, b_row: Int) -> Bool {
+    t.bindings[b_row].extra != U32{0}
+}
+
+#Inline(Always) ast_binding_row_extra_idx: fn(t: ASTTables, b_row: Int) -> Int {
+    Int{t.bindings[b_row].extra} - 1
+}
+
+#Inline(Always) ast_binding_row_sigil_span: fn(t: ASTTables, b_row: Int) -> Span? {
+    ast_dec_opt_span(t.bindings[b_row].sigil_span_start, t.bindings[b_row].sigil_span_end)
+}
+
+#Inline(Always) ast_binding_row_has_pattern: fn(t: ASTTables, b_row: Int) -> Bool {
+    ex: t.bindings[b_row].extra
+    ex != U32{0} && t.binding_extras[Int{ex - U32{1}}].pattern != None
+}
+
+#Inline(Always) ast_binding_row_has_ty: fn(t: ASTTables, b_row: Int) -> Bool {
+    ex: t.bindings[b_row].extra
+    ex != U32{0} && t.binding_extras[Int{ex - U32{1}}].ty != None
+}
+
+#Inline(Always) ast_binding_row_has_markers: fn(t: ASTTables, b_row: Int) -> Bool {
+    ex: t.bindings[b_row].extra
+    ex != U32{0} && t.binding_extras[Int{ex - U32{1}}].markers.len() > 0
+}
+
+#Inline(Always) ast_binding_row_has_meta: fn(t: ASTTables, b_row: Int) -> Bool {
+    ex: t.bindings[b_row].extra
+    ex != U32{0} && t.binding_extras[Int{ex - U32{1}}].meta != None
+}
+
+#Inline(Always) ast_binding_row_has_ct: fn(t: ASTTables, b_row: Int) -> Bool {
+    ex: t.bindings[b_row].extra
+    ex != U32{0} && t.binding_extras[Int{ex - U32{1}}].ct != None
+}
+
+ast_binding_row_materialize: fn(t: ASTTables, b_row: Int) -> Binding {
+    fb: t.bindings[b_row]
+    sigil: ast_dec_opt_span(fb.sigil_span_start, fb.sigil_span_end)
+    if fb.extra == U32{0} {
+        return Binding{
+            mutable: fb.mutable,
+            markers: [Marker]{},
+            reactive_upgrade: fb.reactive_upgrade,
+            meta: None,
+            name: fb.name,
+            name_span: fb.name_span,
+            sigil_span: sigil,
+            pattern: None,
+            ty: None,
+            ty_span: None,
+            init: fb.init,
+            is_comptime: fb.is_comptime,
+            ct: None,
+            uninit: fb.uninit,
+            arena_view: fb.arena_view,
+            string_view: fb.string_view,
+        }
+    }
+    ex: t.binding_extras[Int{fb.extra - U32{1}}]
+    Binding{
+        mutable: fb.mutable,
+        markers: ex.markers.copy(),
+        reactive_upgrade: fb.reactive_upgrade,
+        meta: ex.meta.copy(),
+        name: fb.name,
+        name_span: fb.name_span,
+        sigil_span: sigil,
+        pattern: ex.pattern.copy(),
+        ty: ex.ty.copy(),
+        ty_span: ex.ty_span.copy(),
+        init: fb.init,
+        is_comptime: fb.is_comptime,
+        ct: ex.ct.copy(),
+        uninit: fb.uninit,
+        arena_view: fb.arena_view,
+        string_view: fb.string_view,
+    }
 }
 
 ast_enc_jump_kind: fn(v: JumpKind) -> U32 {
@@ -1075,10 +1336,54 @@ ast_push_list_pipe_step: fn(t: ^ASTTables, items: ^^[PipeStep]) -> NodeRange {
 }
 
 ast_push_list_switch_arm: fn(t: ^ASTTables, items: ^^[SwitchArm]) -> NodeRange {
+    count: items.len()
+    start: U32{t.list_switch_arm.len()}
+    if count == 0 { return NodeRange{start: start, len: U32{0}} }
+    t.list_switch_arm.try_reserve(count) !! ()
+    loop arm in ^^items {
+        arm_cond: arm.cond
+        arm_span: arm.span
+        arm_through: arm.through
+        body_range: ast_push_list_stmt(^t, ^^arm.body)
+        t.list_switch_arm.push(FlatSwitchArm{cond: arm_cond, body: body_range, span: arm_span, through: arm_through.copy()})
+    }
+    NodeRange{start: start, len: U32{count}}
+}
+
+ast_push_list_switch_arm_flat: fn(t: ^ASTTables, items: ^^[FlatSwitchArm]) -> NodeRange {
     start: U32{t.list_switch_arm.len()}
     len: U32{items.len()}
     t.list_switch_arm.extend(items)
     NodeRange{start: start, len: len}
+}
+
+#Inline(Always) ast_switch_arm_body: fn(t: ASTTables, arm: FlatSwitchArm) -> View<StmtNode> from t {
+    t.list_stmt[Int{arm.body.start}..<Int{arm.body.start + arm.body.len}]
+}
+
+#Inline(Always) ast_switch_arm_row_body: fn(t: ASTTables, arm_row: Int) -> View<StmtNode> from t {
+    r: t.list_switch_arm[arm_row].body
+    t.list_stmt[Int{r.start}..<Int{r.start + r.len}]
+}
+
+ast_switch_arm_materialize: fn(t: ASTTables, arm: FlatSwitchArm) -> SwitchArm {
+    SwitchArm{
+        cond: arm.cond,
+        body: t.list_stmt[Int{arm.body.start}..<Int{arm.body.start + arm.body.len}].copy(),
+        span: arm.span,
+        through: arm.through.copy(),
+    }
+}
+
+ast_switch_arms_materialize: fn(t: ASTTables, start: U32, len: U32) -> [SwitchArm] {
+    s: Int{start}
+    n: Int{len}
+    ^out: [SwitchArm]{}
+    out.try_reserve(n) !! ()
+    loop i in s..<(s + n) {
+        out.push(ast_switch_arm_materialize(t, t.list_switch_arm[i]))
+    }
+    out
 }
 
 ast_push_list_named_span: fn(t: ^ASTTables, items: ^^[NamedSpan]) -> NodeRange {

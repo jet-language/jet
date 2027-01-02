@@ -481,317 +481,516 @@ priv collect_native_iters: fn(tokens: [lexer.Token], tables: lexer.TokenTables, 
     }
 }
 
+priv DEMAND_MOD_MAP: 1
+priv DEMAND_MOD_SET: 2
+priv DEMAND_MOD_EFFECTS: 4
+priv DEMAND_MOD_ITER: 8
+priv DEMAND_MOD_TASKS: 16
+priv DEMAND_MOD_VALIDATE: 32
+priv DEMAND_MOD_TIME: 64
+priv DEMAND_MOD_REGEX: 128
+priv DEMAND_MOD_COMPUTE: 256
+priv DEMAND_MOD_ENCODING: 512
+
+priv demand_mod_mask_init: fn(demand: shared4.CoreIdentifierDemand) -> Int {
+    if demand.source_modules.len() == 0 { return 0 }
+    ^mask: 0
+    if demand.source_modules.contains("core.collections.map") { mask |= DEMAND_MOD_MAP }
+    if demand.source_modules.contains("core.collections.set") { mask |= DEMAND_MOD_SET }
+    if demand.source_modules.contains("core.effects") { mask |= DEMAND_MOD_EFFECTS }
+    if demand.source_modules.contains("core.collections.iter") { mask |= DEMAND_MOD_ITER }
+    if demand.source_modules.contains("core.tasks") { mask |= DEMAND_MOD_TASKS }
+    if demand.source_modules.contains("core.encoding.validate") { mask |= DEMAND_MOD_VALIDATE }
+    if demand.source_modules.contains("core.time") { mask |= DEMAND_MOD_TIME }
+    if demand.source_modules.contains("core.regex") { mask |= DEMAND_MOD_REGEX }
+    if demand.source_modules.contains("core.compute") { mask |= DEMAND_MOD_COMPUTE }
+    if demand.source_modules.contains("core.encoding") { mask |= DEMAND_MOD_ENCODING }
+    mask
+}
+
+// Handles an identifier token whose precomputed demand bitmask `flag` is
+// non-zero (~5% of identifier tokens). Shared by both the standalone demand
+// pass and the fused words+demand pass so both stay bit-for-bit identical.
+priv demand_ident_hit: fn(
+    tokens: [lexer.Token],
+    tables: lexer.TokenTables,
+    catalog: shared4.CoreDemandCatalog,
+    names: CoreDemandNames,
+    from: Int,
+    to: Int,
+    index: Int,
+    name: Int,
+    flag: Int,
+    demand: ^shared4.CoreIdentifierDemand,
+    collect_bare: Bool,
+    mod_mask: ^Int,
+) {
+    tok: tokens[index]
+    cat_id: names.cat_by_local[name]
+    if (flag & DEMAND_BIT_RENDER) != 0 && ui_render_call(tokens, names, index, name) {
+        demand_source_module(^demand, build_shared.OBSERVER_MODULE)
+        word: lexer.token_decoded(tables, tok)
+        if !demand.render_calls.contains(word) { demand.render_calls.push(word) }
+    }
+    if (flag & DEMAND_BIT_OR_ERR) != 0 { demand.option_or_err = true }
+    if (flag & DEMAND_BIT_EFFECT_ROOT) != 0 && (mod_mask & DEMAND_MOD_EFFECTS) == 0 {
+        ^needs_effects: context_label_spelled(tokens, names, from, to, index)
+        if !needs_effects && (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 3 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && tokens[index + 3].kind == lexer.TOKEN_LPAREN {
+            method: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index + 2].decoded))
+            first: names_mod.name_first_byte_of(tables.names, method)
+            if first >= 97 && first <= 122 { needs_effects = true }
+        }
+        if needs_effects {
+            demand_source_module(^demand, "core.effects")
+            mod_mask |= DEMAND_MOD_EFFECTS
+        }
+    }
+    if (flag & DEMAND_BIT_CONTEXT_FIELD) != 0 && cat_id >= 0 && context_field_spelled(tokens, names, from, to, index) {
+        loop module_name in catalog.context_mods[cat_id] {
+            demand_source_module(^demand, module_name)
+        }
+    }
+    if (flag & DEMAND_BIT_CODEC) != 0 && !demand.codec_core {
+        if cat_id == catalog.cat_field_error && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && names_mod.name_index(tokens[index + 2].decoded) == names.field_error_under_name {
+            demand.codec_core = true
+        } else if cat_id == catalog.cat_decode && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LT {
+            demand.codec_core = true
+        } else if cat_id == catalog.cat_encode && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT {
+            demand.codec_core = true
+        } else if cat_id == catalog.cat_encode_trait || cat_id == catalog.cat_decode_trait {
+            demand.codec_core = true
+        } else if cat_id == catalog.cat_migration && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
+            demand.codec_core = true
+        }
+    }
+    if (flag & DEMAND_BIT_RECEIPT) != 0 && (mod_mask & DEMAND_MOD_ENCODING) == 0 && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && names_mod.name_index(tokens[index + 2].decoded) == names.attach_name {
+        demand_source_module(^demand, "core.encoding")
+        mod_mask |= DEMAND_MOD_ENCODING
+    }
+    if (flag & DEMAND_BIT_MATH_RECV) != 0 && !demand.math_receiver {
+        ^previous: index - 1
+        loop previous >= from && (tokens[previous].kind == lexer.TOKEN_LINE_COMMENT || tokens[previous].kind == lexer.TOKEN_BLOCK_COMMENT) {
+            previous -= 1
+        }
+        if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) {
+            demand.math_receiver = true
+        }
+    }
+    if (flag & DEMAND_BIT_REGEX_MATRIX) != 0 && index + 1 < to {
+        if cat_id == catalog.cat_regex && (mod_mask & DEMAND_MOD_REGEX) == 0 && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
+            demand_source_module(^demand, "core.regex")
+            mod_mask |= DEMAND_MOD_REGEX
+        } else if cat_id == catalog.cat_matrix && (mod_mask & DEMAND_MOD_COMPUTE) == 0 && tokens[index + 1].kind == lexer.TOKEN_LT {
+            demand_source_module(^demand, "core.compute")
+            mod_mask |= DEMAND_MOD_COMPUTE
+        }
+    }
+    if (flag & DEMAND_BIT_ITER_METHOD) != 0 && (!collect_bare || (mod_mask & DEMAND_MOD_ITER) == 0) {
+        ^previous: index - 1
+        loop previous >= from && (tokens[previous].kind == lexer.TOKEN_LINE_COMMENT || tokens[previous].kind == lexer.TOKEN_BLOCK_COMMENT) {
+            previous -= 1
+        }
+        counted: cat_id >= 0 && catalog.is_counted_iter[cat_id]
+        if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) && iter_method_call(tokens, from, to, previous, index, counted) && (name != names.split_name || !text_split_walk(tokens, from, to, previous, index)) {
+            demand_source_module(^demand, "core.collections.iter")
+            mod_mask |= DEMAND_MOD_ITER
+            if !collect_bare {
+                if cat_id >= 0 && (catalog.flags[cat_id] & DEMAND_BIT_ITER_METHOD) != 0 {
+                    demand_iter_method(^demand, lexer.token_decoded(tables, tok))
+                } else {
+                    loop maker in names.native_iters { demand_iter_method(^demand, maker) }
+                }
+            }
+        }
+    }
+    if (flag & DEMAND_BIT_ITER_PRODUCER) != 0 && (mod_mask & DEMAND_MOD_ITER) == 0 {
+        next: demand_code(tokens, index, 1)
+        if next >= to || tokens[next].kind != lexer.TOKEN_COLON {
+            demand_source_module(^demand, "core.collections.iter")
+            mod_mask |= DEMAND_MOD_ITER
+        }
+    }
+    if (flag & DEMAND_BIT_ITER_CALL) != 0 && (mod_mask & DEMAND_MOD_ITER) == 0 {
+        ^open: index + 1
+        loop open < to && (tokens[open].kind == lexer.TOKEN_LINE_COMMENT || tokens[open].kind == lexer.TOKEN_BLOCK_COMMENT) {
+            open += 1
+        }
+        if open < to && tokens[open].kind == lexer.TOKEN_LPAREN {
+            demand_source_module(^demand, "core.collections.iter")
+            mod_mask |= DEMAND_MOD_ITER
+        }
+    }
+    if (flag & DEMAND_BIT_TASKS) != 0 && (mod_mask & DEMAND_MOD_TASKS) == 0 {
+        if cat_id == catalog.cat_channel {
+            if (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 1 < to && (tokens[index + 1].kind == lexer.TOKEN_LT || tokens[index + 1].kind == lexer.TOKEN_LPAREN) {
+                demand_source_module(^demand, "core.tasks")
+                mod_mask |= DEMAND_MOD_TASKS
+            }
+        } else {
+            demand_source_module(^demand, "core.tasks")
+            mod_mask |= DEMAND_MOD_TASKS
+        }
+    }
+    if (flag & DEMAND_BIT_TYPED_HEAD) != 0 && cat_id >= 0 && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
+        owner: catalog.typed_head_mod[cat_id]
+        if owner != "" && !demand.typed_head_modules.contains(owner) {
+            demand.typed_head_modules.push(owner.copy())
+        }
+    }
+    if (flag & DEMAND_BIT_VALIDATE) != 0 && (mod_mask & DEMAND_MOD_VALIDATE) == 0 {
+        if cat_id == catalog.cat_check {
+            if index > from {
+                check_prev: tokens[index - 1].kind
+                check_listed: (check_prev == lexer.TOKEN_LBRACKET || check_prev == lexer.TOKEN_COMMA) && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN
+                if check_prev == lexer.TOKEN_HASH || check_listed {
+                    demand_source_module(^demand, "core.encoding.validate")
+                    mod_mask |= DEMAND_MOD_VALIDATE
+                }
+            }
+        } else if demand_type_limit(tokens, index, to) {
+            demand_source_module(^demand, "core.encoding.validate")
+            mod_mask |= DEMAND_MOD_VALIDATE
+        }
+    }
+    if (flag & DEMAND_BIT_ROLE_MARKER) != 0 && cat_id >= 0 && index > from {
+        at: catalog.role_marker_idx[cat_id]
+        if at >= 0 {
+            previous: demand_previous(tokens, from, index)
+            if !(shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].marker == marker_names.MARKER_REACTIVE && (previous < from || tokens[previous].kind != lexer.TOKEN_HASH)) {
+                if demand_marker_site(tokens, from, index) {
+                    demand_source_module(^demand, shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].module_name)
+                }
+            }
+        }
+    }
+    if (flag & DEMAND_BIT_UNIT_FAMILY) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH {
+        demand.unit_family = true
+    }
+    // `Dest.from_<unit>(x)` (or `_rounded`): an explicit conversion
+    // between unit types (conversion_receivers).
+    if (flag & DEMAND_BIT_FROM_PREFIX) != 0 && index > from + 1 && tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index - 2].kind == lexer.TOKEN_IDENT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+        method: names_mod.name_index(tokens_mod.token_local_name(tables, tok.decoded))
+        receiver_id: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index - 2].decoded))
+        first: names_mod.name_first_byte_of(tables.names, receiver_id)
+        if first >= 65 && first <= 90 {
+            if names_mod.name_text(tables.names, names_mod.Name{id: U32{method}}).ends_with("_rounded") {
+                demand.rounded_conversion = true
+            }
+            receiver_text: names_mod.name_text(tables.names, names_mod.Name{id: U32{receiver_id}})
+            if !demand.conversion_receivers.contains(receiver_text) {
+                demand.conversion_receivers.push(^^receiver_text)
+            }
+        }
+    }
+    if (flag & (DEMAND_BIT_COLL_METHOD | DEMAND_BIT_SOURCE_METHOD)) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+        if (flag & DEMAND_BIT_COLL_METHOD) != 0 {
+            if cat_id == catalog.cat_to_set {
+                if (mod_mask & DEMAND_MOD_SET) == 0 {
+                    demand_source_module(^demand, "core.collections.set")
+                    mod_mask |= DEMAND_MOD_SET
+                }
+            } else if (mod_mask & DEMAND_MOD_MAP) == 0 {
+                demand_source_module(^demand, "core.collections.map")
+                mod_mask |= DEMAND_MOD_MAP
+            }
+        }
+        if (flag & DEMAND_BIT_SOURCE_METHOD) != 0 && cat_id >= 0 {
+            loop module_name in catalog.source_method_mods[cat_id] {
+                demand_source_module(^demand, module_name)
+            }
+        }
+    }
+    if (flag & DEMAND_BIT_DYN_CASE) != 0 && cat_id >= 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 3 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN && tokens[index + 2].kind == lexer.TOKEN_IDENT && tokens[index + 3].kind == lexer.TOKEN_RPAREN && names_mod.name_index(tokens[index + 2].decoded) != names.discard_name {
+        loop module_name in catalog.dyn_mods[cat_id] {
+            demand_source_module(^demand, module_name)
+        }
+    }
+    if (flag & DEMAND_BIT_TEST_SUITE) != 0 && !demand.test_suite {
+        if cat_id == catalog.cat_test {
+            if index == from || (tokens[index - 1].kind != lexer.TOKEN_HASH && tokens[index - 1].kind != lexer.TOKEN_DOT) {
+                demand.test_suite = true
+            }
+        } else if (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+            demand.test_suite = true
+        }
+    }
+    if (flag & DEMAND_BIT_EVENT_TIME) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+        demand.stream_event_time = true
+    }
+    if (flag & DEMAND_BIT_PRELUDE_FAIL) != 0 && !demand.prelude_failure && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+        demand.prelude_failure = true
+    }
+    if collect_bare && (flag & DEMAND_BIT_BARE_SPECIAL) != 0 {
+        if cat_id == catalog.cat_predicates && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN && !demand.bare_names.contains("PredicateInfo") {
+            demand.bare_names.push("PredicateInfo")
+        } else if cat_id == catalog.cat_program && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && !demand.bare_names.contains("RunningProgram") {
+            demand.bare_names.push("RunningProgram")
+        } else if cat_id == catalog.cat_dir && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && !demand.bare_names.contains("__Asset") {
+            demand.bare_names.push("__Asset")
+        } else if cat_id == catalog.cat_here && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && !demand.bare_names.contains("RunningProgram") {
+            member: names_mod.name_index(tokens[index + 2].decoded)
+            if member == names.here_file_name || member == names.here_dir_name { demand.bare_names.push("RunningProgram") }
+        }
+    }
+    if collect_bare && (flag & DEMAND_BIT_DURATION_METHOD) != 0 && cat_id >= 0 && (mod_mask & DEMAND_MOD_TIME) == 0 && dotted_call(tokens, from, to, index) {
+        if catalog.duration_unshared[cat_id] || (names.duration_spelled && catalog.duration_shared[cat_id]) {
+            demand_source_module(^demand, "core.time")
+            mod_mask |= DEMAND_MOD_TIME
+        }
+    }
+    if (flag & DEMAND_BIT_INPUT) != 0 && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) {
+        method: lexer.token_decoded(tables, tokens[index + 2])
+        if !demand.input_methods.contains(method) {
+            demand.input_methods.push(^^method)
+        }
+    }
+    // Qualified Core path `<head>.<segment>.<member>` matched at `<segment>`
+    // (which has `DEMAND_BIT_CORE_SEGMENT`), identical to matching at `<head>`.
+    if (flag & DEMAND_BIT_CORE_SEGMENT) != 0 && index >= from + 2 && index + 2 < to && tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index - 2].kind == lexer.TOKEN_IDENT && (index - 2 == from || tokens[index - 3].kind != lexer.TOKEN_DOT) && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT {
+        path: "{lexer.token_decoded(tables, tokens[index - 2])}.{lexer.token_decoded(tables, tok)}"
+        nested: if index + 4 < to && tokens[index + 3].kind == lexer.TOKEN_DOT && tokens[index + 4].kind == lexer.TOKEN_IDENT { "{path}.{lexer.token_decoded(tables, tokens[index + 2])}" } else { "" }
+        if !demand.core_paths.contains(path) { demand.core_paths.push(^^path) }
+        if nested != "" && !demand.core_paths.contains(nested) {
+            demand.core_paths.push(nested)
+        }
+    }
+    if collect_bare && (flag & DEMAND_BIT_BARE) != 0 && cat_id >= 0 {
+        row: catalog.bare_row[cat_id]
+        if row >= 0 {
+            bare: CORE_BARE_SOURCE_MODULES[row].name
+            if !demand.bare_names.contains(bare) { demand.bare_names.push(bare.copy()) }
+        } else if row == -2 {
+            loop at in catalog.bare_multi_rows[cat_id] {
+                bare: CORE_BARE_SOURCE_MODULES[at].name
+                if !demand.bare_names.contains(bare) { demand.bare_names.push(bare.copy()) }
+            }
+        }
+    }
+    if (flag & DEMAND_BIT_BARE_MARKER) != 0 && index > from {
+        ^prev: index - 1
+        loop prev >= from && (tokens[prev].kind == lexer.TOKEN_LINE_COMMENT || tokens[prev].kind == lexer.TOKEN_BLOCK_COMMENT) {
+            prev -= 1
+        }
+        refused: prev >= from && tokens[prev].kind == lexer.TOKEN_BANG
+        if refused {
+            prev -= 1
+            loop prev >= from && (tokens[prev].kind == lexer.TOKEN_LINE_COMMENT || tokens[prev].kind == lexer.TOKEN_BLOCK_COMMENT) {
+                prev -= 1
+            }
+        }
+        // A marker site (`#X`, `#!X`, a `#[…]` entry) or a reflection
+        // lookup's argument (`info.marker(X)`) names a marker.
+        lookup: prev >= from + 2 && tokens[prev].kind == lexer.TOKEN_LPAREN && tokens[prev - 1].kind == lexer.TOKEN_IDENT && tokens[prev - 2].kind == lexer.TOKEN_DOT && names_mod.name_index(tokens[prev - 1].decoded) == names.marker_word_name
+        if prev >= from && (tokens[prev].kind == lexer.TOKEN_HASH || tokens[prev].kind == lexer.TOKEN_LBRACKET || tokens[prev].kind == lexer.TOKEN_COMMA || lookup) {
+            ^bare_marker_name: lexer.token_decoded(tables, tok)
+            if refused { bare_marker_name = "!{bare_marker_name}" }
+            if !demand.bare_markers.contains(bare_marker_name) {
+                demand.bare_markers.push(^^bare_marker_name)
+            }
+        }
+    }
+}
+
 // The demand of `tokens[from..<to]` (a whole token list, or one item run of
 // a chunked lex: a run's look-back and look-ahead of one token stay inside
 // it, since a run begins with a terminator and ends with a `}`).
 collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.TokenTables, catalog: shared4.CoreDemandCatalog, names: CoreDemandNames, from: Int, to: Int, demand: ^shared4.CoreIdentifierDemand, collect_bare: Bool) {
+    if from < 0 || to > tokens.len() || from >= to { return }
     ^bracket_depth: 0
-    ^has_map_mod: demand.source_modules.contains("core.collections.map")
-    ^has_set_mod: demand.source_modules.contains("core.collections.set")
-    ^has_effects_mod: demand.source_modules.contains("core.effects")
-    ^has_iter_mod: demand.source_modules.contains("core.collections.iter")
-    ^has_tasks_mod: demand.source_modules.contains("core.tasks")
-    ^has_validate_mod: demand.source_modules.contains("core.encoding.validate")
-    ^has_time_mod: demand.source_modules.contains("core.time")
-    ^has_regex_mod: demand.source_modules.contains("core.regex")
-    ^has_compute_mod: demand.source_modules.contains("core.compute")
-    ^has_encoding_mod: demand.source_modules.contains("core.encoding")
+    ^mod_mask: demand_mod_mask_init(demand)
     flags_len: names.flags_by_local.len()
-    loop index in from..<to {
-        tok: tokens[index]
-        tok_kind: tok.kind
-        if tok_kind == lexer.TOKEN_IDENT {
-            name: names_mod.name_index(tok.decoded)
-            flag: if name >= 0 && name < flags_len { names.flags_by_local[name] } else { 0 }
-            if flag == 0 { skip }
-            cat_id: names.cat_by_local[name]
-            if (flag & DEMAND_BIT_RENDER) != 0 && ui_render_call(tokens, names, index, name) {
-                demand_source_module(^demand, build_shared.OBSERVER_MODULE)
-                word: lexer.token_decoded(tables, tok)
-                if !demand.render_calls.contains(word) { demand.render_calls.push(word) }
-            }
-            if (flag & DEMAND_BIT_OR_ERR) != 0 { demand.option_or_err = true }
-            if (flag & DEMAND_BIT_EFFECT_ROOT) != 0 && !has_effects_mod {
-                ^needs_effects: context_label_spelled(tokens, names, from, to, index)
-                if !needs_effects && (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 3 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && tokens[index + 3].kind == lexer.TOKEN_LPAREN {
-                    method: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index + 2].decoded))
-                    first: names_mod.name_first_byte_of(tables.names, method)
-                    if first >= 97 && first <= 122 { needs_effects = true }
-                }
-                if needs_effects {
-                    demand_source_module(^demand, "core.effects")
-                    has_effects_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_CONTEXT_FIELD) != 0 && cat_id >= 0 && context_field_spelled(tokens, names, from, to, index) {
-                loop module_name in catalog.context_mods[cat_id] {
-                    demand_source_module(^demand, module_name)
-                }
-            }
-            if (flag & DEMAND_BIT_CODEC) != 0 && !demand.codec_core {
-                if cat_id == catalog.cat_field_error && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && names_mod.name_index(tokens[index + 2].decoded) == names.field_error_under_name {
-                    demand.codec_core = true
-                } else if cat_id == catalog.cat_decode && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LT {
-                    demand.codec_core = true
-                } else if cat_id == catalog.cat_encode && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT {
-                    demand.codec_core = true
-                } else if cat_id == catalog.cat_encode_trait || cat_id == catalog.cat_decode_trait {
-                    demand.codec_core = true
-                } else if cat_id == catalog.cat_migration && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
-                    demand.codec_core = true
-                }
-            }
-            if (flag & DEMAND_BIT_RECEIPT) != 0 && !has_encoding_mod && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && names_mod.name_index(tokens[index + 2].decoded) == names.attach_name {
-                demand_source_module(^demand, "core.encoding")
-                has_encoding_mod = true
-            }
-            if (flag & DEMAND_BIT_MATH_RECV) != 0 && !demand.math_receiver {
-                ^previous: index - 1
-                loop previous >= from && (tokens[previous].kind == lexer.TOKEN_LINE_COMMENT || tokens[previous].kind == lexer.TOKEN_BLOCK_COMMENT) {
-                    previous -= 1
-                }
-                if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) {
-                    demand.math_receiver = true
-                }
-            }
-            if (flag & DEMAND_BIT_REGEX_MATRIX) != 0 && index + 1 < to {
-                if cat_id == catalog.cat_regex && !has_regex_mod && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
-                    demand_source_module(^demand, "core.regex")
-                    has_regex_mod = true
-                } else if cat_id == catalog.cat_matrix && !has_compute_mod && tokens[index + 1].kind == lexer.TOKEN_LT {
-                    demand_source_module(^demand, "core.compute")
-                    has_compute_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_ITER_METHOD) != 0 && (!collect_bare || !has_iter_mod) {
-                ^previous: index - 1
-                loop previous >= from && (tokens[previous].kind == lexer.TOKEN_LINE_COMMENT || tokens[previous].kind == lexer.TOKEN_BLOCK_COMMENT) {
-                    previous -= 1
-                }
-                counted: cat_id >= 0 && catalog.is_counted_iter[cat_id]
-                if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) && iter_method_call(tokens, from, to, previous, index, counted) && (name != names.split_name || !text_split_walk(tokens, from, to, previous, index)) {
-                    demand_source_module(^demand, "core.collections.iter")
-                    has_iter_mod = true
-                    if !collect_bare {
-                        if cat_id >= 0 && (catalog.flags[cat_id] & DEMAND_BIT_ITER_METHOD) != 0 {
-                            demand_iter_method(^demand, lexer.token_decoded(tables, tok))
-                        } else {
-                            loop maker in names.native_iters { demand_iter_method(^demand, maker) }
+    #Raw("0 <= from <= index < to <= tokens.len(), name < flags_len == names.flags_by_local.len(), and literal < tables.literals.len() when >= 0") {
+        #Unchecked(bounds) {
+            loop index in from..<to {
+                tok_kind: tokens[index].kind
+                if tok_kind == lexer.TOKEN_IDENT {
+                    name: names_mod.name_index(tokens[index].decoded)
+                    if name >= 0 && name < flags_len {
+                        flag: names.flags_by_local[name]
+                        if flag != 0 {
+                            demand_ident_hit(tokens, tables, catalog, names, from, to, index, name, flag, ^demand, collect_bare, ^mod_mask)
                         }
                     }
+                    skip
                 }
-            }
-            if (flag & DEMAND_BIT_ITER_PRODUCER) != 0 && !has_iter_mod {
-                next: demand_code(tokens, index, 1)
-                if next >= to || tokens[next].kind != lexer.TOKEN_COLON {
-                    demand_source_module(^demand, "core.collections.iter")
-                    has_iter_mod = true
+                if tok_kind > lexer.TOKEN_COLON { skip }
+                if tok_kind == lexer.TOKEN_LBRACKET {
+                    bracket_depth += 1
+                    skip
                 }
-            }
-            if (flag & DEMAND_BIT_ITER_CALL) != 0 && !has_iter_mod {
-                ^open: index + 1
-                loop open < to && (tokens[open].kind == lexer.TOKEN_LINE_COMMENT || tokens[open].kind == lexer.TOKEN_BLOCK_COMMENT) {
-                    open += 1
+                if tok_kind == lexer.TOKEN_RBRACKET {
+                    if bracket_depth > 0 { bracket_depth -= 1 }
+                    skip
                 }
-                if open < to && tokens[open].kind == lexer.TOKEN_LPAREN {
-                    demand_source_module(^demand, "core.collections.iter")
-                    has_iter_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_TASKS) != 0 && !has_tasks_mod {
-                if cat_id == catalog.cat_channel {
-                    if (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 1 < to && (tokens[index + 1].kind == lexer.TOKEN_LT || tokens[index + 1].kind == lexer.TOKEN_LPAREN) {
-                        demand_source_module(^demand, "core.tasks")
-                        has_tasks_mod = true
-                    }
-                } else {
-                    demand_source_module(^demand, "core.tasks")
-                    has_tasks_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_TYPED_HEAD) != 0 && cat_id >= 0 && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LBRACE {
-                owner: catalog.typed_head_mod[cat_id]
-                if owner != "" && !demand.typed_head_modules.contains(owner) {
-                    demand.typed_head_modules.push(owner.copy())
-                }
-            }
-            if (flag & DEMAND_BIT_VALIDATE) != 0 && !has_validate_mod {
-                if cat_id == catalog.cat_check {
-                    if index > from {
-                        check_prev: tokens[index - 1].kind
-                        check_listed: (check_prev == lexer.TOKEN_LBRACKET || check_prev == lexer.TOKEN_COMMA) && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN
-                        if check_prev == lexer.TOKEN_HASH || check_listed {
-                            demand_source_module(^demand, "core.encoding.validate")
-                            has_validate_mod = true
-                        }
-                    }
-                } else if demand_type_limit(tokens, index, to) {
-                    demand_source_module(^demand, "core.encoding.validate")
-                    has_validate_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_ROLE_MARKER) != 0 && cat_id >= 0 && index > from {
-                at: catalog.role_marker_idx[cat_id]
-                if at >= 0 {
-                    previous: demand_previous(tokens, from, index)
-                    if !(shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].marker == marker_names.MARKER_REACTIVE && (previous < from || tokens[previous].kind != lexer.TOKEN_HASH)) {
-                        if demand_marker_site(tokens, from, index) {
-                            demand_source_module(^demand, shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].module_name)
-                        }
-                    }
-                }
-            }
-            if (flag & DEMAND_BIT_UNIT_FAMILY) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH {
-                demand.unit_family = true
-            }
-            // `Dest.from_<unit>(x)` (or `_rounded`): an explicit conversion
-            // between unit types (conversion_receivers).
-            if (flag & DEMAND_BIT_FROM_PREFIX) != 0 && index > from + 1 && tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index - 2].kind == lexer.TOKEN_IDENT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                method: names_mod.name_index(tokens_mod.token_local_name(tables, tok.decoded))
-                receiver_id: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index - 2].decoded))
-                first: names_mod.name_first_byte_of(tables.names, receiver_id)
-                if first >= 65 && first <= 90 {
-                    if names_mod.name_text(tables.names, names_mod.Name{id: U32{method}}).ends_with("_rounded") {
-                        demand.rounded_conversion = true
-                    }
-                    receiver_text: names_mod.name_text(tables.names, names_mod.Name{id: U32{receiver_id}})
-                    if !demand.conversion_receivers.contains(receiver_text) {
-                        demand.conversion_receivers.push(^^receiver_text)
-                    }
-                }
-            }
-            if (flag & (DEMAND_BIT_COLL_METHOD | DEMAND_BIT_SOURCE_METHOD)) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                if (flag & DEMAND_BIT_COLL_METHOD) != 0 {
-                    if cat_id == catalog.cat_to_set {
-                        if !has_set_mod {
-                            demand_source_module(^demand, "core.collections.set")
-                            has_set_mod = true
-                        }
-                    } else if !has_map_mod {
+                if tok_kind == lexer.TOKEN_COLON {
+                    if bracket_depth > 0 && (mod_mask & DEMAND_MOD_MAP) == 0 {
                         demand_source_module(^demand, "core.collections.map")
-                        has_map_mod = true
+                        mod_mask |= DEMAND_MOD_MAP
                     }
+                    skip
                 }
-                if (flag & DEMAND_BIT_SOURCE_METHOD) != 0 && cat_id >= 0 {
-                    loop module_name in catalog.source_method_mods[cat_id] {
-                        demand_source_module(^demand, module_name)
+                if tok_kind == lexer.TOKEN_STRING || tok_kind == lexer.TOKEN_RAW_STRING {
+                    lit: tokens[index].literal
+                    if lit >= 0 && tables.literals[lit].interpolations > 0 {
+                        loop part in tables.literals[lit].string_parts {
+                            if part.kind != lexer.STRING_PART_INTERPOLATION { skip }
+                            if interpolation_has_selector(part.tokens, tables) {
+                                demand.format_selector = true
+                            }
+                            collect_core_identifier_demand_ids(part.tokens, tables, catalog, names, 0, part.tokens.len(), ^demand, collect_bare)
+                        }
                     }
+                    skip
                 }
-            }
-            if (flag & DEMAND_BIT_DYN_CASE) != 0 && cat_id >= 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 3 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN && tokens[index + 2].kind == lexer.TOKEN_IDENT && tokens[index + 3].kind == lexer.TOKEN_RPAREN && names_mod.name_index(tokens[index + 2].decoded) != names.discard_name {
-                loop module_name in catalog.dyn_mods[cat_id] {
-                    demand_source_module(^demand, module_name)
-                }
-            }
-            if (flag & DEMAND_BIT_TEST_SUITE) != 0 && !demand.test_suite {
-                if cat_id == catalog.cat_test {
-                    if index == from || (tokens[index - 1].kind != lexer.TOKEN_HASH && tokens[index - 1].kind != lexer.TOKEN_DOT) {
-                        demand.test_suite = true
-                    }
-                } else if (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                    demand.test_suite = true
-                }
-            }
-            if (flag & DEMAND_BIT_EVENT_TIME) != 0 && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                demand.stream_event_time = true
-            }
-            if (flag & DEMAND_BIT_PRELUDE_FAIL) != 0 && !demand.prelude_failure && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                demand.prelude_failure = true
-            }
-            if collect_bare && (flag & DEMAND_BIT_BARE_SPECIAL) != 0 {
-                if cat_id == catalog.cat_predicates && index > from && tokens[index - 1].kind == lexer.TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN && !demand.bare_names.contains("PredicateInfo") {
-                    demand.bare_names.push("PredicateInfo")
-                } else if cat_id == catalog.cat_program && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && !demand.bare_names.contains("RunningProgram") {
-                    demand.bare_names.push("RunningProgram")
-                } else if cat_id == catalog.cat_dir && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && !demand.bare_names.contains("__Asset") {
-                    demand.bare_names.push("__Asset")
-                } else if cat_id == catalog.cat_here && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && !demand.bare_names.contains("RunningProgram") {
-                    member: names_mod.name_index(tokens[index + 2].decoded)
-                    if member == names.here_file_name || member == names.here_dir_name { demand.bare_names.push("RunningProgram") }
-                }
-            }
-            if collect_bare && (flag & DEMAND_BIT_DURATION_METHOD) != 0 && cat_id >= 0 && !has_time_mod && dotted_call(tokens, from, to, index) {
-                if catalog.duration_unshared[cat_id] || (names.duration_spelled && catalog.duration_shared[cat_id]) {
+                if collect_bare && tok_kind == lexer.TOKEN_KW_IN && (mod_mask & DEMAND_MOD_TIME) == 0 && dotted_call(tokens, from, to, index) {
                     demand_source_module(^demand, "core.time")
-                    has_time_mod = true
-                }
-            }
-            if (flag & DEMAND_BIT_INPUT) != 0 && index + 2 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) {
-                method: lexer.token_decoded(tables, tokens[index + 2])
-                if !demand.input_methods.contains(method) {
-                    demand.input_methods.push(^^method)
-                }
-            }
-            // Qualified Core path `<head>.<segment>.<member>` matched at `<segment>`
-            // (which has `DEMAND_BIT_CORE_SEGMENT`), identical to matching at `<head>`.
-            if (flag & DEMAND_BIT_CORE_SEGMENT) != 0 && index >= from + 2 && index + 2 < to && tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index - 2].kind == lexer.TOKEN_IDENT && (index - 2 == from || tokens[index - 3].kind != lexer.TOKEN_DOT) && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT {
-                path: "{lexer.token_decoded(tables, tokens[index - 2])}.{lexer.token_decoded(tables, tok)}"
-                nested: if index + 4 < to && tokens[index + 3].kind == lexer.TOKEN_DOT && tokens[index + 4].kind == lexer.TOKEN_IDENT { "{path}.{lexer.token_decoded(tables, tokens[index + 2])}" } else { "" }
-                if !demand.core_paths.contains(path) { demand.core_paths.push(^^path) }
-                if nested != "" && !demand.core_paths.contains(nested) {
-                    demand.core_paths.push(nested)
-                }
-            }
-            if collect_bare && (flag & DEMAND_BIT_BARE) != 0 && cat_id >= 0 {
-                row: catalog.bare_row[cat_id]
-                if row >= 0 {
-                    bare: CORE_BARE_SOURCE_MODULES[row].name
-                    if !demand.bare_names.contains(bare) { demand.bare_names.push(bare.copy()) }
-                } else if row == -2 {
-                    loop at in catalog.bare_multi_rows[cat_id] {
-                        bare: CORE_BARE_SOURCE_MODULES[at].name
-                        if !demand.bare_names.contains(bare) { demand.bare_names.push(bare.copy()) }
+                    mod_mask |= DEMAND_MOD_TIME
+                } else if tok_kind == lexer.TOKEN_UNIT_NUMBER {
+                    unit_suffix: tokens_mod.token_suffix(tables, tokens[index])
+                    if unit_suffix == "i" || unit_suffix == "j" || unit_suffix == "k" {
+                        demand.math_receiver = true
                     }
                 }
-            }
-            if (flag & DEMAND_BIT_BARE_MARKER) != 0 && index > from {
-                ^prev: index - 1
-                loop prev >= from && (tokens[prev].kind == lexer.TOKEN_LINE_COMMENT || tokens[prev].kind == lexer.TOKEN_BLOCK_COMMENT) {
-                    prev -= 1
-                }
-                refused: prev >= from && tokens[prev].kind == lexer.TOKEN_BANG
-                if refused {
-                    prev -= 1
-                    loop prev >= from && (tokens[prev].kind == lexer.TOKEN_LINE_COMMENT || tokens[prev].kind == lexer.TOKEN_BLOCK_COMMENT) {
-                        prev -= 1
-                    }
-                }
-                // A marker site (`#X`, `#!X`, a `#[…]` entry) or a reflection
-                // lookup's argument (`info.marker(X)`) names a marker.
-                lookup: prev >= from + 2 && tokens[prev].kind == lexer.TOKEN_LPAREN && tokens[prev - 1].kind == lexer.TOKEN_IDENT && tokens[prev - 2].kind == lexer.TOKEN_DOT && names_mod.name_index(tokens[prev - 1].decoded) == names.marker_word_name
-                if prev >= from && (tokens[prev].kind == lexer.TOKEN_HASH || tokens[prev].kind == lexer.TOKEN_LBRACKET || tokens[prev].kind == lexer.TOKEN_COMMA || lookup) {
-                    ^bare_marker_name: lexer.token_decoded(tables, tok)
-                    if refused { bare_marker_name = "!{bare_marker_name}" }
-                    if !demand.bare_markers.contains(bare_marker_name) {
-                        demand.bare_markers.push(^^bare_marker_name)
-                    }
-                }
-            }
-            skip
-        }
-        if tok_kind == lexer.TOKEN_LBRACKET {
-            bracket_depth += 1
-        } else if tok_kind == lexer.TOKEN_RBRACKET && bracket_depth > 0 {
-            bracket_depth -= 1
-        } else if tok_kind == lexer.TOKEN_COLON && bracket_depth > 0 && !has_map_mod {
-            demand_source_module(^demand, "core.collections.map")
-            has_map_mod = true
-        } else if collect_bare && tok_kind == lexer.TOKEN_KW_IN && !has_time_mod && dotted_call(tokens, from, to, index) {
-            demand_source_module(^demand, "core.time")
-            has_time_mod = true
-        } else if tok_kind == lexer.TOKEN_UNIT_NUMBER {
-            unit_suffix: tokens_mod.token_suffix(tables, tok)
-            if unit_suffix == "i" || unit_suffix == "j" || unit_suffix == "k" {
-                demand.math_receiver = true
             }
         }
-        if tok.literal < 0 { skip }
-        loop part in tables.literals[tok.literal].string_parts {
-            if part.kind != lexer.STRING_PART_INTERPOLATION { skip }
-            if interpolation_has_selector(part.tokens, tables) {
-                demand.format_selector = true
+    }
+}
+
+// Single-pass fused scan over `tokens[from..<to]` collecting BOTH `spellings`
+// (`unit_rest_words` / `unit_spellings`) AND `demand` (`CoreIdentifierDemand`)
+// in one cache-resident loop.
+priv collect_spellings_and_demand_ids: fn(
+    source: [U8],
+    tokens: [lexer.Token],
+    tables: lexer.TokenTables,
+    catalog: shared4.CoreDemandCatalog,
+    names: CoreDemandNames,
+    from: Int,
+    to: Int,
+    demand: ^shared4.CoreIdentifierDemand,
+    collect_bare: Bool,
+    spellings: ^shared4.Spellings,
+    local: ^[Int],
+) {
+    tok_count: tokens.len()
+    if from < 0 || to > tok_count || from >= to { return }
+    src_len: source.len()
+    ncount: names_mod.name_count(tables.names)
+    no_global: tables.global_mask == 0
+    flags_len: names.flags_by_local.len()
+    ^bracket_depth: 0
+    ^mod_mask: demand_mod_mask_init(demand)
+    ^prev_dot: if from > 0 { shared4.spell_dot_before_shared(tokens, from) } else { false }
+    ^local_len: local.len()
+    #Raw("0 <= from <= index < to <= tok_count == tokens.len(), start < end <= src_len == source.len(), name < flags_len, and literal < tables.literals.len() when >= 0") {
+        #Unchecked(bounds) {
+            loop index in from..<to {
+                tok_kind: tokens[index].kind
+                if tok_kind == lexer.TOKEN_LINE_COMMENT || tok_kind == lexer.TOKEN_BLOCK_COMMENT {
+                    skip
+                }
+                if tok_kind == lexer.TOKEN_IDENT {
+                    start: tokens[index].span.start
+                    end: if tokens[index].span.end < src_len { tokens[index].span.end } else { src_len }
+                    if start >= 0 && start < end {
+                        text_id: Int{tokens[index].text.id}
+                        if text_id > 0 && text_id < local_len && local[text_id] >= 0 {
+                            ^dot_after: false
+                            if index + 1 < tok_count {
+                                nk: tokens[index + 1].kind
+                                if nk == lexer.TOKEN_DOT {
+                                    dot_after = true
+                                } else if nk == lexer.TOKEN_LINE_COMMENT || nk == lexer.TOKEN_BLOCK_COMMENT {
+                                    dot_after = shared4.spell_dot_after_comment_shared(tokens, index + 2, tok_count)
+                                }
+                            }
+                            shared4.spell_push_inline(source, start, end, local[text_id], ^spellings, prev_dot, dot_after)
+                        } else {
+                            shared4.spell_token_slow(source, tokens, tok_count, tables, ncount, no_global, index, tok_kind, start, end, text_id, prev_dot, ^spellings, ^local)
+                            local_len = local.len()
+                        }
+                    }
+                    prev_dot = false
+                    name: names_mod.name_index(tokens[index].decoded)
+                    if name >= 0 && name < flags_len {
+                        flag: names.flags_by_local[name]
+                        if flag != 0 {
+                            demand_ident_hit(tokens, tables, catalog, names, from, to, index, name, flag, ^demand, collect_bare, ^mod_mask)
+                        }
+                    }
+                    skip
+                }
+                if (tok_kind >= lexer.TOKEN_RPAREN && tok_kind <= lexer.TOKEN_EQ) || (tok_kind >= lexer.TOKEN_COLON && tok_kind <= lexer.TOKEN_CARET_CARET) {
+                    prev_dot = tok_kind == lexer.TOKEN_DOT || tok_kind == lexer.TOKEN_QUESTION_DOT
+                    if tok_kind == lexer.TOKEN_LBRACKET {
+                        bracket_depth += 1
+                    } else if tok_kind == lexer.TOKEN_RBRACKET {
+                        if bracket_depth > 0 { bracket_depth -= 1 }
+                    } else if tok_kind == lexer.TOKEN_COLON {
+                        if bracket_depth > 0 && (mod_mask & DEMAND_MOD_MAP) == 0 {
+                            demand_source_module(^demand, "core.collections.map")
+                            mod_mask |= DEMAND_MOD_MAP
+                        }
+                    }
+                    skip
+                }
+                if tok_kind == lexer.TOKEN_INT || tok_kind == lexer.TOKEN_FLOAT {
+                    prev_dot = false
+                    skip
+                }
+                if tok_kind == lexer.TOKEN_STRING || tok_kind == lexer.TOKEN_RAW_STRING {
+                    prev_dot = false
+                    lit: tokens[index].literal
+                    if lit == -2 { skip }
+                    if lit >= 0 {
+                        if tables.literals[lit].interpolations > 0 {
+                            loop part in tables.literals[lit].string_parts {
+                                if part.kind != lexer.STRING_PART_INTERPOLATION { skip }
+                                if interpolation_has_selector(part.tokens, tables) {
+                                    demand.format_selector = true
+                                }
+                                collect_spellings_and_demand_ids(source, part.tokens, tables, catalog, names, 0, part.tokens.len(), ^demand, collect_bare, ^spellings, ^local)
+                                local_len = local.len()
+                            }
+                        }
+                        skip
+                    }
+                    start: tokens[index].span.start
+                    end: if tokens[index].span.end < src_len { tokens[index].span.end } else { src_len }
+                    if start >= 0 && start < end { shared4.spell_span_shared(source, start, end, ^spellings) }
+                    skip
+                }
+                if collect_bare && tok_kind == lexer.TOKEN_KW_IN && (mod_mask & DEMAND_MOD_TIME) == 0 && dotted_call(tokens, from, to, index) {
+                    demand_source_module(^demand, "core.time")
+                    mod_mask |= DEMAND_MOD_TIME
+                } else if tok_kind == lexer.TOKEN_UNIT_NUMBER {
+                    unit_suffix: tokens_mod.token_suffix(tables, tokens[index])
+                    if unit_suffix == "i" || unit_suffix == "j" || unit_suffix == "k" {
+                        demand.math_receiver = true
+                    }
+                }
+                start: tokens[index].span.start
+                end: if tokens[index].span.end < src_len { tokens[index].span.end } else { src_len }
+                if start >= 0 && start < end {
+                    text_id: Int{tokens[index].text.id}
+                    if text_id > 0 && text_id < local_len && local[text_id] >= 0 {
+                        ^dot_after: false
+                        if index + 1 < tok_count {
+                            nk: tokens[index + 1].kind
+                            if nk == lexer.TOKEN_DOT {
+                                dot_after = true
+                            } else if nk == lexer.TOKEN_LINE_COMMENT || nk == lexer.TOKEN_BLOCK_COMMENT {
+                                dot_after = shared4.spell_dot_after_comment_shared(tokens, index + 2, tok_count)
+                            }
+                        }
+                        shared4.spell_push_inline(source, start, end, local[text_id], ^spellings, prev_dot, dot_after)
+                    } else {
+                        shared4.spell_token_slow(source, tokens, tok_count, tables, ncount, no_global, index, tok_kind, start, end, text_id, prev_dot, ^spellings, ^local)
+                        local_len = local.len()
+                    }
+                }
+                prev_dot = false
             }
-            collect_core_identifier_demand_ids(part.tokens, tables, catalog, names, 0, part.tokens.len(), ^demand, collect_bare)
         }
     }
 }
@@ -842,6 +1041,40 @@ demand_scan_parts: fn(inputs: DemandShared, catalog: shared4.CoreDemandCatalog, 
         demand_scan_parts(inputs, catalog, runs, bounds, from + 1, ^outputs)!
         outputs.push(threads_mod.compiler_threads_joined(head))
     }
+}
+
+// One thread: the fused words + demand of the item runs `start..<end`.
+priv WordsAndDemandPart: struct {
+    demand: shared4.CoreIdentifierDemand,
+    words: shared4.UnitWords,
+}
+
+priv words_and_demand_scan_parts: fn(source: [U8], inputs: DemandShared, catalog: shared4.CoreDemandCatalog, runs: [Int], bounds: [Int], from: Int, outputs: ^[WordsAndDemandPart]) Err! {
+    if from >= bounds.len() - 2 {
+        outputs.push(words_and_demand_scan_part(source, inputs, catalog, runs, bounds[from], bounds[from + 1]))
+        return
+    }
+    words_demand_threads: #Task(.Group) {
+        head: #Task words_and_demand_scan_part(source, inputs, catalog, runs, bounds[from], bounds[from + 1])
+        words_and_demand_scan_parts(source, inputs, catalog, runs, bounds, from + 1, ^outputs)!
+        outputs.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv words_and_demand_scan_part: fn(source: [U8], inputs: DemandShared, catalog: shared4.CoreDemandCatalog, runs: [Int], start: Int, end: Int) -> WordsAndDemandPart {
+    ^demand: shared4.empty_core_identifier_demand()
+    ^spellings: shared4.spell_init(inputs.lexed.tokens.len(), inputs.lexed.tables, true)
+    ncount: names_mod.name_count(inputs.lexed.tables.names)
+    ^local: [Int]{}
+    local.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount { local.push(-1) }
+    loop run in start..<end {
+        collect_spellings_and_demand_ids(source, inputs.lexed.tokens, inputs.lexed.tables, catalog, inputs.names, runs[run], runs[run + 1], ^demand, inputs.collect_bare, ^spellings, ^local)
+    }
+    ^words: shared4.unit_no_words()
+    words.words = replace(^spellings.table.texts, [String]{})
+    words.spells.push(replace(^spellings.keys, [Int]{}))
+    WordsAndDemandPart{demand: ^^demand, words: ^^words}
 }
 
 // One thread: the demand of the item runs `start..<end`.
@@ -1515,6 +1748,133 @@ collect_core_identifier_demand_threads_catalog: fn(input: ^^lexer.Lexed, runs: [
     outputs.reverse()
     demand = merge_core_identifier_demands(^^outputs)
     DemandScan{lexed: ^^inputs.lexed, demand: ^^demand}
+}
+
+// Single-pass fused scan returning `UnitWords` while filling `demand`.
+collect_words_and_demand_with_catalog: fn(
+    source: [U8],
+    tokens: [lexer.Token],
+    tables: lexer.TokenTables,
+    catalog: CoreDemandCatalog,
+    demand: ^CoreIdentifierDemand,
+    collect_bare: Bool,
+    duration_override: Bool{false},
+    native_iter_override: Bool{false},
+    skip_ui_scan: Bool{false},
+) -> UnitWords {
+    names: unit_demand_names_from_catalog(tokens, tables, catalog, collect_bare, duration_override: duration_override, native_iter_override: native_iter_override, skip_ui_scan: skip_ui_scan)
+    ^spellings: spell_init(tokens.len(), tables, true)
+    ncount: names_mod.name_count(tables.names)
+    ^local: [Int]{}
+    local.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount { local.push(-1) }
+    collect_spellings_and_demand_ids(source, tokens, tables, catalog, names, 0, tokens.len(), ^demand, collect_bare, ^spellings, ^local)
+    ^words: unit_no_words()
+    words.words = replace(^spellings.table.texts, [String]{})
+    words.spells.push(replace(^spellings.keys, [Int]{}))
+    words
+}
+
+// Single-pass fused scan returning full `Spellings` (with byte offsets) while
+// filling `demand`.
+collect_spellings_and_demand_with_catalog: fn(
+    source: [U8],
+    tokens: [lexer.Token],
+    tables: lexer.TokenTables,
+    catalog: CoreDemandCatalog,
+    demand: ^CoreIdentifierDemand,
+    collect_bare: Bool,
+) -> Spellings {
+    names: unit_demand_names_from_catalog(tokens, tables, catalog, collect_bare)
+    ^spellings: spell_init(tokens.len(), tables, false)
+    ncount: names_mod.name_count(tables.names)
+    ^local: [Int]{}
+    local.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount { local.push(-1) }
+    collect_spellings_and_demand_ids(source, tokens, tables, catalog, names, 0, tokens.len(), ^demand, collect_bare, ^spellings, ^local)
+    spellings
+}
+
+WordsAndDemandScan: struct {
+    lexed: lexer.Lexed,
+    words: UnitWords,
+    demand: CoreIdentifierDemand,
+}
+
+collect_words_and_demand_threads_catalog: fn(
+    source: [U8],
+    input: ^^lexer.Lexed,
+    runs: [Int],
+    scan_demand: Bool,
+    collect_bare: Bool,
+    threads: threads_mod.CompilerThreads,
+    catalog: CoreDemandCatalog,
+) -> WordsAndDemandScan Err! {
+    lexed: ^^input
+    ^demand: empty_core_identifier_demand()
+    if !scan_demand {
+        words: unit_rest_words(source, lexed.tokens, lexed.tables)
+        return WordsAndDemandScan{lexed: ^^lexed, words: ^^words, demand: ^^demand}
+    }
+    run_count: runs.len() - 1
+    workers: threads_mod.compiler_threads_admit(threads, run_count, lexed.tokens.len(), DEMAND_MIN_TOKENS, 0, 0)
+    if workers <= 1 {
+        words: collect_words_and_demand_with_catalog(source, lexed.tokens, lexed.tables, catalog, ^demand, collect_bare)
+        return WordsAndDemandScan{lexed: ^^lexed, words: ^^words, demand: ^^demand}
+    }
+    names: unit_demand_names_from_catalog(lexed.tokens, lexed.tables, catalog, collect_bare)
+    inputs: DemandShared{lexed: ^^lexed, names: names, collect_bare: collect_bare}
+    bounds: [loop part in 0..<(workers + 1) { part * run_count /% workers }]
+    ^parts: [WordsAndDemandPart]{}
+    parts.try_reserve(workers) !! ()
+    words_and_demand_scan_parts(source, inputs, catalog, runs, bounds, 0, ^parts)!
+    ^demands: [CoreIdentifierDemand]{}
+    ^word_parts: [UnitWords]{}
+    demands.try_reserve(parts.len()) !! ()
+    word_parts.try_reserve(parts.len()) !! ()
+    loop parts.len() > 0 {
+        part: parts.pop() ?? break
+        demands.push(^^part.demand)
+        word_parts.push(^^part.words)
+    }
+    demand = merge_core_identifier_demands(^^demands)
+    words: merge_unit_rest_words_shared(^^word_parts)
+    WordsAndDemandScan{lexed: ^^inputs.lexed, words: ^^words, demand: ^^demand}
+}
+
+SpellingsAndDemandScan: struct {
+    lexed: lexer.Lexed,
+    spellings: Spellings,
+    demand: CoreIdentifierDemand,
+}
+
+collect_spellings_and_demand_threads_catalog: fn(
+    source: [U8],
+    input: ^^lexer.Lexed,
+    runs: [Int],
+    scan: Bool,
+    collect_bare: Bool,
+    threads: threads_mod.CompilerThreads,
+    catalog: CoreDemandCatalog,
+) -> SpellingsAndDemandScan Err! {
+    lexed: ^^input
+    if !scan {
+        return SpellingsAndDemandScan{
+            lexed: ^^lexed,
+            spellings: Spellings{table: names_mod.name_table_sized(4), starts: [Int]{}, keys: [Int]{}},
+            demand: empty_core_identifier_demand(),
+        }
+    }
+    run_count: runs.len() - 1
+    workers: threads_mod.compiler_threads_admit(threads, run_count, lexed.tokens.len(), DEMAND_MIN_TOKENS, 0, 0)
+    if workers <= 1 {
+        ^demand: empty_core_identifier_demand()
+        spellings: collect_spellings_and_demand_with_catalog(source, lexed.tokens, lexed.tables, catalog, ^demand, collect_bare)
+        return SpellingsAndDemandScan{lexed: ^^lexed, spellings: ^^spellings, demand: ^^demand}
+    }
+    spellings: unit_spellings(source, lexed.tokens, lexed.tables)
+    scanned: collect_core_identifier_demand_threads_catalog(^^lexed, runs, true, collect_bare, threads, catalog)!
+    SpellingsAndDemandScan{lexed: ^^scanned.lexed, spellings: ^^spellings, demand: ^^scanned.demand}
 }
 
 // jet_driver_collect_core_identifier_demand over the lexer's item runs on

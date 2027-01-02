@@ -822,7 +822,8 @@ lending_last: fn(lending: ^Lending, tables: foundation.ASTTables, last: foundati
             base: Int{tables.stmt_a[row]}
             ^all: true
             loop at in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} {
-                if !lending_tail(^lending, tables, tables.list_switch_arm[at].body) { all = false }
+                arm_body: tables.list_switch_arm[at].body
+                if !lending_block(^lending, tables, arm_body.start, arm_body.len) { all = false }
             }
             if !lending_block(^lending, tables, tables.extra[base + 3], tables.extra[base + 4]) { all = false }
             return all
@@ -956,7 +957,9 @@ lending_callable: fn(lending: ^Lending, names: names_mod.NameTable, field: U32, 
 lending_bound: fn(lending: ^Lending, tables: foundation.ASTTables) {
     loop binding in tables.bindings {
         lending_bind(^lending, binding.name.id)
-        if binding.pattern == .Val(parts) { lending_parts(^lending, parts) }
+        if binding.extra != U32{0} {
+            if tables.binding_extras[Int{binding.extra - U32{1}}].pattern == .Val(parts) { lending_parts(^lending, parts) }
+        }
     }
     loop head in tables.loop_heads {
         if head == {
@@ -1146,7 +1149,14 @@ lending_links: fn(lending: ^Lending, program: Program, names: names_mod.NameTabl
     }
     caught: names_mod.name_find(names, "err") ?? names_mod.Name{id: result + U32{1}}
     loop binding in tables.bindings {
-        if binding.pattern == .Val(parts) { lending_taken(^lending, tables, parts, binding.init.id) } else { lending_named(^lending, tables, binding.name.id, binding.init.id, HOW_SAME, lending_after(tables, binding.init.id)) }
+        ^handled: false
+        if binding.extra != U32{0} {
+            if tables.binding_extras[Int{binding.extra - U32{1}}].pattern == .Val(parts) {
+                lending_taken(^lending, tables, parts, binding.init.id)
+                handled = true
+            }
+        }
+        if !handled { lending_named(^lending, tables, binding.name.id, binding.init.id, HOW_SAME, lending_after(tables, binding.init.id)) }
     }
     loop head in tables.loop_heads {
         if head == {
@@ -1463,7 +1473,10 @@ lending_row: fn(lending: ^Lending, program: Program, file: File, names: names_mo
             callee: tables.calls[Int{a}].name.id
             if lending.alias[Int{callee}] == lending.files { return false }
             if lending_open(^lending, callee, tables.expr_span_start[row]) { return !lending.values }
-            if lending_makes(names, callee) { loop argument in tables.calls[Int{a}].args { lending.work.push(argument.expr.id) } }
+            if lending_makes(names, callee) {
+                ar: tables.calls[Int{a}].args
+                loop index in Int{ar.start}..<Int{ar.start + ar.len} { lending.work.push(tables.list_call_arg[index].expr.id) }
+            }
             lending_free(^lending, lending_decl(lending, program, file, callee), caller, callee)
         }
         .MethodCall | .OptMethodCall -> {

@@ -584,26 +584,35 @@ step_back: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     if tables.stmt_tag[row] != .Val { return }
     binding: Int{tables.stmt_a[row]}
     changeable: if tables.bindings[binding].mutable { LOCAL_CHANGEABLE } else { U8{0} }
-    if tables.bindings[binding].pattern != None {
-        if tables.bindings[binding].pattern == .Val(.Tuple(elements, _)) {
-            loop ei in 0..<elements.len() {
-                name: if elements[ei].rename == .Val(rename) { rename.name.id } else { elements[ei].name.id }
-                if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if elements[ei].mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }
+    extra_word: tables.bindings[binding].extra
+    if extra_word != U32{0} {
+        ex_idx: Int{extra_word - U32{1}}
+        if tables.binding_extras[ex_idx].pattern != None {
+            if tables.binding_extras[ex_idx].pattern == .Val(.Tuple(elements, _)) {
+                loop ei in 0..<elements.len() {
+                    name: if elements[ei].rename == .Val(rename) { rename.name.id } else { elements[ei].name.id }
+                    if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if elements[ei].mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }
+                }
+                return
             }
+            if tables.binding_extras[ex_idx].pattern == .Val(.Struct(_, _, elements, _, _)) {
+                loop ei in 0..<elements.len() {
+                    name: if elements[ei].rename == .Val(rename) { rename.name.id } else { elements[ei].name.id }
+                    if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if elements[ei].mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }
+                }
+                return
+            }
+            ^_: refuse(^body, 162)
             return
         }
-        if tables.bindings[binding].pattern == .Val(.Struct(_, _, elements, _, _)) {
-            loop ei in 0..<elements.len() {
-                name: if elements[ei].rename == .Val(rename) { rename.name.id } else { elements[ei].name.id }
-                if name != names_mod.NAME_UNDERSCORE.id && !local_add(^body, program, file, name, TYPE_UNKNOWN, if elements[ei].mutable { LOCAL_CHANGEABLE } else { changeable }, U32{0}) { return }
-            }
-            return
-        }
-        ^_: refuse(^body, 162)
-        return
     }
     if tables.bindings[binding].name == names_mod.NAME_UNDERSCORE { return }
-    ^ty: if tables.bindings[binding].ty == .Val(written) { type_written(^program, file, names, written) } else { TYPE_UNKNOWN }
+    ^ty: TYPE_UNKNOWN
+    if extra_word != U32{0} {
+        if tables.binding_extras[Int{extra_word - U32{1}}].ty == .Val(written) {
+            ty = type_written(^program, file, names, written)
+        }
+    }
     if ty == TYPE_NONE { ty = TYPE_UNKNOWN }
     ^_: local_add(^body, program, file, tables.bindings[binding].name.id, ty, changeable, U32{0})
 }

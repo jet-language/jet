@@ -12,6 +12,24 @@ TOKEN_LATE_NAME_BASE: 536870912
 // One `TokenTables.spellings` slot per token kind.
 TOKEN_KIND_SLOTS: 115
 
+priv initial_token_spellings: fn() -> [Int] {
+    comp: names.name_table_compilation()
+    ^spellings: [Int]{}
+    spellings.try_reserve(TOKEN_KIND_SLOTS) !! ()
+    loop kind in 0..<TOKEN_KIND_SLOTS {
+        spelling: shared.fixed_spelling_text(kind)
+        id: if !spelling.is_empty() {
+            if names.name_find(comp, spelling) == .Val(found) { names.name_index(found) } else { -1 }
+        } else {
+            -1
+        }
+        spellings.push(id)
+    }
+    spellings
+}
+
+INITIAL_TOKEN_SPELLINGS: #run initial_token_spellings()
+
 token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id: Int) {
     ^slot: Int{wrapping(I64{global_id} * I64{2654435761}) & I64{mask}}
     loop {
@@ -76,15 +94,16 @@ token_intern_name: fn(tables: ^shared.TokenTables, text: String) -> names.Name {
     names.Name{id: U32{g}}
 }
 
-sweep_tokens: fn(tokens: ^[shared.Token], remap: [names.Name]) {
+sweep_tokens: fn(tokens: ^[shared.Token], remap: [names.Name], first: Int{0}) {
     tlen: tokens.len()
     rlen: remap.len()
-    if tlen == 0 || rlen == 0 { return }
-    #Raw("index iterates 0..<tlen == tokens.len(), and tid/did are checked < rlen == remap.len() before unchecked reads") {
+    if tlen == 0 || rlen == 0 || first >= rlen { return }
+    #Raw("index iterates 0..<tlen == tokens.len(), and tid/did are checked >= first and < rlen == remap.len() before unchecked reads") {
         #Unchecked(bounds) {
             loop index in 0..<tlen {
                 tid: names.name_index(tokens[index].text)
                 did: names.name_index(tokens[index].decoded)
+                if tid < first && did < first { skip }
                 if tid == did {
                     if tid < rlen {
                         mapped: remap[tid]
@@ -92,8 +111,8 @@ sweep_tokens: fn(tokens: ^[shared.Token], remap: [names.Name]) {
                         tokens[index].decoded = mapped
                     }
                 } else {
-                    if tid < rlen { tokens[index].text = remap[tid] }
-                    if did < rlen { tokens[index].decoded = remap[did] }
+                    if tid >= first && tid < rlen { tokens[index].text = remap[tid] }
+                    if did >= first && did < rlen { tokens[index].decoded = remap[did] }
                 }
             }
         }
@@ -106,7 +125,7 @@ lexed_sweep_names_owned: fn(lexed: ^shared.Lexed, remap: ^^[names.Name]) {
     count: remap.len()
     ^first: 0
     loop first < count && names.name_index(remap[first]) == first { first += 1 }
-    if first < count { sweep_lexed(^lexed, remap) }
+    if first < count { sweep_lexed(^lexed, remap, first) }
     // Keep a nonzero mask even when empty: it selects swept late ids.
     ^capacity: 4
     loop capacity < (count - first) * 2 { capacity *= 2 }
@@ -126,19 +145,23 @@ lexed_sweep_names_owned: fn(lexed: ^shared.Lexed, remap: ^^[names.Name]) {
     lexed.tables.global_next = TOKEN_LATE_NAME_BASE
 }
 
-priv sweep_lexed: fn(lexed: ^shared.Lexed, remap: [names.Name]) {
-    sweep_tokens(^lexed.tokens, remap)
+priv sweep_lexed: fn(lexed: ^shared.Lexed, remap: [names.Name], first: Int) {
+    sweep_tokens(^lexed.tokens, remap, first)
+    rlen: remap.len()
     loop row in 0..<lexed.tables.literals.len() {
-        lexed.tables.literals[row].suffix = remap[names.name_index(lexed.tables.literals[row].suffix)]
-        lexed.tables.literals[row].head_decoded = remap[names.name_index(lexed.tables.literals[row].head_decoded)]
+        sid: names.name_index(lexed.tables.literals[row].suffix)
+        if sid >= first && sid < rlen { lexed.tables.literals[row].suffix = remap[sid] }
+        hid: names.name_index(lexed.tables.literals[row].head_decoded)
+        if hid >= first && hid < rlen { lexed.tables.literals[row].head_decoded = remap[hid] }
         loop part_index in 0..<lexed.tables.literals[row].string_parts.len() {
-            lexed.tables.literals[row].string_parts[part_index].text = remap[names.name_index(lexed.tables.literals[row].string_parts[part_index].text)]
-            sweep_tokens(^lexed.tables.literals[row].string_parts[part_index].tokens, remap)
+            pid: names.name_index(lexed.tables.literals[row].string_parts[part_index].text)
+            if pid >= first && pid < rlen { lexed.tables.literals[row].string_parts[part_index].text = remap[pid] }
+            sweep_tokens(^lexed.tables.literals[row].string_parts[part_index].tokens, remap, first)
         }
     }
     loop kind in 0..<lexed.tables.spellings.len() {
         cached: lexed.tables.spellings[kind]
-        if cached >= 0 && cached < remap.len() {
+        if cached >= first && cached < rlen {
             lexed.tables.spellings[kind] = names.name_index(remap[cached])
         }
     }
@@ -183,12 +206,31 @@ token_interpolations: fn(tables: shared.TokenTables, token: shared.Token) -> Int
 }
 
 #Inline(Always)
+token_is_plain_string_literal: fn(token: shared.Token) -> Bool {
+    token.literal == -2 && (token.kind == shared.TOKEN_STRING || token.kind == shared.TOKEN_RAW_STRING)
+}
+
+#Inline(Always)
 token_string_part_count: fn(tables: shared.TokenTables, token: shared.Token) -> Int {
+    if token_is_plain_string_literal(token) { return 1 }
     if token.literal < 0 { return 0 }
     tables.literals[token.literal].string_parts.len()
 }
 
 token_string_parts: fn(tables: shared.TokenTables, token: shared.Token) -> [shared.StringPart] {
+    if token_is_plain_string_literal(token) {
+        c_start: token.span.start + 1
+        c_end: if token.span.end > c_start { token.span.end - 1 } else { c_start }
+        return [shared.StringPart]{
+            shared.StringPart{
+                kind: shared.STRING_PART_TEXT,
+                span: foundation.Span{start: c_start, end: c_end},
+                text: token.decoded,
+                byte: 0,
+                tokens: [shared.Token]{},
+            },
+        }
+    }
     if token.literal < 0 { return [shared.StringPart]{} }
     tables.literals[token.literal].string_parts.copy()
 }
@@ -243,7 +285,12 @@ Token: struct {
     span: foundation.Span,
     text: names.Name,
     decoded: names.Name,
-    // Row in `TokenTables.literals`, or -1 when the token has no literal facts.
+    // Row in `TokenTables.literals`, or:
+    // -1 when the token has no literal facts,
+    // -2 on `TOKEN_SEMI` for an accepted authored semicolon,
+    // -2 on `TOKEN_STRING`/`TOKEN_RAW_STRING` for a plain single-part string
+    //    whose decoded `Name` is `decoded` and content span is `(span.start + 1, span.end - 1)`,
+    // <= -3 on `TOKEN_INT` indexing `TokenTables.int_literals[-(literal + 3)]`.
     literal: Int,
 }
 
@@ -329,11 +376,103 @@ Lexed: struct {
     diagnostics: [foundation.Diagnostic],
 }
 
+// The one canonical source spelling for each fixed-spelling keyword or
+// punctuation kind, or "" for variable-spelling kinds (identifiers, literals,
+// comments, fences, `#run`/`#` prep, EOF).
+fixed_spelling_text: fn(kind: Int) -> String {
+    if kind == {
+        TOKEN_TRUE -> "true"
+        TOKEN_FALSE -> "false"
+        TOKEN_SELF -> "self"
+        TOKEN_NULL -> "None"
+        TOKEN_BREAK -> "break"
+        TOKEN_RETURN -> "return"
+        TOKEN_RPAREN -> ")"
+        TOKEN_RBRACKET -> "]"
+        TOKEN_RBRACE -> "}}"
+        TOKEN_QUESTION -> "?"
+        TOKEN_PLUS_PLUS -> "++"
+        TOKEN_MINUS_MINUS -> "--"
+        TOKEN_GT -> ">"
+        TOKEN_SHR -> ">>"
+        TOKEN_DOT -> "."
+        TOKEN_QUESTION_DOT -> "?."
+        TOKEN_AND_AND -> "&&"
+        TOKEN_OR_OR -> "||"
+        TOKEN_PLUS -> "+"
+        TOKEN_MINUS -> "-"
+        TOKEN_STAR -> "*"
+        TOKEN_SLASH -> "/"
+        TOKEN_SLASH_PERCENT -> "/%"
+        TOKEN_PERCENT -> "%"
+        TOKEN_PERCENT_PERCENT -> "%%"
+        TOKEN_EQ_EQ -> "=="
+        TOKEN_NOT_EQ -> "!="
+        TOKEN_LT -> "<"
+        TOKEN_LE -> "<="
+        TOKEN_GE -> ">="
+        TOKEN_COMPARE -> "<=>"
+        TOKEN_AMP -> "&"
+        TOKEN_PIPE -> "|"
+        TOKEN_CARET -> "^"
+        TOKEN_TILDE_PIPE -> "~|"
+        TOKEN_SHL -> "<<"
+        TOKEN_QUESTION_QUESTION -> "??"
+        TOKEN_LBRACE -> "{{"
+        TOKEN_LPAREN -> "("
+        TOKEN_LBRACKET -> "["
+        TOKEN_BANG -> "!"
+        TOKEN_UNIFIED_ARROW -> "->"
+        TOKEN_EQ -> "="
+        TOKEN_KW_FN -> "fn"
+        TOKEN_KW_PRIV -> "priv"
+        TOKEN_KW_IF -> "if"
+        TOKEN_KW_ELSE -> "else"
+        TOKEN_KW_IN -> "in"
+        TOKEN_KW_STRUCT -> "struct"
+        TOKEN_KW_ENUM -> "enum"
+        TOKEN_KW_IMPL -> "impl"
+        TOKEN_KW_TRAIT -> "trait"
+        TOKEN_KW_LOOP -> "loop"
+        TOKEN_KW_USE -> "use"
+        TOKEN_KW_MODULE -> "module"
+        TOKEN_COLON -> ":"
+        TOKEN_COLON_COLON -> "::"
+        TOKEN_COMMA -> ","
+        TOKEN_SEMI -> ";"
+        TOKEN_DOT_DOT -> ".."
+        TOKEN_DOT_DOT_LT -> "..<"
+        TOKEN_DOT_DOT_DOT -> "..."
+        TOKEN_AT -> "@"
+        TOKEN_TILDE -> "~"
+        TOKEN_TILDE_PIPE_EQ -> "~|="
+        TOKEN_TILDE_TILDE -> "~~"
+        TOKEN_PLUS_EQ -> "+="
+        TOKEN_MINUS_EQ -> "-="
+        TOKEN_STAR_EQ -> "*="
+        TOKEN_SLASH_EQ -> "/="
+        TOKEN_SLASH_PERCENT_EQ -> "/%="
+        TOKEN_PERCENT_EQ -> "%="
+        TOKEN_PERCENT_PERCENT_EQ -> "%%="
+        TOKEN_AMP_EQ -> "&="
+        TOKEN_PIPE_EQ -> "|="
+        TOKEN_CARET_EQ -> "^="
+        TOKEN_SHL_EQ -> "<<="
+        TOKEN_SHR_EQ -> ">>="
+        TOKEN_HASH -> "#"
+        TOKEN_DOLLAR -> "$"
+        TOKEN_PIPE_GT -> "|>"
+        TOKEN_LT_GT -> "<>"
+        TOKEN_TILDE_EQ -> "~="
+        TOKEN_AMP_TILDE -> "&~"
+        TOKEN_AMP_TILDE_EQ -> "&~="
+        TOKEN_CARET_CARET -> "^^"
+        else -> ""
+    }
+}
+
 token_tables: fn() -> TokenTables {
-    ^spellings: [Int]{}
-    spellings.try_reserve(TOKEN_KIND_SLOTS) !! ()
-    loop _ in 0..<TOKEN_KIND_SLOTS { spellings.push(-1) }
-    TokenTables{names: names.name_table_lex_overlay(), literals: [TokenLiteral]{}, spellings: ^^spellings}
+    TokenTables{names: names.name_table_lex_overlay(), literals: [TokenLiteral]{}, spellings: INITIAL_TOKEN_SPELLINGS.copy()}
 }
 
 // The spelling of `name` (swept or unswept) in `tables`.

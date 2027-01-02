@@ -347,17 +347,6 @@ priv rule_expr_quote_lambda: fn(type_delta: ^[foundation.InternerDelta], func: f
     rule_expr_value(^type_delta, program, environment, "Lambda", "", known, span, scope.file, ^args)
 }
 
-// Like ast_over_expr_call, but keep the argument and type lists in the
-// owning AST pool while walking them.
-priv rule_expr_call_view: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> View<foundation.Call> from tables | own {
-    if overlay.ast_over_owns_expr(own, expression) {
-        row: nodes.ast_expr_call_rows(own, expression).call
-        return own.calls[row..<row + 1]
-    }
-    row: nodes.ast_expr_call_rows(tables, expression).call
-    tables.calls[row..<row + 1]
-}
-
 rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expression: foundation.ExprNode, known: foundation.TypeID, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, allow_fn_ref: Bool{false}) -> RuleExprNode {
     own: check.tables_own
     names: program.registration_graph.interner.names
@@ -509,8 +498,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         return rule_expr_built(^type_delta, program, environment, "Unary", text, ty, span, scope.file, ^args)
     }
     if kind == .Call {
-        calls: rule_expr_call_view(tables, own, expression)
-        call: calls[0]
+        call: foundation.ast_over_expr_call_flat(tables, own, expression)
         callee_name: foundation.ast_over_name_text(names, own, call.name)
         loop type_arg in call.type_args {
             ^empty_ta: [foundation.TComptimeValue]{}
@@ -1798,12 +1786,7 @@ rule_template_types: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
         keyed: shared3.comptime_reflection_template_type(^type_delta, graph, tables.list_type[index], rule_row, generic_params) ?? skip
         tables.list_type[index] = keyed
     }
-    loop index in 0..<tables.calls.len() {
-        loop arg in 0..<tables.calls[index].type_args.len() {
-            keyed: shared3.comptime_reflection_template_type(^type_delta, graph, tables.calls[index].type_args[arg], rule_row, generic_params) ?? skip
-            tables.calls[index].type_args[arg] = keyed
-        }
-    }
+    // FlatCall.type_args live in `tables.list_type`, already keyed above.
     loop index in 0..<tables.lambdas.len() {
         keyed_result: if tables.lambdas[index].result == .Val(written) { shared3.comptime_reflection_template_type(^type_delta, graph, written, rule_row, generic_params) } else { None }
         if keyed_result != None { tables.lambdas[index].result = keyed_result }
