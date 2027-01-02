@@ -229,16 +229,15 @@ call_check_special_debug: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // The Core library's check (core_seal) refuses one too: the function
     // checks it captures (CoreBodies.jet) load in a `jet build` as well as in
     // a run, so no Core body may hold a trace either would refuse.
-    graph: program.registration_graph
     // Snapshot: a lone program's check has no build to refuse a trace and no
     // package whose traces it lints.
-    in_program: graph.mode == .Program
-    if in_program && (graph.core_seal || shared3.build_facts_reject_debug_traces(graph.build_facts)) {
+    in_program: program.registration_graph.mode == .Program
+    if in_program && (program.registration_graph.core_seal || shared3.build_facts_reject_debug_traces(program.registration_graph.build_facts)) {
         diagnostic: shared3.error2("E3405", call.name_span, "A `debug` trace is left at `{site}`.", "`debug(value)` is a development trace: it prints while you run, test, or evaluate a program and adds no effect, so a shipped artifact (`jet build`) or a release-profile build must not contain it.", "Remove the `debug(…)` wrapper and keep the expression; `jet fix` applies this edit.")
         if unwrap == .Val(edit) { check.diagnostics.push(diagnostic_mod.with_edit(diagnostic, edit)) } else {
             check.diagnostics.push(diagnostic)
         }
-    } else if in_program && !names_mod.module_is_core(environment.module_identity) && environment.package_identity == graph.package_identity {
+    } else if in_program && !names_mod.module_is_core(environment.module_identity) && environment.package_identity == program.registration_graph.package_identity {
         diagnostic: shared3.lint2("L3405", call.name_span, "A `debug` trace is left at `{site}`.", "`debug(value)` is a development trace that prints while you run, test, or evaluate code and adds no effect; remove it before checking under `--deny-warnings`, shipping a build, or publishing a package.", "Remove the `debug(…)` wrapper and keep the expression; `jet fix` applies this edit.")
         if unwrap == .Val(edit) { check.diagnostics.push(diagnostic_mod.with_edit(diagnostic, edit)) } else {
             check.diagnostics.push(diagnostic)
@@ -428,11 +427,10 @@ stmt_emit_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.
 // target. A `__` member is Core's own, which only the compiler may name.
 call_ambient_source_alias: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, module_name: String, member: String, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.SpecialCheck {
     module_identity: shared3.call_core_module_identity(environment, program, module_name) ?? return shared3.SpecialCheck{handled: false, value: None}
-    type_args_id: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    type_args_id: if call.type_args.len() > 0 { [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }] } else { [foundation.TypeID]{} }
     target: shared3.call_core_source_target(^type_delta, environment, program, module_identity, member, type_args_id, call.name_span, member.starts_with("__"), ^check.diagnostics) ?? return shared3.SpecialCheck{handled: false, value: None}
     check.scopes.ownership_call_depth += 1
-    type_args_id2: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-    value: shared3.call_core_check_source_owned(^type_delta, tables, target, shared3.name_text2(program, check.context, call.name), type_args_id2, call.args, call.name_span, expected, program, environment, ^check)
+    value: shared3.call_core_check_source_owned(^type_delta, tables, target, shared3.name_text2(program, check.context, call.name), type_args_id, call.args, call.name_span, expected, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     shared3.SpecialCheck{handled: true, value: value}
 }
@@ -721,10 +719,9 @@ call_check_ambient_assert_eq: fn(type_delta: ^[foundation.InternerDelta], tables
 // compare structurally, as a derived hook compares them. A distinct value
 // takes no hook: `==` compares it as its base (sema_expr_check_distinct_binary).
 call_assert_eq_hook: fn(type_delta: ^[foundation.InternerDelta], left: shared3.TExpr, right: shared3.TExpr, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TMethodRef? {
-    graph: program.registration_graph
     if !shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, left.ty) { return None }
     if shared3.expr_distinct_facts(^type_delta, left.ty, program, environment, ^check) != None { return None }
-    resolved: shared3.expr_equality_resolution(^type_delta, graph, foundation.BinOp.Eq, left.ty, right.ty, span, environment, program, ^check.scopes, ^check.diagnostics) ?? return None
+    resolved: shared3.expr_equality_resolution(^type_delta, program.registration_graph, foundation.BinOp.Eq, left.ty, right.ty, span, environment, program, ^check.scopes, ^check.diagnostics) ?? return None
     if !resolved.receiver_is_left || resolved.derived { return None }
     Val(resolved.candidate.method.copy())
 }
@@ -760,33 +757,31 @@ call_core_direct_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 }
 
 priv call_core_direct_dispatch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, alias: names_mod.Name, module_name: String, member: String, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.SpecialCheck {
-    type_args_id: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-    ui: shared3.call_try_ui_core_call(^type_delta, tables, module_name, member, shared3.name_text2(program, check.context, alias), call.name_span, call.args, type_args_id, call.name_span, expected, program, environment, ^check)
+    type_args_id: if call.type_args.len() > 0 { [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }] } else { [foundation.TypeID]{} }
+    alias_text: shared3.name_text2(program, check.context, alias)
+    ui: shared3.call_try_ui_core_call(^type_delta, tables, module_name, member, alias_text, call.name_span, call.args, type_args_id, call.name_span, expected, program, environment, ^check)
     if ui.handled { return ui }
     fetched: shared3.call_try_comptime_fetch(^type_delta, tables, module_name, member, call.args, call.name_span, expected, program, environment, ^check)
     if fetched.handled { return fetched }
     shared3.call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, module_name, member, call.args, ^check.diagnostics)
-    type_args_id5: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-    data_query: shared3.call_try_data_query(^type_delta, tables, module_name, member, shared3.name_text2(program, check.context, alias), call.name_span, call.args, type_args_id5, call.name_span, expected, program, environment, ^check)
+    data_query: shared3.call_try_data_query(^type_delta, tables, module_name, member, alias_text, call.name_span, call.args, type_args_id, call.name_span, expected, program, environment, ^check)
     if data_query.handled { return data_query }
     // `reactive.signal/derived/computed/autorun` have no Core call record:
     // they check here, not by route.
     if module_name == "core.reactive" && (member == "signal" || member == "derived" || member == "computed" || member == "autorun") {
-        type_args_id6: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-        return shared3.call_try_reactive_core_call(^type_delta, tables, module_name, member, call.args, type_args_id6, call.name_span, expected, program, environment, ^check)
+        return shared3.call_try_reactive_core_call(^type_delta, tables, module_name, member, call.args, type_args_id, call.name_span, expected, program, environment, ^check)
     }
     if shared3.call_core_vault_build_time_gate(module_name, member, call.name_span, program, environment, ^check) {
         return shared3.SpecialCheck{handled: true, value: None}
     }
-    if shared3.call_core_variadic_term(program, environment, ^check, shared3.name_text2(program, check.context, alias), member, call.args.len(), call.name_span) == .Val(variadic) {
+    if shared3.call_core_variadic_term(program, environment, ^check, alias_text, member, call.args.len(), call.name_span) == .Val(variadic) {
         if variadic == "progress" {
             return shared3.call_check_term_progress_iter(^type_delta, tables, call.args, call.name_span, expected, program, environment, ^check)
         }
         return shared3.call_check_ambient_print(^type_delta, tables, call, program, environment, ^check)
     }
     diagnostics_before: check.diagnostics.len()
-    type_args_id7: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-    route: shared3.call_core_resolve_import_route(^type_delta, program, environment, ^check, shared3.name_text2(program, check.context, alias), member, type_args_id7, call.args.len(), call.name_span, call.name_span)
+    route: shared3.call_core_resolve_import_route(^type_delta, program, environment, ^check, alias_text, member, type_args_id, call.args.len(), call.name_span, call.name_span)
     route_value: route ?? {
         if check.diagnostics.len() != diagnostics_before {
             return shared3.SpecialCheck{handled: true, value: None}
@@ -795,27 +790,21 @@ priv call_core_direct_dispatch: fn(type_delta: ^[foundation.InternerDelta], tabl
     }
     if route_value == {
         .SharedSite(lifetime) -> {
-            type_args_id8: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            return shared3.SpecialCheck{handled: true, value: shared3.call_core_global_shared(^type_delta, tables, lifetime, member, type_args_id8, call.args, call.name_span, expected, program, environment, ^check)}
+            return shared3.SpecialCheck{handled: true, value: shared3.call_core_global_shared(^type_delta, tables, lifetime, member, type_args_id, call.args, call.name_span, expected, program, environment, ^check)}
         }
         .Source(target) -> {
             place: shared3.call_try_memory_place(^type_delta, tables, target, call.args, call.name_span, expected, program, environment, ^check)
             if place.handled { return shared3.SpecialCheck{handled: true, value: place.value.copy()} }
-            type_args_id9: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            math_abs: shared3.call_try_core_math_abs(^type_delta, tables, module_name, member, type_args_id9, call.args, call.name_span, expected, program, environment, ^check)
+            math_abs: shared3.call_try_core_math_abs(^type_delta, tables, module_name, member, type_args_id, call.args, call.name_span, expected, program, environment, ^check)
             if math_abs.handled { return math_abs }
-            type_args_id10: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            float_class: shared3.call_try_core_math_float_class(^type_delta, tables, module_name, member, type_args_id10, call.args, program, environment, ^check)
+            float_class: shared3.call_try_core_math_float_class(^type_delta, tables, module_name, member, type_args_id, call.args, program, environment, ^check)
             if float_class.handled { return float_class }
-            type_args_id11: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            root: shared3.call_try_core_math_sqrt(^type_delta, tables, module_name, member, type_args_id11, call.args, call.name_span, expected, program, environment, ^check)
+            root: shared3.call_try_core_math_sqrt(^type_delta, tables, module_name, member, type_args_id, call.args, call.name_span, expected, program, environment, ^check)
             if root.handled { return root }
-            type_args_id12: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            f32_math: shared3.call_try_core_math_f32(^type_delta, tables, module_name, member, type_args_id12, call.args, call.name_span, expected, program, environment, ^check)
+            f32_math: shared3.call_try_core_math_f32(^type_delta, tables, module_name, member, type_args_id, call.args, call.name_span, expected, program, environment, ^check)
             if f32_math.handled { return f32_math }
             check.scopes.ownership_call_depth += 1
-            type_args_id14: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            value: shared3.call_core_check_source_owned(^type_delta, tables, target, shared3.name_text2(program, check.context, call.name), type_args_id14, call.args, call.name_span, expected, program, environment, ^check)
+            value: shared3.call_core_check_source_owned(^type_delta, tables, target, shared3.name_text2(program, check.context, call.name), type_args_id, call.args, call.name_span, expected, program, environment, ^check)
             check.scopes.ownership_call_depth -= 1
             return shared3.SpecialCheck{handled: true, value: value}
         }
@@ -825,8 +814,7 @@ priv call_core_direct_dispatch: fn(type_delta: ^[foundation.InternerDelta], tabl
 call_default_err_span: fn(tables: foundation.ASTTables, own: foundation.ASTTables, call: foundation.Call) -> foundation.Span {
     if {
         call.args.len() > 0 -> {
-            last: call.args[call.args.len() - 1]
-            foundation.Span{start: call.name_span.start, end: overlay.ast_over_expr_span(tables, own, last.expr).end}
+            foundation.Span{start: call.name_span.start, end: overlay.ast_over_expr_span(tables, own, call.args[call.args.len() - 1].expr).end}
         }
         else -> call.name_span
     }
@@ -1148,8 +1136,7 @@ call_lambda_return_conflicts: fn(type_table: foundation.Interner, type_delta: ^[
 }
 
 call_direct_target_abi: fn(target: shared3.CallDirectTarget, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> shared3.RegistrationCallableABI? {
-    graph: program.registration_graph
-    abi: shared3.registration_callable_abi(graph, target.symbol.id)
+    abi: shared3.registration_callable_abi(program.registration_graph, target.symbol.id)
     if abi != None { return abi }
     declaration: shared3.scope_resolve_declaration(environment, program, target.symbol.id) ?? return None
     if declaration == {
@@ -1192,20 +1179,19 @@ call_lint_shared_loop_arguments: fn(type_delta: ^[foundation.InternerDelta], tab
 // called in a body: a point is a module binding's identity, so its call is
 // valid only as such a binding's whole value.
 call_point_in_body_row: fn(target: shared3.CallDirectTarget, callable_row: shared3.RegistrationCallableRow?, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -[]> Bool {
-    if (check.scopes.location_function ?? environment.function_name) == "" || !names_mod.module_is_core(target.symbol.module_identity) {
-        return false
-    }
+    if !names_mod.module_is_core(target.symbol.module_identity) { return false }
+    in_function: if check.scopes.location_function == .Val(loc_fn) { loc_fn != "" } else { environment.function_name != "" }
+    if !in_function { return false }
     row: callable_row.copy() ?? return false
     shared3.core_point_constructor(program.registration_graph, row)
 }
 
 call_point_in_body: fn(target: shared3.CallDirectTarget, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -[]> Bool {
-    if (check.scopes.location_function ?? environment.function_name) == "" || !names_mod.module_is_core(target.symbol.module_identity) {
-        return false
-    }
-    graph: program.registration_graph
-    row: shared3.registration_callable_row_of(graph, target.symbol.id) ?? return false
-    shared3.core_point_constructor(graph, row)
+    if !names_mod.module_is_core(target.symbol.module_identity) { return false }
+    in_function: if check.scopes.location_function == .Val(loc_fn) { loc_fn != "" } else { environment.function_name != "" }
+    if !in_function { return false }
+    row: shared3.registration_callable_row_of(program.registration_graph, target.symbol.id) ?? return false
+    shared3.core_point_constructor(program.registration_graph, row)
 }
 
 // E0956 when `target` is a compiler or build service import (`#Import(jet.
@@ -1217,12 +1203,11 @@ call_service_out_of_phase_row: fn(target: shared3.CallDirectTarget, callable_row
     if names_mod.module_is_core(environment.module_identity) || !names_mod.module_is_core(target.symbol.module_identity) || shared3.scope_build_time(check.scopes, environment, program) {
         return None
     }
-    graph: program.registration_graph
     row: callable_row.copy() ?? return None
     if row == .Function(declaring, index) {
-        service: items_mod.service_import2(program.registration_graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) ?? return None
+        service: items_mod.service_import2(program.registration_graph.interner.names, program.registration_graph.modules[declaring].program.tables, program.registration_graph.modules[declaring].functions[index].declaration) ?? return None
         why: if service.provider == "jet.compiler" { "the compiler API exposes read-only front-end facts to build and comptime code; it is not a runtime service" } else { "the build API declares build steps and reads checked build facts for build and comptime code; it is not a runtime service" }
-        return Val(shared3.error2("E0956", span, "`{graph.modules[declaring].module_name}.{target.symbol.name}` is compile-time only", why, "move this call into `build: fn` or a `#run` binding"))
+        return Val(shared3.error2("E0956", span, "`{program.registration_graph.modules[declaring].module_name}.{target.symbol.name}` is compile-time only", why, "move this call into `build: fn` or a `#run` binding"))
     }
     None
 }
@@ -1249,7 +1234,8 @@ call_direct_checked_from_target_row: fn(type_delta: ^[foundation.InternerDelta],
         check.diagnostics.push(shared3.error2("E0644", call.name_span, "`{target.symbol.name}` makes a point, which is declared only as a module binding's value", "a point is the module binding it initializes: the program makes its carrier at the first read and every reader shares it, and a call in a body would make a new, anonymous carrier each time it runs", "declare it at module level (`clicked: event.point<Int>()`) and use that binding; for a value that is local by design, use `event.new`, `event.hook` or `event.decision_hook`"))
         return None
     }
-    if shared3.call_memory_place_target(target, program, environment, check) {
+    has_core_markers: names_mod.module_is_core(target.symbol.module_identity) && (if callable_row == .Val(row) { shared3.call_row_has_markers(program.registration_graph, row) } else { false })
+    if has_core_markers && shared3.call_memory_place_target(target, program, environment, check) {
         check.diagnostics.push(shared3.error2("E1004", call.name_span, "`{target.symbol.name}` is called through its module", "the compiler builds `{target.symbol.name}` where the call stands, on the caller's own storage, and only a call through `core.mem` reaches it", "write `mem.{target.symbol.name}(…)` after `use core.mem`"))
         loop argument in call.args { _: shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
         return None
@@ -1352,19 +1338,18 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     ^abi: shared3.RegistrationCallableABI?{None}
     ^callee_facts: shared3.ContractCalleeFacts?{None}
     ^callee_facts_resolved: false
-    graph: program.registration_graph
     if callable_row == .Val(row) {
         callee_facts_resolved = true
-        abi = Val(shared3.call_row_argument_abi(graph, row))
+        abi = Val(shared3.call_row_argument_abi(program.registration_graph, row))
         if row == {
             .Function(module_index, index) -> {
-                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].functions[index].declaration)
+                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, program.registration_graph.modules[module_index].functions[index].declaration)
             }
             .NominalMethod(module_index, owner, index) -> {
-                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration)
+                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, program.registration_graph.modules[module_index].nominals[owner].methods[index].declaration)
             }
             .ImplMethod(module_index, owner, index) -> {
-                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration)
+                callee_facts = shared3.contract_call_site_facts_of_func(program.registration_graph.interner.names, program.registration_graph.modules[module_index].impls[owner].methods[index].declaration)
             }
             .Foreign(_, _) -> {}
         }
@@ -1394,7 +1379,7 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     // C ABI marshaling for yet is refused by a compile that lowers the call,
     // instead of stopping inside the IR.
     if abi == .Val(callable_abi) && callable_abi.is_c_abi && !names_mod.module_is_core(environment.module_identity) && shared3.refuses_unbuilt(program) {
-        if shared3.foreign_c_marshal_gap(^type_delta, graph, candidate.symbol.id) == .Val(gap) {
+        if shared3.foreign_c_marshal_gap(^type_delta, program.registration_graph, candidate.symbol.id) == .Val(gap) {
             check.diagnostics.push(shared3.error2("E2104", call.name_span, "calling `{call_name}` is not built yet", "This `jet` cannot yet {gap}, and no other `jet` can build it.", "Remove the `{call_name}` call for now; native C ABI marshaling for it needs its Jet implementation first."))
             return None
         }
@@ -1421,7 +1406,8 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     // A load of a literal plugin artifact whose Component the compiler read
     // (or of an explicit interface trait) carries `Plugin<identity>` from the
     // resolved `core.plugin.load` callee, regardless of how the call is spelled.
-    loaded: shared3.call_plugin_load_type(^type_delta, candidate, call_value, program, environment, check)
+    may_be_plugin_load: names_mod.module_is_core(candidate.symbol.module_identity) && (if callable_row == .Val(row) { shared3.call_row_has_markers(program.registration_graph, row) } else { false })
+    loaded: if may_be_plugin_load { shared3.call_plugin_load_type(^type_delta, candidate, call_value, program, environment, check) } else { foundation.type_none() }
     contracted: shared3.call_with_contracts(program.registration_graph.interner, type_delta, ^^contract_bindings, ^^contract_nodes, ^^call_value, call.name_span)
     value: shared3.call_with_binder_pins(program.registration_graph.interner, type_delta, ^^pins, ^^contracted, call.name_span)
     ^checked: shared3.expression_call_expected_owned(^type_delta, ^^value, expected, program, environment, ^check) ?? return None
@@ -1439,9 +1425,8 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
 // where the Core callee is declared.
 call_result_type: fn(type_delta: ^[foundation.InternerDelta], declared: foundation.TypeID, callee_module: names_mod.ModuleID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> foundation.TypeID {
     resolved: shared3.call_resolved_type(^type_delta, declared, environment, program)
-    graph: program.registration_graph
-    if resolved == declared || !names_mod.module_is_core(callee_module) || !shared3.inference_type_mentions_param(graph.interner, type_delta, declared, core_heads.CORE_PATH) { return resolved }
-    shared3.type_resolve_declared_recursive(^type_delta, graph, declared, shared3.type_module_row(graph, callee_module), environment.generic_params)
+    if resolved == declared || !names_mod.module_is_core(callee_module) || !shared3.inference_type_mentions_param(program.registration_graph.interner, type_delta, declared, core_heads.CORE_PATH) { return resolved }
+    shared3.type_resolve_declared_recursive(^type_delta, program.registration_graph, declared, shared3.type_module_row(program.registration_graph, callee_module), environment.generic_params)
 }
 
 // A direct call rejected at its arguments after its callee resolved: the
@@ -1536,15 +1521,15 @@ call_written_arg_for_slot: fn(binding: shared3.CallBinding, slot: Int) -> Int? {
 }
 
 priv call_check_named_target: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, target: shared3.CallDirectTarget, call: foundation.Call, defaults: [shared3.CallDefaultValue], expected: foundation.TypeID, call_name: String) -> shared3.CallChecked? {
-    graph: program.registration_graph
-    callable_row: shared3.registration_callable_row_of(graph, target.symbol.id)
-    heard_here: shared3.call_rules_heard_here(check.scopes)
-    if heard_here && callable_row == .Val(row) && shared3.callable_row2(graph, row) {
-        shared3.note2(^type_delta, tables, program, environment, ^check, target.symbol.id, call_name, call.name_span, call.args, target.type_args, None)
-    }
+    callable_row: shared3.registration_callable_row_of(program.registration_graph, target.symbol.id)
     ^rules: [shared3.CallRule]{}
-    if heard_here && callable_row == .Val(row) {
-        rules = shared3.call_rules_of_callable_row(^type_delta, graph, row)
+    if callable_row == .Val(row) {
+        if shared3.call_rules_heard_here(check.scopes) && shared3.call_row_has_markers(program.registration_graph, row) {
+            if shared3.callable_row2(program.registration_graph, row) {
+                shared3.note2(^type_delta, tables, program, environment, ^check, target.symbol.id, call_name, call.name_span, call.args, target.type_args, None)
+            }
+            rules = shared3.call_rules_of_callable_row(^type_delta, program.registration_graph, row)
+        }
     }
     ^bound: [foundation.TypeID]{}
     if rules.len() == 0 {
@@ -1589,33 +1574,32 @@ call_try_apply: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     if call.args.len() < 2 || !shared3.name_is(program, check.context, call.name, "apply") || !shared3.call_gate_is_unshadowed(shared3.name_text2(program, check.context, call.name), check.scopes) {
         return shared3.SpecialCheck{handled: false, value: None}
     }
-    graph: program.registration_graph
-    applications: shared3.apply_operands(^type_delta, graph, environment.module_identity, tables, check.tables_own, call, ^check.diagnostics) ?? return shared3.SpecialCheck{handled: true, value: None}
-    operand: call.args[call.args.len() - 1]
-    operand_ty: shared3.expr_probe_type(^type_delta, tables, operand.expr, false, program, environment, ^check)
+    applications: shared3.apply_operands(^type_delta, program.registration_graph, environment.module_identity, tables, check.tables_own, call, ^check.diagnostics) ?? return shared3.SpecialCheck{handled: true, value: None}
+    last_idx: call.args.len() - 1
+    operand_ty: shared3.expr_probe_type(^type_delta, tables, call.args[last_idx].expr, false, program, environment, ^check)
     ^params: [foundation.LambdaParam]{}
     ^result: foundation.Type?{None}
-    if foundation.types_kind(graph.interner, type_delta, operand_ty) == .Fn {
-        fn_param_count: foundation.types_child_count(graph.interner, type_delta, operand_ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, operand_ty) == .Fn {
+        fn_param_count: foundation.types_child_count(program.registration_graph.interner, type_delta, operand_ty)
         loop index in 0..<fn_param_count {
-            param: type_i_ds.types_child_type(graph.interner, type_delta, operand_ty, index)
+            param: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, operand_ty, index)
             // Each parameter takes its own one-character span from `f`'s
             // start, apart from the others' and the call's, since checked
             // values file by span.
-            name_span: foundation.Span{start: operand.span.start + index, end: operand.span.start + index + 1}
-            params.push(foundation.LambdaParam{name: shared3.intern_name(program, ^check.context, "__jet_apply_{index}"), name_span: name_span, ty: Val(foundation.types_syntax(graph.interner, type_delta, param)), ty_span: None, convention: foundation.AccessConvention.Read})
+            name_span: foundation.Span{start: call.args[last_idx].span.start + index, end: call.args[last_idx].span.start + index + 1}
+            params.push(foundation.LambdaParam{name: shared3.intern_name(program, ^check.context, "__jet_apply_{index}"), name_span: name_span, ty: Val(foundation.types_syntax(program.registration_graph.interner, type_delta, param)), ty_span: None, convention: foundation.AccessConvention.Read})
         }
-        fn_ret: type_i_ds.types_a_type(graph.interner, type_delta, operand_ty)
-        if !foundation.type_is_none(fn_ret) { result = Val(foundation.types_syntax(graph.interner, type_delta, fn_ret)) }
+        fn_ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, operand_ty)
+        if !foundation.type_is_none(fn_ret) { result = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, fn_ret)) }
     } else {
-        check.diagnostics.push(shared3.error2("E0104", operand.span, "`apply` needs a function value last", "`apply(Name(args), …, f)` wraps every call of the function value `f`", "pass a function or a function value after the wrap markers, as in `apply(Audit(\"load\"), load_user)`"))
+        check.diagnostics.push(shared3.error2("E0104", call.args[last_idx].span, "`apply` needs a function value last", "`apply(Name(args), …, f)` wraps every call of the function value `f`", "pass a function or a function value after the wrap markers, as in `apply(Audit(\"load\"), load_user)`"))
         return shared3.SpecialCheck{handled: true, value: None}
     }
     wrap_name: shared3.intern_name(program, ^check.context, "wrap")
     // The fresh parameter names live in the check's name delta; the
     // generated tree reads them through the own tables.
     shared3.sync_own_names_from_context(^check.tables_own, check.context)
-    value: shared3.apply_value(^check.tables_own, applications, wrap_name, operand.expr, ^^params, ^^result, call.name_span)
+    value: shared3.apply_value(^check.tables_own, applications, wrap_name, call.args[last_idx].expr, ^^params, ^^result, call.name_span)
     shared3.SpecialCheck{handled: true, value: shared3.check_expression(^type_delta, tables, value, expected, program, environment, ^check)}
 }
 
@@ -1671,8 +1655,7 @@ call_debug_traceable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation
             if foundation.builtin_type_is(name, "Unit") || call_reflection_core_shown(name) || foundation.builtin_type_is(name, "Err") {
                 return true
             }
-            graph: program.registration_graph
-            if registration_unit_fact_for_type(type_delta, graph, ty) != None { return true }
+            if program.registration_graph.unit_facts.len() > 0 && registration_unit_fact_for_type(type_delta, program.registration_graph, ty) != None { return true }
             implements(^type_delta, environment, program, ty, "Debug")
         }
         .Apply -> {
@@ -1684,17 +1667,19 @@ call_debug_traceable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation
                 return false
             }
             arg_count: foundation.types_child_count(program.registration_graph.interner, type_delta, ty)
-            graph: program.registration_graph
-            caller: scope_caller_row(environment, graph)
-            if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(nominal_row) {
-                nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-                if nominal.source == .SourceAST(item) && (item == .Struct(_) || item == .Enum(_)) && nominal.generic_params.len() == arg_count {
-                    loop (index, parameter) in nominal.generic_params {
-                        if stored_parameter(graph.interner, ^type_delta, item, parameter.name) && !call_debug_traceable(^type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index), program, environment, check) {
-                            return false
+            caller: scope_caller_row(environment, program.registration_graph)
+            if type_resolve_nominal_row_at(^type_delta, program.registration_graph, ty, caller) == .Val(nominal_row) {
+                if program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params.len() == arg_count {
+                    if program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].source == .SourceAST(item) {
+                        if item == .Struct(_) || item == .Enum(_) {
+                            loop index in 0..<arg_count {
+                                if stored_parameter(program.registration_graph.interner, ^type_delta, item, program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].name) && !call_debug_traceable(^type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index), program, environment, check) {
+                                    return false
+                                }
+                            }
+                            return true
                         }
                     }
-                    return true
                 }
             }
             loop index in 0..<arg_count {
@@ -1721,15 +1706,14 @@ call_debug_traceable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation
         .TraitObject -> {
             bound_count: foundation.types_child_count(program.registration_graph.interner, type_delta, ty)
             bounds: [loop index in 0..<bound_count { type_i_ds.types_name_text(program.registration_graph.interner, type_delta, names_mod.Name{id: type_i_ds.types_child(program.registration_graph.interner, type_delta, ty, index)}) }]
-            graph: program.registration_graph
-            holders: call_reflection_trait_holders(^type_delta, graph, environment.module_identity, bounds) ?? return false
+            holders: call_reflection_trait_holders(^type_delta, program.registration_graph, environment.module_identity, bounds) ?? return false
             loop reference in holders.impls {
-                if !call_debug_traceable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, program, environment, check) {
+                if !call_debug_traceable(^type_delta, program.registration_graph.modules[reference.module_index].impls[reference.row].target_type, program, environment, check) {
                     return false
                 }
             }
             loop reference in holders.nominals {
-                if !call_debug_traceable(^type_delta, graph.modules[reference.module_index].nominals[reference.row].ty, program, environment, check) {
+                if !call_debug_traceable(^type_delta, program.registration_graph.modules[reference.module_index].nominals[reference.row].ty, program, environment, check) {
                     return false
                 }
             }
@@ -1857,7 +1841,7 @@ call_check_emit_typed: fn(type_delta: ^[foundation.InternerDelta], tables: found
     }
     if !copy_site_check_guard_owned_go(^type_delta, tables, checked, program, environment, ^check, false) { return failed }
     ^emitted: checked.copy()
-    if !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty), foundation.types_syntax(program.registration_graph.interner, type_delta, elem_type)) {
+    if checked.ty.id != elem_type.id && !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, checked.ty), foundation.types_syntax(program.registration_graph.interner, type_delta, elem_type)) {
         if {
             expr_numeric_value_widening(program.registration_graph.interner, type_delta, checked, elem_type) == Val(true) -> {
                 line: shared_source_line_at(environment.source_segments, checked.span) ?? 0
@@ -1898,31 +1882,29 @@ call_check_ambient_close: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         }
         return None
     }
-    argument: call.args[0]
-    value: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) ?? return None
-    if argument.convention == foundation.AccessConvention.Write {
-        check.diagnostics.push(error2("E0201", argument.span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `close(resource)`"))
+    value: check_expression(^type_delta, tables, call.args[0].expr, foundation.type_none(), program, environment, ^check) ?? return None
+    if call.args[0].convention == foundation.AccessConvention.Write {
+        check.diagnostics.push(error2("E0201", call.args[0].span, "`close` takes ownership of its resource", "`Close.close(^^self)` takes its receiver, so cleanup runs on exactly one owner; `^` would only lend it", "write `close(resource)`"))
         return None
     }
-    graph: program.registration_graph
     // An undecided bound (a Core native carrier has no nominal row to
     // carry a `Close` impl) is no `Close` implementation, and the user
     // can't add one (#6120); nor can they for a type Core declares, whose
     // impls of Core's `Close` live in Core.
     // Snapshot: a lone program registers no `Close` impl, so its check takes the bound as met.
     plugin_handle: handle_identity(^type_delta, value.ty, program, environment, check) != None
-    decided: if graph.mode == .Snapshot || plugin_handle { Val(true) } else { type_bound_satisfied_at(^type_delta, graph, value.ty, "Close", scope_caller_row(environment, graph), check.context.generic_params) }
+    decided: if program.registration_graph.mode == .Snapshot || plugin_handle { Val(true) } else { type_bound_satisfied_at(^type_delta, program.registration_graph, value.ty, "Close", scope_caller_row(environment, program.registration_graph), check.context.generic_params) }
     if decided != .Val(true) {
         shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
-        addable: decided != None && !call_close_declared_in_core(^type_delta, graph, environment, value.ty)
+        addable: decided != None && !call_close_declared_in_core(^type_delta, program.registration_graph, environment, value.ty)
         fix: if addable { "write `impl {shown}.Close {{ … }}` with every required method" } else { "remove the `close` call; `{shown}` has no `Close` implementation to run" }
-        check.diagnostics.push(error2("E0905", overlay.ast_over_expr_span(tables, check.tables_own, argument.expr), "`{shown}` isn't `Close`", "`{shown}` would need to implement `Close` before it can be used here", fix))
+        check.diagnostics.push(error2("E0905", overlay.ast_over_expr_span(tables, check.tables_own, call.args[0].expr), "`{shown}` isn't `Close`", "`{shown}` would need to implement `Close` before it can be used here", fix))
         return None
     }
     // `close(name)` consumes the owner exactly, like a `^^` argument: a later
     // use of `name` is E0121 and never turns the move into a hidden copy.
-    exact: ownership_unmarked_moves_name(tables, check.tables_own, argument.expr)
-    moved: if exact { ownership_mark_move_go(^type_delta, tables, check.tables_own, program, environment, ^check.state, argument.expr, check.scopes, "`close`", ^check.diagnostics) } else { stmt_move_direct(^type_delta, tables, argument.expr, program, environment, ^check, "`close`") }
+    exact: ownership_unmarked_moves_name(tables, check.tables_own, call.args[0].expr)
+    moved: if exact { ownership_mark_move_go(^type_delta, tables, check.tables_own, program, environment, ^check.state, call.args[0].expr, check.scopes, "`close`", ^check.diagnostics) } else { stmt_move_direct(^type_delta, tables, call.args[0].expr, program, environment, ^check, "`close`") }
     if !moved { return None }
     if call_scoped_effects(check.state) {
         return Val(tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_UNIT, TExprKind.Close{value: value}, call.name_span))

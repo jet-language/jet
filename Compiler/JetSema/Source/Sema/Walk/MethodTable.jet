@@ -267,10 +267,134 @@ method_row: fn(table: MethodTable, owner: U32, name: U32, count: Int) -> Int {
     -1
 }
 
+priv type_core_0: fn(program: ^Program, head: U32) -> U32 {
+    if head == U32{0} { return TYPE_NONE }
+    ^known: program.core_first.get(Int{head} << 32) ?? TYPE_NONE
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        if program.core_start[row + 1] == program.core_start[row] { return known }
+        known = program.core_next[row]
+    }
+    type_core(^program, head, [U32]{})
+}
+
+priv type_core_1: fn(program: ^Program, head: U32, p0: U32) -> U32 {
+    if head == U32{0} || p0 == TYPE_NONE || p0 == TYPE_ABSENT || Int{p0} >= program.type_kind.len() { return TYPE_NONE }
+    ^known: program.core_first.get((Int{head} << 32) | Int{p0}) ?? TYPE_NONE
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        start: Int{program.core_start[row]}
+        if Int{program.core_start[row + 1]} - start == 1 && program.core_part[start] == p0 { return known }
+        known = program.core_next[row]
+    }
+    type_core(^program, head, [U32]{p0})
+}
+
+priv type_core_2: fn(program: ^Program, head: U32, p0: U32, p1: U32) -> U32 {
+    if head == U32{0} || p0 == TYPE_NONE || p0 == TYPE_ABSENT || Int{p0} >= program.type_kind.len() || p1 == TYPE_NONE || p1 == TYPE_ABSENT || Int{p1} >= program.type_kind.len() { return TYPE_NONE }
+    ^known: program.core_first.get((Int{head} << 32) | Int{p0}) ?? TYPE_NONE
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        start: Int{program.core_start[row]}
+        if Int{program.core_start[row + 1]} - start == 2 && program.core_part[start] == p0 && program.core_part[start + 1] == p1 { return known }
+        known = program.core_next[row]
+    }
+    type_core(^program, head, [U32]{p0, p1})
+}
+
+// Fast zero-allocation specialization of `shape_type` for 0, 1, or 2 receiver type arguments.
+shape_type_args: fn(program: ^Program, shape: U32, arg0: U32, arg1: U32, arg_count: Int) -> U32 {
+    if shape < SHAPE_FIRST { return shape }
+    at: Int{shape - SHAPE_FIRST}
+    kind: program.methods.shape_kind[at]
+    head: program.methods.shape_name[at]
+    if kind == SHAPE_PARAM {
+        if head == U32{0} { return if arg_count >= 1 { arg0 } else { TYPE_NONE } }
+        if head == U32{1} { return if arg_count >= 2 { arg1 } else { TYPE_NONE } }
+        return TYPE_NONE
+    }
+    start: Int{program.methods.shape_start[at]}
+    end: Int{program.methods.shape_start[at + 1]}
+    if kind == SHAPE_LIST || kind == SHAPE_OPTION {
+        part: program.methods.shape_part[start]
+        inner: shape_type_args(^program, part, arg0, arg1, arg_count)
+        return if kind == SHAPE_LIST { type_list(^program, inner) } else { type_option(^program, inner) }
+    }
+    if kind == SHAPE_NAMED {
+        if end == start && program.core_types.get(head) == .Val(known) { return known }
+        if head == program.heads.range && end == start { return TYPE_RANGE }
+        if head == program.heads.alloc_error && end == start { return type_core_0(^program, head) }
+        if head == program.heads.ordering && end == start { return type_core_0(^program, head) }
+        if (head == program.heads.rows || head == program.heads.row) && end == start + 1 {
+            element: shape_type_args(^program, program.methods.shape_part[start], arg0, arg1, arg_count)
+            return core_table(^program, head, element)
+        }
+        if head == program.heads.map {
+            if end - start != 2 { return TYPE_NONE }
+            kty: shape_type_args(^program, program.methods.shape_part[start], arg0, arg1, arg_count)
+            if kty == TYPE_NONE || kty == TYPE_ABSENT || kty == TYPE_UNIT { return TYPE_NONE }
+            if kty != TYPE_INT && kty != TYPE_STRING && !type_sized(kty) { return TYPE_NONE }
+            vty: shape_type_args(^program, program.methods.shape_part[start + 1], arg0, arg1, arg_count)
+            if vty == TYPE_NONE || vty == TYPE_ABSENT || vty == TYPE_UNIT { return TYPE_NONE }
+            return type_core_2(^program, head, kty, vty)
+        }
+        if head != program.heads.set && head != program.heads.iter { return TYPE_NONE }
+        if end - start != 1 { return TYPE_NONE }
+        ety: shape_type_args(^program, program.methods.shape_part[start], arg0, arg1, arg_count)
+        if ety == TYPE_NONE || ety == TYPE_ABSENT || ety == TYPE_UNIT { return TYPE_NONE }
+        if head != program.heads.iter && ety != TYPE_INT && ety != TYPE_STRING && !type_sized(ety) { return TYPE_NONE }
+        return type_core_1(^program, head, ety)
+    }
+    if kind == SHAPE_RESULT && end == start + 2 {
+        ok: program.methods.shape_part[start]
+        failure: program.methods.shape_part[start + 1]
+        if failure < SHAPE_FIRST { return TYPE_NONE }
+        target: Int{failure - SHAPE_FIRST}
+        if program.methods.shape_kind[target] != SHAPE_NAMED { return TYPE_NONE }
+        value: shape_type_args(^program, ok, arg0, arg1, arg_count)
+        error_head: program.methods.shape_name[target]
+        if value == TYPE_NONE { return TYPE_NONE }
+        err_start: Int{program.methods.shape_start[target]}
+        err_end: Int{program.methods.shape_start[target + 1]}
+        err_arity: err_end - err_start
+        error: if err_arity == 0 {
+            type_core_0(^program, error_head)
+        } else if err_arity == 1 {
+            ep0: shape_type_args(^program, program.methods.shape_part[err_start], arg0, arg1, arg_count)
+            type_core_1(^program, error_head, ep0)
+        } else {
+            ^inside: [U32]{}
+            loop index in err_start..<err_end {
+                part: program.methods.shape_part[index]
+                inside.push(shape_type_args(^program, part, arg0, arg1, arg_count))
+            }
+            type_core(^program, error_head, inside)
+        }
+        if error != TYPE_NONE && error_head != program.heads.alloc_error && program.type_error[Int{error}] == U8{0} { program.type_error[Int{error}] = ERROR_OPEN }
+        return type_result(^program, value, error)
+    }
+    if kind == SHAPE_TUPLE {
+        ^labels: [U32]{}
+        ^parts: [U32]{}
+        loop index in start..<end {
+            part: program.methods.shape_part[index]
+            labels.push(program.methods.shape_label[index])
+            parts.push(shape_type_args(^program, part, arg0, arg1, arg_count))
+        }
+        return type_record(^program, labels, parts)
+    }
+    TYPE_NONE
+}
+
 // The program's number for a shape whose type arguments are `args`, or
 // TYPE_NONE when the full checker must judge it.
 shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
     if shape < SHAPE_FIRST { return shape }
+    if args.len() <= 2 {
+        a0: if args.len() >= 1 { args[0] } else { U32{0} }
+        a1: if args.len() >= 2 { args[1] } else { U32{0} }
+        return shape_type_args(^program, shape, a0, a1, args.len())
+    }
     at: Int{shape - SHAPE_FIRST}
     kind: program.methods.shape_kind[at]
     head: program.methods.shape_name[at]
@@ -282,8 +406,8 @@ shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
         // These are the Core heads and key constraints that type_written
         // understands. A raw head is never itself a program type number.
         if head == program.heads.range && end == start { return TYPE_RANGE }
-        if head == program.heads.alloc_error && end == start { return type_core(^program, head, [U32]{}) }
-        if head == program.heads.ordering && end == start { return type_core(^program, head, [U32]{}) }
+        if head == program.heads.alloc_error && end == start { return type_core_0(^program, head) }
+        if head == program.heads.ordering && end == start { return type_core_0(^program, head) }
         if (head == program.heads.rows || head == program.heads.row) && end == start + 1 {
             element: shape_type(^program, program.methods.shape_part[start], args)
             return core_table(^program, head, element)

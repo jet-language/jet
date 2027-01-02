@@ -4152,6 +4152,45 @@ priv trace_dispatch: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64) -> I64 
     }
 }
 
+// Bulk list-scatter primitives kept inside JetBackend's declared memory kernel
+// (`policy.memory` in `package.jet`) for parallel relocation/image assembly.
+// Scratch storage comes from `mem.Region.reserve` (pure `Mem.Alloc`, zero `FFI`,
+// automatically Sentry-registered via `core.mem.mapped` and unmapped on `Close`).
+raw_list_stride: fn<T>(rows: [T]) -> Int {
+    if rows.len() < 2 { return 0 }
+    mem.address_of(rows[1]) - mem.address_of(rows[0])
+}
+
+raw_scratch_region: fn(bytes: Int) -> mem.Region? {
+    if bytes <= 0 { return None }
+    if mem.Region.reserve(bytes) == .Ok(region) { Val(^^region) } else { None }
+}
+
+raw_list_copy: fn<T>(base: Int, dst_off: Int, src: [T], src_off: Int, count: Int) -[Raw]> {
+    if count <= 0 { return }
+    to: mem.Ptr<T>.from_addr(base).offset(dst_off)
+    mem.list_copy<T>(to, src, src_off, count)
+}
+
+raw_u8_copy: fn(base: Int, dst_off: Int, src: [U8], src_off: Int, count: Int) -[Raw]> {
+    if count <= 0 { return }
+    addr: base + dst_off
+    to: mem.Ptr<U8>.from_addr(addr)
+    mem.list_copy<U8>(to, src, src_off, count)
+}
+
+raw_u8_fill: fn(base: Int, dst_off: Int, val: U8, count: Int) -[Raw]> {
+    if count <= 0 { return }
+    addr: base + dst_off
+    to: mem.Ptr<U8>.from_addr(addr)
+    mem.fill<U8>(to, val, count)
+}
+
+raw_scratch_commit: fn<T>(out: ^[T], raw_base: Int, count: Int) -[Raw]> Bool {
+    if raw_base == 0 || count <= 0 { return true }
+    mem.list_append<T>(^out, mem.Ptr<T>.from_addr(raw_base), count)
+}
+
 common: module {
 u16: fn(bytes: [U8], at: Int) -> Int { Int{bytes[at]} | Int{bytes[at + 1]} << 8 }
 

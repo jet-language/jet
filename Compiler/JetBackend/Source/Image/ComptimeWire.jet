@@ -123,14 +123,48 @@ X64_COMPTIME_REPLY_FD: 4
 // One frame: `kind` and up to seven operands.
 x64_comptime_frame: fn(kind: Int, operands: [Int]) -> [U8] {
     ^bytes: [U8]{}
+    bytes.try_reserve(X64_COMPTIME_FRAME_BYTES) !! ()
     x64_comptime_put_word(^bytes, kind)
-    loop index in 0..<7 {
-        x64_comptime_put_word(^bytes, if index < operands.len() { operands[index] } else { 0 })
+    count: if operands.len() < 7 { operands.len() } else { 7 }
+    loop index in 0..<count {
+        x64_comptime_put_word(^bytes, operands[index])
+    }
+    loop _ in count..<7 {
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
     }
     bytes
 }
 
 x64_comptime_put_word: fn(bytes: ^[U8], value: Int) {
+    if value == 0 {
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        bytes.push(U8{0})
+        return
+    }
+    if value > 0 && value < 72057594037927936 {
+        bytes.push(U8{value & 255})
+        bytes.push(U8{(value >> 8) & 255})
+        bytes.push(U8{(value >> 16) & 255})
+        bytes.push(U8{(value >> 24) & 255})
+        bytes.push(U8{(value >> 32) & 255})
+        bytes.push(U8{(value >> 40) & 255})
+        bytes.push(U8{(value >> 48) & 255})
+        bytes.push(U8{0})
+        return
+    }
     ^bits: if value < 0 { value + 18446744073709551616 } else { value }
     loop _ in 0..<8 {
         bytes.push(U8{bits & 255})
@@ -140,17 +174,29 @@ x64_comptime_put_word: fn(bytes: ^[U8], value: Int) {
 
 // The signed word of the eight bytes at `at`.
 x64_comptime_word: fn(bytes: [U8], at: Int) -> Int {
-    ^value: 0
-    ^index: 7
-    loop index >= 0 {
-        value = value * 256 + Int{bytes[at + index]}
-        index -= 1
-    }
-    if value >= 9223372036854775808 { value - 18446744073709551616 } else { value }
+    lo: Int{bytes[at]} | (Int{bytes[at + 1]} << 8) | (Int{bytes[at + 2]} << 16) | (Int{bytes[at + 3]} << 24) | (Int{bytes[at + 4]} << 32) | (Int{bytes[at + 5]} << 40) | (Int{bytes[at + 6]} << 48)
+    hi: Int{bytes[at + 7]}
+    if hi == 0 { return lo }
+    if hi < 64 { return lo | (hi << 56) }
+    if hi >= 128 { return (hi - 256) * 72057594037927936 + lo }
+    hi * 72057594037927936 + lo
 }
 
 // The unsigned little-endian value of `width` bytes at `at`.
 x64_comptime_unsigned: fn(bytes: [U8], at: Int, width: Int) -> Int {
+    if width == 8 {
+        lo: Int{bytes[at]} | (Int{bytes[at + 1]} << 8) | (Int{bytes[at + 2]} << 16) | (Int{bytes[at + 3]} << 24) | (Int{bytes[at + 4]} << 32) | (Int{bytes[at + 5]} << 40) | (Int{bytes[at + 6]} << 48)
+        hi: Int{bytes[at + 7]}
+        if hi == 0 { return lo }
+        if hi < 64 { return lo | (hi << 56) }
+        return hi * 72057594037927936 + lo
+    }
+    if width == 4 {
+        return Int{bytes[at]} | (Int{bytes[at + 1]} << 8) | (Int{bytes[at + 2]} << 16) | (Int{bytes[at + 3]} << 24)
+    }
+    if width == 2 {
+        return Int{bytes[at]} | (Int{bytes[at + 1]} << 8)
+    }
     ^value: 0
     ^index: width - 1
     loop index >= 0 {
@@ -329,6 +375,7 @@ x64_comptime_refusal_block: fn(program: ^[X64ComptimeBpf], fds: [Int]) {
 // instruction.
 x64_comptime_bpf_bytes: fn(program: [X64ComptimeBpf]) -> [U8] {
     ^bytes: [U8]{}
+    bytes.try_reserve(program.len() * 8) !! ()
     loop (at, row) in program {
         jt: if row.jt < 0 { 0 } else { row.jt - at - 1 }
         jf: if row.jf < 0 { 0 } else { row.jf - at - 1 }

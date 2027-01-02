@@ -23,6 +23,7 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     diagnostics: jet_foundation.diagnostics
     foundation: jet_foundation.common
+    names_mod: jet_foundation.names
 }
 
 shared5: module {
@@ -122,8 +123,217 @@ OpenIndex: struct {
     links: [Int]{[Int]{}},
 }
 
+// Pre-resolved U32 name ids for hot keywords/methods in the worker's frozen
+// NameTable. `U32{0xffffffff}` means absent from the table, so when `ready` is
+// true a single integer equality replaces `name_text` string copying.
+WalkNameIDs: struct {
+    ready: Bool{false},
+    id_none: U32{U32{0xffffffff}},
+    id_val: U32{U32{0xffffffff}},
+    id_ok: U32{U32{0xffffffff}},
+    id_err: U32{U32{0xffffffff}},
+    id_copy: U32{U32{0xffffffff}},
+    id_move: U32{U32{0xffffffff}},
+    id_drop: U32{U32{0xffffffff}},
+    id_freeze: U32{U32{0xffffffff}},
+    id_push: U32{U32{0xffffffff}},
+    id_clear: U32{U32{0xffffffff}},
+    id_len: U32{U32{0xffffffff}},
+    id_count_bytes: U32{U32{0xffffffff}},
+    id_is_empty: U32{U32{0xffffffff}},
+    id_contains: U32{U32{0xffffffff}},
+    id_starts_with: U32{U32{0xffffffff}},
+    id_ends_with: U32{U32{0xffffffff}},
+    id_bytes: U32{U32{0xffffffff}},
+    id_get: U32{U32{0xffffffff}},
+    id_map: U32{U32{0xffffffff}},
+    id_detach: U32{U32{0xffffffff}},
+    id_join: U32{U32{0xffffffff}},
+    id_guard_read: U32{U32{0xffffffff}},
+    id_guard_edit: U32{U32{0xffffffff}},
+    id_new: U32{U32{0xffffffff}},
+    id_slot: U32{U32{0xffffffff}},
+    id_dyn: U32{U32{0xffffffff}},
+    id_ordering: U32{U32{0xffffffff}},
+    id_shared: U32{U32{0xffffffff}},
+    id_approx: U32{U32{0xffffffff}},
+    id_panic: U32{U32{0xffffffff}},
+    id_swap: U32{U32{0xffffffff}},
+    id_replace: U32{U32{0xffffffff}},
+    id_print: U32{U32{0xffffffff}},
+    id_checked: U32{U32{0xffffffff}},
+    id_wrapping: U32{U32{0xffffffff}},
+    id_saturating: U32{U32{0xffffffff}},
+    id_channel: U32{U32{0xffffffff}},
+    id_process_child: U32{U32{0xffffffff}},
+    id_dyn_head: U32{U32{0xffffffff}},
+    id_display: U32{U32{0xffffffff}},
+    id_debug: U32{U32{0xffffffff}},
+}
+
+// Secondary method/field name IDs kept inside `WorkerCache` so retained
+// `CoreKeptBody` copies never pay their struct size.
+WalkExtraNameIDs: struct {
+    id_message: U32{U32{0xffffffff}},
+    id_code: U32{U32{0xffffffff}},
+    id_pretty: U32{U32{0xffffffff}},
+    id_add: U32{U32{0xffffffff}},
+    id_try_add: U32{U32{0xffffffff}},
+    id_collect: U32{U32{0xffffffff}},
+    id_any: U32{U32{0xffffffff}},
+    id_all: U32{U32{0xffffffff}},
+    id_position: U32{U32{0xffffffff}},
+    id_count_where: U32{U32{0xffffffff}},
+    id_find: U32{U32{0xffffffff}},
+    id_retain: U32{U32{0xffffffff}},
+    id_index_of: U32{U32{0xffffffff}},
+    id_index: U32{U32{0xffffffff}},
+    id_last_index_of: U32{U32{0xffffffff}},
+    id_count: U32{U32{0xffffffff}},
+    id_equal: U32{U32{0xffffffff}},
+    id_sort_desc: U32{U32{0xffffffff}},
+    id_min: U32{U32{0xffffffff}},
+    id_max: U32{U32{0xffffffff}},
+    id_is_sorted: U32{U32{0xffffffff}},
+    id_binary_search: U32{U32{0xffffffff}},
+    id_sum: U32{U32{0xffffffff}},
+    id_product: U32{U32{0xffffffff}},
+    id_binary_search_by: U32{U32{0xffffffff}},
+    id_filter: U32{U32{0xffffffff}},
+    id_lazy: U32{U32{0xffffffff}},
+    id_slice: U32{U32{0xffffffff}},
+}
+
+MEMBER_ABSENT: U32{0xfffffffe}
+MEMBER_MULTI: U32{0xffffffff}
+OWN_METHOD_NONE: U32{0xfffffffe}
+FLAG_ROOT_NAME: U8{1}
+FLAG_METHOD_LOOSE: U8{2}
+FLAG_OWN_METHOD: U8{4}
+
+// Worker-only hot lookup caches, stored in a 1-element list on the live worker
+// `Body` so `body_new()` / `core_body_slim` pay only one empty list header.
+WorkerCache: struct {
+    extra_ids: WalkExtraNameIDs{WalkExtraNameIDs{}},
+    // Per name_id: MEMBER_ABSENT if not in program.members, unique block if in 1 block, MEMBER_MULTI if in 2+.
+    member_unique_blk: [U32]{[U32]{}},
+    member_unique_decl: [U32]{[U32]{}},
+    // Per name_id bitset: FLAG_ROOT_NAME | FLAG_METHOD_LOOSE | FLAG_OWN_METHOD.
+    member_flags: [U8]{[U8]{}},
+    // Direct-mapped 2048-entry cache for multi-block `program.members` lookups.
+    member_cache_key: [Int]{[Int]{}},
+    member_cache_val: [U32]{[U32]{}},
+    // Direct-mapped 4096-entry cache for `field_row(program, ty, name)`.
+    field_cache_key: [Int]{[Int]{}},
+    field_cache_val: [Int]{[Int]{}},
+    // Direct-mapped 2048-entry cache for `variant_row(program, ty, name)`.
+    variant_cache_key: [Int]{[Int]{}},
+    variant_cache_val: [Int]{[Int]{}},
+    // Direct-mapped 2048-entry cache for `program.methods.first_row`.
+    method_cache_key: [Int]{[Int]{}},
+    method_cache_val: [U32]{[U32]{}},
+    // Direct-mapped 2048-entry cache for `program.own_methods`.
+    own_method_cache_key: [Int]{[Int]{}},
+    own_method_cache_val: [U32]{[U32]{}},
+    // Per-type memoization for `shown` (0..1), `debugged` (2..3), `shows_own(display)` (4..5), `shows_own(debug)` (6..7).
+    fmt_cache: [U8]{[U8]{}},
+    // Per-module cache for `.Named(text)` literal type resolution (cleared in `decl_cache_bump`).
+    named_type_cache: [String:U32]{[String:U32]{}},
+    // Per-module cache for extended `.Named(text)` struct/apply literals (cleared in `decl_cache_bump`).
+    named_ext_type_cache: [String:U32]{[String:U32]{}},
+    // Per-module cache for qualified `.Named(text)` enum case literals: (owner << 32) | variant (cleared in `decl_cache_bump`).
+    named_case_cache: [String:Int]{[String:Int]{}},
+    // Direct-mapped 512-entry per-module `file_alias` cache: tag = (decl_gen << 32) | name.
+    alias_cache_tag: [Int]{[Int]{}},
+    alias_cache_val: [U32]{[U32]{}},
+    // Pre-validated ultra-hot method rows (-1 if absent or non-fast).
+    row_list_len: Int{-1},
+    row_list_is_empty: Int{-1},
+    row_str_len: Int{-1},
+    row_str_is_empty: Int{-1},
+    row_str_count_bytes: Int{-1},
+    // True if `program.core_home` contained any Shared guard type at worker init.
+    worker_has_guard: Bool{false},
+    // Verified non-generic concrete -> single-bound TraitObject boxing pairs
+    // populated once per worker in `core_take_kept` (`(from << 32) | into`).
+    trait_impls_ready: Bool{false},
+    trait_impls: [Int:Bool]{[Int:Bool]{}},
+}
+
+priv walk_find_name_id: fn(names: names_mod.NameTable, text: String) -> U32 {
+    if names_mod.name_find(names, text) == .Val(found) { found.id } else { U32{0xffffffff} }
+}
+
+walk_name_ids_init: fn(names: names_mod.NameTable) -> WalkNameIDs {
+    WalkNameIDs{
+        ready: true,
+        id_none: walk_find_name_id(names, "None"),
+        id_val: walk_find_name_id(names, "Val"),
+        id_ok: walk_find_name_id(names, "Ok"),
+        id_err: walk_find_name_id(names, "Err"),
+        id_copy: walk_find_name_id(names, "copy"),
+        id_move: walk_find_name_id(names, "move"),
+        id_drop: walk_find_name_id(names, "drop"),
+        id_freeze: walk_find_name_id(names, "freeze"),
+        id_push: walk_find_name_id(names, "push"),
+        id_clear: walk_find_name_id(names, "clear"),
+        id_len: walk_find_name_id(names, "len"),
+        id_count_bytes: walk_find_name_id(names, "count_bytes"),
+        id_is_empty: walk_find_name_id(names, "is_empty"),
+        id_contains: walk_find_name_id(names, "contains"),
+        id_starts_with: walk_find_name_id(names, "starts_with"),
+        id_ends_with: walk_find_name_id(names, "ends_with"),
+        id_bytes: walk_find_name_id(names, "bytes"),
+        id_get: walk_find_name_id(names, "get"),
+        id_map: walk_find_name_id(names, "map"),
+        id_detach: walk_find_name_id(names, "detach"),
+        id_join: walk_find_name_id(names, "join"),
+        id_guard_read: walk_find_name_id(names, "guard_read"),
+        id_guard_edit: walk_find_name_id(names, "guard_edit"),
+        id_new: walk_find_name_id(names, "new"),
+        id_slot: walk_find_name_id(names, "Slot"),
+        id_dyn: walk_find_name_id(names, "Dyn"),
+        id_ordering: walk_find_name_id(names, "Ordering"),
+        id_shared: walk_find_name_id(names, "Shared"),
+        id_approx: walk_find_name_id(names, "approx"),
+        id_panic: walk_find_name_id(names, "panic"),
+        id_swap: walk_find_name_id(names, "swap"),
+        id_replace: walk_find_name_id(names, "replace"),
+        id_print: walk_find_name_id(names, "print"),
+        id_checked: walk_find_name_id(names, "checked"),
+        id_wrapping: walk_find_name_id(names, "wrapping"),
+        id_saturating: walk_find_name_id(names, "saturating"),
+        id_channel: walk_find_name_id(names, "channel"),
+        id_process_child: walk_find_name_id(names, "ProcessChild"),
+        id_dyn_head: walk_find_name_id(names, core_head_text("core.encoding", "Dyn")),
+        id_display: walk_find_name_id(names, "display"),
+        id_debug: walk_find_name_id(names, "debug"),
+    }
+}
+
 // One worker's workspace; its columns keep their buffers from body to body.
 Body: struct {
+    // Worker-local caches (never cleared in body_reset, never copied by core_body_slim).
+    name_ids: WalkNameIDs{WalkNameIDs{}},
+    worker_cache: [WorkerCache]{[WorkerCache]{}},
+    body_has_guard: Bool{false},
+    // 1 at name id if any block in `program.members` declares that name.
+    member_present: [U8]{[U8]{}},
+    // Direct-mapped 4096-entry per-module `file_decl` cache: tag = (decl_gen << 32) | name.
+    decl_cache_tag: [Int]{[Int]{}},
+    decl_cache_val: [U32]{[U32]{}},
+    decl_gen: Int{0},
+    decl_cache_mod: Int{-1},
+    pending_module: Int{-1},
+    decl_cache_file_len: Int{-1},
+    decl_cache_decl_len: Int{-1},
+    decl_cache_blocks_len: Int{-1},
+    decl_cache_alias_len: Int{-1},
+    // Per-type memoization for `copy_shape` (bits 0..1 no-child, 2..3 with-child) and `copy_opens` (bits 4..5).
+    copy_cache: [U8]{[U8]{}},
+    copy_seen: [U32:Bool]{[U32:Bool]{}},
+    process_child_handle: U32{U32{0}},
+    process_child_ready: Bool{false},
     // Constant rows verified as context keys for this worker's program.
     context_keys_ready: Bool{false},
     context_keys: [U32:U32]{[U32:U32]{}},
@@ -379,79 +589,469 @@ plain_value: fn(body: Body, ty: U32) -> Bool {
 
 // What the second pass fills, empty again.
 own_reset: fn(body: ^Body) {
-    body.node_root.clear()
-    body.node_taken.clear()
-    body.clean_local.clear()
-    body.clean_flag.clear()
-    body.clean_parent.clear()
-    body.exit_at.clear()
-    body.exit_head.clear()
-    body.exit_stop.clear()
-    body.clean_of.clear()
+    if body.node_root.len() > 0 {
+        body.node_root.clear()
+        body.node_taken.clear()
+    }
+    if body.clean_local.len() > 0 {
+        body.clean_local.clear()
+        body.clean_flag.clear()
+        body.clean_parent.clear()
+    }
+    if body.exit_at.len() > 0 {
+        body.exit_at.clear()
+        body.exit_head.clear()
+        body.exit_stop.clear()
+    }
+    if body.clean_of.len() > 0 { body.clean_of.clear() }
     body.own_rows = 0
-    body.own_live.clear()
-    body.given_row.clear()
-    body.owed.clear()
+    if body.own_live.len() > 0 { body.own_live.clear() }
+    if body.given_row.len() > 0 { body.given_row.clear() }
+    if body.owed.len() > 0 { body.owed.clear() }
     body.own_parts = 0
-    body.own_part_rows.clear()
-    body.own_waits.clear()
-    body.own_wait_for.clear()
+    if body.own_part_rows.len() > 0 { body.own_part_rows.clear() }
+    if body.own_waits.len() > 0 {
+        body.own_waits.clear()
+        body.own_wait_for.clear()
+    }
     flow_clear(^body.flow)
     body.own_target = 0
     body.own_open = 0
-    body.own_spent.clear()
-    body.local_from.clear()
-    body.local_whole.clear()
-    body.local_pins.clear()
-    body.local_views.clear()
-    body.write_end.clear()
-    body.local_holds.clear()
+    if body.own_spent.len() > 0 { body.own_spent.clear() }
+    if body.local_from.len() > 0 { body.local_from.clear() }
+    if body.local_whole.len() > 0 { body.local_whole.clear() }
+    if body.local_pins.len() > 0 { body.local_pins.clear() }
+    if body.local_views.len() > 0 { body.local_views.clear() }
+    if body.write_end.len() > 0 { body.write_end.clear() }
+    if body.local_holds.len() > 0 { body.local_holds.clear() }
     body.own_again = false
     body.own_late = false
     body.own_step = 0
 }
 
+worker_cache_init: fn(body: ^Body, program: Program, names: names_mod.NameTable) {
+    if body.worker_cache.len() != 0 { return }
+    if !body.name_ids.ready { body.name_ids = walk_name_ids_init(names) }
+    nlen: names.texts.len()
+    ^unique_blk: [U32]{}
+    ^unique_decl: [U32]{}
+    ^flags: [U8]{}
+    unique_blk.try_reserve(nlen) !! ()
+    unique_decl.try_reserve(nlen) !! ()
+    flags.try_reserve(nlen) !! ()
+    loop _ in 0..<nlen {
+        unique_blk.push(MEMBER_ABSENT)
+        unique_decl.push(U32{0})
+        flags.push(U8{0})
+    }
+    loop (key, decl) in program.members {
+        if key < 0 || decl == U32{0} { skip }
+        nid: Int{key & 0xffffffff}
+        if nid >= nlen { skip }
+        blk: U32{key >> 32}
+        if blk >= MEMBER_ABSENT {
+            unique_blk[nid] = MEMBER_MULTI
+        } else if unique_blk[nid] == MEMBER_ABSENT {
+            unique_blk[nid] = blk
+            unique_decl[nid] = decl
+        } else if unique_blk[nid] != blk {
+            unique_blk[nid] = MEMBER_MULTI
+        }
+    }
+    loop (nid, _) in program.root_names {
+        idx: Int{nid}
+        if idx < nlen { flags[idx] = flags[idx] | FLAG_ROOT_NAME }
+    }
+    loop (nid, _) in program.method_loose {
+        idx: Int{nid}
+        if idx < nlen { flags[idx] = flags[idx] | FLAG_METHOD_LOOSE }
+    }
+    loop (key, _) in program.own_methods {
+        nid: Int{key & 0xffffffff}
+        if nid >= 0 && nid < nlen { flags[nid] = flags[nid] | FLAG_OWN_METHOD }
+    }
+    ^has_guard: false
+    loop (_, home) in program.core_home {
+        if home == program.heads.guard_read || home == program.heads.guard_edit {
+            has_guard = true
+            break
+        }
+    }
+    ^member_k: [Int]{}
+    ^member_v: [U32]{}
+    ^variant_k: [Int]{}
+    ^variant_v: [Int]{}
+    ^method_k: [Int]{}
+    ^method_v: [U32]{}
+    ^own_k: [Int]{}
+    ^own_v: [U32]{}
+    member_k.try_reserve(2048) !! ()
+    member_v.try_reserve(2048) !! ()
+    variant_k.try_reserve(2048) !! ()
+    variant_v.try_reserve(2048) !! ()
+    method_k.try_reserve(2048) !! ()
+    method_v.try_reserve(2048) !! ()
+    own_k.try_reserve(2048) !! ()
+    own_v.try_reserve(2048) !! ()
+    loop _ in 0..<2048 {
+        member_k.push(-1)
+        member_v.push(U32{0})
+        variant_k.push(0)
+        variant_v.push(-1)
+        method_k.push(-1)
+        method_v.push(U32{0})
+        own_k.push(-1)
+        own_v.push(U32{0})
+    }
+    ^field_k: [Int]{}
+    ^field_v: [Int]{}
+    field_k.try_reserve(4096) !! ()
+    field_v.try_reserve(4096) !! ()
+    loop _ in 0..<4096 {
+        field_k.push(0)
+        field_v.push(-1)
+    }
+    ^alias_t: [Int]{}
+    ^alias_v: [U32]{}
+    alias_t.try_reserve(512) !! ()
+    alias_v.try_reserve(512) !! ()
+    loop _ in 0..<512 {
+        alias_t.push(0)
+        alias_v.push(U32{0})
+    }
+    row_list_len: fast_scalar_method_row(program.methods, OWNER_LIST, body.name_ids.id_len)
+    row_list_is_empty: fast_scalar_method_row(program.methods, OWNER_LIST, body.name_ids.id_is_empty)
+    row_str_len: fast_scalar_method_row(program.methods, TYPE_STRING, body.name_ids.id_len)
+    row_str_is_empty: fast_scalar_method_row(program.methods, TYPE_STRING, body.name_ids.id_is_empty)
+    row_str_count_bytes: fast_scalar_method_row(program.methods, TYPE_STRING, body.name_ids.id_count_bytes)
+    extra: WalkExtraNameIDs{
+        id_message: walk_find_name_id(names, "message"),
+        id_code: walk_find_name_id(names, "code"),
+        id_pretty: walk_find_name_id(names, "Pretty"),
+        id_add: walk_find_name_id(names, "add"),
+        id_try_add: walk_find_name_id(names, "try_add"),
+        id_collect: walk_find_name_id(names, "collect"),
+        id_any: walk_find_name_id(names, "any"),
+        id_all: walk_find_name_id(names, "all"),
+        id_position: walk_find_name_id(names, "position"),
+        id_count_where: walk_find_name_id(names, "count_where"),
+        id_find: walk_find_name_id(names, "find"),
+        id_retain: walk_find_name_id(names, "retain"),
+        id_index_of: walk_find_name_id(names, "index_of"),
+        id_index: walk_find_name_id(names, "index"),
+        id_last_index_of: walk_find_name_id(names, "last_index_of"),
+        id_count: walk_find_name_id(names, "count"),
+        id_equal: walk_find_name_id(names, "equal"),
+        id_sort_desc: walk_find_name_id(names, "sort_desc"),
+        id_min: walk_find_name_id(names, "min"),
+        id_max: walk_find_name_id(names, "max"),
+        id_is_sorted: walk_find_name_id(names, "is_sorted"),
+        id_binary_search: walk_find_name_id(names, "binary_search"),
+        id_sum: walk_find_name_id(names, "sum"),
+        id_product: walk_find_name_id(names, "product"),
+        id_binary_search_by: walk_find_name_id(names, "binary_search_by"),
+        id_filter: walk_find_name_id(names, "filter"),
+        id_lazy: walk_find_name_id(names, "lazy"),
+        id_slice: walk_find_name_id(names, "slice"),
+    }
+    body.worker_cache.push(WorkerCache{
+        extra_ids: extra,
+        member_unique_blk: ^^unique_blk,
+        member_unique_decl: ^^unique_decl,
+        member_flags: ^^flags,
+        member_cache_key: ^^member_k,
+        member_cache_val: ^^member_v,
+        field_cache_key: ^^field_k,
+        field_cache_val: ^^field_v,
+        variant_cache_key: ^^variant_k,
+        variant_cache_val: ^^variant_v,
+        method_cache_key: ^^method_k,
+        method_cache_val: ^^method_v,
+        own_method_cache_key: ^^own_k,
+        own_method_cache_val: ^^own_v,
+        alias_cache_tag: ^^alias_t,
+        alias_cache_val: ^^alias_v,
+        row_list_len: row_list_len,
+        row_list_is_empty: row_list_is_empty,
+        row_str_len: row_str_len,
+        row_str_is_empty: row_str_is_empty,
+        row_str_count_bytes: row_str_count_bytes,
+        worker_has_guard: has_guard,
+    })
+}
+
+priv fast_scalar_method_row: fn(table: MethodTable, owner: U32, member: U32) -> Int {
+    if member == U32{0xffffffff} { return -1 }
+    row: method_row(table, owner, member, 0)
+    if row < 0 || table.row_judge[row] != U8{0} || table.effect_open[row] || table.row_access[row] != ACCESS_READ || table.row_min[row] != table.row_max[row] { return -1 }
+    result: table.row_result[row]
+    if result != TYPE_INT && result != TYPE_BOOL { return -1 }
+    row
+}
+
+file_alias_cached: fn(body: ^Body, file: File, name: U32) -> U32 {
+    if file.alias.len() == 0 { return U32{0} }
+    if body.decl_cache_tag.len() == 4096 && body.worker_cache.len() == 1 {
+        nid: Int{name}
+        bucket: nid & 511
+        tag: (body.decl_gen << 32) | nid
+        if body.worker_cache[0].alias_cache_tag[bucket] == tag { return body.worker_cache[0].alias_cache_val[bucket] }
+        found: file.alias.get(name) ?? U32{0}
+        body.worker_cache[0].alias_cache_tag[bucket] = tag
+        body.worker_cache[0].alias_cache_val[bucket] = found
+        return found
+    }
+    file.alias.get(name) ?? U32{0}
+}
+
+file_alias_peek: fn(body: Body, file: File, name: U32) -> U32 {
+    if file.alias.len() == 0 { return U32{0} }
+    if body.decl_cache_tag.len() == 4096 && body.worker_cache.len() == 1 {
+        nid: Int{name}
+        bucket: nid & 511
+        tag: (body.decl_gen << 32) | nid
+        if body.worker_cache[0].alias_cache_tag[bucket] == tag { return body.worker_cache[0].alias_cache_val[bucket] }
+    }
+    file.alias.get(name) ?? U32{0}
+}
+
+member_lookup_cached: fn(body: ^Body, program: Program, blk: U32, name: U32) -> U32 {
+    if body.worker_cache.len() == 1 {
+        nid: Int{name}
+        if nid < body.worker_cache[0].member_unique_blk.len() {
+            ublk: body.worker_cache[0].member_unique_blk[nid]
+            if ublk == MEMBER_ABSENT { return U32{0} }
+            if ublk != MEMBER_MULTI {
+                return if ublk == blk { body.worker_cache[0].member_unique_decl[nid] } else { U32{0} }
+            }
+            key: (Int{blk} << 32) | nid
+            slot: (Int{blk} * 1009 + nid) & 2047
+            if body.worker_cache[0].member_cache_key[slot] == key { return body.worker_cache[0].member_cache_val[slot] }
+            found: program.members.get(key) ?? U32{0}
+            body.worker_cache[0].member_cache_key[slot] = key
+            body.worker_cache[0].member_cache_val[slot] = found
+            return found
+        }
+    }
+    program.members.get((Int{blk} << 32) | Int{name}) ?? U32{0}
+}
+
+field_row_cached: fn(body: ^Body, program: Program, ty: U32, name: U32) -> Int {
+    if ty < TYPE_USER { return -1 }
+    if body.worker_cache.len() == 1 {
+        key: (Int{ty} << 32) | Int{name}
+        slot: (Int{ty} * 1009 + Int{name}) & 4095
+        if body.worker_cache[0].field_cache_key[slot] == key { return body.worker_cache[0].field_cache_val[slot] }
+        found: field_row(program, ty, name)
+        body.worker_cache[0].field_cache_key[slot] = key
+        body.worker_cache[0].field_cache_val[slot] = found
+        return found
+    }
+    field_row(program, ty, name)
+}
+
+variant_row_cached: fn(body: ^Body, program: Program, ty: U32, name: U32) -> Int {
+    if ty < TYPE_USER { return -1 }
+    if body.worker_cache.len() == 1 {
+        key: (Int{ty} << 32) | Int{name}
+        slot: (Int{ty} * 1009 + Int{name}) & 2047
+        if body.worker_cache[0].variant_cache_key[slot] == key { return body.worker_cache[0].variant_cache_val[slot] }
+        found: variant_row(program, ty, name)
+        body.worker_cache[0].variant_cache_key[slot] = key
+        body.worker_cache[0].variant_cache_val[slot] = found
+        return found
+    }
+    variant_row(program, ty, name)
+}
+
+method_row_cached: fn(body: ^Body, table: MethodTable, owner: U32, name: U32, count: Int) -> Int {
+    if body.worker_cache.len() == 1 {
+        key: (Int{owner} << 32) | Int{name}
+        slot: (Int{owner} * 1009 + Int{name}) & 2047
+        ^at: if body.worker_cache[0].method_cache_key[slot] == key {
+            body.worker_cache[0].method_cache_val[slot]
+        } else {
+            first: table.first_row.get(key) ?? U32{0}
+            body.worker_cache[0].method_cache_key[slot] = key
+            body.worker_cache[0].method_cache_val[slot] = first
+            first
+        }
+        loop at != U32{0} {
+            row: Int{at} - 1
+            if count >= Int{table.row_min[row]} && count <= Int{table.row_max[row]} { return row }
+            at = table.row_next[row]
+        }
+        return -1
+    }
+    method_row(table, owner, name, count)
+}
+
+own_method_lookup_cached: fn(body: ^Body, program: Program, ty: U32, name: U32) -> U32 {
+    if body.worker_cache.len() == 1 {
+        key: (Int{ty} << 32) | Int{name}
+        slot: (Int{ty} * 1009 + Int{name}) & 2047
+        if body.worker_cache[0].own_method_cache_key[slot] == key { return body.worker_cache[0].own_method_cache_val[slot] }
+        found: program.own_methods.get(key) ?? OWN_METHOD_NONE
+        body.worker_cache[0].own_method_cache_key[slot] = key
+        body.worker_cache[0].own_method_cache_val[slot] = found
+        return found
+    }
+    program.own_methods.get((Int{ty} << 32) | Int{name}) ?? OWN_METHOD_NONE
+}
+
+decl_cache_bump: fn(body: ^Body) {
+    if body.decl_gen >= 0x3fffffff {
+        loop idx in 0..<body.decl_cache_tag.len() { body.decl_cache_tag[idx] = 0 }
+        if body.worker_cache.len() == 1 {
+            loop idx in 0..<body.worker_cache[0].alias_cache_tag.len() { body.worker_cache[0].alias_cache_tag[idx] = 0 }
+        }
+        body.decl_gen = 1
+    } else {
+        body.decl_gen += 1
+    }
+    if body.worker_cache.len() == 1 {
+        if body.worker_cache[0].named_type_cache.len() > 0 { body.worker_cache[0].named_type_cache.clear() }
+        if body.worker_cache[0].named_ext_type_cache.len() > 0 { body.worker_cache[0].named_ext_type_cache.clear() }
+        if body.worker_cache[0].named_case_cache.len() > 0 { body.worker_cache[0].named_case_cache.clear() }
+    }
+}
+
+// Worker-cached equivalent of `file_decl(program, file, name)`.
+file_decl_cached: fn(body: ^Body, program: Program, file: File, name: U32) -> U32 {
+    if body.decl_cache_tag.len() != 4096 { return file_decl(program, file, name) }
+    nid: Int{name}
+    bucket: nid & 4095
+    tag: (body.decl_gen << 32) | nid
+    if body.decl_cache_tag[bucket] == tag { return body.decl_cache_val[bucket] }
+    ^decl: U32{0}
+    if file.decl.get(name) == .Val(own) {
+        decl = own
+    } else if body.worker_cache.len() == 1 && nid < body.worker_cache[0].member_unique_blk.len() {
+        ublk: body.worker_cache[0].member_unique_blk[nid]
+        if ublk == MEMBER_MULTI {
+            loop blk in file.blocks {
+                if decl != U32{0} && blk & MODULE_CORE != U32{0} { break }
+                found: member_lookup_cached(^body, program, blk, name)
+                if found != U32{0} { decl = if decl == U32{0} { found } else { DECL_OTHER } }
+            }
+        } else if ublk != MEMBER_ABSENT {
+            loop blk in file.blocks {
+                if blk == ublk {
+                    if decl != U32{0} && blk & MODULE_CORE != U32{0} { break }
+                    decl = if decl == U32{0} { body.worker_cache[0].member_unique_decl[nid] } else { DECL_OTHER }
+                }
+            }
+        }
+    } else if nid >= body.member_present.len() || body.member_present[nid] != U8{0} {
+        loop blk in file.blocks {
+            if decl != U32{0} && blk & MODULE_CORE != U32{0} { break }
+            found: program.members.get((Int{blk} << 32) | nid) ?? U32{0}
+            if found != U32{0} { decl = if decl == U32{0} { found } else { DECL_OTHER } }
+        }
+    }
+    body.decl_cache_tag[bucket] = tag
+    body.decl_cache_val[bucket] = decl
+    decl
+}
+
+// Read-only cache lookup for immutable-Body callers (`decl_at`, `core_word`).
+file_decl_peek: fn(body: Body, program: Program, file: File, name: U32) -> U32 {
+    if body.decl_cache_tag.len() == 4096 {
+        nid: Int{name}
+        bucket: nid & 4095
+        tag: (body.decl_gen << 32) | nid
+        if body.decl_cache_tag[bucket] == tag { return body.decl_cache_val[bucket] }
+        if file.decl.get(name) == .Val(own) { return own }
+        if body.worker_cache.len() == 1 && nid < body.worker_cache[0].member_unique_blk.len() {
+            ublk: body.worker_cache[0].member_unique_blk[nid]
+            if ublk == MEMBER_ABSENT { return U32{0} }
+            if ublk != MEMBER_MULTI {
+                ^decl: U32{0}
+                loop blk in file.blocks {
+                    if blk == ublk {
+                        if decl != U32{0} && blk & MODULE_CORE != U32{0} { break }
+                        decl = if decl == U32{0} { body.worker_cache[0].member_unique_decl[nid] } else { DECL_OTHER }
+                    }
+                }
+                return decl
+            }
+        } else if nid < body.member_present.len() && body.member_present[nid] == U8{0} {
+            return U32{0}
+        }
+    }
+    file_decl(program, file, name)
+}
+
 body_reset: fn(body: ^Body, names: Int) {
+    if body.decl_cache_tag.len() == 4096 {
+        if body.pending_module >= 0 {
+            if body.pending_module != body.decl_cache_mod {
+                decl_cache_bump(^body)
+                body.decl_cache_mod = body.pending_module
+                body.decl_cache_file_len = -1
+                body.decl_cache_decl_len = -1
+                body.decl_cache_blocks_len = -1
+                body.decl_cache_alias_len = -1
+            }
+            body.pending_module = -1
+        } else {
+            decl_cache_bump(^body)
+            body.decl_cache_mod = -1
+            body.decl_cache_file_len = -1
+            body.decl_cache_decl_len = -1
+            body.decl_cache_blocks_len = -1
+            body.decl_cache_alias_len = -1
+        }
+    } else {
+        body.pending_module = -1
+    }
     loop name in body.local_name { body.name_local[Int{name}] = U32{0} }
     if body.name_local.len() < names {
         body.name_local.try_reserve(names - body.name_local.len()) !! ()
         loop body.name_local.len() < names { body.name_local.push(U32{0}) }
     }
-    body.node_kind.clear()
-    body.node_type.clear()
-    body.node_a.clear()
-    body.node_b.clear()
-    body.node_expr.clear()
+    if body.node_kind.len() > 0 {
+        body.node_kind.clear()
+        body.node_type.clear()
+        body.node_a.clear()
+        body.node_b.clear()
+        body.node_expr.clear()
+    }
     own_reset(^body)
-    body.own_kept.clear()
-    body.own_op.clear()
-    body.own_a.clear()
-    body.own_b.clear()
-    body.own_c.clear()
+    if body.own_kept.len() > 0 { body.own_kept.clear() }
+    if body.own_op.len() > 0 {
+        body.own_op.clear()
+        body.own_a.clear()
+        body.own_b.clear()
+        body.own_c.clear()
+    }
     body.typed = false
-    body.list.clear()
-    body.stmt_kind.clear()
-    body.stmt_value.clear()
-    body.stmt_local.clear()
+    body.body_has_guard = false
+    if body.list.len() > 0 { body.list.clear() }
+    if body.stmt_kind.len() > 0 {
+        body.stmt_kind.clear()
+        body.stmt_value.clear()
+        body.stmt_local.clear()
+        body.stmt_syntax.clear()
+        body.stmt_block.clear()
+    }
     body.table_expr = U32{0}
     body.whole_expr = U32{0}
     body.or_left = U32{0}
     body.val_expr = U32{0}
     body.arm_from = -1
-    body.guard_leaves.clear()
+    if body.guard_leaves.len() > 0 { body.guard_leaves.clear() }
     body.built_loop = U32{0}
     body.built_at = foundation.AST_NO_RANGE
     body.found_depth = 0
     body.found_label = U32{0}
     body.fn_mark = -1
     body.fn_success = TYPE_NONE
-    body.context_key_text.clear()
+    if body.context_key_text.len() > 0 { body.context_key_text.clear() }
     body.fn_names = false
     body.stops = false
     body.current_stmt = U32{0}
     body.binding_expr = foundation.AST_NO_RANGE
-    body.stmt_syntax.clear()
-    body.stmt_block.clear()
     body.gate_effects = false
     body.replay_bool = false
     body.pending_lint = 0
@@ -459,34 +1059,40 @@ body_reset: fn(body: ^Body, names: Int) {
     body.extended_comparison = false
     body.extended_literal = false
     body.raw_depth = 0
-    body.local_name.clear()
-    body.local_type.clear()
-    body.local_flags.clear()
-    body.local_at.clear()
+    if body.local_name.len() > 0 {
+        body.local_name.clear()
+        body.local_type.clear()
+        body.local_flags.clear()
+        body.local_at.clear()
+        body.local_block.clear()
+    }
     body.name_at = AT_UNKNOWN
-    body.local_block.clear()
     body.depth = 0
     body.loop_depth = 0
-    body.loop_labels.clear()
-    body.loop_heads.clear()
-    body.loop_marks.clear()
+    if body.loop_labels.len() > 0 {
+        body.loop_labels.clear()
+        body.loop_heads.clear()
+        body.loop_marks.clear()
+    }
     body.loop_base = 0
     body.later = 0
     body.group_depth = 0
     body.block = U32{1}
     body.blocks = U32{1}
     body.first_node = 0
-    body.fact_kind.clear()
-    body.fact_a.clear()
-    body.fact_b.clear()
-    body.settled.clear()
-    body.reports.clear()
-    body.refined.clear()
-    body.once_set.clear()
+    if body.fact_kind.len() > 0 {
+        body.fact_kind.clear()
+        body.fact_a.clear()
+        body.fact_b.clear()
+    }
+    if body.settled.len() > 0 { body.settled.clear() }
+    if body.reports.len() > 0 { body.reports.clear() }
+    if body.refined.len() > 0 { body.refined.clear() }
+    if body.once_set.len() > 0 { body.once_set.clear() }
     body.fresh_end = -1
     body.same_next = -1
-    body.opened.clear()
-    body.windows.clear()
+    if body.opened.len() > 0 { body.opened.clear() }
+    if body.windows.len() > 0 { body.windows.clear() }
     body.nested = 0
     body.none_name = 0
     body.why = 0
@@ -573,7 +1179,7 @@ row_span: fn(tables: foundation.ASTTables, node: U32) -> foundation.Span { found
 
 // Whether a report stops the program, so that no code is made from this body.
 tells_error: fn(body: Body) -> Bool {
-    loop report in body.reports { if report.severity == diagnostic_mod.ERROR { return true } }
+    loop ri in 0..<body.reports.len() { if body.reports[ri].severity == diagnostic_mod.ERROR { return true } }
     false
 }
 
@@ -596,21 +1202,25 @@ local_add: fn(body: ^Body, program: Program, file: File, name: U32, ty: U32, fla
         ^_: refuse(^body, 1012)
         return false
     }
-    decl: file_decl(program, file, name)
+    decl: file_decl_cached(^body, program, file, name)
     // Scopes.scope_name_blocks_binding rejects constants before
     // NameWins runs; NameWins emits no L0538 for locals matching a module Type/Trait.
     if decl & U32{7} == DECL_CONST || decl == DECL_OTHER {
         ^_: refuse(^body, 1013)
         return false
     }
+    loc: body.local_name.len()
     body.local_name.push(name)
     body.local_type.push(ty)
     body.local_flags.push(flags)
     body.local_at.push(body.name_at)
     body.name_at = AT_UNKNOWN
     body.local_block.push(body.block)
-    body.name_local[row] = U32{body.local_name.len()}
-    own_add(^body, OWN_LOCAL, 0, U32{body.local_name.len() - 1}, from, U32{0})
+    body.name_local[row] = U32{loc + 1}
+    body.own_op.push(OWN_LOCAL)
+    body.own_a.push(U32{loc})
+    body.own_b.push(from)
+    body.own_c.push(U32{0})
     true
 }
 
@@ -712,6 +1322,13 @@ fits: fn(program: Program, body: ^Body, tables: foundation.ASTTables, node: Int,
         return true
     }
     body.node_kind[node] == NODE_LITERAL && number_fits(^body, tables, node, into)
+}
+
+// Whether `from` is a verified non-generic concrete struct/enum implementing
+// single-bound trait object `into` (populated only on Direct `-O0` workers).
+trait_impl_known: fn(body: Body, from: U32, into: U32) -> Bool {
+    if body.worker_cache.len() != 1 || !body.worker_cache[0].trait_impls_ready { return false }
+    body.worker_cache[0].trait_impls.get((Int{from} << 32) | Int{into}) != None
 }
 
 // Tells the whole-program rules one thing about the function being checked.

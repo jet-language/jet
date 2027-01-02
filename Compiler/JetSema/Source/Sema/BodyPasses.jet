@@ -4,11 +4,14 @@
 use foundation: jet_foundation.common
 use body_requests.[reflection_root_names]
 use crossings.[crossing_sendable]
+use function_check.[current_module_has_fx]
 use {
     body_time: core.time
     collections: jet_foundation.collections
     diagnostic_mod: jet_foundation.diagnostic
+    items_mod: jet_foundation.items
     lazy_derives.[thread_demand]
+    marker_names: jet_foundation.marker_names
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     task_graph: jet_foundation.task_graph
@@ -16,6 +19,23 @@ use {
     trace: jet_foundation.trace
     type_i_ds: jet_foundation.type_i_ds
     types: jet_foundation.types
+}
+
+// Fast per-module pre-scan for `#FX` / `AuthorityScope` blocks or block-site
+// `#FX` rule applications. When false, `FunctionCheck.pass3` can skip the
+// per-function AST and rule-fact walk in `scope_regions_in_program`.
+priv module_has_fx_regions: fn(ast_names: names.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication]) -> Bool {
+    if tables.list_named_span.len() > 0 {
+        loop tag in tables.stmt_tag {
+            if tag == .AuthorityScope { return true }
+        }
+    }
+    loop fi in 0..<rule_facts.len() {
+        if rule_facts[fi].site == (Val(items_mod.RuleSite.Block)) && names.ast_name_text(ast_names, rule_facts[fi].marker.name) == marker_names.MARKER_FX {
+            return true
+        }
+    }
+    false
 }
 
 // The work one generated codec method's check counts for thread admission,
@@ -113,8 +133,8 @@ priv body_count_nodes: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
     // `body_size`. Only inspect `tables.lambdas` when at least one fallible
     // callback needs the elevated scheduling priority.
     ^has_fallible: false
-    loop lambda in tables.lambdas {
-        if lambda.result == .Val(result) && result == .Result(_, _) {
+    loop li in 0..<tables.lambdas.len() {
+        if tables.lambdas[li].result == .Val(result) && result == .Result(_, _) {
             has_fallible = true
             break
         }
@@ -126,20 +146,20 @@ priv body_count_nodes: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
 }
 
 priv body_count_nodes_in_scratch: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
-    starts: [loop size in sizes { size.span.start }]
+    starts: [loop i in 0..<sizes.len() { sizes[i].span.start }]
     descending: threads_mod.compiler_threads_heaviest_first(starts)
     if starts[descending[0]] < 0 { return }
     ^last: -1
-    loop lambda in tables.lambdas {
-        if lambda.result == .Val(result) && result == .Result(_, _) {
-            last = body_at_offset(sizes, descending, last, lambda.span.start)
+    loop li in 0..<tables.lambdas.len() {
+        if tables.lambdas[li].result == .Val(result) && result == .Result(_, _) {
+            last = body_at_offset(sizes, descending, last, tables.lambdas[li].span.start)
             if last >= 0 { sizes[last].nodes += FALLIBLE_LAMBDA_WEIGHT }
         }
     }
 }
 
 priv body_claim_order: fn(sizes: [BodySize]) -> [Int] {
-    threads_mod.compiler_threads_heaviest_first([loop size in sizes { size.nodes }])
+    threads_mod.compiler_threads_heaviest_first([loop i in 0..<sizes.len() { sizes[i].nodes }])
 }
 
 // The next unclaimed rank of a parallel body pass, taken with one atomic add.
@@ -169,13 +189,16 @@ priv scan_parallel_jobs: fn(graph: shared3.RegistrationGraph, module_index_value
         return jobs
     }
     module_name: graph.module_table.identities.texts[names.module_index(graph.modules[module_index_value].module_identity)]
+    has_unusable: names.name_count(graph.unusable_bodies) > 1
     if core_wave && module_index_value < graph.core_demand.active.len() {
         loop top_idx in graph.core_demand.active[module_index_value].tops {
             if top_idx < 0 || top_idx >= graph.modules[module_index_value].program.items.len() { skip }
             if graph.modules[module_index_value].program.items[top_idx] == .Func(func) {
+                if func.inline_foreign != None { skip }
                 name: shared3.graph_name_text(graph, func.name)
+                if name == "" { skip }
                 key: shared3.check_top_level_key(module_name, name)
-                if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && names.name_find(graph.core_wave_rows, key) != None && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
+                if !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && names.name_find(graph.core_wave_rows, key) != None && (!has_unusable || !shared3.check_unusable_body(graph, key)) && types.symbol_find(graph.symbols, key) == .Val(registered) {
                     jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: top_idx, registered_id: registered.id})
                     if stream {
                         sizes.push(body_size(func))
@@ -189,22 +212,23 @@ priv scan_parallel_jobs: fn(graph: shared3.RegistrationGraph, module_index_value
     function_count: graph.modules[module_index_value].functions.len()
     jobs.try_reserve(function_count) !! ()
     if stream { sizes.try_reserve(function_count) !! () } else { weights.try_reserve(function_count) !! () }
-    has_demand: shared3.any2(graph.core_demand)
-    ^item_index: 0
-    loop item in graph.modules[module_index_value].program.items {
-        if item == .Func(func) {
+    has_demand: shared3.any2(graph.core_demand) && names.module_is_core(graph.modules[module_index_value].module_identity)
+    loop item_index in 0..<graph.modules[module_index_value].program.items.len() {
+        if graph.modules[module_index_value].program.items[item_index] == .Func(func) {
+            if func.inline_foreign != None { skip }
             name: shared3.graph_name_text(graph, func.name)
-            key: shared3.check_top_level_key(module_name, name)
-            waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { has_demand && shared3.deferred2(graph, key) }
-            if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && !waiting && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
-                jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
-                if stream {
-                    sizes.push(body_size(func))
-                    total += func.span.end - func.span.start
-                } else { weights.push(func.span.end - func.span.start) }
+            if name != "" {
+                key: shared3.check_top_level_key(module_name, name)
+                waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { has_demand && shared3.deferred2(graph, key) }
+                if !waiting && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && (!has_unusable || !shared3.check_unusable_body(graph, key)) && types.symbol_find(graph.symbols, key) == .Val(registered) {
+                    jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
+                    if stream {
+                        sizes.push(body_size(func))
+                        total += func.span.end - func.span.start
+                    } else { weights.push(func.span.end - func.span.start) }
+                }
             }
         }
-        item_index += 1
     }
     jobs
 }
@@ -322,7 +346,7 @@ priv check_body_batch_tracked_loop: fn(shared_env: Shared<shared3.ScopeEnvironme
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     ^scratch: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
-    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
+    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable), current_module_has_fx: Val(pass.has_fx)) {
         loop {
             claim: check_body_claim(pass.plan, pass.queue, None)
             if claim.position < 0 { break }
@@ -385,7 +409,7 @@ priv check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_p
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     ^scratch: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
-    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
+    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable), current_module_has_fx: Val(pass.has_fx)) {
         loop {
             claim: check_body_claim(pass.plan, pass.queue, None)
             if claim.position < 0 { break }
@@ -502,6 +526,9 @@ StreamModuleWork: struct {
     view_jobs: [Int]?,
     started: shared3.DeclarationCheck?,
     inc_body: shared3.CoreBodies?{None},
+    has_fx: Bool{true},
+    selected_methods: [shared3.MethodJob]?{None},
+    impl_rows_scanned: Int{0},
 }
 
 // Progress, worker exit or one completed module. Demand and host-only
@@ -543,8 +570,9 @@ check_body_stream_tell: fn(notes: Sender<StreamNote>, note: ^^StreamNote) Err! {
     notes.send(note)!
 }
 
-priv check_stream_module_prep_lent: fn(type_delta: ^[foundation.InternerDelta], prep_environment: shared3.ScopeEnvironment, prog_val: shared3.SemaBodyProgramShared, services: shared3.HostServices, work: StreamModuleWork, kind: shared3.WaveKind) -> StreamModulePrep {
-    check_stream_module_prep(^type_delta, prep_environment, prog_val.program, services, prog_val.memory_plan, work.module_index, work.tops, work.view_jobs, kind)
+priv check_stream_module_prep_lent: fn(type_delta: ^[foundation.InternerDelta], prep_environment: shared3.ScopeEnvironment, prog_val: shared3.SemaBodyProgramShared, services: shared3.HostServices, work: ^StreamModuleWork, kind: shared3.WaveKind) -> StreamModulePrep {
+    preselected: replace(^work.selected_methods, None)
+    check_stream_module_prep(^type_delta, prep_environment, prog_val.program, services, prog_val.memory_plan, work.module_index, work.tops, work.view_jobs, kind, ^^preselected, work.impl_rows_scanned)
 }
 
 priv check_stream_module_finish_lent: fn(type_delta: ^[foundation.InternerDelta], prep_environment: shared3.ScopeEnvironment, prog_val: shared3.SemaBodyProgramShared, args: StreamFinishArgs, values: [shared3.ComptimeItemValue], entered: ^[shared3.ScopeEnvironment], bodies: ^^shared3.PreparedBodies, module_index_value: Int, inc_body: ^^shared3.CoreBodies?, note: ^StreamNote) {
@@ -587,6 +615,7 @@ priv StreamTicket: struct {
     compact_module: Bool{false},
     span_start: Int{-1},
     ready_us: Int{0},
+    actual_nodes: Int{0},
 }
 
 priv StreamTiming: struct {
@@ -612,6 +641,7 @@ priv StreamQueue: struct {
     changed: Condition,
     slots: [Shared<StreamSlot>],
     apart: [Bool],
+    has_fx: [Bool]{[Bool]{}},
     clock: task_graph.CompilerTaskClock,
 }
 
@@ -699,7 +729,8 @@ priv stream_claim_batch: fn(state: ^StreamReady, out: ^[StreamTicket]) -> Bool {
     if state.heap.len() == 0 { return false }
     first_index: task_graph.compiler_task_heap_pop(^state.heap, state.weights)
     first: state.tickets[first_index].copy()
-    ^nodes: state.weights[first_index] /% 2
+    first_weight_nodes: state.weights[first_index] /% 2
+    ^nodes: if first.actual_nodes > 0 && first_weight_nodes < STREAM_CLAIM_NODE_BUDGET { first.actual_nodes } else { first_weight_nodes }
     can_batch: first.claim.position >= 0 && !first.declaration
     out.push(^^first)
     if !can_batch { return true }
@@ -716,17 +747,20 @@ priv stream_claim_batch: fn(state: ^StreamReady, out: ^[StreamTicket]) -> Bool {
         return true
     }
     heap_left: state.heap.len()
-    max_batch: if heap_left > 1000 { STREAM_CLAIM_BATCH_MAX } else if heap_left > 400 { 8 } else if heap_left > 128 { 4 } else { 1 }
-    node_budget: if heap_left > 1000 { STREAM_CLAIM_NODE_BUDGET } else if heap_left > 400 { 512 } else if heap_left > 128 { 256 } else { 0 }
+    w: state.workers
+    max_batch: if heap_left > w * 30 { STREAM_CLAIM_BATCH_MAX } else if heap_left > w * 12 { 12 } else if heap_left > w * 4 { 4 } else { 1 }
+    node_budget: if heap_left > w * 30 { STREAM_CLAIM_NODE_BUDGET } else if heap_left > w * 12 { 768 } else if heap_left > w * 4 { 256 } else { 0 }
     // The schedule and admission frontier cannot change under the ready
     // guard. Only the heap length and its maximum change between pops.
-    if max_batch == 1 || nodes >= node_budget { return true }
+    if max_batch == 1 || first_weight_nodes >= STREAM_CLAIM_NODE_BUDGET || nodes >= node_budget { return true }
     loop out.len() < max_batch && nodes < node_budget && state.heap.len() > 0 {
         if state.waiters > 0 && state.heap.len() <= state.waiters { break }
         if ready_weight >= 0 && (state.heap.len() <= state.workers * 4 || ready_weight > state.weights[state.heap[0]]) { break }
         next_index: state.heap[0]
         if state.tickets[next_index].claim.position < 0 || state.tickets[next_index].declaration || state.tickets[next_index].compact_module { break }
-        next_nodes: state.weights[next_index] /% 2
+        next_weight_nodes: state.weights[next_index] /% 2
+        if next_weight_nodes >= STREAM_CLAIM_NODE_BUDGET { break }
+        next_nodes: if state.tickets[next_index].actual_nodes > 0 { state.tickets[next_index].actual_nodes } else { next_weight_nodes }
         if nodes + next_nodes > node_budget { break }
         popped: task_graph.compiler_task_heap_pop(^state.heap, state.weights)
         out.push(state.tickets[popped].copy())
@@ -788,6 +822,7 @@ priv stream_release: fn(queue: StreamQueue, work: StreamModuleWork, methods: [sh
     candidate: pushed > 1 && pushed <= STREAM_CLAIM_BATCH_MAX
     ^selected_max: 0
     ^total: 0
+    ^finish_floor: 0
     if candidate {
         loop position in 0..<pushed {
             index: if position < work.tops { position } else { work.tops + methods[position - work.tops].ordinal }
@@ -795,6 +830,29 @@ priv stream_release: fn(queue: StreamQueue, work: StreamModuleWork, methods: [sh
             if nodes > selected_max { selected_max = nodes }
             total += nodes
             if total > STREAM_CLAIM_NODE_BUDGET { break }
+        }
+    } else if pushed > STREAM_CLAIM_BATCH_MAX {
+        // Modules with many bodies also carry a heavy serial `stream_complete`
+        // (body draining, soft-public/value/prefix checks, effect edge indexing).
+        // Give their small helpers a bounded scheduling floor below large
+        // functions so giant modules finish early in parallel instead of
+        // stranding their serial finish at the wave tail, while grouping their
+        // small helpers into contiguous same-slot batches.
+        ^module_nodes: 0
+        loop position in 0..<pushed {
+            index: if position < work.tops { position } else { work.tops + methods[position - work.tops].ordinal }
+            module_nodes += work.sizes[index].nodes
+        }
+        finish_floor = if module_nodes >= 16384 {
+            320
+        } else if module_nodes >= 8192 {
+            256
+        } else if module_nodes >= 4096 {
+            192
+        } else if module_nodes >= 2048 {
+            144
+        } else {
+            0
         }
     }
     ^wake: 0
@@ -813,9 +871,10 @@ priv stream_release: fn(queue: StreamQueue, work: StreamModuleWork, methods: [sh
                 index: if top { position } else { work.tops + job.ordinal }
                 size: work.sizes[index]
                 claim: shared3.BodyClaim{position: position, job: job, size: size.expressions}
-                ticket: StreamTicket{slot: work.slot, module_index: work.module_index, claim: claim, compact_module: compact, span_start: size.span.start, ready_us: ready_us}
+                ticket: StreamTicket{slot: work.slot, module_index: work.module_index, claim: claim, compact_module: compact, span_start: size.span.start, ready_us: ready_us, actual_nodes: size.nodes}
+                eff_nodes: if compact { selected_max } else if size.nodes < finish_floor { finish_floor } else { size.nodes }
                 // Prefer a runnable body to another preparation on a tie.
-                stream_push(^guard.value, ^^ticket, stream_body_weight(if compact { selected_max } else { size.nodes }))
+                stream_push(^guard.value, ^^ticket, stream_body_weight(eff_nodes))
             }
         }
         if start == .Val(ran) { task_graph.compiler_task_schedule_finish(^guard.value.schedule, ran) }
@@ -1030,7 +1089,7 @@ priv stream_prepare: fn(prep_environment: shared3.ScopeEnvironment, prog_val: sh
     ^work: stream_take_work(queue.slots[slot])
     if kind == shared3.WaveKind.Modules && work.started == None { panic("module preparation before declaration publication") }
     ^delta: [foundation.InternerDelta]{}
-    ^made: check_stream_module_prep_lent(^delta, prep_environment, prog_val, args.services, work, kind)
+    ^made: check_stream_module_prep_lent(^delta, prep_environment, prog_val, args.services, ^work, kind)
     ^entered: foundation.compiler_take_rows<shared3.ScopeEnvironment>(^made.environments)
     prepared: entered.len() > 0
     finish: kind == shared3.WaveKind.Modules && work.can_finish
@@ -1058,8 +1117,8 @@ priv stream_prepare: fn(prep_environment: shared3.ScopeEnvironment, prog_val: sh
     }
     bodies.bodies = [loop _ in 0..<work.tops { check_body_slot() }]
     bodies.body_deltas = [loop _ in 0..<work.tops { foundation.InternerDelta?{None} }]
-    bodies.methods = [loop _ in made.method_jobs { check_body_slot() }]
-    bodies.method_deltas = [loop _ in made.method_jobs { foundation.InternerDelta?{None} }]
+    bodies.methods = [loop _ in 0..<made.method_jobs.len() { check_body_slot() }]
+    bodies.method_deltas = [loop _ in 0..<made.method_jobs.len() { foundation.InternerDelta?{None} }]
     if true {
         // copy: retain the module handle until the final checkout.
         light: entered[0].module_scope.copy() ?? panic("missing stream module scope")
@@ -1246,12 +1305,11 @@ priv stream_check_slot_run: fn(prog_val: shared3.SemaBodyProgramShared, services
         ^type_delta: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
         mod_row: env_guard.value.module_row
         loop k in from..<to {
-            ticket: batch[k]
             if type_delta.len() > 0 { shared3.body_delta_reset(^type_delta[0]) }
             clock: task_graph.compiler_task_clock_start(queue.clock)
-            ^_: check_body_claimed(^type_delta, prog_val.program.registration_graph.modules[mod_row].program.tables, env_guard.value, prog_val.program, prog_val.memory_plan, ^part, ticket.claim, ticket.module_index, services)
+            ^_: check_body_claimed(^type_delta, prog_val.program.registration_graph.modules[mod_row].program.tables, env_guard.value, prog_val.program, prog_val.memory_plan, ^part, batch[k].claim, batch[k].module_index, services)
             queue_claim(^part)
-            if clock.on { stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
+            if clock.on { stream_record(^stats, batch[k], task_graph.compiler_task_clock_stop(clock)) }
             stats.checked += 1
             if stats.checked == shared3.CHECK_PROGRESS_STRIDE {
                 check_body_stream_tell(notes, StreamNote{slot: slot_id, checked: stats.checked}) !! ()
@@ -1295,13 +1353,16 @@ priv stream_complete: fn(prep_environment: shared3.ScopeEnvironment, prog_val: s
 
 priv stream_complete_ticket: fn(prep_environment: shared3.ScopeEnvironment, prog_val: shared3.SemaBodyProgramShared, args: StreamFinishArgs, values: [shared3.ComptimeItemValue], queue: StreamQueue, notes: Sender<StreamNote>, active: ^^StreamActive) {
     taken: ^^active
-    if queue.apart[taken.note.slot] {
-        #Context(thread_demand: Val(shared3.thread_demand_new())) {
+    slot_has_fx: taken.note.slot < 0 || taken.note.slot >= queue.has_fx.len() || queue.has_fx[taken.note.slot]
+    #Context(current_module_has_fx: Val(slot_has_fx)) {
+        if queue.apart[taken.note.slot] {
+            #Context(thread_demand: Val(shared3.thread_demand_new())) {
+                stream_complete(prep_environment, prog_val, args, values, notes, ^^taken)
+            }
+        } else {
             stream_complete(prep_environment, prog_val, args, values, notes, ^^taken)
         }
-        return
     }
-    stream_complete(prep_environment, prog_val, args, values, notes, ^^taken)
 }
 
 // Keep bounded, actual body timings, not the last packet of a batch.
@@ -1336,15 +1397,15 @@ priv body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: trace.
     if trace_sink == .Val(sink) {
         prefix: "counters.{phase}.worker_{stats.worker}"
         sink.progress("{prefix}.last_claim_us", stats.last_claim_us, -1)
-        loop (i, row) in stats.slow {
+        loop i in 0..<stats.slow.len() {
             key: "{prefix}.slow_{i}"
-            sink.progress("{key}.module_index", row.ticket.module_index, -1)
-            sink.progress("{key}.position", row.ticket.claim.position, -1)
-            sink.progress("{key}.span_start", row.ticket.span_start, -1)
-            sink.progress("{key}.ready_us", row.ticket.ready_us, -1)
-            sink.progress("{key}.start_us", row.span.start_us, -1)
-            sink.progress("{key}.wall_us", row.span.end_us - row.span.start_us, -1)
-            sink.progress("{key}.cpu_ns", row.span.cpu_ns, -1)
+            sink.progress("{key}.module_index", stats.slow[i].ticket.module_index, -1)
+            sink.progress("{key}.position", stats.slow[i].ticket.claim.position, -1)
+            sink.progress("{key}.span_start", stats.slow[i].ticket.span_start, -1)
+            sink.progress("{key}.ready_us", stats.slow[i].ticket.ready_us, -1)
+            sink.progress("{key}.start_us", stats.slow[i].span.start_us, -1)
+            sink.progress("{key}.wall_us", stats.slow[i].span.end_us - stats.slow[i].span.start_us, -1)
+            sink.progress("{key}.cpu_ns", stats.slow[i].span.cpu_ns, -1)
         }
     }
 }
@@ -1424,39 +1485,45 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
             }
             ^index: 0
             loop index < batch.len() {
-                ticket: batch[index]
                 // Declaration checks use the pass demand context, never the
                 // worker-local capture installed below.
-                if ticket.declaration {
-                    stream_declare(stream_guard.value.prep_environment, prog_guard.value, values, queue, ticket)
+                if batch[index].declaration {
+                    stream_declare(stream_guard.value.prep_environment, prog_guard.value, values, queue, batch[index])
                     index += 1
                     skip
                 }
-                if !part.keep_going && ticket.claim.position >= 0 {
+                cur_slot: batch[index].slot
+                if !part.keep_going && batch[index].claim.position >= 0 {
                     ^run_end: index + 1
-                    loop run_end < batch.len() && batch[run_end].slot == ticket.slot && batch[run_end].claim.position >= 0 && !batch[run_end].declaration {
+                    loop run_end < batch.len() && batch[run_end].slot == cur_slot && batch[run_end].claim.position >= 0 && !batch[run_end].declaration {
                         run_end += 1
                     }
                     if run_end - index > 1 {
-                        part.apart = queue.apart[ticket.slot]
-                        if part.apart {
-                            #Context(thread_demand: Val(demand.copy())) {
+                        part.apart = queue.apart[cur_slot]
+                        slot_has_fx: cur_slot < 0 || cur_slot >= queue.has_fx.len() || queue.has_fx[cur_slot]
+                        #Context(current_module_has_fx: Val(slot_has_fx)) {
+                            if part.apart {
+                                #Context(thread_demand: Val(demand.copy())) {
+                                    stream_run_slot_batch(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, queue, notes, batch, index, run_end, ^part, ^stats)
+                                }
+                            } else {
                                 stream_run_slot_batch(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, queue, notes, batch, index, run_end, ^part, ^stats)
                             }
-                        } else {
-                            stream_run_slot_batch(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, queue, notes, batch, index, run_end, ^part, ^stats)
                         }
                         index = run_end
                         skip
                     }
                 }
-                part.apart = queue.apart[ticket.slot]
-                if part.apart {
-                    #Context(thread_demand: Val(demand.copy())) {
-                        stream_run_ticket(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, kind, queue, notes, ticket, batch, index + 1, ^part, ^stats, in_flight)
+                part.apart = queue.apart[cur_slot]
+                slot_has_fx: cur_slot < 0 || cur_slot >= queue.has_fx.len() || queue.has_fx[cur_slot]
+                #Context(current_module_has_fx: Val(slot_has_fx)) {
+                    if part.apart {
+                        #Context(thread_demand: Val(demand.copy())) {
+                            stream_run_ticket(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, kind, queue, notes, batch[index], batch, index + 1, ^part, ^stats, in_flight)
+                        }
+                    } else {
+                        stream_run_ticket(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, kind, queue, notes, batch[index], batch, index + 1, ^part, ^stats, in_flight)
                     }
-                } else {
-                    stream_run_ticket(stream_guard.value.prep_environment, prog_guard.value, stream_guard.value.args, values, kind, queue, notes, ticket, batch, index + 1, ^part, ^stats, in_flight)
                 }
                 index += 1
             }
@@ -1637,8 +1704,8 @@ check_apply_method_declared: fn(tables: foundation.ASTTables, module_index_value
     if shared3.check_generated_codec_method(job, module_index_value, program) {
         ^generated_diagnostics: [foundation.Diagnostic]{}
         complete: shared3.check_registration_method(tables, job, declaration, module_index_value, memory_plan, ^ready, ^ready_deltas, ordinal, ^scopes, ^environment, program, host_hooks, ^core_cache, ^generated_diagnostics, ^functions, ^prelude_demands, ^type_delta, ^call_facts, ^comptime_requests, ^name_references, ^comptime_body_sources, ^generic_crossing_facts, ^failure_facts, ^recorded_calls, ^exact_int_reachable, ^copy_events, ^eval_answers, ^core_bodies, ^reasons, ^faults, pending_obligations)
-        loop diagnostic in generated_diagnostics {
-            if diagnostic.severity == diagnostic_mod.ERROR { diagnostics.push(diagnostic) }
+        loop diagnostic in ^^generated_diagnostics {
+            if diagnostic.severity == diagnostic_mod.ERROR { diagnostics.push(^^diagnostic) }
         }
         return complete
     }
@@ -1655,6 +1722,7 @@ BodyPass: struct {
     module_index: Int,
     light: Shared<shared3.ScopeTable>,
     services: shared3.HostServices,
+    has_fx: Bool{true},
 }
 
 // Takes the module scope a body pass moved into `environment` for its
@@ -1752,6 +1820,9 @@ StreamModuleScan: struct {
     job_count: Int,
     has_work: Bool,
     can_finish: Bool,
+    has_fx: Bool{true},
+    selected_methods: [shared3.MethodJob]?{None},
+    impl_rows_scanned: Int{0},
 }
 
 check_body_stream_scan_range: fn(graph: shared3.RegistrationGraph, selected: [Int], kind: shared3.WaveKind, method_job_bytes: Int, from: Int, to: Int) -> [StreamModuleScan] {
@@ -1762,6 +1833,7 @@ check_body_stream_scan_range: fn(graph: shared3.RegistrationGraph, selected: [In
         module_index_value: selected[pos]
         core_held: shared3.held5(graph, graph.modules[module_index_value])
         module_rows: shared3.check_module_scope_rows(graph, module_index_value)
+        has_fx: module_has_fx_regions(graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.rule_facts)
         // Method-only modules must participate in worker admission too.
         // A held file is charged separately and has no parallel body jobs.
         held: kind == shared3.WaveKind.Modules && (core_held || shared3.inc_bodies_held(graph, graph.modules[module_index_value]))
@@ -1778,6 +1850,7 @@ check_body_stream_scan_range: fn(graph: shared3.RegistrationGraph, selected: [In
                     job_count: 0,
                     has_work: false,
                     can_finish: kind == shared3.WaveKind.Modules && !core_held,
+                    has_fx: has_fx,
                 },
             )
             skip
@@ -1788,11 +1861,20 @@ check_body_stream_scan_range: fn(graph: shared3.RegistrationGraph, selected: [In
         ^top_work: 0
         module_jobs: scan_parallel_jobs(graph, module_index_value, ^weights, ^sizes, ^top_work, true)
         ^method_bytes: 0
-        wave_methods: check_wave_method_jobs_graph(^type_delta, graph, module_index_value, ^method_bytes, ^sizes)
+        ^method_scanned: 0
+        reuse_methods: !stream_needs_coherence(graph.modules[module_index_value])
+        method_list: shared3.check_method_jobs(^type_delta, graph, graph.modules[module_index_value], ^method_scanned, reuse_methods && kind == shared3.WaveKind.Modules)
+        sizes.try_reserve(method_list.len()) !! ()
+        loop ji in 0..<method_list.len() {
+            size: body_job_size(graph.modules[module_index_value], shared3.method_body_job(method_list[ji]))
+            method_bytes += size.span.end - size.span.start
+            sizes.push(size)
+        }
+        wave_methods: method_list.len()
         // A one-job wave admits just the caller; it has no queue to order.
         if selected.len() > 1 || sizes.len() > 1 { body_count_nodes(graph.modules[module_index_value].program.tables, ^sizes) }
         ^nodes: 0
-        loop size in sizes { if size.nodes > nodes { nodes = size.nodes } }
+        loop si in 0..<sizes.len() { if sizes[si].nodes > nodes { nodes = sizes[si].nodes } }
         module_work: top_work + if method_job_bytes == 0 { method_bytes } else { wave_methods * method_job_bytes }
         tops: module_jobs.len()
         out.push(
@@ -1807,25 +1889,37 @@ check_body_stream_scan_range: fn(graph: shared3.RegistrationGraph, selected: [In
                 job_count: tops + wave_methods,
                 has_work: tops > 0 || wave_methods > 0,
                 can_finish: kind == shared3.WaveKind.Modules && !core_held,
+                has_fx: has_fx,
+                selected_methods: if reuse_methods { Val(^^method_list) } else { None },
+                impl_rows_scanned: if reuse_methods { method_scanned } else { 0 },
             },
         )
     }
     out
 }
 
-check_body_stream_scan_parts: fn(graph: shared3.RegistrationGraph, scheduled: [Int], kind: shared3.WaveKind, method_job_bytes: Int, bounds: [Int], part: Int, done: ^[[StreamModuleScan]?]) {
-    if part + 1 >= bounds.len() { return }
-    lo: bounds[part]
-    hi: bounds[part + 1]
-    if part + 2 >= bounds.len() {
-        done[part] = Val(check_body_stream_scan_range(graph, scheduled, kind, method_job_bytes, lo, hi))
-        return
+priv StreamScanCtx: struct {
+    scheduled: [Int],
+    bounds: [Int],
+}
+
+check_body_stream_scan_parts: fn(graph: shared3.RegistrationGraph, ctx: StreamScanCtx, kind: shared3.WaveKind, method_job_bytes: Int, from_part: Int, part_count: Int) -> [[StreamModuleScan]] {
+    if part_count <= 0 { return [[StreamModuleScan]]{} }
+    if part_count == 1 {
+        lo: ctx.bounds[from_part]
+        hi: ctx.bounds[from_part + 1]
+        return [[StreamModuleScan]]{check_body_stream_scan_range(graph, ctx.scheduled, kind, method_job_bytes, lo, hi)}
     }
+    mid: part_count /% 2
+    ^left: [[StreamModuleScan]]{}
+    ^right: [[StreamModuleScan]]{}
     sema_stream_scan_group: #Task(.Group) {
-        head: #Task check_body_stream_scan_range(graph, scheduled, kind, method_job_bytes, lo, hi)
-        check_body_stream_scan_parts(graph, scheduled, kind, method_job_bytes, bounds, part + 1, ^done)
-        done[part] = Val(threads_mod.compiler_threads_joined(head))
+        head: #Task check_body_stream_scan_parts(graph, ctx, kind, method_job_bytes, from_part, mid)
+        right = check_body_stream_scan_parts(graph, ctx, kind, method_job_bytes, from_part + mid, part_count - mid)
+        left = threads_mod.compiler_threads_joined(head)
     }
+    left.extend(^^right)
+    left
 }
 
 check_body_stream_scan: fn(graph: shared3.RegistrationGraph, selected: [Int], kind: shared3.WaveKind, method_job_bytes: Int, threads: threads_mod.CompilerThreads) -> [StreamModuleScan] {
@@ -1853,16 +1947,15 @@ check_body_stream_scan: fn(graph: shared3.RegistrationGraph, selected: [Int], ki
     ^bounds: [Int]{}
     schedule: shared3.registration_lpt(scan_weights, max_workers, ^bounds)
     scheduled: [loop pos in schedule { selected[pos] }]
-    ^parts: [[StreamModuleScan]?]{}
-    parts.try_reserve(bounds.len() - 1) !! ()
-    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
-    check_body_stream_scan_parts(graph, scheduled, kind, method_job_bytes, bounds, 0, ^parts)
+    part_count: bounds.len() - 1
+    scan_ctx: StreamScanCtx{scheduled: ^^scheduled, bounds: ^^bounds}
+    ^parts: check_body_stream_scan_parts(graph, scan_ctx, kind, method_job_bytes, 0, part_count)
     ^placed: [StreamModuleScan?]{}
     placed.try_reserve(n) !! ()
     loop _ in 0..<n { placed.push(None) }
     loop p in 0..<parts.len() {
-        ^chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [StreamModuleScan]?{None}))
-        from: bounds[p]
+        ^chunk: replace(^parts[p], [StreamModuleScan]{})
+        from: scan_ctx.bounds[p]
         loop chunk.len() > 0 {
             item: chunk.pop() ?? break
             orig_pos: schedule[from + chunk.len()]
@@ -1923,8 +2016,8 @@ priv check_body_stream_admit: fn(stream: ^BodyStream, queue: StreamQueue) {
     if true {
         ^ready: queue.ready.guard_edit()
         if stream.parallel_finish {
-            loop ticket in admitted_batch {
-                ready.value.admitted.push(ticket)
+            loop ticket in ^^admitted_batch {
+                ready.value.admitted.push(^^ticket)
             }
         } else {
             loop ticket in ^^admitted_batch {
@@ -1939,6 +2032,22 @@ priv check_body_stream_admit: fn(stream: ^BodyStream, queue: StreamQueue) {
     if wake == 1 { queue.changed.notify_one() } else if wake == 2 { queue.changed.notify_all() }
 }
 
+priv StreamLeadGarbage: struct {
+    queue: StreamQueue,
+    shared_stream: Shared<StreamSharedInputs>,
+}
+
+priv StreamTeardownGarbage: struct {
+    stream: BodyStream,
+    prep_environment: shared3.ScopeEnvironment,
+}
+
+stream_release_aside: fn(stream: ^^BodyStream, prep_environment: ^^shared3.ScopeEnvironment) {
+    teardown: StreamTeardownGarbage{stream: ^^stream, prep_environment: ^^prep_environment}
+    released_stream: #Task ^^teardown { teardown.stream.costs.len() }
+    released_stream.detach()
+}
+
 // The lead admits modules by byte credit, takes the team's notes, and
 // checks on this thread, with the real host callbacks, the modules a task
 // left to it (sema_check_body_stream_done); in a demand wave it checks each
@@ -1950,9 +2059,13 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
     { sender: notes, receiver: arrivals }: channel<StreamNote>()
     ^stream_jobs: 0
     ^td_snap: [foundation.InternerDelta]{}
-    // Resolve capture policy once per slot before lending the graph.
-    ^apart: [loop _ in stream.waiting { false }]
-    loop work in stream.waiting { apart[work.slot] = check_body_demand_apart(program, work.module_index) }
+    // Resolve capture and `#FX` policy once per slot before lending the graph.
+    ^apart: [loop _ in 0..<stream.waiting.len() { false }]
+    ^has_fx: [loop _ in 0..<stream.waiting.len() { true }]
+    loop wi in 0..<stream.waiting.len() {
+        apart[stream.waiting[wi].slot] = check_body_demand_apart(program, stream.waiting[wi].module_index)
+        has_fx[stream.waiting[wi].slot] = stream.waiting[wi].has_fx
+    }
     ^lead_core: [shared3.CoreWorker]{}
     if stream.host_slots.len() > 0 && program.core.len() == 1 && program.registration_graph.keep_direct {
         lead_core.push(shared3.core_worker(program.core[0]))
@@ -1970,7 +2083,7 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
     ready.heap.try_reserve(capacity) !! ()
     ready.tickets.try_reserve(capacity) !! ()
     ready.weights.try_reserve(capacity) !! ()
-    queue: StreamQueue{ready: Shared{^^ready}, changed: Condition.new(), slots: [loop _ in 0..<count { Shared{StreamSlot{}} }], apart: ^^apart, clock: task_graph.CompilerTaskClock{on: trace_sink != None}}
+    queue: StreamQueue{ready: Shared{^^ready}, changed: Condition.new(), slots: [loop _ in 0..<count { Shared{StreamSlot{}} }], apart: ^^apart, has_fx: ^^has_fx, clock: task_graph.CompilerTaskClock{on: trace_sink != None}}
     check_body_stream_admit(^stream, queue)
     ^max_ticket_us: 0
     ^slowest: StreamTiming?{None}
@@ -2029,6 +2142,11 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
             memory_plan = replace(^prog_edit.value.memory_plan, shared3.Plan{functions: [shared3.Function]{}, positions: [shared3.Key:Int]{}, diagnostics: [foundation.Diagnostic]{}, complete: true})
         }
         prep_environment = replace(^stream_edit.value.prep_environment, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{}))
+    }
+    if stream.workers > 1 {
+        lead_garbage: StreamLeadGarbage{queue: ^^queue, shared_stream: ^^shared_stream}
+        released_lead: #Task ^^lead_garbage { lead_garbage.queue.slots.len() }
+        released_lead.detach()
     }
     if lead_core.pop() == .Val(done) {
         if done.program_ready || done.marks.bodies.len() > 0 || done.marks.candidates.len() > 0 {
@@ -2204,12 +2322,17 @@ StreamModulePrep: struct {
 // records it again before it checks or collects the module
 // (sema_check_body_stream_replay), so none of it reaches the shared rows
 // while the lead captures a Core function's check (CoreBodies.jet).
-check_stream_module_prep: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.HostServices, memory_plan: shared3.Plan, module_index_value: Int, tops: Int, view_jobs: [Int]?, kind: shared3.WaveKind) -> StreamModulePrep {
+check_stream_module_prep: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.HostServices, memory_plan: shared3.Plan, module_index_value: Int, tops: Int, view_jobs: [Int]?, kind: shared3.WaveKind, preselected_methods: ^^[shared3.MethodJob]?{None}, prescanned: Int{0}) -> StreamModulePrep {
     if kind == shared3.WaveKind.Modules && shared3.inc_bodies_held(program.registration_graph, program.registration_graph.modules[module_index_value]) {
         return StreamModulePrep{environments: [shared3.ScopeEnvironment]{}, method_jobs: [shared3.BodyJob]{}, summary_checked: 0}
     }
-    ^scanned: 0
-    all_method_jobs: shared3.check_registered_method_jobs(^type_delta, environment, program, module_index_value, ^scanned, kind == shared3.WaveKind.Modules)
+    ^scanned: prescanned
+    all_method_jobs: if ^^preselected_methods == .Val(cached) {
+        ^^cached
+    } else {
+        scanned = 0
+        shared3.check_registered_method_jobs(^type_delta, environment, program, module_index_value, ^scanned, kind == shared3.WaveKind.Modules)
+    }
     ^held: [shared3.ScopeEnvironment]{}
     if kind == shared3.WaveKind.Modules && tops == 0 && all_method_jobs.len() == 0 {
         return StreamModulePrep{environments: ^^held, method_jobs: [shared3.BodyJob]{}, summary_checked: 0}
@@ -2242,8 +2365,8 @@ check_stream_module_prep: fn(type_delta: ^[foundation.InternerDelta], environmen
 }
 
 priv stream_needs_coherence: fn(source: shared3.RegistrationModule) -> Bool {
-    loop implementation in source.impls {
-        if implementation.declaration.trait_name != names.name_empty() && names.module_is_none(implementation.target_module_identity) { return true }
+    loop ii in 0..<source.impls.len() {
+        if source.impls[ii].declaration.trait_name != names.name_empty() && names.module_is_none(source.impls[ii].target_module_identity) { return true }
     }
     false
 }
@@ -2259,11 +2382,11 @@ priv check_wave_method_jobs_graph: fn(type_delta: ^[foundation.InternerDelta], g
     ^scanned: 0
     jobs: shared3.check_method_jobs(^type_delta, graph, graph.modules[module_index_value], ^scanned, false)
     sizes.try_reserve(jobs.len()) !! ()
-    loop job in jobs {
-        sizes.push(body_job_size(graph.modules[module_index_value], shared3.method_body_job(job)))
-        span: if job.kind == {
-            .Nominal -> graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span
-            .Impl -> graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span
+    loop ji in 0..<jobs.len() {
+        sizes.push(body_job_size(graph.modules[module_index_value], shared3.method_body_job(jobs[ji])))
+        span: if jobs[ji].kind == {
+            .Nominal -> graph.modules[module_index_value].nominals[jobs[ji].owner].methods[jobs[ji].method_index].declaration.span
+            .Impl -> graph.modules[module_index_value].impls[jobs[ji].owner].methods[jobs[ji].method_index].declaration.span
         }
         bytes += span.end - span.start
     }
@@ -2275,29 +2398,32 @@ check_registered_wave_method_jobs: fn(type_delta: ^[foundation.InternerDelta], e
 }
 
 shared3: module {
+priv(package) module_has_fx_regions_of: fn(ast_names: names.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication]) -> Bool {
+    module_has_fx_regions(ast_names, tables, rule_facts)
+}
+
 // Splice owners have prior tree sizes, but callback checks can dwarf the
 // enclosing tree. Apply the stream's callback cost only to active spans.
 priv(package) body_callback_weight: fn(graph: RegistrationGraph, m: Int) -> Int {
-    source: graph.modules[m]
-    if m >= graph.core_demand.active.len() || source.program.tables.lambdas.len() == 0 { return 0 }
-    active: graph.core_demand.active[m]
+    if m >= graph.core_demand.active.len() || graph.modules[m].program.tables.lambdas.len() == 0 { return 0 }
     ^sizes: [BodySize]{}
-    loop item in active.tops {
-        if source.program.items[item] == .Func(func) {
+    sizes.try_reserve(graph.core_demand.active[m].tops.len() + graph.core_demand.active[m].methods.len()) !! ()
+    loop item in graph.core_demand.active[m].tops {
+        if graph.modules[m].program.items[item] == .Func(func) {
             sizes.push(BodySize{span: func.span, nodes: 0})
         }
     }
-    loop method in active.methods {
-        span: if method.kind == .Nominal {
-            source.nominals[method.owner].methods[method.method_index].declaration.span
+    loop mi in 0..<graph.core_demand.active[m].methods.len() {
+        span: if graph.core_demand.active[m].methods[mi].kind == .Nominal {
+            graph.modules[m].nominals[graph.core_demand.active[m].methods[mi].owner].methods[graph.core_demand.active[m].methods[mi].method_index].declaration.span
         } else {
-            source.impls[method.owner].methods[method.method_index].declaration.span
+            graph.modules[m].impls[graph.core_demand.active[m].methods[mi].owner].methods[graph.core_demand.active[m].methods[mi].method_index].declaration.span
         }
         sizes.push(BodySize{span: span, nodes: 0})
     }
-    body_count_nodes(source.program.tables, ^sizes)
+    body_count_nodes(graph.modules[m].program.tables, ^sizes)
     ^cost: 0
-    loop size in sizes { cost += size.nodes }
+    loop si in 0..<sizes.len() { cost += sizes[si].nodes }
     cost
 }
 
@@ -2549,27 +2675,30 @@ check_method_jobs: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
             return graph.core_demand.active[active_mod].methods.copy()
         }
     }
-    need_method_keys: core_wave || any2(graph.core_demand) || names.name_count(graph.unusable_bodies) > 1
+    has_unusable: names.name_count(graph.unusable_bodies) > 1
+    has_deferred: !core_wave && any2(graph.core_demand) && names.module_is_core(source_module.module_identity)
+    need_method_keys: core_wave || has_deferred || has_unusable
     if !codec_wave {
-        loop (nominal_index, nominal) in source_module.nominals {
-            if nominal.methods.len() == 0 {
+        loop nominal_index in 0..<source_module.nominals.len() {
+            if source_module.nominals[nominal_index].methods.len() == 0 {
                 if count_work {
-                    impl_rows_scanned += registration_impl_rows_named(graph, nominal.symbol.name).len()
+                    impl_rows_scanned += registration_impl_rows_named(graph, source_module.nominals[nominal_index].symbol.name).len()
                 }
                 skip
             }
             if !count_work && (core_wave || derive_wave) {
                 ^any_hit: false
-                loop method in nominal.methods {
-                    if graph.skip_compiler_generated_bodies && method.declaration.compiler_generated { skip }
+                loop mi in 0..<source_module.nominals[nominal_index].methods.len() {
+                    if graph.skip_compiler_generated_bodies && source_module.nominals[nominal_index].methods[mi].declaration.compiler_generated { skip }
+                    msym: source_module.nominals[nominal_index].methods[mi].symbol.id
                     if core_wave {
-                        keys: graph.symbols.ranges[types.symbol_table_range(graph.symbols, method.symbol.id)]
-                        method_key: keys.keys.texts[Int{method.symbol.id.id} - keys.base]
-                        if names.name_find(graph.core_wave_rows, method_key) != None {
+                        range_idx: types.symbol_table_range(graph.symbols, msym)
+                        row_idx: Int{msym.id} - graph.symbols.ranges[range_idx].base
+                        if names.name_find(graph.core_wave_rows, graph.symbols.ranges[range_idx].keys.texts[row_idx]) != None {
                             any_hit = true
                             break
                         }
-                    } else if method.declaration.compiler_generated && graph.derive_wave_rows.get(method.symbol.id.id) != None {
+                    } else if source_module.nominals[nominal_index].methods[mi].declaration.compiler_generated && graph.derive_wave_rows.get(msym.id) != None {
                         any_hit = true
                         break
                     }
@@ -2585,12 +2714,14 @@ check_method_jobs: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
             // additional spans of the same symbol during duplicate recovery.
             ^impl_method_spans: [U32:Int]{}
             ^extra_method_spans: [U32:[Int]]{}
-            loop impl_row in registration_impl_rows_named(graph, nominal.symbol.name) {
+            impl_rows: registration_impl_rows_named(graph, source_module.nominals[nominal_index].symbol.name)
+            loop iri in 0..<impl_rows.len() {
                 if count_work { impl_rows_scanned += 1 }
-                loop method_index in 0..<graph.modules[impl_row.module_index].impls[impl_row.row].methods.len() {
-                    impl_method: graph.modules[impl_row.module_index].impls[impl_row.row].methods[method_index]
-                    span_slot: span_slot2(impl_method.declaration.span.start, impl_method.declaration.span.end)
-                    impl_symbol_id: impl_method.symbol.id.id
+                ir_mod: impl_rows[iri].module_index
+                ir_row: impl_rows[iri].row
+                loop method_index in 0..<graph.modules[ir_mod].impls[ir_row].methods.len() {
+                    span_slot: span_slot2(graph.modules[ir_mod].impls[ir_row].methods[method_index].declaration.span.start, graph.modules[ir_mod].impls[ir_row].methods[method_index].declaration.span.end)
+                    impl_symbol_id: graph.modules[ir_mod].impls[ir_row].methods[method_index].symbol.id.id
                     if impl_method_spans.get(impl_symbol_id) == .Val(primary_span) {
                         if primary_span == span_slot { skip }
                         if extra_method_spans.get(impl_symbol_id) == None { extra_method_spans[impl_symbol_id] = [Int]{} }
@@ -2600,27 +2731,28 @@ check_method_jobs: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
                     }
                 }
             }
-            loop (method_index, method) in nominal.methods {
-                if graph.skip_compiler_generated_bodies && method.declaration.compiler_generated { skip }
-                if impl_method_spans.get(method.symbol.id.id) == .Val(primary_span) {
-                    nominal_span_slot: span_slot2(method.declaration.span.start, method.declaration.span.end)
+            loop method_index in 0..<source_module.nominals[nominal_index].methods.len() {
+                if graph.skip_compiler_generated_bodies && source_module.nominals[nominal_index].methods[method_index].declaration.compiler_generated { skip }
+                msym: source_module.nominals[nominal_index].methods[method_index].symbol.id
+                if impl_method_spans.len() > 0 && impl_method_spans.get(msym.id) == .Val(primary_span) {
+                    nominal_span_slot: span_slot2(source_module.nominals[nominal_index].methods[method_index].declaration.span.start, source_module.nominals[nominal_index].methods[method_index].declaration.span.end)
                     if primary_span == nominal_span_slot { skip }
-                    if extra_method_spans.get(method.symbol.id.id) == .Val(spans) && spans.contains(nominal_span_slot) { skip }
+                    if extra_method_spans.get(msym.id) == .Val(spans) && spans.contains(nominal_span_slot) { skip }
                 }
-                derived_method: !core_wave && method.declaration.compiler_generated && graph.derive_method_rows.get(method.symbol.id.id) != None
+                derived_method: !core_wave && source_module.nominals[nominal_index].methods[method_index].declaration.compiler_generated && graph.derive_method_rows.len() > 0 && graph.derive_method_rows.get(msym.id) != None
                 if need_method_keys {
-                    keys: graph.symbols.ranges[types.symbol_table_range(graph.symbols, method.symbol.id)]
-                    method_key: keys.keys.texts[Int{method.symbol.id.id} - keys.base]
-                    if check_unusable_body(graph, method_key) { skip }
+                    range_idx: types.symbol_table_range(graph.symbols, msym)
+                    row_idx: Int{msym.id} - graph.symbols.ranges[range_idx].base
+                    if has_unusable && check_unusable_body(graph, graph.symbols.ranges[range_idx].keys.texts[row_idx]) { skip }
                     if core_wave {
-                        if names.name_find(graph.core_wave_rows, method_key) == None { skip }
-                    } else if !derived_method && deferred2(graph, method_key) { skip }
+                        if names.name_find(graph.core_wave_rows, graph.symbols.ranges[range_idx].keys.texts[row_idx]) == None { skip }
+                    } else if has_deferred && !derived_method && deferred2(graph, graph.symbols.ranges[range_idx].keys.texts[row_idx]) { skip }
                 }
                 if !core_wave {
                     if derived_method {
                         if derive_wave {
-                            if graph.derive_wave_rows.get(method.symbol.id.id) == None { skip }
-                        } else if graph.derive_checked.get(method.symbol.id.id) == None { skip }
+                            if graph.derive_wave_rows.get(msym.id) == None { skip }
+                        } else if graph.derive_checked.get(msym.id) == None { skip }
                     } else if derive_wave { skip }
                 }
                 jobs.push(MethodJob{ordinal: jobs.len(), kind: MethodOwnerKind.Nominal, owner: nominal_index, method_index: method_index})
@@ -2631,28 +2763,29 @@ check_method_jobs: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
     module_index_value: registration_module_index2(graph, source_module.module_identity) ?? -1
     // A top-level impl the orphan rule refuses (E0902) checks no body.
     ^coherence: Coherence?{None}
-    loop (implementation_index, implementation) in source_module.impls {
+    loop implementation_index in 0..<source_module.impls.len() {
         if codec_wave {
             if graph.codec_wave_rows.get(codec_wave_slot(module_index_value, implementation_index)) == None {
                 skip
             }
-        } else if codec_impl_pending(implementation) { skip }
-        if graph.skip_compiler_generated_bodies && implementation.compiler_generated { skip }
-        if implementation.declaration.trait_name != names.name_empty() && names.module_is_none(implementation.target_module_identity) {
+        } else if codec_impl_pending(source_module.impls[implementation_index]) { skip }
+        if graph.skip_compiler_generated_bodies && source_module.impls[implementation_index].compiler_generated { skip }
+        if source_module.impls[implementation_index].declaration.trait_name != names.name_empty() && names.module_is_none(source_module.impls[implementation_index].target_module_identity) {
             if coherence == None { coherence = Val(coherence_state(graph.interner, ^type_delta, graph.interner.names, source_module)) }
             if coherence == .Val(state) {
-                if impl_refused(^type_delta, graph, source_module, state, implementation) { skip }
+                if impl_refused(^type_delta, graph, source_module, state, source_module.impls[implementation_index]) { skip }
             }
         }
-        loop (method_index, method) in implementation.methods {
-            if graph.skip_compiler_generated_bodies && method.declaration.compiler_generated { skip }
+        loop method_index in 0..<source_module.impls[implementation_index].methods.len() {
+            if graph.skip_compiler_generated_bodies && source_module.impls[implementation_index].methods[method_index].declaration.compiler_generated { skip }
             if need_method_keys {
-                keys: graph.symbols.ranges[types.symbol_table_range(graph.symbols, method.symbol.id)]
-                method_key: keys.keys.texts[Int{method.symbol.id.id} - keys.base]
-                if check_unusable_body(graph, method_key) { skip }
+                msym: source_module.impls[implementation_index].methods[method_index].symbol.id
+                range_idx: types.symbol_table_range(graph.symbols, msym)
+                row_idx: Int{msym.id} - graph.symbols.ranges[range_idx].base
+                if has_unusable && check_unusable_body(graph, graph.symbols.ranges[range_idx].keys.texts[row_idx]) { skip }
                 if core_wave {
-                    if names.name_find(graph.core_wave_rows, method_key) == None { skip }
-                } else if deferred2(graph, method_key) { skip }
+                    if names.name_find(graph.core_wave_rows, graph.symbols.ranges[range_idx].keys.texts[row_idx]) == None { skip }
+                } else if has_deferred && deferred2(graph, graph.symbols.ranges[range_idx].keys.texts[row_idx]) { skip }
             }
             jobs.push(MethodJob{ordinal: jobs.len(), kind: MethodOwnerKind.Impl, owner: implementation_index, method_index: method_index})
         }
@@ -2664,23 +2797,26 @@ check_parallel_method_jobs: fn(graph: RegistrationGraph, source_module: Registra
     ^jobs: [BodyJob]{}
     if generic_params.len() != 0 || held5(graph, source_module) || inc_bodies_held(graph, source_module) { return jobs }
     jobs.try_reserve(all_jobs.len()) !! ()
-    loop job in all_jobs {
+    if memory_plan.all_plain && !collect_weights {
+        loop ji in 0..<all_jobs.len() {
+            jobs.push(method_body_job(all_jobs[ji]))
+        }
+        return jobs
+    }
+    loop ji in 0..<all_jobs.len() {
+        job: all_jobs[ji]
         if job.kind == {
             .Nominal -> {
-                nominal: source_module.nominals[job.owner]
-                method: nominal.methods[job.method_index]
-                if !check_method_parallel_eligible(graph, source_module, memory_plan, method, nominal.ty) {
+                if !check_method_parallel_eligible(graph, source_module, memory_plan, source_module.nominals[job.owner].methods[job.method_index], source_module.nominals[job.owner].ty) {
                     skip
                 }
-                if collect_weights { weights.push(method.declaration.span.end - method.declaration.span.start) }
+                if collect_weights { weights.push(source_module.nominals[job.owner].methods[job.method_index].declaration.span.end - source_module.nominals[job.owner].methods[job.method_index].declaration.span.start) }
             }
             .Impl -> {
-                implementation: source_module.impls[job.owner]
-                method: implementation.methods[job.method_index]
-                if !check_method_parallel_eligible(graph, source_module, memory_plan, method, implementation.target_type) {
+                if !check_method_parallel_eligible(graph, source_module, memory_plan, source_module.impls[job.owner].methods[job.method_index], source_module.impls[job.owner].target_type) {
                     skip
                 }
-                if collect_weights { weights.push(method.declaration.span.end - method.declaration.span.start) }
+                if collect_weights { weights.push(source_module.impls[job.owner].methods[job.method_index].declaration.span.end - source_module.impls[job.owner].methods[job.method_index].declaration.span.start) }
             }
         }
         jobs.push(method_body_job(job))
@@ -2771,17 +2907,23 @@ check_module_summary_scope_init: fn(environment: ScopeEnvironment, program: Prog
 
 priv nominal_name_may_contain_view: fn(graph: RegistrationGraph, module_index_value: Int, has_aliases: Bool, name: String) -> Bool {
     leaf: foundation.symbol_key_leaf(name)
-    loop row in registration_nominal_rows_named(graph, leaf) {
-        if row.module_index < graph.nominal_contains_view.len() && row.row < graph.nominal_contains_view[row.module_index].len() && graph.nominal_contains_view[row.module_index][row.row] {
+    leaf_rows: registration_nominal_rows_named(graph, leaf)
+    loop ri in 0..<leaf_rows.len() {
+        rm: leaf_rows[ri].module_index
+        rr: leaf_rows[ri].row
+        if rm < graph.nominal_contains_view.len() && rr < graph.nominal_contains_view[rm].len() && graph.nominal_contains_view[rm][rr] {
             return true
         }
     }
     if has_aliases {
-        loop imp in graph.modules[module_index_value].imports {
-            loop binding in imp.bindings {
-                if binding.local == leaf && binding.original != leaf {
-                    loop row in registration_nominal_rows_named(graph, binding.original) {
-                        if row.module_index < graph.nominal_contains_view.len() && row.row < graph.nominal_contains_view[row.module_index].len() && graph.nominal_contains_view[row.module_index][row.row] {
+        loop ii in 0..<graph.modules[module_index_value].imports.len() {
+            loop bi in 0..<graph.modules[module_index_value].imports[ii].bindings.len() {
+                if graph.modules[module_index_value].imports[ii].bindings[bi].local == leaf && graph.modules[module_index_value].imports[ii].bindings[bi].original != leaf {
+                    orig_rows: registration_nominal_rows_named(graph, graph.modules[module_index_value].imports[ii].bindings[bi].original)
+                    loop ri in 0..<orig_rows.len() {
+                        rm: orig_rows[ri].module_index
+                        rr: orig_rows[ri].row
+                        if rm < graph.nominal_contains_view.len() && rr < graph.nominal_contains_view[rm].len() && graph.nominal_contains_view[rm][rr] {
                             return true
                         }
                     }
@@ -2796,8 +2938,8 @@ priv syntax_type_may_contain_view: fn(graph: RegistrationGraph, module_index_val
     if ty == {
         .Apply(name, args) -> {
             if (name == "View" || name == "ViewMut" || name == "Pin") && args.len() == 1 { return true }
-            loop arg in args {
-                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, arg) { return true }
+            loop ai in 0..<args.len() {
+                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, args[ai]) { return true }
             }
             nominal_name_may_contain_view(graph, module_index_value, has_aliases, name)
         }
@@ -2807,14 +2949,14 @@ priv syntax_type_may_contain_view: fn(graph: RegistrationGraph, module_index_val
         .Result(ok, err) -> syntax_type_may_contain_view(graph, module_index_value, has_aliases, ok) || syntax_type_may_contain_view(graph, module_index_value, has_aliases, err)
         .Map(key, _, value) -> syntax_type_may_contain_view(graph, module_index_value, has_aliases, key) || syntax_type_may_contain_view(graph, module_index_value, has_aliases, value)
         .Tuple(fields) -> {
-            loop field in fields {
-                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, field.ty) { return true }
+            loop fi in 0..<fields.len() {
+                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, fields[fi].ty) { return true }
             }
             false
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, param) { return true }
+            loop pi in 0..<params.len() {
+                if syntax_type_may_contain_view(graph, module_index_value, has_aliases, params[pi]) { return true }
             }
             if ret == .Val(ret_ty) {
                 return syntax_type_may_contain_view(graph, module_index_value, has_aliases, ret_ty)
@@ -2829,9 +2971,9 @@ priv module_may_have_view_returns: fn(graph: RegistrationGraph, module_index_val
     if view_jobs == .Val(found) && found.len() > 0 { return true }
     if graph.nominal_contains_view.len() != graph.modules.len() { return true }
     ^has_aliases: false
-    loop imp in graph.modules[module_index_value].imports {
-        loop binding in imp.bindings {
-            if binding.local != binding.original {
+    loop ii in 0..<graph.modules[module_index_value].imports.len() {
+        loop bi in 0..<graph.modules[module_index_value].imports[ii].bindings.len() {
+            if graph.modules[module_index_value].imports[ii].bindings[bi].local != graph.modules[module_index_value].imports[ii].bindings[bi].original {
                 has_aliases = true
                 break
             }
@@ -2839,8 +2981,8 @@ priv module_may_have_view_returns: fn(graph: RegistrationGraph, module_index_val
         if has_aliases { break }
     }
     if view_jobs == None {
-        loop item in graph.modules[module_index_value].program.items {
-            if item == .Func(func) {
+        loop item_i in 0..<graph.modules[module_index_value].program.items.len() {
+            if graph.modules[module_index_value].program.items[item_i] == .Func(func) {
                 if func.return_type == .Val(ret_ty) && syntax_type_may_contain_view(graph, module_index_value, has_aliases, ret_ty) {
                     return true
                 }
@@ -2923,10 +3065,11 @@ check_bodies_parallel: fn(type_delta: ^[foundation.InternerDelta], environment: 
         scope_share_types(program.registration_graph.interner, type_delta, ^template)
         Shared{^^template}
     }
-    ^sizes: [loop job in jobs { body_job_size(program.registration_graph.modules[module_index_value], job) }]
+    ^sizes: [loop ji in 0..<jobs.len() { body_job_size(program.registration_graph.modules[module_index_value], jobs[ji]) }]
     if job_count > 1 { body_count_nodes(program.registration_graph.modules[module_index_value].program.tables, ^sizes) }
     order: body_claim_order(sizes)
-    pass: BodyPass{plan: BodyPlan{jobs: jobs, order: ^^order, sizes: ^^sizes}, queue: BodyQueue{next: 0}, module_index: module_index_value, light: ^^light, services: host_hooks}
+    has_fx: module_has_fx_regions(program.registration_graph.interner.names, program.registration_graph.modules[module_index_value].program.tables, program.registration_graph.modules[module_index_value].program.rule_facts)
+    pass: BodyPass{plan: BodyPlan{jobs: jobs, order: ^^order, sizes: ^^sizes}, queue: BodyQueue{next: 0}, module_index: module_index_value, light: ^^light, services: host_hooks, has_fx: has_fx}
     environment.module_scope = Val(^^source)
     shared_env: Shared{environment.copy()}
     if body_program == None {
@@ -3011,21 +3154,21 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     ^admit_jobs: 0
     ^admit_work: 0
     ^total_bytes: 0
-    module_weights: [loop row in scanned {
+    module_weights: [loop ri in 0..<scanned.len() {
         // Even a bodyless module applies its declaration scope on a worker.
-        if (kind == WaveKind.Modules || row.has_work) && row.rows > scope_rows { scope_rows = row.rows }
-        admit_jobs += row.job_count
-        admit_work += row.body_work
-        ^weight: row.body_work
-        if kind == WaveKind.Modules && row.can_finish && row.module_index >= 0 && row.module_index < core_cache.inc_bodies.len() {
-            if core_cache.inc_bodies[row.module_index] == .Val(inc_file) {
-                if row.rows > scope_rows { scope_rows = row.rows }
+        if (kind == WaveKind.Modules || scanned[ri].has_work) && scanned[ri].rows > scope_rows { scope_rows = scanned[ri].rows }
+        admit_jobs += scanned[ri].job_count
+        admit_work += scanned[ri].body_work
+        ^weight: scanned[ri].body_work
+        if kind == WaveKind.Modules && scanned[ri].can_finish && scanned[ri].module_index >= 0 && scanned[ri].module_index < core_cache.inc_bodies.len() {
+            if core_cache.inc_bodies[scanned[ri].module_index] == .Val(inc_file) {
+                if scanned[ri].rows > scope_rows { scope_rows = scanned[ri].rows }
                 admit_jobs += 1
                 admit_work += inc_file.bytes.len()
                 weight += inc_file.bytes.len()
             }
         }
-        total_bytes += row.rows * BODY_SCOPE_BYTES_PER_BINDING + weight
+        total_bytes += scanned[ri].rows * BODY_SCOPE_BYTES_PER_BINDING + weight
         weight
     }]
     deferred: kind == WaveKind.Modules && starts.len() == 0
@@ -3061,10 +3204,12 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
                 bodies.started = starts.pop()
             }
             if trace_sink == .Val(sink) { check_module_trace_begin(pass.program, selected_module, phase, sink) }
-            checked: check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, selected_module, values, true, pending_obligations, bodies, Val(threads), ^body_program, ^single_core, phase, trace_sink)!
-            if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
-            checked_functions += checked.functions.len()
-            modules.push(^^checked)
+            #Context(current_module_has_fx: Val(scanned[position].has_fx)) {
+                checked: check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, selected_module, values, true, pending_obligations, bodies, Val(threads), ^body_program, ^single_core, phase, trace_sink)!
+                if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
+                checked_functions += checked.functions.len()
+                modules.push(^^checked)
+            }
         }
         if single_core.pop() == .Val(done) {
             core_worker_finish_shared(pass.program.walk_marks[0], ^^done)
@@ -3084,12 +3229,12 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     priorities: if declaration_weights.len() > 0 {
         ^^declaration_weights
     } else if parallel_finish {
-        [loop (idx, row) in scanned {
+        [loop idx in 0..<scanned.len() {
             work_est: module_weights[idx] /% 64
-            base: if row.nodes >= work_est { row.nodes } else { work_est }
-            if !row.can_finish { base + 1000000 } else { base }
+            base: if scanned[idx].nodes >= work_est { scanned[idx].nodes } else { work_est }
+            if !scanned[idx].can_finish { base + 1000000 } else { base }
         }]
-    } else { ([loop row in scanned { row.nodes }]) }
+    } else { ([loop idx in 0..<scanned.len() { scanned[idx].nodes }]) }
     ^schedule_order: if parallel_finish {
         threads_mod.compiler_threads_heaviest_first(priorities)
     } else if selected.len() > 1 && total_bytes <= BODY_STREAM_BYTES {
@@ -3110,8 +3255,8 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     slot_of_orig: stream_source_slots(schedule_order)
     ^host_slots: [Int]{}
     if parallel_finish {
-        loop (position, row) in scanned {
-            if !row.can_finish { host_slots.push(slot_of_orig[position]) }
+        loop position in 0..<scanned.len() {
+            if !scanned[position].can_finish { host_slots.push(slot_of_orig[position]) }
         }
         host_slots.reverse()
     }
@@ -3120,9 +3265,9 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     ^arrived: [StreamNote?]{}
     arrived.try_reserve(selected.len()) !! ()
     loop _ in 0..<selected.len() { arrived.push(None) }
-    ^costs: [loop _ in selected { 0 }]
+    ^costs: [loop _ in 0..<selected.len() { 0 }]
     ^job_total: 0
-    loop row in scanned { job_total += row.job_count }
+    loop ri in 0..<scanned.len() { job_total += scanned[ri].job_count }
     // Popped in launch order; demand indexes arrivals by original position.
     ^waiting: [StreamModuleWork]{}
     waiting.try_reserve(selected.len()) !! ()
@@ -3137,7 +3282,8 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
         costs[slot] = row.rows * BODY_SCOPE_BYTES_PER_BINDING + module_weights[position]
         jobs: foundation.compiler_take_rows<BodyJob>(^row.jobs)
         sizes: foundation.compiler_take_rows<BodySize>(^row.sizes)
-        waiting.push(StreamModuleWork{slot: slot, source_position: position, module_index: row.module_index, jobs: jobs, tops: row.tops, sizes: sizes, nodes: row.nodes, job_count: row.job_count, can_finish: row.can_finish, view_jobs: None, started: None, inc_body: inc_body})
+        sel_methods: replace(^row.selected_methods, None)
+        waiting.push(StreamModuleWork{slot: slot, source_position: position, module_index: row.module_index, jobs: jobs, tops: row.tops, sizes: sizes, nodes: row.nodes, job_count: row.job_count, can_finish: row.can_finish, view_jobs: None, started: None, inc_body: inc_body, has_fx: row.has_fx, selected_methods: ^^sel_methods, impl_rows_scanned: row.impl_rows_scanned})
     }
     ^stream: BodyStream{waiting: ^^waiting, workers: workers, costs: ^^costs, arrived: ^^arrived, host_slots: ^^host_slots, held_bytes: 0, lead: 0, parallel_finish: parallel_finish, job_total: job_total, claimed: 0}
     // The lead checks modules in the pass environment; preparations use
@@ -3150,7 +3296,10 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     if parallel_finish {
         stream.body_calls = replace(^pass.wave_state.body_calls, [Int:EffectModuleCalls]{})
         check_body_stream_collect(prep_environment, pass.program, ^stream, slot_of_orig, phase, trace_sink, ^modules, ^checked_functions)
-        pass.wave_state.body_calls = ^^stream.body_calls
+        pass.wave_state.body_calls = replace(^stream.body_calls, [Int:EffectModuleCalls]{})
+    }
+    if workers > 1 {
+        stream_release_aside(^^stream, ^^prep_environment)
     }
     checked_functions
 }

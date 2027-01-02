@@ -70,6 +70,7 @@ use {
     foundation: jet_foundation.common
     link_mod: link
     linux
+    loader
     names_mod: jet_foundation.names
     runtime_object
 }
@@ -191,16 +192,16 @@ link_is_cold_section: fn(c: common.LinkContext, s: Int) -> Bool {
 }
 
 link_name_has_bytes: fn(bufs: [[U8]], b: Int, at: Int, prefix: [U8], whole: Bool) -> Bool {
-    row: bufs[b]
     plen: prefix.len()
-    if at + plen > row.len() { return false }
-    if plen >= 2 && (row[at] != prefix[0] || row[at + 1] != prefix[1]) { return false }
+    rlen: bufs[b].len()
+    if at + plen > rlen { return false }
+    if plen >= 2 && (bufs[b][at] != prefix[0] || bufs[b][at + 1] != prefix[1]) { return false }
     loop k in 0..<plen {
-        if row[at + k] != prefix[k] { return false }
+        if bufs[b][at + k] != prefix[k] { return false }
     }
     if !whole { return true }
     end: at + plen
-    end < row.len() && Int{row[end]} == 0
+    end < rlen && Int{bufs[b][end]} == 0
 }
 
 link_hdr: fn(c: common.LinkContext, obj: Int, s: Int) -> Int {
@@ -228,7 +229,7 @@ priv link_prepare_direct_tables: fn(sections: ^[common.X64ObjectSection], thread
     if threads_mod.compiler_threads_limit(threads) <= 1 { return }
     ^indices: [Int]{}
     loop i in 0..<sections.len() {
-        if sections[i].kind == common.LINK_SHT_PROGBITS || sections[i].pieces.is_empty() { skip }
+        if sections[i].kind == common.LINK_SHT_PROGBITS || sections[i].pieces.len() <= 1 { skip }
         if !sections[i].bytes.is_empty() || !sections[i].relas.is_empty() { skip }
         if common.x64_object_section_size(sections[i]) >= 262144 { indices.push(i) }
     }
@@ -268,7 +269,11 @@ priv link_program_sections: fn(c: ^common.LinkContext, input: ^^[common.X64Objec
         // Keep a single representation per section. Mixed byte/row payloads
         // (synthetic objects) need their prefix before the first row.
         mixed: c.direct[i].bytes.len() > 0 && (c.direct[i].pieces.len() > 0 || c.direct[i].relas.len() > 0)
-        if mixed || (c.direct[i].pieces.len() > 0 && kind != common.LINK_SHT_PROGBITS) {
+        if !mixed && c.direct[i].pieces.len() == 1 && c.direct[i].pieces[0].at == 0 && kind != common.LINK_SHT_PROGBITS {
+            bytes: foundation.compiler_take_rows<U8>(^c.direct[i].pieces[0].bytes)
+            c.direct[i].pieces = [common.X64ObjectPiece]{}
+            c.bufs.push(^^bytes)
+        } else if mixed || (c.direct[i].pieces.len() > 0 && kind != common.LINK_SHT_PROGBITS) {
             ^table: [U8]{}
             if c.direct[i].pieces.len() == 0 { table.try_reserve(size) !! () }
             common.x64_object_section_write_take(^table, 0, ^c.direct[i])
@@ -473,7 +478,7 @@ priv link_program_targets: fn(c: common.LinkContext, threads: threads_mod.Compil
     if c.direct.len() == 0 || c.obj_sym_count.len() == 0 { return LinkProgramTargets{} }
     count: c.obj_sym_count[0]
     ^uses: 0
-    loop section in c.direct { uses += section.relas.len() }
+    loop i in 0..<c.direct.len() { uses += c.direct[i].relas.len() }
     first: c.obj_first_global[0]
     if count == 0 || first < 0 || first > count || uses < 4096 { return LinkProgramTargets{} }
     // Null, section symbols and the optional cold section precede locals.
@@ -540,7 +545,8 @@ priv link_header_ranges: fn(bufs: [[U8]], b: Int, shoff: Int, names_at: Int, cou
         header_group: #Task(.Group) {
             tail: #Task link_header_range(bufs, b, shoff, names_at, start, end, end - start)
             fields = link_header_ranges(bufs, b, shoff, names_at, count, lanes, part - 1)
-            fields.extend(threads_mod.compiler_threads_joined(tail))
+            tail_fields: threads_mod.compiler_threads_joined(tail)
+            fields.extend(^^tail_fields)
         }
     } else {
         fields = link_header_range(bufs, b, shoff, names_at, 0, end, count)
@@ -580,22 +586,35 @@ priv link_object_plan: fn(bufs: [[U8]], b: Int, base: Int, size: Int, name: Stri
     LinkObjectPlan{shoff: shoff, count: count, names_at: names_at, fields: ^^fields}
 }
 
-priv link_input_plan: fn(bufs: [[U8]], b: Int, name: String) -> LinkObjectPlan {
+priv link_input_plan: fn(bufs: [[U8]], b: Int, name: String, threads: threads_mod.CompilerThreads) -> LinkObjectPlan {
     size: bufs[b].len()
     if size >= 8 && common.link_u8(bufs, b, 0) == 0x21 {
         return LinkObjectPlan{archives: [common.LinkArchive]{common.link_read_archive(name, bufs[b])}}
     }
-    link_object_plan(bufs, b, 0, size, name, true)
+    ^plan: link_object_plan(bufs, b, 0, size, name, false)
+    if plan.failure != "" || plan.count <= 0 { return ^^plan }
+    hdr_lanes: threads_mod.compiler_threads_admit(threads, plan.count, plan.count, 1024, 0, plan.count * 64)
+    plan.fields = if hdr_lanes > 1 {
+        link_header_ranges(bufs, b, plan.shoff, plan.names_at, plan.count, hdr_lanes, hdr_lanes - 1)
+    } else {
+        link_header_range(bufs, b, plan.shoff, plan.names_at, 0, plan.count, plan.count)
+    }
+    ^^plan
 }
 
 // Stack plans in reverse input order. Archive index parsing is independent,
 // but the earliest archive defining a symbol still wins on commit.
-priv link_input_plans: fn(bufs: [[U8]], names: [String], b: Int, end: Int) -> [LinkObjectPlan] {
-    if b + 1 == end { return [LinkObjectPlan]{link_input_plan(bufs, b, names[b])} }
+priv link_input_plans: fn(bufs: [[U8]], names: [String], b: Int, end: Int, threads: threads_mod.CompilerThreads) -> [LinkObjectPlan] {
+    if b + 1 == end { return [LinkObjectPlan]{link_input_plan(bufs, b, names[b], threads)} }
+    limit: threads_mod.compiler_threads_limit(threads)
+    span: end - b
+    per: if limit > span { limit.div_nonneg(span) } else { 1 }
+    head_threads: threads_mod.compiler_threads_capped(threads, per)
+    rest_threads: if limit > per { threads_mod.compiler_threads_beside(threads, per) } else { threads_mod.compiler_threads_single() }
     ^plans: [LinkObjectPlan]{}
     object_headers: #Task(.Group) {
-        head: #Task link_input_plan(bufs, b, names[b])
-        plans = link_input_plans(bufs, names, b + 1, end)
+        head: #Task link_input_plan(bufs, b, names[b], head_threads)
+        plans = link_input_plans(bufs, names, b + 1, end, rest_threads)
         plans.push(threads_mod.compiler_threads_joined(head))
     }
     plans
@@ -705,7 +724,11 @@ priv link_load_planned_sections: fn(c: ^common.LinkContext, b: Int, base: Int, n
     first_symbol: if obj == 0 { 0 } else { c.obj_first_symbol[obj - 1] + c.obj_sym_count[obj - 1] }
     globals: sym_count - first_global
     if globals > c.name_global.len() {
-        if c.name_global.len() == 1 { c.names = common.x64_symbol_names(2 * globals + 2) }
+        if c.name_global.len() == 1 {
+            min_slots: if c.bufs.len() > 1 { 65536 } else { 0 }
+            want_slots: 2 * globals + 2
+            c.names = common.x64_symbol_names(if want_slots > min_slots { want_slots } else { min_slots })
+        }
         c.name_member.try_reserve(globals) !! ()
         c.name_global.try_reserve(globals) !! ()
         c.name_comdat.try_reserve(globals) !! ()
@@ -768,20 +791,64 @@ priv link_load_planned_sections: fn(c: ^common.LinkContext, b: Int, base: Int, n
         }
     }
     // COMDAT is final. Resolve input sections and decode global names in
-    // parallel, then commit definitions in ELF order (weak ties, archive
-    // requests and duplicate diagnostics all observe that order).
-    if first_symbol > 0 && sym_count > first_symbol { c.sym_global.try_reserve(sym_count) !! () }
+    // parallel alongside `.eh_frame` parsing (which reads only section bytes
+    // and RELAs), then commit definitions and parsed FDEs in ELF order.
+    if first_symbol > 0 && sym_count > 0 { c.sym_global.try_reserve(sym_count) !! () }
     workers: threads_mod.compiler_threads_admit(threads, sym_count, sym_count, 512, 0, sym_count * 80)
-    ^runs: link_symbol_runs(c, obj, workers, 0)
+    ^runs: [LinkSymbolRun]{}
+    ^eh_parsed: LinkParsedEh{ep_sec: [Int]{}, ep_obj: [Int]{}, ep_start: [Int]{}, ep_len: [Int]{}, ep_cie: [Int]{}, ep_target: [Int]{}, ep_first_reloc: [Int]{}, ep_reloc_count: [Int]{}, ep_next: [Int]{}, ep_keep: [Bool]{}, ep_out: [Int]{}, errors: [String]{}}
+    eh_beside: eh.len() > 0 && workers > 1
+    if eh_beside {
+        ep_base: c.ep_sec.len()
+        sym_lanes: if workers > 2 { workers - 1 } else { 1 }
+        sym_and_eh: #Task(.Group) {
+            t_eh: #Task link_parse_eh_list(c, obj, eh, first, ep_base)
+            runs = link_symbol_runs(c, obj, sym_lanes, 0)
+            eh_parsed = threads_mod.compiler_threads_joined(t_eh)
+        }
+    } else {
+        runs = link_symbol_runs(c, obj, workers, 0)
+    }
     runs.reverse()
     loop runs.len() > 0 {
         ^run: threads_mod.compiler_threads_taken(^runs)
         c.sym_global.extend(foundation.compiler_take_rows<Int>(^run.slots))
         link_commit_symbols(^c, obj, run.globals)
     }
-    loop k in eh {
-        s: first + k
-        if link_class(c, obj, s) == common.LINK_EH { link_parse_eh(^c, obj, s) }
+    if eh_beside {
+        if eh_parsed.ep_sec.len() > 0 {
+            if c.ep_sec.len() == 0 {
+                c.ep_sec = ^^eh_parsed.ep_sec
+                c.ep_obj = ^^eh_parsed.ep_obj
+                c.ep_start = ^^eh_parsed.ep_start
+                c.ep_len = ^^eh_parsed.ep_len
+                c.ep_cie = ^^eh_parsed.ep_cie
+                c.ep_target = ^^eh_parsed.ep_target
+                c.ep_first_reloc = ^^eh_parsed.ep_first_reloc
+                c.ep_reloc_count = ^^eh_parsed.ep_reloc_count
+                c.ep_next = ^^eh_parsed.ep_next
+                c.ep_keep = ^^eh_parsed.ep_keep
+                c.ep_out = ^^eh_parsed.ep_out
+            } else {
+                c.ep_sec.extend(^^eh_parsed.ep_sec)
+                c.ep_obj.extend(^^eh_parsed.ep_obj)
+                c.ep_start.extend(^^eh_parsed.ep_start)
+                c.ep_len.extend(^^eh_parsed.ep_len)
+                c.ep_cie.extend(^^eh_parsed.ep_cie)
+                c.ep_target.extend(^^eh_parsed.ep_target)
+                c.ep_first_reloc.extend(^^eh_parsed.ep_first_reloc)
+                c.ep_reloc_count.extend(^^eh_parsed.ep_reloc_count)
+                c.ep_next.extend(^^eh_parsed.ep_next)
+                c.ep_keep.extend(^^eh_parsed.ep_keep)
+                c.ep_out.extend(^^eh_parsed.ep_out)
+            }
+        }
+        if eh_parsed.errors.len() > 0 { c.errors.extend(^^eh_parsed.errors) }
+    } else {
+        loop k in eh {
+            s: first + k
+            if link_class(c, obj, s) == common.LINK_EH { link_parse_eh(^c, obj, s) }
+        }
     }
     true
 }
@@ -806,21 +873,53 @@ priv link_symbol_run: fn(c: common.LinkContext, obj: Int, start: Int, end: Int) 
     first: c.obj_first_global[obj]
     if end > first { globals.try_reserve(end - (if first > start { first } else { start })) !! () }
     b: c.obj_symtab_buf[obj]
+    sym_base: c.obj_symtab[obj]
+    str_b: c.obj_strtab_buf[obj]
+    str_base: c.obj_strtab[obj]
+    shndx_at: c.obj_shndx[obj]
+    shndx_b: c.obj_shndx_buf[obj]
+    sec_count: c.obj_count[obj]
+    first_sec: c.obj_first_section[obj]
+    has_discarded: c.discarded.len() > 0
     loop k in start..<end {
+        at: sym_base + 24 * k
         if k < first {
-            slots.push(link_read_sym_shndx(c, obj, k))
+            ^index: Int{c.bufs[b][at + 6]} + (Int{c.bufs[b][at + 7]} << 8)
+            if index == 0xffff {
+                if shndx_at < 0 {
+                    slots.push(common.LINK_UNDEF)
+                    skip
+                }
+                index = common.link_u32(c.bufs, shndx_b, shndx_at + 4 * k)
+            } else if index == 0xfff1 {
+                slots.push(common.LINK_ABS)
+                skip
+            } else if index == 0xfff2 {
+                slots.push(common.LINK_COMMON)
+                skip
+            }
+            if index <= 0 || index >= sec_count {
+                slots.push(common.LINK_UNDEF)
+                skip
+            }
+            s: first_sec + index
+            if has_discarded && c.discarded.get(s) != None {
+                slots.push(common.LINK_UNDEF)
+            } else {
+                slots.push(s)
+            }
             skip
         }
         slots.push(-1)
-        at: common.link_sym_at(c, obj, k)
-        bind: common.link_u8(c.bufs, b, at + 4) >> 4
+        bind: Int{c.bufs[b][at + 4]} >> 4
         if bind == 0 { skip }
-        text: common.link_cstr(c.bufs, c.obj_strtab_buf[obj], c.obj_strtab[obj] + common.link_u32(c.bufs, b, at))
+        name_off: Int{c.bufs[b][at]} + (Int{c.bufs[b][at + 1]} << 8) + (Int{c.bufs[b][at + 2]} << 16) + (Int{c.bufs[b][at + 3]} << 24)
+        text: common.link_cstr(c.bufs, str_b, str_base + name_off)
         hash: names_mod.name_text_hash(text)
-        globals.push(LinkInputSymbol{index: k, section: link_read_sym_shndx(c, obj, k), name: text, hash: hash,
+        globals.push(LinkInputSymbol{index: k, section: link_read_sym_shndx(c, obj, k), name: ^^text, hash: hash,
             weak: bind == 2, value: common.link_u64(c.bufs, b, at + 8), size: common.link_u64(c.bufs, b, at + 16)})
     }
-    LinkSymbolRun{slots: slots, globals: globals}
+    LinkSymbolRun{slots: ^^slots, globals: ^^globals}
 }
 
 priv link_symbol_runs: fn(c: common.LinkContext, obj: Int, workers: Int, part: Int) -> [LinkSymbolRun] {
@@ -911,6 +1010,124 @@ link_reloc_text: fn(c: common.LinkContext, s: Int, off: Int, message: String) ->
 
 // ---------------------------------------------------------------------------
 // Unwind tables: split each `.eh_frame` into its CIE and FDE records.
+
+priv LinkParsedEh: struct {
+    ep_sec: [Int],
+    ep_obj: [Int],
+    ep_start: [Int],
+    ep_len: [Int],
+    ep_cie: [Int],
+    ep_target: [Int],
+    ep_first_reloc: [Int],
+    ep_reloc_count: [Int],
+    ep_next: [Int],
+    ep_keep: [Bool],
+    ep_out: [Int],
+    errors: [String],
+}
+
+priv link_parse_eh_into: fn(c: common.LinkContext, obj: Int, s: Int, ep_base: Int, out: ^LinkParsedEh) {
+    b: link_sec_buf(c, obj, s)
+    rb: link_rel_buf(c, obj, s)
+    base: common.link_sec_offset(c, obj, s)
+    size: common.link_sec_size(c, obj, s)
+    count: common.link_rel_count(c, obj, s)
+    table: common.link_rel_table(c, obj, s)
+    if size > 4096 {
+        want: size.div_nonneg(24) + 16
+        out.ep_sec.try_reserve(want) !! ()
+        out.ep_obj.try_reserve(want) !! ()
+        out.ep_start.try_reserve(want) !! ()
+        out.ep_len.try_reserve(want) !! ()
+        out.ep_cie.try_reserve(want) !! ()
+        out.ep_target.try_reserve(want) !! ()
+        out.ep_first_reloc.try_reserve(want) !! ()
+        out.ep_reloc_count.try_reserve(want) !! ()
+        out.ep_next.try_reserve(want) !! ()
+        out.ep_keep.try_reserve(want) !! ()
+        out.ep_out.try_reserve(want) !! ()
+    }
+    ^starts: [Int:Int]{}
+    ^last_cie_off: -1
+    ^last_cie_piece: -1
+    dslot: link_direct_rela_slot(c, rb)
+    ^k: 0
+    ^rel_off: -1
+    ^pending_offset: false
+    ^off: 0
+    loop off + 4 <= size {
+        at0: base + off
+        length: Int{c.bufs[b][at0]} + (Int{c.bufs[b][at0 + 1]} << 8) + (Int{c.bufs[b][at0 + 2]} << 16) + (Int{c.bufs[b][at0 + 3]} << 24)
+        if length == {
+            0 -> break
+            0xffffffff -> {
+                out.errors.push(link_reloc_text(c, s, off, "64-bit .eh_frame records are not supported"))
+                return
+            }
+            else -> {}
+        }
+        total: length + 4
+        id: Int{c.bufs[b][at0 + 4]} + (Int{c.bufs[b][at0 + 5]} << 8) + (Int{c.bufs[b][at0 + 6]} << 16) + (Int{c.bufs[b][at0 + 7]} << 24)
+        piece: ep_base + out.ep_sec.len()
+        ^cie: -1
+        if id != 0 {
+            cie_off: off + 4 - id
+            cie = if cie_off == last_cie_off { last_cie_piece } else {
+                found: starts.get(cie_off) ?? -1
+                if found >= 0 {
+                    last_cie_off = cie_off
+                    last_cie_piece = found
+                }
+                found
+            }
+            if cie < 0 { out.errors.push(link_reloc_text(c, s, off, "the FDE names no CIE")) }
+        }
+        first: k
+        ^target: -1
+        loop k < count {
+            if !pending_offset {
+                rel_off = if dslot >= 0 { c.direct[dslot].relas[k].at } else { common.link_u64(c.bufs, rb, table + common.ELF64_RELA_SIZE * k) }
+                pending_offset = true
+            }
+            if rel_off >= off + total { break }
+            pending_offset = false
+            if rel_off < off {
+                out.errors.push(link_reloc_text(c, s, rel_off, "relocations are not sorted by offset"))
+                return
+            }
+            if id != 0 && rel_off == off + 8 {
+                target = if dslot >= 0 { c.direct[dslot].relas[k].symbol } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 12) }
+            }
+            k += 1
+        }
+        out.ep_sec.push(s)
+        out.ep_obj.push(obj)
+        out.ep_start.push(off)
+        out.ep_len.push(total)
+        out.ep_cie.push(cie)
+        out.ep_target.push(if id == 0 { -1 } else { target })
+        out.ep_first_reloc.push(first)
+        out.ep_reloc_count.push(k - first)
+        out.ep_next.push(-1)
+        out.ep_keep.push(id == 0)
+        out.ep_out.push(0)
+        if id == 0 {
+            starts.add(off, piece).drop("record offsets are unique")
+            last_cie_off = off
+            last_cie_piece = piece
+        }
+        off += total
+    }
+}
+
+priv link_parse_eh_list: fn(c: common.LinkContext, obj: Int, eh: [Int], first: Int, ep_base: Int) -> LinkParsedEh {
+    ^out: LinkParsedEh{ep_sec: [Int]{}, ep_obj: [Int]{}, ep_start: [Int]{}, ep_len: [Int]{}, ep_cie: [Int]{}, ep_target: [Int]{}, ep_first_reloc: [Int]{}, ep_reloc_count: [Int]{}, ep_next: [Int]{}, ep_keep: [Bool]{}, ep_out: [Int]{}, errors: [String]{}}
+    loop k in eh {
+        s: first + k
+        if link_class(c, obj, s) == common.LINK_EH { link_parse_eh_into(c, obj, s, ep_base, ^out) }
+    }
+    ^^out
+}
 
 link_parse_eh: fn(c: ^common.LinkContext, obj: Int, s: Int) {
     b: link_sec_buf(c, obj, s)
@@ -1658,36 +1875,103 @@ priv link_scan_relocs_chunk: fn(c: common.LinkContext, linker: [Bool], obj: Int,
     ^last_t: -2
     // Repeated references to a symbol have identical reachability and
     // undefined diagnostics. GOT decisions still depend on each use.
-    ^seen_symbols: [loop _ in 0..<64 { -1 }]
-    loop k in start..<end {
-        symbol: if dslot >= 0 { c.direct[dslot].relas[k].symbol } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 12) }
-        bucket: symbol & 63
-        if symbol < 0 || seen_symbols[bucket] != symbol {
-            seen_symbols[bucket] = symbol
-            t: link_target_section(c, obj, symbol)
-            if t >= 0 {
-                if t != last_t {
-                    last_t = t
-                    if seen_targets.get(t) == None {
-                        seen_targets.add(t, true).drop("checked absent above")
-                        targets.push(t)
+    use_sym_cache: end - start >= 32
+    ^seen_symbols: if use_sym_cache { [loop _ in 0..<512 { -1 }] } else { [Int]{} }
+    if dslot >= 0 {
+        loop k in start..<end {
+            symbol: c.direct[dslot].relas[k].symbol
+            if !use_sym_cache || symbol < 0 || seen_symbols[symbol & 511] != symbol {
+                if use_sym_cache && symbol >= 0 { seen_symbols[symbol & 511] = symbol }
+                t: link_target_section(c, obj, symbol)
+                if t >= 0 {
+                    if t != last_t {
+                        last_t = t
+                        if targets.len() < 8 {
+                            ^found_t: false
+                            loop ti in 0..<targets.len() {
+                                if targets[ti] == t {
+                                    found_t = true
+                                    break
+                                }
+                            }
+                            if !found_t { targets.push(t) }
+                        } else {
+                            if seen_targets.len() == 0 {
+                                loop ti in 0..<targets.len() {
+                                    seen_targets.add(targets[ti], true).drop("targets are unique")
+                                }
+                            }
+                            if seen_targets.get(t) == None {
+                                seen_targets.add(t, true).drop("checked absent above")
+                                targets.push(t)
+                            }
+                        }
                     }
+                    if t == c.fault_report_section { has_fault_caller = true }
                 }
-                if t == c.fault_report_section { has_fault_caller = true }
+                g: common.link_global_of(c, obj, symbol)
+                if g >= 0 && !link_defined(c, g) && seen_undefs.get(g) == None && (common.link_u8(c.bufs, sym_b, common.link_sym_at(c, obj, symbol) + 4) >> 4) != 2 && (c.g_name_id[g] >= linker.len() || !linker[c.g_name_id[g]]) {
+                    seen_undefs.add(g, true).drop("checked absent above")
+                    undefs.push(g)
+                }
             }
-            g: common.link_global_of(c, obj, symbol)
-            if g >= 0 && !link_defined(c, g) && seen_undefs.get(g) == None && (common.link_u8(c.bufs, sym_b, common.link_sym_at(c, obj, symbol) + 4) >> 4) != 2 && (c.g_name_id[g] >= linker.len() || !linker[c.g_name_id[g]]) {
-                seen_undefs.add(g, true).drop("checked absent above")
-                undefs.push(g)
+            kind: c.direct[dslot].relas[k].kind
+            if kind >= 9 && link_is_got_reloc(kind) {
+                rel_at: c.direct[dslot].relas[k].at
+                addend: c.direct[dslot].relas[k].addend
+                if link_got_form(c, kind, obj, s, rel_at & 0xffffffff, symbol, addend) == 0 {
+                    got_relocs.push(k)
+                    got_keys.push(link_got_key(c, obj, symbol))
+                }
             }
         }
-        kind: if dslot >= 0 { c.direct[dslot].relas[k].kind } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 8) }
-        if link_is_got_reloc(kind) {
-            rel_at: if dslot >= 0 { c.direct[dslot].relas[k].at } else { common.link_u64(c.bufs, rb, table + common.ELF64_RELA_SIZE * k) }
-            addend: if dslot >= 0 { c.direct[dslot].relas[k].addend } else { common.link_s64(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 16) }
-            if link_got_form(c, kind, obj, s, rel_at & 0xffffffff, symbol, addend) == 0 {
-                got_relocs.push(k)
-                got_keys.push(link_got_key(c, obj, symbol))
+    } else {
+        loop k in start..<end {
+            rela_at: table + common.ELF64_RELA_SIZE * k
+            symbol: common.link_u32(c.bufs, rb, rela_at + 12)
+            if !use_sym_cache || symbol < 0 || seen_symbols[symbol & 511] != symbol {
+                if use_sym_cache && symbol >= 0 { seen_symbols[symbol & 511] = symbol }
+                t: link_target_section(c, obj, symbol)
+                if t >= 0 {
+                    if t != last_t {
+                        last_t = t
+                        if targets.len() < 8 {
+                            ^found_t: false
+                            loop ti in 0..<targets.len() {
+                                if targets[ti] == t {
+                                    found_t = true
+                                    break
+                                }
+                            }
+                            if !found_t { targets.push(t) }
+                        } else {
+                            if seen_targets.len() == 0 {
+                                loop ti in 0..<targets.len() {
+                                    seen_targets.add(targets[ti], true).drop("targets are unique")
+                                }
+                            }
+                            if seen_targets.get(t) == None {
+                                seen_targets.add(t, true).drop("checked absent above")
+                                targets.push(t)
+                            }
+                        }
+                    }
+                    if t == c.fault_report_section { has_fault_caller = true }
+                }
+                g: common.link_global_of(c, obj, symbol)
+                if g >= 0 && !link_defined(c, g) && seen_undefs.get(g) == None && (common.link_u8(c.bufs, sym_b, common.link_sym_at(c, obj, symbol) + 4) >> 4) != 2 && (c.g_name_id[g] >= linker.len() || !linker[c.g_name_id[g]]) {
+                    seen_undefs.add(g, true).drop("checked absent above")
+                    undefs.push(g)
+                }
+            }
+            kind: common.link_u32(c.bufs, rb, rela_at + 8)
+            if kind >= 9 && link_is_got_reloc(kind) {
+                rel_at: common.link_u64(c.bufs, rb, rela_at)
+                addend: common.link_s64(c.bufs, rb, rela_at + 16)
+                if link_got_form(c, kind, obj, s, rel_at & 0xffffffff, symbol, addend) == 0 {
+                    got_relocs.push(k)
+                    got_keys.push(link_got_key(c, obj, symbol))
+                }
             }
         }
     }
@@ -1750,6 +2034,7 @@ priv link_heat_scan_chunk: fn(c: common.LinkContext, obj: Int, rb: Int, table: I
     ^targets: [Int]{}
     ^seen: [Int:Bool]{}
     ^last_t: -2
+    ^seen_symbols: [loop _ in 0..<512 { -1 }]
     n_spans: spans.len().div_nonneg(2)
     ^span_i: 0
     ^prev_at: -1
@@ -1766,6 +2051,9 @@ priv link_heat_scan_chunk: fn(c: common.LinkContext, obj: Int, rb: Int, table: I
             }
         }
         symbol: if dslot >= 0 { c.direct[dslot].relas[k].symbol } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 12) }
+        bucket: symbol & 511
+        if symbol >= 0 && seen_symbols[bucket] == symbol { skip }
+        seen_symbols[bucket] = symbol
         t: link_target_section(c, obj, symbol)
         if t >= 0 && t != last_t {
             last_t = t
@@ -1804,22 +2092,16 @@ priv link_heat_scan_parts: fn(c: common.LinkContext, obj: Int, rb: Int, table: I
 // that records no zone maps none of their pages. Nothing is cold when no
 // input has spans.
 link_heat: fn(c: ^common.LinkContext, entries: [Int], kept: [Int], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
-    ^has_cold_sec: false
-    loop (row, class) in c.live_class {
-        if class == common.LINK_TEXT && link_is_cold_section(c, c.live_secs[row]) {
-            has_cold_sec = true
-            break
-        }
-    }
-    if c.zone_spans.len() == 0 && !has_cold_sec {
-        return
-    }
     if c.zone_spans.len() == 0 {
+        ^has_cold_sec: false
         ^cold: [Bool]{}
+        cold.try_reserve(c.live_class.len()) !! ()
         loop (row, class) in c.live_class {
-            cold.push(class == common.LINK_TEXT && link_is_cold_section(c, c.live_secs[row]))
+            is_cold: class == common.LINK_TEXT && link_is_cold_section(c, c.live_secs[row])
+            if is_cold { has_cold_sec = true }
+            cold.push(is_cold)
         }
-        c.cold = cold
+        if has_cold_sec { c.cold = ^^cold }
         return
     }
     ^hot: [Bool]{}
@@ -1863,8 +2145,8 @@ link_heat: fn(c: ^common.LinkContext, entries: [Int], kept: [Int], threads: thre
             ^bounds: [Int]{}
             loop p in 0..<(heat_workers + 1) { bounds.push((rel_count * p).div_nonneg(heat_workers)) }
             parts: link_heat_scan_parts(c, obj, rb, table, dslot, spans, bounds, 0)
-            loop part in parts {
-                loop t in part { link_heat_mark(c, ^hot, ^work, t) }
+            loop pi in 0..<parts.len() {
+                loop ti in 0..<parts[pi].len() { link_heat_mark(c, ^hot, ^work, parts[pi][ti]) }
             }
             skip
         }
@@ -1890,7 +2172,7 @@ link_heat: fn(c: ^common.LinkContext, entries: [Int], kept: [Int], threads: thre
     ^cold: [Bool]{}
     cold.try_reserve(c.live_class.len()) !! ()
     loop (row, class) in c.live_class {
-        cold.push(class == common.LINK_TEXT && (!hot[row] || (has_cold_sec && link_is_cold_section(c, c.live_secs[row]))))
+        cold.push(class == common.LINK_TEXT && (!hot[row] || link_is_cold_section(c, c.live_secs[row])))
     }
     c.cold = cold
 }
@@ -2547,12 +2829,12 @@ priv link_append_range: fn(c: common.LinkContext, obj: Int, s: Int, start: Int, 
         ^cursor: start
         // Direct pieces are disjoint and in layout order. A late slice
         // need not walk all the preceding functions to find its first byte.
-        pieces: c.direct[s - 1].pieces
+        pcount: c.direct[s - 1].pieces.len()
         ^first: 0
-        ^limit_index: pieces.len()
+        ^limit_index: pcount
         loop start > 0 && first < limit_index {
             mid: (first + limit_index) >> 1
-            if pieces[mid].at + pieces[mid].bytes.len() <= start {
+            if c.direct[s - 1].pieces[mid].at + c.direct[s - 1].pieces[mid].bytes.len() <= start {
                 first = mid + 1
             } else {
                 limit_index = mid
@@ -2560,52 +2842,52 @@ priv link_append_range: fn(c: common.LinkContext, obj: Int, s: Int, start: Int, 
         }
         // Single-piece exact cover when destination is empty: copy directly
         // without wasting a separate pre-reservation.
-        if out.len() == 0 && first < pieces.len() && pieces[first].at <= start && pieces[first].at + pieces[first].bytes.len() >= end {
-            lo: start - pieces[first].at
-            hi: end - pieces[first].at
+        if out.len() == 0 && first < pcount && c.direct[s - 1].pieces[first].at <= start && c.direct[s - 1].pieces[first].at + c.direct[s - 1].pieces[first].bytes.len() >= end {
+            lo: start - c.direct[s - 1].pieces[first].at
+            hi: end - c.direct[s - 1].pieces[first].at
             if range_len <= 256 {
                 out.try_reserve(range_len) !! ()
-                loop at in lo..<hi { out.push(pieces[first].bytes[at]) }
+                loop at in lo..<hi { out.push(c.direct[s - 1].pieces[first].bytes[at]) }
             } else {
-                out.extend(pieces[first].bytes[lo..<hi])
+                out.extend(c.direct[s - 1].pieces[first].bytes[lo..<hi])
             }
             return
         }
         out.try_reserve(range_len) !! ()
-        loop i in first..<pieces.len() {
-            piece: pieces[i]
-            if piece.at >= end { break }
-            limit: piece.at + piece.bytes.len()
+        loop i in first..<pcount {
+            p_at: c.direct[s - 1].pieces[i].at
+            if p_at >= end { break }
+            limit: p_at + c.direct[s - 1].pieces[i].bytes.len()
             if limit <= cursor { skip }
-            if cursor < piece.at {
-                gap: piece.at - cursor
+            if cursor < p_at {
+                gap: p_at - cursor
                 if gap <= 16 {
-                    loop cursor < piece.at {
+                    loop cursor < p_at {
                         out.push(fill)
                         cursor += 1
                     }
                 } else {
-                    if out.len() == 0 && piece.at < end {
+                    if out.len() == 0 && p_at < end {
                         out.push(fill)
                         cursor += 1
                         common.link_pad_to(^out, out.len() + (gap - 1), fill_i)
                     } else {
                         common.link_pad_to(^out, out.len() + gap, fill_i)
                     }
-                    cursor = piece.at
+                    cursor = p_at
                 }
             }
             stop: if limit < end { limit } else { end }
-            ^lo: cursor - piece.at
-            hi: stop - piece.at
-            if hi - lo <= 256 {
-                loop at in lo..<hi { out.push(piece.bytes[at]) }
+            ^lo: cursor - p_at
+            hi: stop - p_at
+            if hi - lo <= 128 {
+                loop at in lo..<hi { out.push(c.direct[s - 1].pieces[i].bytes[at]) }
             } else {
                 if out.len() == 0 && stop < end {
-                    out.push(piece.bytes[lo])
+                    out.push(c.direct[s - 1].pieces[i].bytes[lo])
                     lo += 1
                 }
-                out.extend(piece.bytes[lo..<hi])
+                out.extend(c.direct[s - 1].pieces[i].bytes[lo..<hi])
             }
             cursor = stop
             if cursor == end { break }
@@ -2651,6 +2933,58 @@ link_emit_section: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], row:
     dslot: link_direct_rela_slot(c, rb)
     address: c.live_addr[row]
     base: c.rel_base[row]
+    if dslot >= 0 && base < 0 && obj == 0 && count >= 32 {
+        global_base: if !c.program_globals.is_empty() { c.obj_first_global[0] } else { -1 }
+        pt_len: c.program_targets.len()
+        pg_len: c.program_globals.len()
+        ^symbols: [Int]{}
+        ^targets: [Int]{}
+        ^skip_next: false
+        loop k in 0..<count {
+            if skip_next {
+                skip_next = false
+                skip
+            }
+            rel_at: c.direct[dslot].relas[k].at
+            rel_symbol: c.direct[dslot].relas[k].symbol
+            rel_kind: c.direct[dslot].relas[k].kind
+            rel_addend: c.direct[dslot].relas[k].addend
+            off: rel_at & 0xffffffff
+            if rel_symbol >= 0 && (rel_kind == common.LINK_R_PC32 || rel_kind == common.LINK_R_PLT32 || rel_kind == common.LINK_R_64) {
+                target: if rel_symbol < pt_len {
+                    c.program_targets[rel_symbol]
+                } else if global_base >= 0 && rel_symbol >= global_base && rel_symbol - global_base < pg_len {
+                    c.program_globals[rel_symbol - global_base]
+                } else {
+                    if symbols.is_empty() {
+                        symbols = [loop _ in 0..<512 { -1 }]
+                        targets = [loop _ in 0..<512 { 0 }]
+                    }
+                    index: rel_symbol & 511
+                    if symbols[index] != rel_symbol {
+                        symbols[index] = rel_symbol
+                        targets[index] = link_target_addr(c, obj, rel_symbol)
+                    }
+                    targets[index]
+                }
+                value: target + rel_addend
+                if rel_kind == common.LINK_R_64 {
+                    common.link_put64(^out, pos + off, value)
+                } else {
+                    diff: value - (address + off)
+                    if common.link_fits32(diff) {
+                        common.link_put32(^out, pos + off, diff)
+                    } else {
+                        link_reloc32(c, ^errors, ^out, s, off, pos + off, rel_kind, diff)
+                    }
+                }
+            } else {
+                rel: common.X64ObjectRela{at: rel_at, symbol: rel_symbol, kind: rel_kind, addend: rel_addend}
+                skip_next = link_apply(c, ^errors, ^out, obj, s, rel, off, -1, pos + off, address + off)
+            }
+        }
+        return
+    }
     ^skip: false
     loop k in 0..<count {
         if skip {
@@ -2684,6 +3018,11 @@ priv link_eh_batchable: fn(c: common.LinkContext, slot: Int, piece: Int) -> Bool
 
 priv link_emit_eh_range: fn(c: common.LinkContext, start: Int, end: Int) -> LinkEhEmitChunk {
     ^out: [U8]{}
+    ^keep_bytes: 0
+    loop p in start..<end {
+        if c.ep_keep[p] { keep_bytes += c.ep_len[p] }
+    }
+    if keep_bytes > 0 { out.try_reserve(keep_bytes) !! () }
     ^errors: [String]{}
     ^copied: start
     ^base: -1
@@ -2778,8 +3117,7 @@ link_emit_eh_errors: fn(c: common.LinkContext, out: ^[U8], errors: ^[String], th
         pos: out.len()
         length: c.ep_len[piece]
         if length <= 256 {
-            buf: c.bufs[b]
-            loop j in start..<(start + length) { out.push(buf[j]) }
+            loop j in start..<(start + length) { out.push(c.bufs[b][j]) }
         } else {
             out.extend(c.bufs[b][start..<start + length])
         }
@@ -2802,7 +3140,7 @@ link_emit_eh_errors: fn(c: common.LinkContext, out: ^[U8], errors: ^[String], th
 link_emit_eh: fn(c: ^common.LinkContext, out: ^[U8], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     ^errors: [String]{}
     link_emit_eh_errors(c, ^out, ^errors, threads)
-    c.errors.extend(errors)
+    if errors.len() > 0 { c.errors.extend(^^errors) }
 }
 
 // What `.debug_frame` keeps of an `.eh_frame` CIE (link_eh_cie): the
@@ -2910,13 +3248,110 @@ link_debug_frame_if: fn(c: common.LinkContext, threads: threads_mod.CompilerThre
     link_debug_frame_read(c, threads)
 }
 
+priv link_uleb_len: fn(value: Int) -> Int {
+    ^n: 0
+    ^v: value
+    loop {
+        n += 1
+        v = v >> 7
+        if v == 0 { break }
+    }
+    n
+}
+
+priv link_debug_frame_encode_one: fn(out: ^[U8], eh: [U8], record: LinkEhRecord, cie_list: [LinkEhCie], cie_out_offs: [Int], cie_idx: Int, size: Int, wide: Bool) {
+    start: out.len()
+    common.elf64_u32(^out, 0)
+    if {
+        record.cie_at == record.at -> {
+            cie: cie_list[cie_idx]
+            common.elf64_u32(^out, 0xffffffff)
+            // Version 4, augmentation "", address size, segment selector size 0.
+            out.push(U8{4})
+            out.push(U8{0})
+            out.push(U8{size})
+            out.push(U8{0})
+            if cie.ra_at - cie.fields <= 128 {
+                loop idx in (record.at + cie.fields)..<(record.at + cie.ra_at) { out.push(eh[idx]) }
+            } else {
+                out.extend(eh[record.at + cie.fields..<record.at + cie.ra_at])
+            }
+            common.uleb(^out, cie.ra)
+            if record.end - (record.at + cie.instructions) <= 128 {
+                loop idx in (record.at + cie.instructions)..<record.end { out.push(eh[idx]) }
+            } else {
+                out.extend(eh[record.at + cie.instructions..<record.end])
+            }
+        }
+        else -> {
+            common.elf64_u32(^out, cie_out_offs[cie_idx])
+            if {
+                wide -> {
+                    common.elf64_u64(^out, record.begin)
+                    common.elf64_u64(^out, record.range)
+                }
+                else -> {
+                    common.elf64_u32(^out, record.begin)
+                    common.elf64_u32(^out, record.range)
+                }
+            }
+            if record.end - record.instructions <= 128 {
+                loop idx in record.instructions..<record.end { out.push(eh[idx]) }
+            } else {
+                out.extend(eh[record.instructions..<record.end])
+            }
+        }
+    }
+    link_frame_finish(^out, start, size)
+}
+
+priv link_debug_frame_encode_range: fn(base: Int, eh: [U8], records: [LinkEhRecord], cie_list: [LinkEhCie], rec_cie_idx: [Int], cie_out_offs: [Int], rec_out_offs: [Int], start: Int, end: Int, total_out: Int, size: Int, wide: Bool) -[Raw]> Int {
+    if start >= end { return 0 }
+    dst_off: rec_out_offs[start]
+    dst_end: if end < rec_out_offs.len() { rec_out_offs[end] } else { total_out }
+    want: dst_end - dst_off
+    if want <= 0 { return 0 }
+    ^buf: [U8]{}
+    buf.try_reserve(want) !! ()
+    loop i in start..<end {
+        link_debug_frame_encode_one(^buf, eh, records[i], cie_list, cie_out_offs, rec_cie_idx[i], size, wide)
+    }
+    if buf.len() > 0 {
+        loader.raw_u8_copy(base, dst_off, buf, 0, buf.len())
+    }
+    buf.len()
+}
+
+priv link_debug_frame_encode_parts: fn(base: Int, eh: [U8], records: [LinkEhRecord], cie_list: [LinkEhCie], rec_cie_idx: [Int], cie_out_offs: [Int], rec_out_offs: [Int], bounds: [Int], at: Int, total_out: Int, size: Int, wide: Bool) -[Raw]> Int {
+    last: bounds.len() - 2
+    if at > last { return 0 }
+    if at == last {
+        return link_debug_frame_encode_range(base, eh, records, cie_list, rec_cie_idx, cie_out_offs, rec_out_offs, bounds[at], bounds[at + 1], total_out, size, wide)
+    }
+    ^done: 0
+    link_frame_encode_threads: #Task(.Group) {
+        head: #Task link_debug_frame_encode_range(base, eh, records, cie_list, rec_cie_idx, cie_out_offs, rec_out_offs, bounds[at], bounds[at + 1], total_out, size, wide)
+        done = link_debug_frame_encode_parts(base, eh, records, cie_list, rec_cie_idx, cie_out_offs, rec_out_offs, bounds, at + 1, total_out, size, wide)
+        done += threads_mod.compiler_threads_joined(head)
+    }
+    done
+}
+
 link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> LinkFrameOut {
     ^eh: [U8]{}
     if c.eh_size > 0 { eh.try_reserve(c.eh_size + 4) !! () }
     ^errors: [String]{}
     link_emit_eh_errors(c, ^eh, ^errors, threads)
-    ^cies: [Int:LinkEhCie]{}
+    ^cie_index: [Int:Int]{}
+    ^cie_list: [LinkEhCie]{}
     ^records: [LinkEhRecord]{}
+    ^rec_cie_idx: [Int]{}
+    if c.ep_sec.len() > 64 {
+        records.try_reserve(c.ep_sec.len()) !! ()
+        rec_cie_idx.try_reserve(c.ep_sec.len()) !! ()
+    }
+    ^last_cie_at: -1
+    ^last_cie_idx: -1
     ^wide: false
     ^at: 0
     loop at + 4 <= eh.len() {
@@ -2930,80 +3365,86 @@ link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerTh
                     errors.push("an unwind CIE has no .debug_frame form")
                     return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
                 }
-                cies.add(at, cie).drop("record offsets are unique")
+                idx: cie_list.len()
+                cie_list.push(cie)
+                cie_index.add(at, idx).drop("record offsets are unique")
+                last_cie_at = at
+                last_cie_idx = idx
                 records.push(LinkEhRecord{at: at, end: end, cie_at: at, begin: 0, range: 0, instructions: 0})
+                rec_cie_idx.push(idx)
             }
             else -> {
                 cie_at: at + 4 - id
-                cie: cies.get(cie_at) ?? {
-                    errors.push("an unwind FDE names no CIE before it")
-                    return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
+                idx: if cie_at == last_cie_at {
+                    last_cie_idx
+                } else {
+                    found: cie_index.get(cie_at) ?? {
+                        errors.push("an unwind FDE names no CIE before it")
+                        return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
+                    }
+                    last_cie_at = cie_at
+                    last_cie_idx = found
+                    found
                 }
+                cie_enc: cie_list[idx].encoding
+                cie_z: cie_list[idx].z
                 ^p: at + 8
-                begin: link_eh_address(eh, ^p, cie.encoding, true)
-                range: link_eh_address(eh, ^p, cie.encoding, false)
-                if cie.z {
+                begin: link_eh_address(eh, ^p, cie_enc, true)
+                range: link_eh_address(eh, ^p, cie_enc, false)
+                if cie_z {
                     data: common.link_debug_uleb(eh, ^p)
                     p += data
                 }
                 if begin < 0 || range < 0 || begin + range > 0xffffffff { wide = true }
                 records.push(LinkEhRecord{at: at, end: end, cie_at: cie_at, begin: begin, range: range, instructions: p})
+                rec_cie_idx.push(idx)
             }
         }
         at = end
     }
     size: if wide { 8 } else { 4 }
+    rec_count: records.len()
+    ^cie_out_offs: [loop _ in 0..<cie_list.len() { 0 }]
+    ^rec_out_offs: [Int]{}
+    rec_out_offs.try_reserve(rec_count) !! ()
+    ^total_out: 0
+    loop i in 0..<rec_count {
+        rec_out_offs.push(total_out)
+        cidx: rec_cie_idx[i]
+        raw: if records[i].cie_at == records[i].at {
+            cie_out_offs[cidx] = total_out
+            12 + (cie_list[cidx].ra_at - cie_list[cidx].fields) + link_uleb_len(cie_list[cidx].ra) + (records[i].end - (records[i].at + cie_list[cidx].instructions))
+        } else {
+            8 + 2 * size + (records[i].end - records[i].instructions)
+        }
+        pad: (size - raw % size) % size
+        total_out += raw + pad
+    }
     ^out: [U8]{}
-    if eh.len() > 0 { out.try_reserve(eh.len()) !! () }
-    ^cie_out: [Int:Int]{}
-    loop record in records {
-        start: out.len()
-        common.elf64_u32(^out, 0)
-        if {
-            record.cie_at == record.at -> {
-                cie: cies.get(record.at) ?? {
-                    errors.push("an unwind CIE has no .debug_frame form")
-                    return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
+    frame_workers: if rec_count >= 1024 && total_out >= 65536 {
+        threads_mod.compiler_threads_admit(threads, rec_count - 1, rec_count - 1, 256, 0, 0)
+    } else { 1 }
+    if frame_workers > 1 && out.try_reserve(total_out) == .Ok(_) {
+        link_debug_frame_encode_one(^out, eh, records[0], cie_list, cie_out_offs, rec_cie_idx[0], size, wide)
+        first_len: out.len()
+        if first_len > 0 && total_out > first_len {
+            add_len: total_out - first_len
+            if loader.raw_scratch_region(add_len) == .Val(scratch) {
+                raw_base: scratch.address()
+                ^bounds: [Int]{}
+                loop p in 0..<(frame_workers + 1) { bounds.push(1 + ((rec_count - 1) * p).div_nonneg(frame_workers)) }
+                #Raw("`scratch` is a live `mem.Region` of `add_len` bytes; workers encode disjoint `.debug_frame` ranges before one `list_append` commit") {
+                    ^_: link_debug_frame_encode_parts(raw_base - first_len, eh, records, cie_list, rec_cie_idx, cie_out_offs, rec_out_offs, bounds, 0, total_out, size, wide)
+                    assert(loader.raw_scratch_commit<U8>(^out, raw_base, add_len))
                 }
-                common.elf64_u32(^out, 0xffffffff)
-                // Version 4, augmentation "", address size, segment selector size 0.
-                out.push(U8{4})
-                out.push(U8{0})
-                out.push(U8{size})
-                out.push(U8{0})
-                if cie.ra_at - cie.fields <= 128 {
-                    loop idx in (record.at + cie.fields)..<(record.at + cie.ra_at) { out.push(eh[idx]) }
-                } else {
-                    out.extend(eh[record.at + cie.fields..<record.at + cie.ra_at])
-                }
-                common.uleb(^out, cie.ra)
-                if record.end - (record.at + cie.instructions) <= 128 {
-                    loop idx in (record.at + cie.instructions)..<record.end { out.push(eh[idx]) }
-                } else {
-                    out.extend(eh[record.at + cie.instructions..<record.end])
-                }
-                cie_out.add(record.at, start).drop("record offsets are unique")
-            }
-            else -> {
-                common.elf64_u32(^out, cie_out.get(record.cie_at) ?? 0)
-                if {
-                    wide -> {
-                        common.elf64_u64(^out, record.begin)
-                        common.elf64_u64(^out, record.range)
-                    }
-                    else -> {
-                        common.elf64_u32(^out, record.begin)
-                        common.elf64_u32(^out, record.range)
-                    }
-                }
-                if record.end - record.instructions <= 128 {
-                    loop idx in record.instructions..<record.end { out.push(eh[idx]) }
-                } else {
-                    out.extend(eh[record.instructions..<record.end])
-                }
+                return LinkFrameOut{bytes: ^^out, errors: ^^errors}
             }
         }
-        link_frame_finish(^out, start, size)
+    }
+    if total_out > out.len() { out.try_reserve(total_out - out.len()) !! () }
+    start_rec: if out.len() > 0 { 1 } else { 0 }
+    loop i in start_rec..<rec_count {
+        link_debug_frame_encode_one(^out, eh, records[i], cie_list, cie_out_offs, rec_cie_idx[i], size, wide)
     }
     LinkFrameOut{bytes: ^^out, errors: ^^errors}
 }
@@ -3046,29 +3487,381 @@ link_file_offset: fn(c: common.LinkContext, l: common.LinkLayout, class: Int, ad
     address - c.base - (if class >= common.LINK_TDATA { l.rw_shift } else { 0 })
 }
 
+// Maximum bytes per scatter slice so large single buffers (`.rodata`, `.symtab`,
+// `.text` chunks) split evenly across all workers.
+priv LINK_SCATTER_SLICE: 2097152
+
+// Disjoint write descriptor into a pre-reserved output buffer:
+// kind 0 = fill `len` bytes with `arg0`
+// kind 1 = copy `src_off..<src_off + len` from `pieces.chunks[arg0][arg1]`
+// kind 2 = copy `src_off..<src_off + len` from `pieces.bytes[arg0]`
+// kind 3 = copy `src_off..<src_off + len` from `extras[arg0]`
+// kind 4 = copy `src_off..<src_off + len` from `c.bufs[arg0]`
+// kind 5 = emit passthrough row `arg0` via `link_emit_section` and copy to `dst`
+priv LinkScatterOp: struct {
+    dst: Int,
+    len: Int,
+    kind: Int,
+    arg0: Int,
+    arg1: Int,
+    src_off: Int,
+}
+
+priv link_scatter_push: fn(ops: ^[LinkScatterOp], dst: Int, len: Int, kind: Int, arg0: Int, arg1: Int, src_off: Int) {
+    if len <= 0 { return }
+    if kind == 5 || len <= LINK_SCATTER_SLICE {
+        ops.push(LinkScatterOp{dst: dst, len: len, kind: kind, arg0: arg0, arg1: arg1, src_off: src_off})
+        return
+    }
+    ^off: 0
+    loop off < len {
+        take: if len - off < LINK_SCATTER_SLICE { len - off } else { LINK_SCATTER_SLICE }
+        ops.push(LinkScatterOp{dst: dst + off, len: take, kind: kind, arg0: arg0, arg1: arg1, src_off: if kind == 0 { 0 } else { src_off + off }})
+        off += take
+    }
+}
+
+priv link_scatter_range: fn(base: Int, c: common.LinkContext, pieces: common.LinkPieces, extras: [[U8]], ops: [LinkScatterOp], start: Int, end: Int) -[Raw]> [String] {
+    ^errors: [String]{}
+    loop i in start..<end {
+        kind: ops[i].kind
+        dst: ops[i].dst
+        len: ops[i].len
+        arg0: ops[i].arg0
+        arg1: ops[i].arg1
+        src_off: ops[i].src_off
+        if kind == {
+            0 -> loader.raw_u8_fill(base, dst, U8{arg0}, len)
+            1 -> loader.raw_u8_copy(base, dst, pieces.chunks[arg0][arg1], src_off, len)
+            2 -> loader.raw_u8_copy(base, dst, pieces.bytes[arg0], src_off, len)
+            3 -> loader.raw_u8_copy(base, dst, extras[arg0], src_off, len)
+            4 -> loader.raw_u8_copy(base, dst, c.bufs[arg0], src_off, len)
+            else -> {
+                ^tmp: [U8]{}
+                tmp.try_reserve(len) !! ()
+                ^row_errs: [String]{}
+                link_emit_section(c, ^row_errs, ^tmp, arg0)
+                if tmp.len() > 0 { loader.raw_u8_copy(base, dst, tmp, 0, tmp.len()) }
+                if row_errs.len() > 0 { errors.extend(^^row_errs) }
+            }
+        }
+    }
+    errors
+}
+
+priv link_scatter_parts: fn(base: Int, c: common.LinkContext, pieces: common.LinkPieces, extras: [[U8]], ops: [LinkScatterOp], bounds: [Int], at: Int) -[Raw]> [String] {
+    last: bounds.len() - 2
+    if at > last { return [String]{} }
+    if at == last {
+        return link_scatter_range(base, c, pieces, extras, ops, bounds[at], bounds[at + 1])
+    }
+    ^out: [String]{}
+    link_scatter_threads: #Task(.Group) {
+        head: #Task link_scatter_range(base, c, pieces, extras, ops, bounds[at], bounds[at + 1])
+        rest: link_scatter_parts(base, c, pieces, extras, ops, bounds, at + 1)
+        first: threads_mod.compiler_threads_joined(head)
+        if first.len() > 0 { out.extend(^^first) }
+        if rest.len() > 0 { out.extend(^^rest) }
+    }
+    out
+}
+
+priv link_scatter_extras_range: fn(base: Int, extras: [[U8]], ops: [LinkScatterOp], start: Int, end: Int) -[Raw]> Int {
+    ^copied: 0
+    loop i in start..<end {
+        kind: ops[i].kind
+        dst: ops[i].dst
+        len: ops[i].len
+        arg0: ops[i].arg0
+        src_off: ops[i].src_off
+        if kind == 0 {
+            loader.raw_u8_fill(base, dst, U8{arg0}, len)
+        } else {
+            loader.raw_u8_copy(base, dst, extras[arg0], src_off, len)
+        }
+        copied += len
+    }
+    copied
+}
+
+priv link_scatter_extras_parts: fn(base: Int, extras: [[U8]], ops: [LinkScatterOp], bounds: [Int], at: Int) -[Raw]> Int {
+    last: bounds.len() - 2
+    if at > last { return 0 }
+    if at == last {
+        return link_scatter_extras_range(base, extras, ops, bounds[at], bounds[at + 1])
+    }
+    ^done: 0
+    link_scatter_extras_threads: #Task(.Group) {
+        head: #Task link_scatter_extras_range(base, extras, ops, bounds[at], bounds[at + 1])
+        done = link_scatter_extras_parts(base, extras, ops, bounds, at + 1)
+        done += threads_mod.compiler_threads_joined(head)
+    }
+    done
+}
+
+// Plans one live row at `target_off` with padding `fill`. Returns false on any
+// non-monotonic offset or pre-existing row error so callers fall back cleanly
+// to the serial path with exact diagnostic ordering.
+priv link_plan_row_scatter: fn(c: common.LinkContext, pieces: common.LinkPieces, row: Int, target_off: Int, fill: Int, cursor: ^Int, ops: ^[LinkScatterOp]) -> Bool {
+    if target_off < cursor { return false }
+    if target_off > cursor {
+        link_scatter_push(^ops, cursor, target_off - cursor, 0, fill, 0, 0)
+        cursor = target_off
+    }
+    if pieces.bytes.len() == 0 || common.link_row_passthrough(c, row) {
+        s: c.live_secs[row]
+        obj: common.link_obj_of(c, s)
+        size: common.link_sec_size(c, obj, s)
+        if size == 0 { return true }
+        is_direct_pieces: obj == 0 && s > 0 && c.direct.len() > 0 && c.direct[s - 1].pieces.len() > 0
+        if c.rela[s] < 0 && !is_direct_pieces {
+            b: link_sec_buf(c, obj, s)
+            src_off: common.link_sec_offset(c, obj, s)
+            link_scatter_push(^ops, cursor, size, 4, b, 0, src_off)
+        } else {
+            link_scatter_push(^ops, cursor, size, 5, row, 0, 0)
+        }
+        cursor += size
+        return true
+    }
+    if pieces.errors[row].len() > 0 { return false }
+    if pieces.chunks[row].len() > 0 {
+        loop k in 0..<pieces.chunks[row].len() {
+            n: pieces.chunks[row][k].len()
+            if n > 0 {
+                link_scatter_push(^ops, cursor, n, 1, row, k, 0)
+                cursor += n
+            }
+        }
+    } else {
+        n: pieces.bytes[row].len()
+        if n > 0 {
+            link_scatter_push(^ops, cursor, n, 2, row, 0, 0)
+            cursor += n
+        }
+    }
+    true
+}
+
+priv link_execute_scatter: fn(out: ^[U8], start_len: Int, final_len: Int, headroom: Int, c: common.LinkContext, pieces: common.LinkPieces, extras: [[U8]], ops: [LinkScatterOp], threads: threads_mod.CompilerThreads, errors: ^[String]) -> Bool {
+    add_len: final_len - start_len
+    if add_len <= 0 { return true }
+    if out.len() != start_len || start_len <= 0 || ops.len() < 2 { return false }
+    workers: threads_mod.compiler_threads_admit(threads, add_len, add_len, 262144, 0, 0)
+    if workers <= 1 { return false }
+    need: add_len + (if headroom > 0 { headroom } else { 0 })
+    out.try_reserve(need) !! return false
+    ways: if ops.len() < workers { ops.len() } else { workers }
+    ^weights: [Int]{}
+    weights.try_reserve(ops.len()) !! ()
+    loop i in 0..<ops.len() {
+        w: ops[i].len >> 6
+        weights.push(if w < 1 { 1 } else { w })
+    }
+    scratch: loader.raw_scratch_region(add_len) ?? return false
+    raw_base: scratch.address()
+    bounds: threads_mod.compiler_threads_partition(weights, ways)
+    ^scatter_errors: [String]{}
+    #Raw("`scratch` is a live `mem.Region` of `add_len` bytes; `ops` covers `[start_len..final_len)` in disjoint ranges written in parallel before one `list_append` commit") {
+        scatter_errors = link_scatter_parts(raw_base - start_len, c, pieces, extras, ops, bounds, 0)
+        assert(loader.raw_scratch_commit<U8>(^out, raw_base, add_len))
+    }
+    if scatter_errors.len() > 0 { errors.extend(^^scatter_errors) }
+    true
+}
+
+priv link_execute_scatter_extras: fn(out: ^[U8], start_len: Int, final_len: Int, reserve_total: Int, extras: [[U8]], ops: [LinkScatterOp], threads: threads_mod.CompilerThreads) -> Bool {
+    add_len: final_len - start_len
+    if add_len <= 0 { return true }
+    if out.len() != start_len || start_len <= 0 || ops.len() < 2 { return false }
+    workers: threads_mod.compiler_threads_admit(threads, add_len, add_len, 262144, 0, 0)
+    if workers <= 1 { return false }
+    need: if reserve_total > final_len { reserve_total - start_len } else { add_len }
+    out.try_reserve(need) !! return false
+    ways: if ops.len() < workers { ops.len() } else { workers }
+    ^weights: [Int]{}
+    weights.try_reserve(ops.len()) !! ()
+    loop i in 0..<ops.len() {
+        w: ops[i].len >> 6
+        weights.push(if w < 1 { 1 } else { w })
+    }
+    scratch: loader.raw_scratch_region(add_len) ?? return false
+    raw_base: scratch.address()
+    bounds: threads_mod.compiler_threads_partition(weights, ways)
+    #Raw("`scratch` is a live `mem.Region` of `add_len` bytes; `ops` covers `[start_len..final_len)` in disjoint ranges written in parallel before one `list_append` commit") {
+        ^_: link_scatter_extras_parts(raw_base - start_len, extras, ops, bounds, 0)
+        assert(loader.raw_scratch_commit<U8>(^out, raw_base, add_len))
+    }
+    true
+}
+
+priv link_write_contents_parallel: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLayout, origin: Int, pieces: common.LinkPieces, errors: ^[String], threads: threads_mod.CompilerThreads) -> Bool {
+    if out.len() <= 0 || threads_mod.compiler_threads_limit(threads) <= 1 { return false }
+    est_end: if l.has_rw { l.file_end - origin - l.rw_shift } else { l.r_end - origin }
+    if est_end - out.len() < 262144 { return false }
+    start_len: out.len()
+    ^cursor: start_len
+    ^ops: [LinkScatterOp]{}
+    ^extras: [[U8]]{}
+    ^eh_errors: [String]{}
+    ^ok: true
+    loop class in link_file_classes() {
+        if !ok { break }
+        if class == common.LINK_EH {
+            if !c.eh_debug {
+                eh_off: c.eh_start - origin
+                if eh_off < cursor {
+                    ok = false
+                    break
+                }
+                if eh_off > cursor {
+                    link_scatter_push(^ops, cursor, eh_off - cursor, 0, 0, 0, 0)
+                    cursor = eh_off
+                }
+                count: c.ep_sec.len()
+                eh_workers: threads_mod.compiler_threads_admit(threads, count, count, 256, 0, 0)
+                if eh_workers > 1 {
+                    ^bounds: [Int]{}
+                    loop p in 0..<(eh_workers + 1) { bounds.push((count * p).div_nonneg(eh_workers)) }
+                    ^chunks: link_emit_eh_parts(c, bounds, 0)
+                    chunks.reverse()
+                    loop chunks.len() > 0 {
+                        ^chunk: chunks.pop() ?? break
+                        if chunk.errors.len() > 0 {
+                            chunk_errs: replace(^chunk.errors, [String]{})
+                            eh_errors.extend(^^chunk_errs)
+                        }
+                        clen: chunk.bytes.len()
+                        if clen > 0 {
+                            idx: extras.len()
+                            extras.push(replace(^chunk.bytes, [U8]{}))
+                            link_scatter_push(^ops, cursor, clen, 3, idx, 0, 0)
+                            cursor += clen
+                        }
+                    }
+                    link_scatter_push(^ops, cursor, 4, 0, 0, 0, 0)
+                    cursor += 4
+                } else {
+                    ^eh_buf: [U8]{}
+                    if c.eh_size > 0 { eh_buf.try_reserve(c.eh_size) !! () }
+                    link_emit_eh_errors(c, ^eh_buf, ^eh_errors, threads_mod.compiler_threads_single())
+                    elen: eh_buf.len()
+                    if elen > 0 {
+                        idx: extras.len()
+                        extras.push(^^eh_buf)
+                        link_scatter_push(^ops, cursor, elen, 3, idx, 0, 0)
+                        cursor += elen
+                    }
+                }
+                if eh_errors.len() > 0 {
+                    ok = false
+                    break
+                }
+            }
+            skip
+        }
+        if class == common.LINK_TEXT && l.packed { skip }
+        shift: if class >= common.LINK_TDATA { l.rw_shift } else { 0 }
+        fill: if class == common.LINK_TEXT { 0xcc } else { 0 }
+        loop row in l.order[class] {
+            if !link_plan_row_scatter(c, pieces, row, c.live_addr[row] - origin - shift, fill, ^cursor, ^ops) {
+                ok = false
+                break
+            }
+        }
+        if !ok { break }
+        if class == common.LINK_RELRO {
+            got_off: c.got_start - origin - shift
+            if got_off < cursor {
+                ok = false
+                break
+            }
+            if got_off > cursor {
+                link_scatter_push(^ops, cursor, got_off - cursor, 0, 0, 0, 0)
+                cursor = got_off
+            }
+            if c.got_keys.len() > 0 {
+                ^got_buf: [U8]{}
+                got_buf.try_reserve(8 * c.got_keys.len()) !! ()
+                loop key in c.got_keys {
+                    value: if key >= 0 { common.link_global_addr(c, key) } else { link_got_local(c, -1 - key) }
+                    common.elf64_u64(^got_buf, value)
+                }
+                glen: got_buf.len()
+                idx: extras.len()
+                extras.push(^^got_buf)
+                link_scatter_push(^ops, cursor, glen, 3, idx, 0, 0)
+                cursor += glen
+            }
+        }
+    }
+    if ok && l.has_rw {
+        rw_end: l.file_end - origin - l.rw_shift
+        if rw_end < cursor {
+            ok = false
+        } else if rw_end > cursor {
+            link_scatter_push(^ops, cursor, rw_end - cursor, 0, 0, 0, 0)
+            cursor = rw_end
+        }
+    }
+    if !ok { return false }
+    if !link_execute_scatter(^out, start_len, cursor, 0, c, pieces, extras, ops, threads, ^errors) {
+        return false
+    }
+    if extras.len() > 0 && cursor - start_len >= 2097152 {
+        drop_extras: #Task ^^extras { extras.len() }
+        drop_extras.detach()
+    }
+    true
+}
+
 // A packed layout's code, appended to the finished rest of the image
 // `image` from the next page, its program and section headers pointed at
 // it; its padding is int3, and nothing follows it. The zone-only code's
 // segment (LinkLayout.cold_start) keeps its bytes' offsets from the rest's
 // as in memory, so the one `.text` section still holds all the code and
 // the page between them is int3 in the file.
-link_write_code_read: fn(c: common.LinkContext, image: ^[U8], l: common.LinkLayout, pieces: ^common.LinkPieces, errors: ^[String]) {
+link_write_code_read: fn(c: common.LinkContext, image: ^[U8], l: common.LinkLayout, pieces: ^common.LinkPieces, errors: ^[String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     if !l.packed {
         return
     }
     at: common.link_align(image.len(), common.LINK_PAGE)
-    if l.text_end > l.text_start {
+    ^done_parallel: false
+    if l.text_end - l.text_start >= 262144 && image.len() > 0 && threads_mod.compiler_threads_limit(threads) > 1 {
         want: at + l.text_end - l.text_start
-        // Reserve headroom for trailing command record and plugin ELF parts
-        // (Host.jet / ELF.jet x64_executable_append_parts) so appending them
-        // never reallocates and copies a 200-318 MB image.
         headroom: if want > 1048576 { 4194304 } else { 65536 }
-        if want + headroom > image.len() { image.try_reserve(want + headroom - image.len()) !! () }
+        start_len: image.len()
+        ^cursor: start_len
+        ^ops: [LinkScatterOp]{}
+        if at > cursor {
+            link_scatter_push(^ops, cursor, at - cursor, 0, 0, 0, 0)
+            cursor = at
+        }
+        ^ok: true
+        loop row in l.order[common.LINK_TEXT] {
+            if !link_plan_row_scatter(c, pieces, row, at + c.live_addr[row] - l.text_start, 0xcc, ^cursor, ^ops) {
+                ok = false
+                break
+            }
+        }
+        if ok && link_execute_scatter(^image, start_len, cursor, headroom, c, pieces, [[U8]]{}, ops, threads, ^errors) {
+            done_parallel = true
+        }
     }
-    common.link_pad_to(^image, at, 0)
-    loop row in l.order[common.LINK_TEXT] {
-        common.link_pad_to(^image, at + c.live_addr[row] - l.text_start, 0xcc)
-        common.link_place_row_errors(c, ^image, ^pieces, row, ^errors)
+    if !done_parallel {
+        if l.text_end > l.text_start {
+            want: at + l.text_end - l.text_start
+            // Reserve headroom for trailing command record and plugin ELF parts
+            // (Host.jet / ELF.jet x64_executable_append_parts) so appending them
+            // never reallocates and copies a 200-318 MB image.
+            headroom: if want > 1048576 { 4194304 } else { 65536 }
+            if want + headroom > image.len() { image.try_reserve(want + headroom - image.len()) !! () }
+        }
+        common.link_pad_to(^image, at, 0)
+        loop row in l.order[common.LINK_TEXT] {
+            common.link_pad_to(^image, at + c.live_addr[row] - l.text_start, 0xcc)
+            common.link_place_row_errors(c, ^image, ^pieces, row, ^errors)
+        }
     }
     // p_offset of the second program header, the code's, and of the
     // third, the zone-only code's when it has a segment.
@@ -3102,7 +3895,7 @@ link_write_code: fn(c: ^common.LinkContext, image: ^[U8], l: common.LinkLayout, 
 link_place_row: fn(c: ^common.LinkContext, out: ^[U8], pieces: ^common.LinkPieces, row: Int) {
     ^errors: [String]{}
     common.link_place_row_errors(c, ^out, ^pieces, row, ^errors)
-    c.errors.extend(errors)
+    if errors.len() > 0 { c.errors.extend(^^errors) }
 }
 
 // Fewest weight units (a row, each of its relocations and each 64 bytes
@@ -3204,9 +3997,11 @@ link_section_split: fn(c: common.LinkContext, row: Int, parts: Int) -> [LinkSect
     if size < 65536 && count < 2048 { return [LinkSectionSlice]{} }
     ^slices: [LinkSectionSlice]{}
     if count == 0 {
-        loop p in 0..<parts {
-            start: (size * p).div_nonneg(parts)
-            end: (size * (p + 1)).div_nonneg(parts)
+        n_slices: if size >= parts * 1048576 { parts * 4 } else if size >= parts * 262144 { parts * 2 } else { parts }
+        slices.try_reserve(n_slices) !! ()
+        loop p in 0..<n_slices {
+            start: (size * p).div_nonneg(n_slices)
+            end: (size * (p + 1)).div_nonneg(n_slices)
             slices.push(LinkSectionSlice{row: row, byte_start: start, byte_end: end, rel_start: 0, rel_end: 0})
         }
         return slices
@@ -3219,9 +4014,9 @@ link_section_split: fn(c: common.LinkContext, row: Int, parts: Int) -> [LinkSect
     lanes: if wanted < parts { wanted } else { parts }
     grain: 1 + (count - 1).div_nonneg(parts * 4)
     extents: link_slice_extents(c, row, rb, table, size, count, lanes, grain, 0)
-    loop extent in extents {
-        if extent.byte_start < 0 { return [LinkSectionSlice]{} }
-        ^run: extent.copy()
+    loop ei in 0..<extents.len() {
+        if extents[ei].byte_start < 0 { return [LinkSectionSlice]{} }
+        ^run: extents[ei]
         loop slices.len() > 0 && slices[slices.len() - 1].byte_end > run.byte_start {
             prev: slices.pop() ?? break
             if prev.byte_start < run.byte_start { run.byte_start = prev.byte_start }
@@ -3232,7 +4027,8 @@ link_section_split: fn(c: common.LinkContext, row: Int, parts: Int) -> [LinkSect
     }
     // Cut large untouched gaps independently. Small gaps stay attached to
     // a neighbour, so every byte and every relocation appears exactly once.
-    stride: 1 + size.div_nonneg(parts)
+    gap_stride: size.div_nonneg(parts * 2)
+    stride: if gap_stride > 65536 { gap_stride } else { 65536 }
     ^out: [LinkSectionSlice]{}
     ^cursor: 0
     loop i in 0..<slices.len() {
@@ -3269,36 +4065,91 @@ link_emit_slice: fn(c: common.LinkContext, slice: LinkSectionSlice, errors: ^[St
     // Both ELF and direct RELAs repeat section and runtime symbols. Cache
     // resolved targets per slice, never the addend or place of a use.
     global_base: if obj == 0 && !c.program_globals.is_empty() { c.obj_first_global[0] } else { -1 }
+    pt_len: c.program_targets.len()
+    pg_len: c.program_globals.len()
     ^symbols: [Int]{}
     ^targets: [Int]{}
+    if dslot >= 0 && base < 0 && obj == 0 {
+        loop k in slice.rel_start..<slice.rel_end {
+            rel_at: c.direct[dslot].relas[k].at
+            rel_symbol: c.direct[dslot].relas[k].symbol
+            rel_kind: c.direct[dslot].relas[k].kind
+            rel_addend: c.direct[dslot].relas[k].addend
+            off: rel_at & 0xffffffff
+            if rel_symbol >= 0 && (rel_kind == common.LINK_R_PC32 || rel_kind == common.LINK_R_PLT32 || rel_kind == common.LINK_R_64) {
+                target: if rel_symbol < pt_len {
+                    c.program_targets[rel_symbol]
+                } else if global_base >= 0 && rel_symbol >= global_base && rel_symbol - global_base < pg_len {
+                    c.program_globals[rel_symbol - global_base]
+                } else {
+                    if symbols.is_empty() {
+                        symbols = [loop _ in 0..<512 { -1 }]
+                        targets = [loop _ in 0..<512 { 0 }]
+                    }
+                    index: rel_symbol & 511
+                    if symbols[index] != rel_symbol {
+                        symbols[index] = rel_symbol
+                        targets[index] = link_target_addr(c, obj, rel_symbol)
+                    }
+                    targets[index]
+                }
+                value: target + rel_addend
+                pos: off - slice.byte_start
+                if rel_kind == common.LINK_R_64 {
+                    common.link_put64(^out, pos, value)
+                } else {
+                    diff: value - (address + off)
+                    if common.link_fits32(diff) {
+                        common.link_put32(^out, pos, diff)
+                    } else {
+                        link_reloc32(c, ^errors, ^out, s, off, pos, rel_kind, diff)
+                    }
+                }
+            } else {
+                rel: common.X64ObjectRela{at: rel_at, symbol: rel_symbol, kind: rel_kind, addend: rel_addend}
+                ^_: link_apply(c, ^errors, ^out, obj, s, rel, off, -1, off - slice.byte_start, address + off)
+            }
+        }
+        return out
+    }
     loop k in slice.rel_start..<slice.rel_end {
-        rel: if dslot >= 0 { c.direct[dslot].relas[k].copy() } else { link_rela_row(c, rb, table, k) }
-        off: rel.at & 0xffffffff
+        rel_at: if dslot >= 0 { c.direct[dslot].relas[k].at } else { common.link_u64(c.bufs, rb, table + common.ELF64_RELA_SIZE * k) }
+        rel_symbol: if dslot >= 0 { c.direct[dslot].relas[k].symbol } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 12) }
+        rel_kind: if dslot >= 0 { c.direct[dslot].relas[k].kind } else { common.link_u32(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 8) }
+        rel_addend: if dslot >= 0 { c.direct[dslot].relas[k].addend } else { common.link_s64(c.bufs, rb, table + common.ELF64_RELA_SIZE * k + 16) }
+        off: rel_at & 0xffffffff
         slot: if base < 0 { -1 } else { c.rel_slot[base + k] }
-        if slot < 0 && rel.symbol >= 0 && (rel.kind == common.LINK_R_PC32 || rel.kind == common.LINK_R_PLT32 || rel.kind == common.LINK_R_64) {
-            target: if obj == 0 && rel.symbol < c.program_targets.len() {
-                c.program_targets[rel.symbol]
-            } else if global_base >= 0 && rel.symbol >= global_base && rel.symbol - global_base < c.program_globals.len() {
-                c.program_globals[rel.symbol - global_base]
+        if slot < 0 && rel_symbol >= 0 && (rel_kind == common.LINK_R_PC32 || rel_kind == common.LINK_R_PLT32 || rel_kind == common.LINK_R_64) {
+            target: if obj == 0 && rel_symbol < pt_len {
+                c.program_targets[rel_symbol]
+            } else if global_base >= 0 && rel_symbol >= global_base && rel_symbol - global_base < pg_len {
+                c.program_globals[rel_symbol - global_base]
             } else {
                 if symbols.is_empty() {
-                    symbols = [loop _ in 0..<64 { -1 }]
-                    targets = [loop _ in 0..<64 { 0 }]
+                    symbols = [loop _ in 0..<512 { -1 }]
+                    targets = [loop _ in 0..<512 { 0 }]
                 }
-                index: rel.symbol & 63
-                if symbols[index] != rel.symbol {
-                    symbols[index] = rel.symbol
-                    targets[index] = link_target_addr(c, obj, rel.symbol)
+                index: rel_symbol & 511
+                if symbols[index] != rel_symbol {
+                    symbols[index] = rel_symbol
+                    targets[index] = link_target_addr(c, obj, rel_symbol)
                 }
                 targets[index]
             }
-            value: target + rel.addend
-            if rel.kind == common.LINK_R_64 {
-                common.link_put64(^out, off - slice.byte_start, value)
+            value: target + rel_addend
+            pos: off - slice.byte_start
+            if rel_kind == common.LINK_R_64 {
+                common.link_put64(^out, pos, value)
             } else {
-                link_reloc32(c, ^errors, ^out, s, off, off - slice.byte_start, rel.kind, value - (address + off))
+                diff: value - (address + off)
+                if common.link_fits32(diff) {
+                    common.link_put32(^out, pos, diff)
+                } else {
+                    link_reloc32(c, ^errors, ^out, s, off, pos, rel_kind, diff)
+                }
             }
         } else {
+            rel: common.X64ObjectRela{at: rel_at, symbol: rel_symbol, kind: rel_kind, addend: rel_addend}
             ^_: link_apply(c, ^errors, ^out, obj, s, rel, off, slot, off - slice.byte_start, address + off)
         }
     }
@@ -3400,16 +4251,19 @@ priv link_emit_worker: fn(c: common.LinkContext, slices: [LinkSectionSlice], row
     done
 }
 
-priv link_emit_steal_spawn: fn(c: common.LinkContext, slices: [LinkSectionSlice], rows: [Int], jobs: [LinkEmitJob], queue: LinkEmitQueue, workers: Int, out: ^[LinkEmitJobDone]) {
-    if workers <= 1 {
-        out.extend(link_emit_worker(c, slices, rows, jobs, queue))
-        return
-    }
+priv link_emit_steal_parts: fn(c: common.LinkContext, slices: [LinkSectionSlice], rows: [Int], jobs: [LinkEmitJob], queue: LinkEmitQueue, workers: Int) -> [LinkEmitJobDone] {
+    if workers <= 1 { return link_emit_worker(c, slices, rows, jobs, queue) }
+    left: workers >> 1
+    right: workers - left
+    ^done: [LinkEmitJobDone]{}
     link_steal_group: #Task(.Group) {
-        head: #Task link_emit_worker(c, slices, rows, jobs, queue)
-        link_emit_steal_spawn(c, slices, rows, jobs, queue, workers - 1, ^out)
-        out.extend(threads_mod.compiler_threads_joined(head))
+        head: #Task link_emit_steal_parts(c, slices, rows, jobs, queue, left)
+        rest: link_emit_steal_parts(c, slices, rows, jobs, queue, right)
+        first: threads_mod.compiler_threads_joined(head)
+        done = ^^first
+        done.extend(^^rest)
     }
+    done
 }
 
 priv LinkEmitBoth: struct {
@@ -3458,8 +4312,8 @@ link_emit_part: fn(c: common.LinkContext, rows: [Int], start: Int, end: Int) -> 
         ^piece: [U8]{}
         ^errors: [String]{}
         link_emit_section(c, ^errors, ^piece, rows[index])
-        bytes.push(piece)
-        reports.push(errors)
+        bytes.push(^^piece)
+        reports.push(^^errors)
     }
     LinkEmitPart{bytes: ^^bytes, errors: ^^reports}
 }
@@ -3502,24 +4356,110 @@ LinkLocalSymPart: struct {
 
 link_local_syms_range: fn(c: common.LinkContext, class_headers: [Int], obj: Int, start: Int, end: Int) -> LinkLocalSymPart {
     sym_b: c.obj_symtab_buf[obj]
+    sym_base: c.obj_symtab[obj]
     str_b: c.obj_strtab_buf[obj]
+    str_base: c.obj_strtab[obj]
+    str_len: c.bufs[str_b].len()
+    sym_first: c.obj_first_symbol[obj]
     ^symtab: [U8]{}
     ^strtab: [U8]{}
     span: end - start
-    if span > 64 {
-        symtab.try_reserve(span * 24) !! ()
-        strtab.try_reserve(span * 24) !! ()
-    }
+    if span > 64 { symtab.try_reserve(span * 24) !! () }
+    ^last_s: -2
+    ^last_header: -1
+    ^last_sec_addr: 0
+    // Coalesce contiguous NUL-terminated names in `c.bufs[str_b]` (the common
+    // case for program.o) so each worker copies `.strtab` in one bulk extend.
+    ^run_start: -1
+    ^run_end: -1
     loop k in start..<end {
-        at: common.link_sym_at(c, obj, k)
-        info: common.link_u8(c.bufs, sym_b, at + 4)
+        at: sym_base + 24 * k
+        info: Int{c.bufs[sym_b][at + 4]}
         if (info & 15) != 1 && (info & 15) != 2 { skip }
-        name_offset: common.link_u32(c.bufs, sym_b, at)
+        name_offset: Int{c.bufs[sym_b][at]} + (Int{c.bufs[sym_b][at + 1]} << 8) + (Int{c.bufs[sym_b][at + 2]} << 16) + (Int{c.bufs[sym_b][at + 3]} << 24)
         if name_offset == 0 { skip }
-        s: common.link_sym_shndx(c, obj, k)
-        header: common.link_symbol_header(c, class_headers, s)
-        if header < 0 { skip }
-        common.link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, common.link_sec_addr(c, s) + common.link_u64(c.bufs, sym_b, at + 8), common.link_u64(c.bufs, sym_b, at + 16))
+        s: c.sym_global[sym_first + k]
+        if s != last_s {
+            last_s = s
+            last_header = common.link_symbol_header(c, class_headers, s)
+            last_sec_addr = if last_header >= 0 { common.link_sec_addr(c, s) } else { 0 }
+        }
+        if last_header < 0 { skip }
+        name_at: str_base + name_offset
+        ^i: name_at
+        loop i < str_len && c.bufs[str_b][i] != (U8{0}) { i += 1 }
+        ^name_field: 0
+        if i < str_len {
+            if run_start < 0 {
+                run_start = name_at
+                run_end = i + 1
+                name_field = strtab.len()
+            } else if name_at == run_end {
+                name_field = strtab.len() + (name_at - run_start)
+                run_end = i + 1
+            } else {
+                if run_end - run_start <= 128 {
+                    loop j in run_start..<run_end { strtab.push(c.bufs[str_b][j]) }
+                } else {
+                    strtab.extend(c.bufs[str_b][run_start..<run_end])
+                }
+                run_start = name_at
+                run_end = i + 1
+                name_field = strtab.len()
+            }
+        } else {
+            if run_start >= 0 {
+                if run_end - run_start <= 128 {
+                    loop j in run_start..<run_end { strtab.push(c.bufs[str_b][j]) }
+                } else {
+                    strtab.extend(c.bufs[str_b][run_start..<run_end])
+                }
+                run_start = -1
+                run_end = -1
+            }
+            name_field = strtab.len()
+            if i > name_at {
+                if i - name_at <= 128 {
+                    loop j in name_at..<i { strtab.push(c.bufs[str_b][j]) }
+                } else {
+                    strtab.extend(c.bufs[str_b][name_at..<i])
+                }
+            }
+            strtab.push(U8{0})
+        }
+        value: last_sec_addr + common.link_u64(c.bufs, sym_b, at + 8)
+        size: common.link_u64(c.bufs, sym_b, at + 16)
+        symtab.push(U8{name_field & 255})
+        symtab.push(U8{(name_field >> 8) & 255})
+        symtab.push(U8{(name_field >> 16) & 255})
+        symtab.push(U8{(name_field >> 24) & 255})
+        symtab.push(U8{info})
+        symtab.push(U8{0})
+        symtab.push(U8{last_header & 255})
+        symtab.push(U8{(last_header >> 8) & 255})
+        symtab.push(U8{value & 255})
+        symtab.push(U8{(value >> 8) & 255})
+        symtab.push(U8{(value >> 16) & 255})
+        symtab.push(U8{(value >> 24) & 255})
+        symtab.push(U8{(value >> 32) & 255})
+        symtab.push(U8{(value >> 40) & 255})
+        symtab.push(U8{(value >> 48) & 255})
+        symtab.push(U8{(value >> 56) & 255})
+        symtab.push(U8{size & 255})
+        symtab.push(U8{(size >> 8) & 255})
+        symtab.push(U8{(size >> 16) & 255})
+        symtab.push(U8{(size >> 24) & 255})
+        symtab.push(U8{(size >> 32) & 255})
+        symtab.push(U8{(size >> 40) & 255})
+        symtab.push(U8{(size >> 48) & 255})
+        symtab.push(U8{(size >> 56) & 255})
+    }
+    if run_start >= 0 {
+        if run_end - run_start <= 128 {
+            loop j in run_start..<run_end { strtab.push(c.bufs[str_b][j]) }
+        } else {
+            strtab.extend(c.bufs[str_b][run_start..<run_end])
+        }
     }
     LinkLocalSymPart{symtab: ^^symtab, strtab: ^^strtab}
 }
@@ -3548,11 +4488,11 @@ LinkSymtabOut: struct {
 
 link_global_syms_range: fn(c: common.LinkContext, class_headers: [Int], start: Int, end: Int) -> LinkLocalSymPart {
     ^symtab: [U8]{}
-    ^strtab: [U8]{}
+    ^strtab_buf: ""
     span: end - start
     if span > 64 {
         symtab.try_reserve(span * 24) !! ()
-        strtab.try_reserve(span * 24) !! ()
+        strtab_buf.reserve(span * 32)
     }
     loop g in start..<end {
         if c.g_kind[g] != common.LINK_G_FILE || c.g_alias[g] >= 0 { skip }
@@ -3563,9 +4503,38 @@ link_global_syms_range: fn(c: common.LinkContext, class_headers: [Int], start: I
         if class == common.LINK_TDATA || class == common.LINK_TBSS { skip }
         bind: if c.g_weak_def[g] { 2 } else { 1 }
         kind: if class == common.LINK_TEXT { 2 } else { 1 }
-        common.link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, common.link_global_addr(c, g), c.g_size[g])
+        name_at: strtab_buf.count_bytes()
+        strtab_buf.push_str(c.g_name[g])
+        strtab_buf.push_byte(U8{0})
+        info: (bind << 4) | kind
+        value: common.link_global_addr(c, g)
+        size: c.g_size[g]
+        symtab.push(U8{name_at & 255})
+        symtab.push(U8{(name_at >> 8) & 255})
+        symtab.push(U8{(name_at >> 16) & 255})
+        symtab.push(U8{(name_at >> 24) & 255})
+        symtab.push(U8{info})
+        symtab.push(U8{0})
+        symtab.push(U8{header & 255})
+        symtab.push(U8{(header >> 8) & 255})
+        symtab.push(U8{value & 255})
+        symtab.push(U8{(value >> 8) & 255})
+        symtab.push(U8{(value >> 16) & 255})
+        symtab.push(U8{(value >> 24) & 255})
+        symtab.push(U8{(value >> 32) & 255})
+        symtab.push(U8{(value >> 40) & 255})
+        symtab.push(U8{(value >> 48) & 255})
+        symtab.push(U8{(value >> 56) & 255})
+        symtab.push(U8{size & 255})
+        symtab.push(U8{(size >> 8) & 255})
+        symtab.push(U8{(size >> 16) & 255})
+        symtab.push(U8{(size >> 24) & 255})
+        symtab.push(U8{(size >> 32) & 255})
+        symtab.push(U8{(size >> 40) & 255})
+        symtab.push(U8{(size >> 48) & 255})
+        symtab.push(U8{(size >> 56) & 255})
     }
-    LinkLocalSymPart{symtab: ^^symtab, strtab: ^^strtab}
+    LinkLocalSymPart{symtab: ^^symtab, strtab: strtab_buf.bytes()}
 }
 
 link_global_syms_parts: fn(c: common.LinkContext, class_headers: [Int], bounds: [Int], at: Int) -> [LinkLocalSymPart] {
@@ -3614,13 +4583,65 @@ priv link_rebase_sym_parts: fn(parts: ^[LinkLocalSymPart], end: Int, symtab: ^[U
     }
 }
 
+priv link_rebase_scatter_one: fn(part: ^^LinkLocalSymPart, str_rel_base: Int, sym_dst: Int, str_dst: Int) -[Raw]> Int {
+    chunk: link_rebase_sym_part(^^part, str_rel_base)
+    ^copied: 0
+    if chunk.symtab.len() > 0 {
+        loader.raw_u8_copy(sym_dst, 0, chunk.symtab, 0, chunk.symtab.len())
+        copied += chunk.symtab.len()
+    }
+    if chunk.strtab.len() > 0 {
+        loader.raw_u8_copy(str_dst, 0, chunk.strtab, 0, chunk.strtab.len())
+        copied += chunk.strtab.len()
+    }
+    copied
+}
+
+priv link_rebase_scatter_parts: fn(parts: ^[LinkLocalSymPart], sym_base: Int, str_base: Int, sym_end: Int, str_end: Int, str_rel_end: Int) -[Raw]> Int {
+    head: parts.pop() ?? return 0
+    sym_len: head.symtab.len()
+    str_len: head.strtab.len()
+    sym_off: sym_end - sym_len
+    str_off: str_end - str_len
+    str_rel: str_rel_end - str_len
+    if parts.len() == 0 {
+        return link_rebase_scatter_one(^^head, str_rel, sym_base + sym_off, str_base + str_off)
+    }
+    ^done: 0
+    link_sym_scatter_threads: #Task(.Group) {
+        task: #Task ^^head { link_rebase_scatter_one(^^head, str_rel, sym_base + sym_off, str_base + str_off) }
+        done = link_rebase_scatter_parts(^parts, sym_base, str_base, sym_off, str_off, str_rel)
+        done += threads_mod.compiler_threads_joined(task)
+    }
+    done
+}
+
 link_append_sym_parts: fn(symtab: ^[U8], strtab: ^[U8], parts: ^^[LinkLocalSymPart]) {
     ^owned: ^^parts
     ^sym_bytes: 0
     ^name_bytes: 0
-    loop part in owned {
-        sym_bytes += part.symtab.len()
-        name_bytes += part.strtab.len()
+    loop i in 0..<owned.len() {
+        sym_bytes += owned[i].symtab.len()
+        name_bytes += owned[i].strtab.len()
+    }
+    if owned.len() > 1 && sym_bytes + name_bytes >= 262144 && sym_bytes > 0 && name_bytes > 0 && symtab.len() > 0 && strtab.len() > 0 {
+        sym_ok: symtab.try_reserve(sym_bytes) == .Ok(_)
+        str_ok: strtab.try_reserve(name_bytes) == .Ok(_)
+        if sym_ok && str_ok {
+            if loader.raw_scratch_region(sym_bytes) == .Val(sym_scratch) {
+                if loader.raw_scratch_region(name_bytes) == .Val(str_scratch) {
+                    sym_raw: sym_scratch.address()
+                    str_raw: str_scratch.address()
+                    str_start: strtab.len()
+                    #Raw("`sym_scratch` and `str_scratch` are live `mem.Region` buffers of `sym_bytes` and `name_bytes` bytes; workers write disjoint ranges before `list_append` commit") {
+                        ^_: link_rebase_scatter_parts(^owned, sym_raw, str_raw, sym_bytes, name_bytes, str_start + name_bytes)
+                        assert(loader.raw_scratch_commit<U8>(^symtab, sym_raw, sym_bytes))
+                        assert(loader.raw_scratch_commit<U8>(^strtab, str_raw, name_bytes))
+                    }
+                    return
+                }
+            }
+        }
     }
     symtab.try_reserve(sym_bytes) !! ()
     strtab.try_reserve(name_bytes) !! ()
@@ -3640,17 +4661,27 @@ priv link_append_locals: fn(c: common.LinkContext, class_headers: [Int], threads
             skip
         }
         sym_b: c.obj_symtab_buf[obj]
+        sym_base: c.obj_symtab[obj]
         str_b: c.obj_strtab_buf[obj]
+        str_base: c.obj_strtab[obj]
+        sym_first: c.obj_first_symbol[obj]
+        ^last_s: -2
+        ^last_header: -1
+        ^last_sec_addr: 0
         loop k in 1..<local_end {
-            at: common.link_sym_at(c, obj, k)
-            info: common.link_u8(c.bufs, sym_b, at + 4)
+            at: sym_base + 24 * k
+            info: Int{c.bufs[sym_b][at + 4]}
             if (info & 15) != 1 && (info & 15) != 2 { skip }
-            name_offset: common.link_u32(c.bufs, sym_b, at)
+            name_offset: Int{c.bufs[sym_b][at]} + (Int{c.bufs[sym_b][at + 1]} << 8) + (Int{c.bufs[sym_b][at + 2]} << 16) + (Int{c.bufs[sym_b][at + 3]} << 24)
             if name_offset == 0 { skip }
-            s: common.link_sym_shndx(c, obj, k)
-            header: common.link_symbol_header(c, class_headers, s)
-            if header < 0 { skip }
-            common.link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, common.link_sec_addr(c, s) + common.link_u64(c.bufs, sym_b, at + 8), common.link_u64(c.bufs, sym_b, at + 16))
+            s: c.sym_global[sym_first + k]
+            if s != last_s {
+                last_s = s
+                last_header = common.link_symbol_header(c, class_headers, s)
+                last_sec_addr = if last_header >= 0 { common.link_sec_addr(c, s) } else { 0 }
+            }
+            if last_header < 0 { skip }
+            common.link_image_symbol_from_buf(c.bufs, str_b, str_base + name_offset, ^symtab, ^strtab, 0, info, last_header, last_sec_addr + common.link_u64(c.bufs, sym_b, at + 8), common.link_u64(c.bufs, sym_b, at + 16))
         }
     }
 }
@@ -3735,7 +4766,7 @@ priv LinkPreparedTail: struct {
 }
 
 priv link_prepare_sections_tail: fn(c: common.LinkContext, l: common.LinkLayout, debug_value: common.LinkDebug, pieces_in: ^^common.LinkPieces, side: Bool, threads: threads_mod.CompilerThreads) -> LinkPreparedTail {
-    ^pieces: pieces_in
+    ^pieces: ^^pieces_in
     ^headers: [common.LinkSectionHeader]{}
     ^class_headers: [Int]{}
     // Index common.LINK_CLASSES holds the `.text.cold` section header index when split.
@@ -3781,8 +4812,9 @@ priv link_prepare_sections_tail: fn(c: common.LinkContext, l: common.LinkLayout,
     ^symtab_out: LinkSymtabOut{symtab: [U8]{}, strtab: [U8]{}, first_global: 0}
     limit: threads_mod.compiler_threads_limit(threads)
     if limit > 1 && (c.eh_debug || debug_value.names.len() > 0) {
-        // Divide the tail budget once. Each child can itself fan out.
-        sym_lanes: limit.div_nonneg(2)
+        // Divide the tail budget once: DWARF pruning dominates, so give
+        // symtab a third of the lanes and leave two thirds for debug work.
+        sym_lanes: if limit >= 8 { limit.div_nonneg(3) } else { limit.div_nonneg(2) }
         sym_threads: threads_mod.compiler_threads_capped(threads, sym_lanes)
         other: threads_mod.compiler_threads_beside(threads, sym_lanes)
         section_group: #Task(.Group) {
@@ -3820,7 +4852,7 @@ priv link_prepare_sections_tail: fn(c: common.LinkContext, l: common.LinkLayout,
         symtab_out = link_build_symtab(c, class_headers, threads)
     }
     errors.extend(^^frame_errors)
-    LinkPreparedTail{headers: headers, sections: sections, frame: frame, symtab: replace(^symtab_out.symtab, [U8]{}), strtab: replace(^symtab_out.strtab, [U8]{}), first_global: symtab_out.first_global, errors: errors}
+    LinkPreparedTail{headers: ^^headers, sections: ^^sections, frame: ^^frame, symtab: replace(^symtab_out.symtab, [U8]{}), strtab: replace(^symtab_out.strtab, [U8]{}), first_global: symtab_out.first_global, errors: ^^errors}
 }
 
 // Plan the same alignments and section names as the writer. The null
@@ -3828,7 +4860,7 @@ priv link_prepare_sections_tail: fn(c: common.LinkContext, l: common.LinkLayout,
 priv link_prepared_capacity: fn(start: Int, l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool, side: Bool, prepared: LinkPreparedTail) -> Int {
     ^end: start
     ^names: 1 + ".shstrtab".count_bytes() + 1
-    loop header in prepared.headers { names += header.name.count_bytes() + 1 }
+    loop hi in 0..<prepared.headers.len() { names += prepared.headers[hi].name.count_bytes() + 1 }
     loop (group, name) in debug_value.names {
         names += name.count_bytes() + 1
         end += prepared.sections[group].len()
@@ -3849,10 +4881,147 @@ priv link_prepared_capacity: fn(start: Int, l: common.LinkLayout, debug_value: c
     end
 }
 
-priv link_append_prepared_tail: fn(out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool, side: Bool, prepared_in: ^^LinkPreparedTail) {
+priv LinkBuiltHeaders: struct {
+    bytes: [U8],
+    shoff: Int,
+}
+
+// Encodes `.shstrtab`, alignment padding to 8 bytes from file offset `origin`,
+// and the ELF64 section header table into a standalone buffer matching
+// `common.link_write_section_headers` byte for byte.
+priv link_build_section_headers_at: fn(origin: Int, headers: [common.LinkSectionHeader]) -> LinkBuiltHeaders {
+    ^shstrtab: [U8]{U8{0}}
+    ^name_offsets: [Int]{}
+    name_offsets.try_reserve(headers.len()) !! ()
+    loop hi in 0..<headers.len() { name_offsets.push(common.elf64_string(^shstrtab, headers[hi].name)) }
+    names_offset: common.elf64_string(^shstrtab, ".shstrtab")
+    shstrtab_at: origin
+    shstrtab_len: shstrtab.len()
+    pad: (8 - ((origin + shstrtab_len) & 7)) & 7
+    shoff: origin + shstrtab_len + pad
+    ^bytes: [U8]{}
+    bytes.try_reserve(shstrtab_len + pad + 64 * (headers.len() + 2)) !! ()
+    bytes.extend(^^shstrtab)
+    loop _ in 0..<pad { bytes.push(U8{0}) }
+    loop _ in 0..<64 { bytes.push(U8{0}) }
+    loop index in 0..<headers.len() {
+        common.elf64_u32(^bytes, name_offsets[index])
+        common.elf64_u32(^bytes, headers[index].kind)
+        common.elf64_u64(^bytes, headers[index].flags)
+        common.elf64_u64(^bytes, headers[index].addr)
+        common.elf64_u64(^bytes, headers[index].offset)
+        common.elf64_u64(^bytes, headers[index].size)
+        common.elf64_u32(^bytes, headers[index].link)
+        common.elf64_u32(^bytes, headers[index].info)
+        common.elf64_u64(^bytes, headers[index].align)
+        common.elf64_u64(^bytes, headers[index].entry_size)
+    }
+    common.elf64_section_header(^bytes, names_offset, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
+    LinkBuiltHeaders{bytes: ^^bytes, shoff: shoff}
+}
+
+priv link_append_prepared_tail: fn(out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool, side: Bool, prepared_in: ^^LinkPreparedTail, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     capacity: link_prepared_capacity(out.len(), l, debug_value, eh_debug, side, prepared_in)
+    ^prepared: ^^prepared_in
+    if out.len() > 0 && capacity - out.len() >= 262144 && threads_mod.compiler_threads_limit(threads) > 1 {
+        start_len: out.len()
+        ^cursor: start_len
+        ^headers: replace(^prepared.headers, [common.LinkSectionHeader]{})
+        ^sections: replace(^prepared.sections, [[U8]]{})
+        ^extras: [[U8]]{}
+        ^ops: [LinkScatterOp]{}
+        loop (group, name) in debug_value.names {
+            start: cursor
+            sec_bytes: foundation.compiler_take_rows<U8>(^sections[group])
+            size: sec_bytes.len()
+            if size > 0 {
+                idx: extras.len()
+                extras.push(^^sec_bytes)
+                link_scatter_push(^ops, cursor, size, 3, idx, 0, 0)
+                cursor += size
+            }
+            headers.push(common.LinkSectionHeader{name: name.copy(), kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: size, link: 0, info: 0, align: 1, entry_size: 0})
+        }
+        if eh_debug {
+            aligned4: common.link_align(cursor, 4)
+            if aligned4 > cursor {
+                link_scatter_push(^ops, cursor, aligned4 - cursor, 0, 0, 0, 0)
+                cursor = aligned4
+            }
+            start: cursor
+            frame: replace(^prepared.frame, [U8]{})
+            frame_len: frame.len()
+            if frame_len > 0 {
+                idx: extras.len()
+                extras.push(^^frame)
+                link_scatter_push(^ops, cursor, frame_len, 3, idx, 0, 0)
+                cursor += frame_len
+            }
+            headers.push(common.LinkSectionHeader{name: ".debug_frame", kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: frame_len, link: 0, info: 0, align: 4, entry_size: 0})
+        }
+        aligned8: common.link_align(cursor, 8)
+        if aligned8 > cursor {
+            link_scatter_push(^ops, cursor, aligned8 - cursor, 0, 0, 0, 0)
+            cursor = aligned8
+        }
+        symtab_at: cursor
+        symtab: replace(^prepared.symtab, [U8]{})
+        symtab_len: symtab.len()
+        if symtab_len > 0 {
+            idx: extras.len()
+            extras.push(^^symtab)
+            link_scatter_push(^ops, cursor, symtab_len, 3, idx, 0, 0)
+            cursor += symtab_len
+        }
+        strtab_index: headers.len() + 2
+        headers.push(common.LinkSectionHeader{name: ".symtab", kind: common.LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: prepared.first_global, align: 8, entry_size: 24})
+        strtab_at: cursor
+        strtab: replace(^prepared.strtab, [U8]{})
+        strtab_len: strtab.len()
+        if strtab_len > 0 {
+            idx: extras.len()
+            extras.push(^^strtab)
+            link_scatter_push(^ops, cursor, strtab_len, 3, idx, 0, 0)
+            cursor += strtab_len
+        }
+        headers.push(common.LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strtab_at, size: strtab_len, link: 0, info: 0, align: 1, entry_size: 0})
+        ^built_hdrs: link_build_section_headers_at(cursor, headers)
+        hdr_bytes: replace(^built_hdrs.bytes, [U8]{})
+        hdr_len: hdr_bytes.len()
+        if hdr_len > 0 {
+            idx: extras.len()
+            extras.push(^^hdr_bytes)
+            link_scatter_push(^ops, cursor, hdr_len, 3, idx, 0, 0)
+            cursor += hdr_len
+        }
+        if link_execute_scatter_extras(^out, start_len, cursor, capacity, extras, ops, threads) {
+            common.link_elf_sections(^out, built_hdrs.shoff, headers.len() + 2)
+            if cursor - start_len >= 2097152 {
+                drop_extras: #Task ^^extras { extras.len() }
+                drop_extras.detach()
+            }
+            return
+        }
+        // Fallback: replay planned ops serially onto `out` without losing moved buffers.
+        out.try_reserve(capacity - out.len()) !! ()
+        loop i in 0..<ops.len() {
+            if ops[i].kind == 0 {
+                common.link_pad_to(^out, ops[i].dst + ops[i].len, ops[i].arg0)
+            } else {
+                src_idx: ops[i].arg0
+                s_off: ops[i].src_off
+                s_len: ops[i].len
+                if s_off == 0 && s_len == extras[src_idx].len() {
+                    out.extend(foundation.compiler_take_rows<U8>(^extras[src_idx]))
+                } else {
+                    out.extend(extras[src_idx][s_off..<s_off + s_len])
+                }
+            }
+        }
+        common.link_elf_sections(^out, built_hdrs.shoff, headers.len() + 2)
+        return
+    }
     out.try_reserve(capacity - out.len()) !! ()
-    ^prepared: prepared_in
     ^headers: replace(^prepared.headers, [common.LinkSectionHeader]{})
     ^sections: replace(^prepared.sections, [[U8]]{})
     frame: replace(^prepared.frame, [U8]{})
@@ -3893,7 +5062,7 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
     }
     ^prepared: link_prepare_sections_tail(c, l, debug_value, ^^taken, side, threads)
     errors: replace(^prepared.errors, [String]{})
-    link_append_prepared_tail(^out, l, debug_value, c.eh_debug, side, ^^prepared)
+    link_append_prepared_tail(^out, l, debug_value, c.eh_debug, side, ^^prepared, threads)
     errors
 }
 
@@ -4051,8 +5220,9 @@ priv link_split_debug_pieces: fn(pieces: ^common.LinkPieces, debug_value: common
         chunks: [loop _ in 0..<n { [[U8]]{} }],
         errors: [loop _ in 0..<n { [String]{} }],
     }
-    loop rows in debug_value.rows {
-        loop row in rows {
+    loop g in 0..<debug_value.rows.len() {
+        loop ri in 0..<debug_value.rows[g].len() {
+            row: debug_value.rows[g][ri]
             out.bytes[row] = foundation.compiler_take_rows<U8>(^pieces.bytes[row])
             out.chunks[row] = foundation.compiler_take_rows<[U8]>(^pieces.chunks[row])
             out.errors[row] = foundation.compiler_take_rows<String>(^pieces.errors[row])
@@ -4061,7 +5231,7 @@ priv link_split_debug_pieces: fn(pieces: ^common.LinkPieces, debug_value: common
     out
 }
 
-priv link_finish_debug_file: fn(hdr: [U8], note: [U8], prepared_in: ^^LinkPreparedTail, l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool) -> [U8] {
+priv link_finish_debug_file: fn(hdr: [U8], note: [U8], prepared_in: ^^LinkPreparedTail, l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [U8] {
     ^out: [U8]{}
     // Extending an empty vector adopts the source allocation. Seed the
     // reserved file with its ELF header without replacing the buffer.
@@ -4070,8 +5240,150 @@ priv link_finish_debug_file: fn(hdr: [U8], note: [U8], prepared_in: ^^LinkPrepar
     common.link_put64(^out, 32, 0)
     loop at in 54..<58 { out[at] = U8{0} }
     loop byte in note { out.push(byte) }
-    link_append_prepared_tail(^out, l, debug_value, eh_debug, true, ^^prepared_in)
+    link_append_prepared_tail(^out, l, debug_value, eh_debug, true, ^^prepared_in, threads)
     out
+}
+
+// Writes the inline debug/symbol tail, section headers, and packed `.text`
+// segment into `image` in one unified parallel scatter pass so all page faults
+// and copies scale across all cores. Returns false without mutating `prepared`
+// or `image` if serial fallback is needed.
+priv link_finish_inline_parallel: fn(c: common.LinkContext, image: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, pieces: common.LinkPieces, prepared: ^LinkPreparedTail, threads: threads_mod.CompilerThreads, errors: ^[String]) -> Bool {
+    start_len: image.len()
+    if start_len <= 0 || threads_mod.compiler_threads_limit(threads) <= 1 { return false }
+    est_cap: link_prepared_capacity(start_len, l, debug_value, c.eh_debug, false, prepared)
+    if est_cap - start_len < 262144 { return false }
+    // Pre-check that packed `.text` rows can all be planned without touching `prepared`.
+    if l.packed && pieces.bytes.len() > 0 {
+        loop row in l.order[common.LINK_TEXT] {
+            if !common.link_row_passthrough(c, row) && pieces.errors[row].len() > 0 { return false }
+        }
+    }
+    ^cursor: start_len
+    ^headers: [common.LinkSectionHeader]{}
+    headers.try_reserve(prepared.headers.len() + debug_value.names.len() + 4) !! ()
+    loop hi in 0..<prepared.headers.len() { headers.push(prepared.headers[hi].copy()) }
+    ^ops: [LinkScatterOp]{}
+    ^extra_idx: 0
+    loop (group, name) in debug_value.names {
+        start: cursor
+        size: prepared.sections[group].len()
+        if size > 0 {
+            link_scatter_push(^ops, cursor, size, 3, extra_idx, 0, 0)
+            cursor += size
+            extra_idx += 1
+        }
+        headers.push(common.LinkSectionHeader{name: name.copy(), kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: size, link: 0, info: 0, align: 1, entry_size: 0})
+    }
+    if c.eh_debug {
+        aligned4: common.link_align(cursor, 4)
+        if aligned4 > cursor {
+            link_scatter_push(^ops, cursor, aligned4 - cursor, 0, 0, 0, 0)
+            cursor = aligned4
+        }
+        start: cursor
+        frame_len: prepared.frame.len()
+        if frame_len > 0 {
+            link_scatter_push(^ops, cursor, frame_len, 3, extra_idx, 0, 0)
+            cursor += frame_len
+            extra_idx += 1
+        }
+        headers.push(common.LinkSectionHeader{name: ".debug_frame", kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: frame_len, link: 0, info: 0, align: 4, entry_size: 0})
+    }
+    aligned8: common.link_align(cursor, 8)
+    if aligned8 > cursor {
+        link_scatter_push(^ops, cursor, aligned8 - cursor, 0, 0, 0, 0)
+        cursor = aligned8
+    }
+    symtab_at: cursor
+    symtab_len: prepared.symtab.len()
+    if symtab_len > 0 {
+        link_scatter_push(^ops, cursor, symtab_len, 3, extra_idx, 0, 0)
+        cursor += symtab_len
+        extra_idx += 1
+    }
+    strtab_index: headers.len() + 2
+    headers.push(common.LinkSectionHeader{name: ".symtab", kind: common.LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: prepared.first_global, align: 8, entry_size: 24})
+    strtab_at: cursor
+    strtab_len: prepared.strtab.len()
+    if strtab_len > 0 {
+        link_scatter_push(^ops, cursor, strtab_len, 3, extra_idx, 0, 0)
+        cursor += strtab_len
+        extra_idx += 1
+    }
+    headers.push(common.LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strtab_at, size: strtab_len, link: 0, info: 0, align: 1, entry_size: 0})
+    sh_origin: cursor
+    ^built_hdrs: link_build_section_headers_at(sh_origin, headers)
+    ^hdr_bytes: replace(^built_hdrs.bytes, [U8]{})
+    hdr_len: hdr_bytes.len()
+    headers_end: sh_origin + hdr_len
+    ^text_at: 0
+    if l.packed {
+        text_at = common.link_align(headers_end, common.LINK_PAGE)
+        tbl_off: built_hdrs.shoff - sh_origin
+        loop idx in 0..<headers.len() {
+            if headers[idx].kind == common.LINK_SHT_PROGBITS {
+                if headers[idx].addr == l.text_start {
+                    common.link_put64(^hdr_bytes, tbl_off + 64 * (idx + 1) + 24, text_at)
+                } else if l.cold_start != 0 && headers[idx].addr == l.cold_start {
+                    common.link_put64(^hdr_bytes, tbl_off + 64 * (idx + 1) + 24, text_at + l.cold_start - l.text_start)
+                }
+            }
+        }
+    }
+    link_scatter_push(^ops, sh_origin, hdr_len, 3, extra_idx, 0, 0)
+    cursor = headers_end
+    if l.packed {
+        if text_at > cursor {
+            link_scatter_push(^ops, cursor, text_at - cursor, 0, 0, 0, 0)
+            cursor = text_at
+        }
+        loop row in l.order[common.LINK_TEXT] {
+            if !link_plan_row_scatter(c, pieces, row, text_at + c.live_addr[row] - l.text_start, 0xcc, ^cursor, ^ops) {
+                return false
+            }
+        }
+    }
+    add_len: cursor - start_len
+    if add_len < 262144 || ops.len() < 2 { return false }
+    if threads_mod.compiler_threads_admit(threads, add_len, add_len, 262144, 0, 0) <= 1 { return false }
+    headroom: if l.packed && l.text_end > l.text_start {
+        if cursor > 1048576 { 4194304 } else { 65536 }
+    } else { 0 }
+    image.try_reserve(add_len + headroom) !! return false
+    // Reservation and planning succeeded; now move `prepared` buffers into `extras`.
+    ^extras: [[U8]]{}
+    extras.try_reserve(extra_idx + 1) !! ()
+    loop (group, _) in debug_value.names {
+        if prepared.sections[group].len() > 0 {
+            extras.push(foundation.compiler_take_rows<U8>(^prepared.sections[group]))
+        }
+    }
+    if c.eh_debug && prepared.frame.len() > 0 {
+        extras.push(replace(^prepared.frame, [U8]{}))
+    }
+    if prepared.symtab.len() > 0 {
+        extras.push(replace(^prepared.symtab, [U8]{}))
+    }
+    if prepared.strtab.len() > 0 {
+        extras.push(replace(^prepared.strtab, [U8]{}))
+    }
+    extras.push(^^hdr_bytes)
+    if !link_execute_scatter(^image, start_len, cursor, headroom, c, pieces, extras, ops, threads, ^errors) {
+        return false
+    }
+    common.link_elf_sections(^image, built_hdrs.shoff, headers.len() + 2)
+    if l.packed {
+        common.link_put64(^image, common.LINK_EHDR_SIZE + common.LINK_PHDR_SIZE + 8, text_at)
+        if l.cold_start != 0 {
+            common.link_put64(^image, common.LINK_EHDR_SIZE + 2 * common.LINK_PHDR_SIZE + 8, text_at + l.cold_start - l.text_start)
+        }
+    }
+    if add_len >= 2097152 {
+        drop_extras: #Task ^^extras { extras.len() }
+        drop_extras.detach()
+    }
+    true
 }
 
 priv LinkGarbage: struct {
@@ -4097,10 +5409,22 @@ priv link_assemble_image_and_tail: fn(c: common.LinkContext, layout: common.Link
     ^prepared_box: [LinkPreparedTail]{}
     limit: threads_mod.compiler_threads_limit(threads)
     if limit > 1 {
-        // Only unwind records can fan out on the image writer. Give the
-        // remaining lanes to the independent symbol and debug work.
+        // Both loaded-section scatter and tail preparation parallelize across
+        // workers: split evenly without DWARF, or keep ~2/3 for DWARF pruning.
+        loaded_bytes: if layout.has_rw { layout.file_end - c.base - layout.rw_shift } else { layout.r_end - c.base }
         eh_lanes: if c.eh_debug || c.ep_sec.len() < 512 { 1 } else { c.ep_sec.len().div_nonneg(256) }
-        image_lanes: if eh_lanes < limit.div_nonneg(2) { eh_lanes } else { limit.div_nonneg(2) }
+        byte_lanes: if loaded_bytes < 524288 { 1 } else { loaded_bytes.div_nonneg(262144) }
+        want_image: if eh_lanes > byte_lanes { eh_lanes } else { byte_lanes }
+        max_image: if debug_value.names.is_empty() {
+            if limit >= 4 { limit.div_nonneg(2) } else { 1 }
+        } else if limit >= 6 {
+            limit.div_nonneg(3)
+        } else if limit >= 4 {
+            2
+        } else {
+            1
+        }
+        image_lanes: if want_image < max_image { want_image } else { max_image }
         image_threads: threads_mod.compiler_threads_capped(threads, image_lanes)
         beside: threads_mod.compiler_threads_beside(threads, image_lanes)
         assemble_group: #Task(.Group) {
@@ -4121,7 +5445,8 @@ priv link_assemble_image_and_tail: fn(c: common.LinkContext, layout: common.Link
         sink.begin("link.write.finish", "section headers and packed code", -1, -1)
     }
     ^prepared: threads_mod.compiler_threads_taken(^prepared_box)
-    errors.extend(replace(^prepared.errors, [String]{}))
+    prep_errs: replace(^prepared.errors, [String]{})
+    if prep_errs.len() > 0 { errors.extend(^^prep_errs) }
     ^debug_file: [U8]{}
     ^build_id: [U8]{}
     if {
@@ -4143,14 +5468,17 @@ priv link_assemble_image_and_tail: fn(c: common.LinkContext, layout: common.Link
             ^code_errors: [String]{}
             crc: link_image_note_section(^image, layout, c.base, ^^lines, name)
             if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) > 1 {
+                side_lanes: if limit >= 4 { limit.div_nonneg(2) } else { 1 }
+                side_threads: threads_mod.compiler_threads_capped(threads, side_lanes)
+                code_threads: threads_mod.compiler_threads_beside(threads, side_lanes)
                 split_finish_group: #Task(.Group) {
-                    t_side: #Task ^^prepared { link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug) }
-                    link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+                    t_side: #Task ^^prepared { link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug, side_threads) }
+                    link_write_code_read(c, ^image, layout, ^pieces, ^code_errors, code_threads)
                     debug_file = threads_mod.compiler_threads_joined(t_side)
                 }
             } else {
-                debug_file = link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug)
-                link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+                debug_file = link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug, threads)
+                link_write_code_read(c, ^image, layout, ^pieces, ^code_errors, threads)
             }
             errors.extend(^^code_errors)
             if trace_sink == .Val(sink) {
@@ -4166,9 +5494,11 @@ priv link_assemble_image_and_tail: fn(c: common.LinkContext, layout: common.Link
             if trace_sink == .Val(sink) { sink.end("link.write.crc", debug_file.len()) }
         }
         else -> {
-            link_append_prepared_tail(^image, layout, debug_value, c.eh_debug, false, ^^prepared)
             ^code_errors: [String]{}
-            link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+            if !link_finish_inline_parallel(c, ^image, layout, debug_value, pieces, ^prepared, threads, ^code_errors) {
+                link_append_prepared_tail(^image, layout, debug_value, c.eh_debug, false, ^^prepared, threads)
+                link_write_code_read(c, ^image, layout, ^pieces, ^code_errors, threads)
+            }
             errors.extend(^^code_errors)
             if trace_sink == .Val(sink) { sink.end("link.write.finish", image.len()) }
         }
@@ -4198,10 +5528,10 @@ link_trace_lines: fn(c: ^common.LinkContext, debug_value: common.LinkDebug, piec
                 pieces.bytes.len() == 0 || common.link_row_passthrough(c, row) -> {
                     ^errors: [String]{}
                     link_emit_section(c, ^errors, ^bytes, row)
-                    c.errors.extend(errors)
+                    if errors.len() > 0 { c.errors.extend(^^errors) }
                 }
                 pieces.chunks[row].len() > 0 -> {
-                    loop chunk in pieces.chunks[row] { bytes.extend(chunk[0..<chunk.len()]) }
+                    loop ci in 0..<pieces.chunks[row].len() { bytes.extend(pieces.chunks[row][ci][0..<pieces.chunks[row][ci].len()]) }
                 }
                 else -> { bytes.extend(pieces.bytes[row][0..<pieces.bytes[row].len()]) }
             }
@@ -4235,20 +5565,24 @@ link_debug_file: fn(c: ^common.LinkContext, image: [U8], l: common.LinkLayout, d
     out
 }
 
-link_sha256_whole: fn(bytes: [U8]) -> [U8] { link_crypto.sha256(bytes).bytes }
+priv link_sha256_view: fn(window: View<U8>) -> [U8] { link_crypto.sha256(window).bytes }
+
+link_sha256_whole: fn(bytes: [U8]) -> [U8] { link_sha256_view(bytes[0..<bytes.len()]) }
 
 link_build_id_digests: fn(image: [U8], side: [U8]) -> [U8] {
-    if side.len() >= 1048576 {
+    if side.len() >= 262144 {
         ^digests: [U8]{}
         link_build_id_sha: #Task(.Group) {
             t_side: #Task link_sha256_whole(side)
             digests = link_sha256_whole(image)
-            digests.extend(threads_mod.compiler_threads_joined(t_side))
+            side_digest: threads_mod.compiler_threads_joined(t_side)
+            digests.extend(^^side_digest)
         }
         return digests
     }
-    ^digests: link_crypto.sha256(image).bytes
-    digests.extend(link_crypto.sha256(side).bytes)
+    ^digests: link_sha256_whole(image)
+    side_digest: link_sha256_whole(side)
+    digests.extend(^^side_digest)
     digests
 }
 
@@ -4258,7 +5592,7 @@ link_build_id_digests: fn(image: [U8], side: [U8]) -> [U8] {
 // offset `note`). Returns the id.
 link_build_id: fn(image: ^[U8], side: ^[U8], note: Int) -> [U8] {
     digests: link_build_id_digests(image, side)
-    hash: link_crypto.sha256(digests).bytes
+    hash: link_sha256_whole(digests)
     ^id: [U8]{}
     loop k in 0..<LINK_BUILD_ID_SIZE {
         image[note + 16 + k] = hash[k]
@@ -4479,7 +5813,7 @@ x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: threads
     side_count: side_headers.len() + 2
     side_headers_at: common.link_write_section_headers(^side, 0, side_headers)
     common.link_elf_sections(^side, side_headers_at, side_count)
-    hash: link_crypto.sha256(side).bytes
+    hash: link_sha256_whole(side)
     ^id: [U8]{}
     loop k in 0..<LINK_BUILD_ID_SIZE {
         out[note + 16 + k] = hash[k]
@@ -4920,16 +6254,16 @@ link_executable_image_traced: fn(names: [String], bufs: ^^[[U8]], base: Int, req
             // and command_record + plugin ELF parts join the finished image.
             // Direct objects retain their private symbol spellings. Long
             // mangled names can exceed a per-symbol average by many MiB.
-            ^name_bytes: sym_est * 40
+            ^name_bytes: sym_est * 80
             if !c.direct.is_empty() && !c.obj_strtab_buf.is_empty() {
                 b: c.obj_strtab_buf[0]
                 if b >= c.direct_base && b < c.bufs.len() {
                     other: sym_est - c.obj_first_global[0]
-                    estimate: c.bufs[b].len() + other * 40
+                    estimate: c.bufs[b].len() + other * 80
                     if estimate > name_bytes { name_bytes = estimate }
                 }
             }
-            tail += sym_est * 24 + name_bytes + (if c.eh_debug { c.eh_size } else { 0 }) + 4194304
+            tail += sym_est * 24 + name_bytes + (if c.eh_debug { c.eh_size } else { 0 }) + 6291456
         } else {
             loop (g, gname) in debug_value.names {
                 if gname == ".debug_jetline" { tail += debug_value.sizes[g] }
@@ -4941,7 +6275,8 @@ link_executable_image_traced: fn(names: [String], bufs: ^^[[U8]], base: Int, req
     if trace_sink == .Val(sink) { sink.begin("link.write", "", -1, -1) }
     ^assembled: link_assemble_image_and_tail(c, layout, entry, debug_value, ^emitted_pieces, debug_link, threads, tail, trace_sink)
     if trace_sink == .Val(sink) { sink.end("link.write", assembled.image.len()) }
-    c.errors.extend(replace(^assembled.errors, [String]{}))
+    assembled_errs: replace(^assembled.errors, [String]{})
+    if assembled_errs.len() > 0 { c.errors.extend(^^assembled_errs) }
     image: replace(^assembled.image, [U8]{})
     debug_file: replace(^assembled.debug_file, [U8]{})
     build_id: replace(^assembled.build_id, [U8]{})
@@ -4988,15 +6323,15 @@ link_executable_image_traced: fn(names: [String], bufs: ^^[[U8]], base: Int, req
     ^large: image.len() + debug_file.len() > 1048576 || c.live_secs.len() > 4096 || c.program_targets.len() + c.program_globals.len() > 4096
     if !large {
         ^size: image.len() + debug_file.len()
-        loop input in c.bufs {
-            size += input.len()
+        loop bi in 0..<c.bufs.len() {
+            size += c.bufs[bi].len()
             if size > 1048576 { break }
         }
-        loop section in c.direct {
+        loop di in 0..<c.direct.len() {
             if size > 1048576 { break }
-            size += section.bytes.len() + section.relas.len() * common.ELF64_RELA_SIZE
-            loop piece in section.pieces {
-                size += piece.bytes.len()
+            size += c.direct[di].bytes.len() + c.direct[di].relas.len() * common.ELF64_RELA_SIZE
+            loop pi in 0..<c.direct[di].pieces.len() {
+                size += c.direct[di].pieces[pi].bytes.len()
                 if size > 1048576 { break }
             }
         }
@@ -5353,8 +6688,7 @@ link_context: fn(bufs: ^^[[U8]], base: Int) -> LinkContext {
 link_u8: fn(bufs: [[U8]], b: Int, at: Int) -> Int { Int{bufs[b][at]} }
 
 link_u16: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
-    row: bufs[b]
-    Int{row[at]} | (Int{row[at + 1]} << 8)
+    Int{bufs[b][at]} | (Int{bufs[b][at + 1]} << 8)
 }
 
 // Section zero holds the extended count. Bound even that first read
@@ -5369,8 +6703,7 @@ link_section_count: fn(bufs: [[U8]], b: Int, base: Int, size: Int, shoff: Int) -
 }
 
 link_u32: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
-    row: bufs[b]
-    Int{row[at]} | (Int{row[at + 1]} << 8) | (Int{row[at + 2]} << 16) | (Int{row[at + 3]} << 24)
+    Int{bufs[b][at]} | (Int{bufs[b][at + 1]} << 8) | (Int{bufs[b][at + 2]} << 16) | (Int{bufs[b][at + 3]} << 24)
 }
 
 link_u64: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
@@ -5384,11 +6717,11 @@ link_s64: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
 }
 
 link_cstr: fn(bufs: [[U8]], b: Int, at: Int) -> String {
-    row: bufs[b]
+    rlen: bufs[b].len()
     ^end: at
-    loop end < row.len() && (Int{row[end]}) != 0 { end += 1 }
+    loop end < rlen && (Int{bufs[b][end]}) != 0 { end += 1 }
     // ELF names are foreign bytes; U+FFFD keeps a name that is not UTF-8 visible.
-    String.from_bytes_lossy(row[at..<end])
+    String.from_bytes_lossy(bufs[b][at..<end])
 }
 
 link_name_has: fn(bufs: [[U8]], b: Int, at: Int, prefix: String, whole: Bool) -> Bool {
@@ -5402,17 +6735,26 @@ link_put16: fn(out: ^[U8], at: Int, value: Int) {
 }
 
 link_put32: fn(out: ^[U8], at: Int, value: Int) {
-    link_put16(^out, at, value)
-    link_put16(^out, at + 2, value >> 16)
+    out[at] = U8{value & 255}
+    out[at + 1] = U8{(value >> 8) & 255}
+    out[at + 2] = U8{(value >> 16) & 255}
+    out[at + 3] = U8{(value >> 24) & 255}
 }
 
 link_put64: fn(out: ^[U8], at: Int, value: Int) {
-    link_put32(^out, at, value)
-    link_put32(^out, at + 4, value >> 32)
+    out[at] = U8{value & 255}
+    out[at + 1] = U8{(value >> 8) & 255}
+    out[at + 2] = U8{(value >> 16) & 255}
+    out[at + 3] = U8{(value >> 24) & 255}
+    out[at + 4] = U8{(value >> 32) & 255}
+    out[at + 5] = U8{(value >> 40) & 255}
+    out[at + 6] = U8{(value >> 48) & 255}
+    out[at + 7] = U8{(value >> 56) & 255}
 }
 
 link_align: fn(value: Int, align: Int) -> Int {
     if align <= 1 { return value }
+    if (align & (align - 1)) == 0 { return (value + align - 1) & (0 - align) }
     (value + align - 1).div_nonneg(align) * align
 }
 
@@ -5724,7 +7066,7 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
             // committing results in exact FIFO order for bit-for-bit identical
             // live-section, GOT, and diagnostic ordering.
             queued: work.len() - head
-            if queued >= 32 {
+            if queued >= 64 {
                 ^batch_end: head
                 ^batch_relocs: 0
                 loop batch_end < work.len() {
@@ -5739,7 +7081,7 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                     batch_end += 1
                 }
                 batch_len: batch_end - head
-                wave_workers: if batch_len >= 32 && batch_relocs >= 512 { threads_mod.compiler_threads_admit(threads, batch_len, batch_relocs, 256, 0, 0) } else { 1 }
+                wave_workers: if batch_len >= 64 && batch_relocs >= 4096 { threads_mod.compiler_threads_admit(threads, batch_len, batch_relocs, 1024, 0, 0) } else { 1 }
                 if wave_workers > 1 {
                     ^bounds: [Int]{}
                     loop p in 0..<(wave_workers + 1) { bounds.push(head + (batch_len * p).div_nonneg(wave_workers)) }
@@ -5747,32 +7089,32 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                     loop i in 0..<batch_len {
                         s: work[head + i]
                         r: c.rela[s]
-                        chunk: chunks[i]
-                        if r >= 0 && chunk.got_relocs.len() > 0 {
+                        if r >= 0 && chunks[i].got_relocs.len() > 0 {
                             obj: link_obj_of(c, s)
                             count: link_sec_size(c, obj, r).div_nonneg(24)
                             rel_base: c.rel_slot.len()
                             c.rel_base.push(rel_base)
                             c.rel_slot.try_reserve(count) !! ()
                             loop _ in 0..<count { c.rel_slot.push(-1) }
-                            loop j in 0..<chunk.got_relocs.len() {
-                                key: chunk.got_keys[j]
+                            loop j in 0..<chunks[i].got_relocs.len() {
+                                key: chunks[i].got_keys[j]
                                 slot: if c.got.get(key) == .Val(found) { found } else {
                                     next_slot: c.got_keys.len()
                                     c.got.add(key, next_slot).drop("checked absent above")
                                     c.got_keys.push(key)
                                     next_slot
                                 }
-                                c.rel_slot[rel_base + chunk.got_relocs[j]] = slot
+                                c.rel_slot[rel_base + chunks[i].got_relocs[j]] = slot
                             }
                         } else {
                             c.rel_base.push(-1)
                         }
-                        loop t in chunk.targets { link_mark(^c, ^work, t) }
-                        if chunk.has_fault_caller && c.fault_report_caller < 0 {
+                        loop ti in 0..<chunks[i].targets.len() { link_mark(^c, ^work, chunks[i].targets[ti]) }
+                        if chunks[i].has_fault_caller && c.fault_report_caller < 0 {
                             c.fault_report_caller = s
                         }
-                        loop g in chunk.undefs {
+                        loop ui in 0..<chunks[i].undefs.len() {
+                            g: chunks[i].undefs[ui]
                             if reported.get(g) == None {
                                 reported.add(g, true).drop("checked absent above")
                                 c.undefined.push(c.g_name[g].copy())
@@ -5808,8 +7150,8 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                     loop p in 0..<(scan_workers + 1) { bounds.push((count * p).div_nonneg(scan_workers)) }
                     chunks: link_scan_relocs_parts(c, linker, obj, s, rb, table, bounds, 0)
                     ^has_slots: false
-                    loop chunk in chunks {
-                        if chunk.got_relocs.len() > 0 {
+                    loop ci in 0..<chunks.len() {
+                        if chunks[ci].got_relocs.len() > 0 {
                             has_slots = true
                             break
                         }
@@ -5819,12 +7161,13 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                         c.rel_slot.try_reserve(count) !! ()
                         loop _ in 0..<count { c.rel_slot.push(-1) }
                     }
-                    loop chunk in chunks {
-                        loop t in chunk.targets { link_mark(^c, ^work, t) }
-                        if chunk.has_fault_caller && c.fault_report_caller < 0 {
+                    loop ci in 0..<chunks.len() {
+                        loop ti in 0..<chunks[ci].targets.len() { link_mark(^c, ^work, chunks[ci].targets[ti]) }
+                        if chunks[ci].has_fault_caller && c.fault_report_caller < 0 {
                             c.fault_report_caller = s
                         }
-                        loop g in chunk.undefs {
+                        loop ui in 0..<chunks[ci].undefs.len() {
+                            g: chunks[ci].undefs[ui]
                             if reported.get(g) == None {
                                 reported.add(g, true).drop("checked absent above")
                                 c.undefined.push(c.g_name[g].copy())
@@ -5833,15 +7176,15 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                                 link_error(^c, message)
                             }
                         }
-                        loop i in 0..<chunk.got_relocs.len() {
-                            key: chunk.got_keys[i]
+                        loop i in 0..<chunks[ci].got_relocs.len() {
+                            key: chunks[ci].got_keys[i]
                             slot: if c.got.get(key) == .Val(found) { found } else {
                                 next_slot: c.got_keys.len()
                                 c.got.add(key, next_slot).drop("checked absent above")
                                 c.got_keys.push(key)
                                 next_slot
                             }
-                            c.rel_slot[rel_base + chunk.got_relocs[i]] = slot
+                            c.rel_slot[rel_base + chunks[ci].got_relocs[i]] = slot
                         }
                     }
                 } else {
@@ -6215,6 +7558,7 @@ link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_s
 LinkWriteOut: struct {
     bytes: [U8],
     errors: [String],
+    reserved: Int{0},
 }
 
 link_write_read: fn(c: LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, tail: Int{0}) -> LinkWriteOut {
@@ -6222,7 +7566,11 @@ link_write_read: fn(c: LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPiec
     ^errors: [String]{}
     ^est: if l.has_rw { l.file_end - c.base - l.rw_shift } else { l.r_end - c.base }
     if l.packed && l.text_end > l.text_start { est += (l.text_end - l.text_start) + LINK_PAGE }
-    if est > 0 { out.try_reserve(est + tail + 4096) !! () }
+    ^reserved: 0
+    if est > 0 {
+        want: est + tail + 4096
+        if out.try_reserve(want) == .Ok(_) { reserved = want }
+    }
     ident: [Int]{0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop byte in ident { out.push(U8{byte}) }
     elf64_u16(^out, 2)
@@ -6266,16 +7614,18 @@ link_write_read: fn(c: LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPiec
     if l.note_at != 0 { link_build_id_note(^out) }
     link_zone_write(c, ^out, l, base)
     link_write_contents_read(c, ^out, l, base, ^pieces, ^errors, threads)
-    LinkWriteOut{bytes: ^^out, errors: ^^errors}
+    LinkWriteOut{bytes: ^^out, errors: ^^errors, reserved: reserved}
 }
 
 link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, tail: Int{0}) -> [U8] {
     ^wrote: link_write_read(c, l, entry, ^pieces, threads, tail)
-    c.errors.extend(replace(^wrote.errors, [String]{}))
+    wrote_errs: replace(^wrote.errors, [String]{})
+    if wrote_errs.len() > 0 { c.errors.extend(^^wrote_errs) }
     replace(^wrote.bytes, [U8]{})
 }
 
 link_write_contents_read: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces, errors: ^[String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    if link_write_contents_parallel(c, ^out, l, origin, pieces, ^errors, threads) { return }
     loop class in link_file_classes() {
         if class == LINK_EH {
             if !c.eh_debug {
@@ -6424,8 +7774,7 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
     ^jobs: [LinkEmitJob]{}
     jobs.try_reserve(split_slices.len() + small_batches) !! ()
     loop i in 0..<split_slices.len() {
-        slice: split_slices[i]
-        w: 1 + ((slice.byte_end - slice.byte_start) >> 6) + (slice.rel_end - slice.rel_start)
+        w: 1 + ((split_slices[i].byte_end - split_slices[i].byte_start) >> 6) + (split_slices[i].rel_end - split_slices[i].rel_start)
         jobs.push(LinkEmitJob{is_slice: true, slot: i, from: 0, to: 0, weight: w})
     }
     loop b in 0..<small_batches {
@@ -6433,14 +7782,14 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
         loop j in bounds[b]..<bounds[b + 1] { bw += small_weights[j] }
         jobs.push(LinkEmitJob{is_slice: false, slot: b, from: bounds[b], to: bounds[b + 1], weight: bw})
     }
-    ^order: [loop i in 0..<jobs.len() { i }]
-    order.sort_by(fn(left: Int, right: Int) { (jobs[right].weight <=> jobs[left].weight).then(left <=> right) })
-    queue: LinkEmitQueue{next: 0, order: order}
+    job_weights: [loop i in 0..<jobs.len() { jobs[i].weight }]
+    order: threads_mod.compiler_threads_heaviest_first(job_weights)
+    queue: LinkEmitQueue{next: 0, order: ^^order}
     active_workers: if jobs.len() < workers { jobs.len() } else { workers }
-    ^completed: [LinkEmitJobDone]{}
-    if active_workers > 0 {
-        completed.try_reserve(jobs.len()) !! ()
-        link_emit_steal_spawn(c, split_slices, small_rows, jobs, queue, active_workers, ^completed)
+    ^completed: if active_workers > 0 {
+        link_emit_steal_parts(c, split_slices, small_rows, jobs, queue, active_workers)
+    } else {
+        [LinkEmitJobDone]{}
     }
     ^slice_results: [loop _ in 0..<split_slices.len() { LinkSliceDone{bytes: [U8]{}, errors: [String]{}} }]
     ^parts: [loop _ in 0..<small_batches { LinkEmitPart{bytes: [[U8]]{}, errors: [[String]]{}} }]
@@ -6469,7 +7818,8 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
         row: split_slices[s_idx].row
         s_idx += 1
         pieces.chunks[row].push(replace(^done.bytes, [U8]{}))
-        pieces.errors[row].extend(replace(^done.errors, [String]{}))
+        slice_errs: replace(^done.errors, [String]{})
+        if slice_errs.len() > 0 { pieces.errors[row].extend(^^slice_errs) }
     }
     parts.reverse()
     ^part: 0
@@ -6563,11 +7913,11 @@ link_debug_sections: fn(c: ^LinkContext, debug_info: Bool) -> LinkDebug {
 
 // The address range of a layout class's rows (empty when it has none).
 link_class_extent: fn(c: LinkContext, l: LinkLayout, class: Int) -> [Int] {
-    rows: l.order[class]
-    if rows.len() == 0 { return [Int]{0, 0} }
-    last: rows[rows.len() - 1]
+    n: l.order[class].len()
+    if n == 0 { return [Int]{0, 0} }
+    last: l.order[class][n - 1]
     s: c.live_secs[last]
-    [Int]{c.live_addr[rows[0]], c.live_addr[last] + link_sec_size(c, link_obj_of(c, s), s)}
+    [Int]{c.live_addr[l.order[class][0]], c.live_addr[last] + link_sec_size(c, link_obj_of(c, s), s)}
 }
 
 // The output section header index of the image part holding section `s`,
@@ -6587,39 +7937,87 @@ link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int {
 // string table whose first byte lies at `names_base` in the table the
 // section headers name.
 link_image_symbol: fn(symtab: ^[U8], strtab: ^[U8], names_base: Int, name: String, info: Int, header: Int, value: Int, size: Int) {
-    elf64_u32(^symtab, names_base + elf64_string(^strtab, name))
+    name_field: names_base + elf64_string(^strtab, name)
+    symtab.push(U8{name_field & 255})
+    symtab.push(U8{(name_field >> 8) & 255})
+    symtab.push(U8{(name_field >> 16) & 255})
+    symtab.push(U8{(name_field >> 24) & 255})
     symtab.push(U8{info})
     symtab.push(U8{0})
-    elf64_u16(^symtab, header)
-    elf64_u64(^symtab, value)
-    elf64_u64(^symtab, size)
+    symtab.push(U8{header & 255})
+    symtab.push(U8{(header >> 8) & 255})
+    symtab.push(U8{value & 255})
+    symtab.push(U8{(value >> 8) & 255})
+    symtab.push(U8{(value >> 16) & 255})
+    symtab.push(U8{(value >> 24) & 255})
+    symtab.push(U8{(value >> 32) & 255})
+    symtab.push(U8{(value >> 40) & 255})
+    symtab.push(U8{(value >> 48) & 255})
+    symtab.push(U8{(value >> 56) & 255})
+    symtab.push(U8{size & 255})
+    symtab.push(U8{(size >> 8) & 255})
+    symtab.push(U8{(size >> 16) & 255})
+    symtab.push(U8{(size >> 24) & 255})
+    symtab.push(U8{(size >> 32) & 255})
+    symtab.push(U8{(size >> 40) & 255})
+    symtab.push(U8{(size >> 48) & 255})
+    symtab.push(U8{(size >> 56) & 255})
 }
 
 // Append to `symtab` the symbol whose NUL-terminated name starts at
 // `name_at` in `bufs[b]`, copying the name bytes directly into `strtab`
-// without allocating a String.
+// without allocating a String or a temporary byte slice.
 link_image_symbol_from_buf: fn(bufs: [[U8]], b: Int, name_at: Int, symtab: ^[U8], strtab: ^[U8], names_base: Int, info: Int, header: Int, value: Int, size: Int) {
     offset: strtab.len()
-    buf: bufs[b]
+    buf_len: bufs[b].len()
     ^i: name_at
-    loop i < buf.len() && buf[i] != (U8{0}) { i += 1 }
-    if i < buf.len() {
-        strtab.extend(buf[name_at..<i + 1])
+    loop i < buf_len && bufs[b][i] != (U8{0}) { i += 1 }
+    if i < buf_len {
+        n: i + 1 - name_at
+        if n <= 256 {
+            loop j in name_at..<(i + 1) { strtab.push(bufs[b][j]) }
+        } else {
+            strtab.extend(bufs[b][name_at..<i + 1])
+        }
     } else {
-        if name_at < i { strtab.extend(buf[name_at..<i]) }
+        n: i - name_at
+        if n <= 256 {
+            loop j in name_at..<i { strtab.push(bufs[b][j]) }
+        } else if name_at < i {
+            strtab.extend(bufs[b][name_at..<i])
+        }
         strtab.push(U8{0})
     }
-    elf64_u32(^symtab, names_base + offset)
+    name_field: names_base + offset
+    symtab.push(U8{name_field & 255})
+    symtab.push(U8{(name_field >> 8) & 255})
+    symtab.push(U8{(name_field >> 16) & 255})
+    symtab.push(U8{(name_field >> 24) & 255})
     symtab.push(U8{info})
     symtab.push(U8{0})
-    elf64_u16(^symtab, header)
-    elf64_u64(^symtab, value)
-    elf64_u64(^symtab, size)
+    symtab.push(U8{header & 255})
+    symtab.push(U8{(header >> 8) & 255})
+    symtab.push(U8{value & 255})
+    symtab.push(U8{(value >> 8) & 255})
+    symtab.push(U8{(value >> 16) & 255})
+    symtab.push(U8{(value >> 24) & 255})
+    symtab.push(U8{(value >> 32) & 255})
+    symtab.push(U8{(value >> 40) & 255})
+    symtab.push(U8{(value >> 48) & 255})
+    symtab.push(U8{(value >> 56) & 255})
+    symtab.push(U8{size & 255})
+    symtab.push(U8{(size >> 8) & 255})
+    symtab.push(U8{(size >> 16) & 255})
+    symtab.push(U8{(size >> 24) & 255})
+    symtab.push(U8{(size >> 32) & 255})
+    symtab.push(U8{(size >> 40) & 255})
+    symtab.push(U8{(size >> 48) & 255})
+    symtab.push(U8{(size >> 56) & 255})
 }
 
 link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value: LinkDebug, pieces: ^LinkPieces, side: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     errors: link_write_sections_read(c, ^out, l, debug_value, ^pieces, side, threads)
-    c.errors.extend(errors)
+    if errors.len() > 0 { c.errors.extend(^^errors) }
 }
 
 // How many patchable zone sites the live code holds (c.zone_sites).
@@ -6686,25 +8084,25 @@ link_zone_write: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int) {
 link_write_section_headers: fn(out: ^[U8], origin: Int, headers: [LinkSectionHeader]) -> Int {
     ^shstrtab: [U8]{U8{0}}
     ^name_offsets: [Int]{}
-    loop header in headers { name_offsets.push(elf64_string(^shstrtab, header.name)) }
+    loop hi in 0..<headers.len() { name_offsets.push(elf64_string(^shstrtab, headers[hi].name)) }
     names_offset: elf64_string(^shstrtab, ".shstrtab")
     shstrtab_at: origin + out.len()
     shstrtab_len: shstrtab.len()
-    out.extend(shstrtab)
+    out.extend(^^shstrtab)
     elf64_pad(^out, 8)
     shoff: origin + out.len()
     loop _ in 0..<64 { out.push(U8{0}) }
-    loop (index, header) in headers {
+    loop index in 0..<headers.len() {
         elf64_u32(^out, name_offsets[index])
-        elf64_u32(^out, header.kind)
-        elf64_u64(^out, header.flags)
-        elf64_u64(^out, header.addr)
-        elf64_u64(^out, header.offset)
-        elf64_u64(^out, header.size)
-        elf64_u32(^out, header.link)
-        elf64_u32(^out, header.info)
-        elf64_u64(^out, header.align)
-        elf64_u64(^out, header.entry_size)
+        elf64_u32(^out, headers[index].kind)
+        elf64_u64(^out, headers[index].flags)
+        elf64_u64(^out, headers[index].addr)
+        elf64_u64(^out, headers[index].offset)
+        elf64_u64(^out, headers[index].size)
+        elf64_u32(^out, headers[index].link)
+        elf64_u32(^out, headers[index].info)
+        elf64_u64(^out, headers[index].align)
+        elf64_u64(^out, headers[index].entry_size)
     }
     elf64_section_header(^out, names_offset, 3, 0, shstrtab_at, shstrtab_len, 0, 0, 1, 0)
     shoff
@@ -6736,7 +8134,7 @@ link_load_inputs: fn(c: ^LinkContext, names: [String], threads: threads_mod.Comp
             // Bound peak decoded metadata even with many input objects.
             width: if lanes < 64 { lanes } else { 64 }
             end: if b + width < count { b + width } else { count }
-            plans = link_input_plans(c.bufs, names, b, end)
+            plans = link_input_plans(c.bufs, names, b, end, threads)
         }
         if !plans.is_empty() {
             ^plan: threads_mod.compiler_threads_taken(^plans)

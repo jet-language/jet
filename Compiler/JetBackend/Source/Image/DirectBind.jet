@@ -108,10 +108,11 @@ priv link_direct_append_bytes: fn(dst: ^[U8], src: [U8]) {
     n: src.len()
     if n == 0 { return }
     if n <= 128 {
-        loop b in src { dst.push(b) }
+        loop i in 0..<n { dst.push(src[i]) }
         return
     }
-    dst.extend(src.copy())
+    copied: src.copy()
+    dst.extend(^^copied)
 }
 
 priv DirectTextChunk: struct {
@@ -126,27 +127,30 @@ priv link_direct_text_chunk: fn(functions: [emission.X64CompiledFunction], offse
     ^buf: [U8]{}
     buf.try_reserve(chunk_end - chunk_base) !! ()
     loop index in start..<end {
-        function: functions[index]
         rel_off: offsets[index] - chunk_base
         common.link_pad_to(^buf, rel_off, 0xcc)
-        link_direct_append_bytes(^buf, function.code)
-        loop reloc in function.relocs {
-            target: if reloc.kind == {
-                emission.X64_RELOC_FUNCTION -> code_at + offsets[function_rows[reloc.target + 1]]
-                emission.X64_RELOC_DATA -> data_addr[reloc.target]
-                else -> if reloc.symbol == "" {
-                    if reloc.target >= 0 && reloc.target < rt_at.len() { rt_at[reloc.target] } else { -1 }
-                } else if names_mod.name_find(names, reloc.symbol) == .Val(sym_id) {
+        link_direct_append_bytes(^buf, functions[index].code)
+        rcount: functions[index].relocs.len()
+        loop ri in 0..<rcount {
+            rkind: functions[index].relocs[ri].kind
+            rtgt: functions[index].relocs[ri].target
+            target: if rkind == {
+                emission.X64_RELOC_FUNCTION -> code_at + offsets[function_rows[rtgt + 1]]
+                emission.X64_RELOC_DATA -> data_addr[rtgt]
+                else -> if functions[index].relocs[ri].symbol == "" {
+                    if rtgt >= 0 && rtgt < rt_at.len() { rt_at[rtgt] } else { -1 }
+                } else if names_mod.name_find(names, functions[index].relocs[ri].symbol) == .Val(sym_id) {
                     import_at[names_mod.name_index(sym_id)]
                 } else {
                     -1
                 }
             }
             if target < 0 { return DirectTextChunk{bytes: [U8]{}, ok: false} }
-            place: code_at + offsets[index] + reloc.at
+            rat: functions[index].relocs[ri].at
+            place: code_at + offsets[index] + rat
             value: target - 4 - place
             if !common.link_fits32(value) { return DirectTextChunk{bytes: [U8]{}, ok: false} }
-            common.link_put32(^buf, rel_off + reloc.at, value)
+            common.link_put32(^buf, rel_off + rat, value)
         }
     }
     common.link_pad_to(^buf, chunk_end - chunk_base, 0xcc)
@@ -188,15 +192,17 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     // Per function id + 1 its first row, as the object writer finds a
     // call's target; `main` is id -1.
     ^max_id: -1
-    loop function in functions {
-        if function.id.value < -1 { return false }
-        if function.id.value > max_id { max_id = function.id.value }
+    loop index in 0..<fn_count {
+        fid: functions[index].id.value
+        if fid < -1 { return false }
+        if fid > max_id { max_id = fid }
     }
     ^function_rows: [Int]{}
     function_rows.try_reserve(max_id + 2) !! ()
     loop _ in 0..<(max_id + 2) { function_rows.push(-1) }
-    loop (index, function) in functions {
-        if function_rows[function.id.value + 1] < 0 { function_rows[function.id.value + 1] = index }
+    loop index in 0..<fn_count {
+        at: functions[index].id.value + 1
+        if function_rows[at] < 0 { function_rows[at] = index }
     }
     main_row: function_rows[0]
     if main_row < 0 { return false }
@@ -207,12 +213,17 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     sizes.try_reserve(fn_count) !! ()
     ^text_size: 0
     ^text_align: link.X64_FUNCTION_ALIGN
-    loop function in functions {
-        if function.align > text_align { text_align = function.align }
-        loop text_size % function.align != 0 { text_size += 1 }
+    loop index in 0..<fn_count {
+        al: functions[index].align
+        if al > text_align { text_align = al }
+        if al > 1 {
+            rem: text_size % al
+            if rem != 0 { text_size += al - rem }
+        }
         offsets.push(text_size)
-        sizes.push(function.code.len())
-        text_size += function.code.len()
+        clen: functions[index].code.len()
+        sizes.push(clen)
+        text_size += clen
     }
     if !encoder.x64_fits_i32(text_size) { return false }
     // The object's `.data` and `.rodata` (x64_object_data_place), and which
@@ -230,19 +241,22 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     ^order: [Int]{}
     ^data_live: false
     ^rodata_live: false
-    loop function in functions {
-        loop reloc in function.relocs {
-            if reloc.kind == emission.X64_RELOC_FUNCTION {
-                if reloc.target < -1 || reloc.target + 1 >= function_rows.len() || function_rows[reloc.target + 1] < 0 {
+    loop index in 0..<fn_count {
+        rcount: functions[index].relocs.len()
+        loop ri in 0..<rcount {
+            rkind: functions[index].relocs[ri].kind
+            rtgt: functions[index].relocs[ri].target
+            if rkind == emission.X64_RELOC_FUNCTION {
+                if rtgt < -1 || rtgt + 1 >= function_rows.len() || function_rows[rtgt + 1] < 0 {
                     return false
                 }
             }
-            if reloc.kind == emission.X64_RELOC_DATA {
-                if reloc.target < 0 || reloc.target >= data_count { return false }
-                if object_mod.x64_object_read_only(program.data[reloc.target]) { rodata_live = true } else {
+            if rkind == emission.X64_RELOC_DATA {
+                if rtgt < 0 || rtgt >= data_count { return false }
+                if object_mod.x64_object_read_only(program.data[rtgt]) { rodata_live = true } else {
                     data_live = true
                 }
-                object_mod.x64_object_data_place(program.data, reloc.target, ^placed, ^order)
+                object_mod.x64_object_data_place(program.data, rtgt, ^placed, ^order)
             }
         }
     }
@@ -251,7 +265,8 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     ^data_align: 1
     ^rodata_size: 0
     ^rodata_align: 1
-    loop index in order {
+    loop oi in 0..<order.len() {
+        index: order[oi]
         align: program.data[index].align
         byte_len: program.data[index].bytes.len()
         if {
@@ -272,25 +287,28 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     loop index in 0..<data_count {
         if !placed[index] { skip }
         obj_len: program.data[index].bytes.len()
-        loop reloc in program.data[index].relocs {
-            if reloc.offset < 0 || reloc.offset % 8 != 0 || reloc.offset > obj_len - 8 {
+        rcount: program.data[index].relocs.len()
+        loop ri in 0..<rcount {
+            r_off: program.data[index].relocs[ri].offset
+            if r_off < 0 || r_off % 8 != 0 || r_off > obj_len - 8 {
                 return false
             }
-            if reloc.kind == {
+            if program.data[index].relocs[ri].kind == {
                 .Data -> {
-                    if reloc.target.value < 0 || reloc.target.value >= data_count || !placed[reloc.target.value] { return false }
-                    if data_live && object_mod.x64_object_read_only(program.data[reloc.target.value]) {
+                    t: program.data[index].relocs[ri].target.value
+                    if t < 0 || t >= data_count || !placed[t] { return false }
+                    if data_live && object_mod.x64_object_read_only(program.data[t]) {
                         rodata_live = true
                     }
                 }
                 .Function -> {
-                    fn_id: reloc.function.value
+                    fn_id: program.data[index].relocs[ri].function.value
                     if fn_id < -1 || fn_id + 1 >= function_rows.len() || function_rows[fn_id + 1] < 0 {
                         return false
                     }
                 }
                 .Runtime -> {
-                    if reloc.symbol == "" { return false }
+                    if program.data[index].relocs[ri].symbol == "" { return false }
                 }
             }
         }
@@ -375,7 +393,8 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     if rodata_live {
         common.link_pad_to(^out, rodata_at - program_base, 0)
         rodata_from: out.len()
-        loop index in order {
+        loop oi in 0..<order.len() {
+            index: order[oi]
             if !object_mod.x64_object_read_only(program.data[index]) { skip }
             common.link_pad_to(^out, rodata_from + data_offsets[index], 0)
             link_direct_append_bytes(^out, program.data[index].bytes)
@@ -384,10 +403,10 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     common.link_pad_to(^out, eh_start - program_base, 0)
     eh_from: out.len()
     link_direct_append_bytes(^out, eh.bytes)
-    loop rela in eh.relas {
-        value: code_at + rela.addend - (eh_start + rela.at)
+    loop ri in 0..<eh.relas.len() {
+        value: code_at + eh.relas[ri].addend - (eh_start + eh.relas[ri].at)
         if !common.link_fits32(value) { return false }
-        common.link_put32(^out, eh_from + rela.at, value)
+        common.link_put32(^out, eh_from + eh.relas[ri].at, value)
     }
     loop _ in 0..<4 { out.push(U8{0}) }
     common.link_pad_to(^out, code_at - program_base, 0xcc)
@@ -404,69 +423,73 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     ^import_at: [Int]{}
     ^rt_at: [Int]{}
     rt_at.try_reserve(program.runtime_symbols.len()) !! ()
-    loop sym in program.runtime_symbols {
-        rt_at.push(link_direct_import(c, view, ^names, ^looked, ^import_at, sym))
+    loop si in 0..<program.runtime_symbols.len() {
+        rt_at.push(link_direct_import(c, view, ^names, ^looked, ^import_at, program.runtime_symbols[si]))
     }
     text_workers: if fn_count >= 128 { threads_mod.compiler_threads_admit(threads, fn_count, fn_count, 64, 0, 0) } else { 1 }
     if text_workers > 1 {
-        loop function in functions {
-            loop reloc in function.relocs {
-                if reloc.kind != emission.X64_RELOC_FUNCTION && reloc.kind != emission.X64_RELOC_DATA && reloc.symbol != "" {
-                    ^_: link_direct_import(c, view, ^names, ^looked, ^import_at, reloc.symbol)
+        loop index in 0..<fn_count {
+            rcount: functions[index].relocs.len()
+            loop ri in 0..<rcount {
+                rkind: functions[index].relocs[ri].kind
+                if rkind != emission.X64_RELOC_FUNCTION && rkind != emission.X64_RELOC_DATA && functions[index].relocs[ri].symbol != "" {
+                    ^_: link_direct_import(c, view, ^names, ^looked, ^import_at, functions[index].relocs[ri].symbol)
                 }
             }
         }
         ^weights: [Int]{}
         weights.try_reserve(fn_count) !! ()
-        loop function in functions {
-            weights.push(16 + function.code.len() + function.relocs.len() * 8)
+        loop index in 0..<fn_count {
+            weights.push(16 + functions[index].code.len() + functions[index].relocs.len() * 8)
         }
         bounds: threads_mod.compiler_threads_partition(weights, text_workers)
-        ^chunks: link_direct_text_parts(functions, offsets, function_rows, data_addr, rt_at, names, import_at, code_at, text_size, bounds, 0)
-        loop chunk in chunks {
-            if !chunk.ok { return false }
+        chunks: link_direct_text_parts(functions, offsets, function_rows, data_addr, rt_at, names, import_at, code_at, text_size, bounds, 0)
+        loop ci in 0..<chunks.len() {
+            if !chunks[ci].ok { return false }
         }
-        chunks.reverse()
-        loop chunks.len() > 0 {
-            chunk: chunks.pop() ?? break
+        loop chunk in ^^chunks {
             out.extend(^^chunk.bytes)
         }
     } else {
-        loop (index, function) in functions {
+        loop index in 0..<fn_count {
             common.link_pad_to(^out, code_from + offsets[index], 0xcc)
-            link_direct_append_bytes(^out, function.code)
-            loop reloc in function.relocs {
-                target: if reloc.kind == {
-                    emission.X64_RELOC_FUNCTION -> code_at + offsets[function_rows[reloc.target + 1]]
-                    emission.X64_RELOC_DATA -> data_addr[reloc.target]
-                    else -> if reloc.symbol == "" {
-                        if reloc.target >= 0 && reloc.target < rt_at.len() { rt_at[reloc.target] } else { -1 }
+            link_direct_append_bytes(^out, functions[index].code)
+            rcount: functions[index].relocs.len()
+            loop ri in 0..<rcount {
+                rkind: functions[index].relocs[ri].kind
+                rtgt: functions[index].relocs[ri].target
+                target: if rkind == {
+                    emission.X64_RELOC_FUNCTION -> code_at + offsets[function_rows[rtgt + 1]]
+                    emission.X64_RELOC_DATA -> data_addr[rtgt]
+                    else -> if functions[index].relocs[ri].symbol == "" {
+                        if rtgt >= 0 && rtgt < rt_at.len() { rt_at[rtgt] } else { -1 }
                     } else {
-                        link_direct_import(c, view, ^names, ^looked, ^import_at, reloc.symbol)
+                        link_direct_import(c, view, ^names, ^looked, ^import_at, functions[index].relocs[ri].symbol)
                     }
                 }
                 if target < 0 { return false }
-                place: code_at + offsets[index] + reloc.at
+                rat: functions[index].relocs[ri].at
+                place: code_at + offsets[index] + rat
                 value: target - 4 - place
                 if !common.link_fits32(value) { return false }
-                common.link_put32(^out, code_from + offsets[index] + reloc.at, value)
+                common.link_put32(^out, code_from + offsets[index] + rat, value)
             }
         }
     }
     common.link_pad_to(^out, startup_at - program_base, 0xcc)
     startup_from: out.len()
     link_direct_append_bytes(^out, startup.text)
-    loop (k, at) in startup.rel_at {
-        rel_name: startup.rel_names[k]
+    loop k in 0..<startup.rel_at.len() {
+        at: startup.rel_at[k]
         kind: startup.rel_types[k]
         if kind != common.LINK_R_PC32 && kind != common.LINK_R_PLT32 { return false }
-        ^target: link_direct_startup_address(startup, rel_name, startup_at, bss_at)
-        if rel_name == {
+        ^target: link_direct_startup_address(startup, startup.rel_names[k], startup_at, bss_at)
+        if startup.rel_names[k] == {
             "__jet_bind_eh" -> target = eh_start
             "main" -> target = main_at
             else -> {}
         }
-        if target < 0 { target = link_direct_import(c, view, ^names, ^looked, ^import_at, rel_name) }
+        if target < 0 { target = link_direct_import(c, view, ^names, ^looked, ^import_at, startup.rel_names[k]) }
         if target < 0 { return false }
         value: target + startup.rel_addends[k] - (startup_at + at)
         if !common.link_fits32(value) { return false }
@@ -476,28 +499,32 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
     if data_live {
         common.link_pad_to(^out, data_at - program_base, 0)
         data_from: out.len()
-        loop index in order {
+        loop oi in 0..<order.len() {
+            index: order[oi]
             if object_mod.x64_object_read_only(program.data[index]) { skip }
             common.link_pad_to(^out, data_from + data_offsets[index], 0)
             link_direct_append_bytes(^out, program.data[index].bytes)
         }
         loop index in 0..<data_count {
             if !placed[index] { skip }
-            loop reloc in program.data[index].relocs {
-                if reloc.kind == {
+            rcount: program.data[index].relocs.len()
+            loop ri in 0..<rcount {
+                r_off: program.data[index].relocs[ri].offset
+                r_add: program.data[index].relocs[ri].addend
+                if program.data[index].relocs[ri].kind == {
                     .Data -> {
-                        row: reloc.target.value
+                        row: program.data[index].relocs[ri].target.value
                         section: if object_mod.x64_object_read_only(program.data[row]) { rodata_at } else { data_at }
-                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, section + data_offsets[row] + reloc.addend)
+                        common.link_put64(^out, data_from + data_offsets[index] + r_off, section + data_offsets[row] + r_add)
                     }
                     .Function -> {
-                        row: function_rows[reloc.function.value + 1]
-                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, code_at + offsets[row] + reloc.addend)
+                        row: function_rows[program.data[index].relocs[ri].function.value + 1]
+                        common.link_put64(^out, data_from + data_offsets[index] + r_off, code_at + offsets[row] + r_add)
                     }
                     .Runtime -> {
-                        target: link_direct_import(c, view, ^names, ^looked, ^import_at, reloc.symbol)
+                        target: link_direct_import(c, view, ^names, ^looked, ^import_at, program.data[index].relocs[ri].symbol)
                         if target < 0 { return false }
-                        common.link_put64(^out, data_from + data_offsets[index] + reloc.offset, target + reloc.addend)
+                        common.link_put64(^out, data_from + data_offsets[index] + r_off, target + r_add)
                     }
                 }
             }
@@ -520,32 +547,33 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
         ^locals: [U8]{}
         symbol_names.try_reserve(fn_count * 32) !! ()
         locals.try_reserve(fn_count * 24) !! ()
-        loop (index, function) in functions {
-            if function.id.value == -1 || function.name == "" { skip }
-            common.link_image_symbol(^locals, ^symbol_names, 1, function.name, 2, text_header, code_at + offsets[index], function.code.len())
+        loop index in 0..<fn_count {
+            if functions[index].id.value == -1 || functions[index].name == "" { skip }
+            common.link_image_symbol(^locals, ^symbol_names, 1, functions[index].name, 2, text_header, code_at + offsets[index], functions[index].code.len())
         }
         ^globals: [U8]{}
         common.link_image_symbol(^globals, ^symbol_names, 1, "main", 0x12, text_header, main_at, functions[main_row].code.len())
-        loop (k, def_name) in startup.def_names {
+        loop k in 0..<startup.def_names.len() {
             section: startup.def_sections[k]
             if section != 1 && section != 3 { return false }
             header: if section == 1 { text_header } else { class_headers[common.LINK_BSS] }
             if header < 0 { skip }
-            common.link_image_symbol(^globals, ^symbol_names, 1, def_name, if section == 1 { 0x12 } else { 0x11 }, header, link_direct_startup_address(startup, def_name, startup_at, bss_at), 0)
+            common.link_image_symbol(^globals, ^symbol_names, 1, startup.def_names[k], if section == 1 { 0x12 } else { 0x11 }, header, link_direct_startup_address(startup, startup.def_names[k], startup_at, bss_at), 0)
         }
         memory_link.link_bind_symbols(^out, origin, ^headers, locals, globals, symbol_names, ^elf)
     } else {
-        loop (k, _) in startup.def_names {
+        loop k in 0..<startup.def_names.len() {
             section: startup.def_sections[k]
             if section != 1 && section != 3 { return false }
         }
         direct_functions.try_reserve(fn_count) !! ()
-        loop (index, function) in functions {
+        loop index in 0..<fn_count {
             start_at: code_at + offsets[index]
+            fid: functions[index].id.value
             if index == main_row {
-                direct_functions.push(X64DirectFunction{id: -1, start: start_at, end: start_at + function.code.len()})
-            } else if function.id.value != -1 && function.name != "" {
-                direct_functions.push(X64DirectFunction{id: function.id.value, start: start_at, end: start_at + function.code.len()})
+                direct_functions.push(X64DirectFunction{id: -1, start: start_at, end: start_at + functions[index].code.len()})
+            } else if fid != -1 && functions[index].name != "" {
+                direct_functions.push(X64DirectFunction{id: fid, start: start_at, end: start_at + functions[index].code.len()})
             }
         }
         // Clear section headers in the ELF header since `.symtab`/`.strtab` were skipped.
@@ -564,8 +592,8 @@ priv link_direct_bind_into: fn(c: ^common.LinkContext, exe: ^common.X64Executabl
 // The address of the startup's definition `name`, its `.text` at `text_at`
 // and its `.bss` at `bss_at`; -1 when it defines no `name`.
 link_direct_startup_address: fn(startup: common.LinkSynth, name: String, text_at: Int, bss_at: Int) -> Int {
-    loop (k, defined) in startup.def_names {
-        if defined != name { skip }
+    loop k in 0..<startup.def_names.len() {
+        if startup.def_names[k] != name { skip }
         section: startup.def_sections[k]
         if section == {
             1 -> return text_at + startup.def_values[k]

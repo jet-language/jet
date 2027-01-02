@@ -284,81 +284,377 @@ kinds_text: fn(kinds: Int) -> String {
     names.join("|")
 }
 
+// Packed per-type validation bits in `Context2.type_flags`.
+priv TFLAG_TEXT: U8{1}
+priv TFLAG_DROP_OK: U8{2}
+priv TFLAG_COPY_OK: U8{4}
+priv TFLAG_GP_CLASS: U8{8}
+
+priv LINT_HEAVY_OPS: 1024
+
+priv LintJob: struct {
+    row: Int,
+    weight: Int,
+}
+
+priv LintRowFindings: struct {
+    row: Int,
+    found: [shared3.Finding],
+}
+
+priv LintCursor: struct {
+    heavy: Atomic<Int>{Atomic<Int>.new(0)},
+    light: Atomic<Int>{Atomic<Int>.new(0)},
+}
+
+priv LintScratch: struct {
+    data_cache: [U8],
+    route_cache: [I64],
+    open: [Int],
+    elses: [Int],
+}
+
+priv lint_scratch_new: fn(m: shared3.Module, name_count: Int) -> LintScratch {
+    ^route_cache: [I64]{}
+    if name_count > 0 {
+        route_cache.try_reserve(name_count) !! ()
+        loop _ in 0..<name_count { route_cache.push(I64{-2}) }
+    }
+    LintScratch{
+        data_cache: shared3.data_cache2(m),
+        route_cache: ^^route_cache,
+        open: [Int]{},
+        elses: [Int]{},
+    }
+}
+
+priv lint_claim: fn(cursor: LintCursor, total: Int, heavy_end: Int) -> {start: Int, end: Int} {
+    if cursor.heavy.load() < heavy_end {
+        h: cursor.heavy.add(1)
+        if h < heavy_end { return {start: h, end: h + 1} }
+    }
+    off: cursor.light.add(16)
+    start: heavy_end + off
+    if start >= total { return {start: total, end: total} }
+    end: if start + 16 < total { start + 16 } else { total }
+    {start: start, end: end}
+}
+
+priv TypeLintPart: struct {
+    kind_bits: [Int],
+    drop_functions: [Int],
+    type_flags: [U8],
+    type_width: [U8],
+    type_size: [Int],
+    type_class: [U8],
+    findings: [shared3.Finding],
+}
+
+priv lint_type_range: fn(
+    m: shared3.Module,
+    param_start: [Int],
+    params: [Int],
+    results: [Int],
+    pass: String,
+    check_types: Bool,
+    start: Int,
+    end: Int,
+) -> TypeLintPart {
+    n: end - start
+    ^kind_bits: [Int]{}
+    ^drop_functions: [Int]{}
+    ^type_flags: [U8]{}
+    ^type_width: [U8]{}
+    ^type_size: [Int]{}
+    ^type_class: [U8]{}
+    ^findings: [shared3.Finding]{}
+    kind_bits.try_reserve(n) !! ()
+    drop_functions.try_reserve(n) !! ()
+    type_flags.try_reserve(n) !! ()
+    type_width.try_reserve(n) !! ()
+    type_size.try_reserve(n) !! ()
+    type_class.try_reserve(n) !! ()
+    tlen: m.types.len()
+    rlen: results.len()
+    loop row in start..<end {
+        ty: m.types[row]
+        if check_types {
+            written: shared3.module_row_ty(m, row)
+            allowed: type_kinds2(m, written)
+            if allowed & kind_bit(ty.kind) == 0 {
+                findings.push(shared3.Finding{function: "-", key: "", pass: pass.copy(), rule: TYPE_KIND, message: "type row {row} of {shared3.module_tid_name(m, written)} is {shared3.kind_name(ty.kind)}, not {kinds_text(allowed)}"})
+            }
+            problem: layout_problem(m, ty, written)
+            if problem != "" {
+                findings.push(shared3.Finding{function: "-", key: "", pass: pass.copy(), rule: TYPE_LAYOUT, message: "type row {row} of {shared3.module_tid_name(m, written)}: {problem}"})
+            }
+        }
+        kb: kind_bit(ty.kind)
+        cls: class2(ty.kind)
+        drop_fn: if ty.drop.id == U32{0} { -1 } else { shared3.named_function(m, ty.drop) ?? -1 }
+        is_text: shared3.text_row2(m, row)
+        drop_ok: if ty.drop.id == U32{0} {
+            true
+        } else if cls != 0 {
+            false
+        } else if drop_fn < 0 || drop_fn >= rlen {
+            true
+        } else {
+            first: param_start[drop_fn]
+            arity: param_start[drop_fn + 1] - first
+            param: if arity == 1 { params[first] } else { -1 }
+            param >= 0 && param < tlen && transfer2(m, row, param) && results[drop_fn] < 0
+        }
+        copy_ok: if (kb & (AGGREGATE + INT)) != 0 || ty.drop.id == U32{0} {
+            true
+        } else {
+            clone: shared3.name2(m, ty.clone)
+            clone == "jet_rt_int_clone" || SHARES.contains(clone)
+        }
+        ^fl: U8{0}
+        if is_text { fl = fl | TFLAG_TEXT }
+        if drop_ok { fl = fl | TFLAG_DROP_OK }
+        if copy_ok { fl = fl | TFLAG_COPY_OK }
+        if cls == 0 { fl = fl | TFLAG_GP_CLASS }
+        kind_bits.push(kb)
+        drop_functions.push(drop_fn)
+        type_flags.push(fl)
+        type_width.push(U8{width2(ty)})
+        type_size.push(ty.size)
+        type_class.push(U8{cls})
+    }
+    TypeLintPart{
+        kind_bits: ^^kind_bits,
+        drop_functions: ^^drop_functions,
+        type_flags: ^^type_flags,
+        type_width: ^^type_width,
+        type_size: ^^type_size,
+        type_class: ^^type_class,
+        findings: ^^findings,
+    }
+}
+
+priv lint_type_parts: fn(
+    m: shared3.Module,
+    param_start: [Int],
+    params: [Int],
+    results: [Int],
+    pass: String,
+    check_types: Bool,
+    start: Int,
+    end: Int,
+    workers: Int,
+    out: ^[TypeLintPart],
+) {
+    if workers <= 1 || end - start < 128 {
+        out.push(lint_type_range(m, param_start, params, results, pass, check_types, start, end))
+        return
+    }
+    mid: start + (end - start) /% workers
+    ir_lint_type_group: #Task(.Group) {
+        head: #Task lint_type_range(m, param_start, params, results, pass, check_types, start, mid)
+        lint_type_parts(m, param_start, params, results, pass, check_types, mid, end, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv lint_build_context_and_types: fn(m: shared3.Module, pass: String, workers: Int, out: ^[shared3.Finding]) -> shared3.Context2 {
+    fn_count: m.functions.len()
+    ^param_start: [Int]{}
+    param_start.try_reserve(fn_count + 1) !! ()
+    ^params: [Int]{}
+    params.try_reserve(fn_count * 2) !! ()
+    ^results: [Int]{}
+    results.try_reserve(fn_count) !! ()
+    ^function_names: [names_mod.Name]{}
+    function_names.try_reserve(fn_count) !! ()
+    ^marked: [Bool]{}
+    if m.marked_inlined { marked.try_reserve(fn_count) !! () }
+    loop f in m.functions {
+        param_start.push(params.len())
+        loop slot in 0..<f.param_count {
+            params.push(if slot < f.slot_type.len() { f.slot_type[slot] } else { -1 })
+        }
+        results.push(f.result)
+        function_names.push(names_mod.Name{id: f.name.id})
+        if m.marked_inlined { marked.push(f.inline_always && f.op.len() > 0) }
+    }
+    param_start.push(params.len())
+    tcount: m.types.len()
+    type_workers: if workers > 1 && tcount >= 256 {
+        tw: tcount /% 128
+        if tw > workers { workers } else { tw }
+    } else { 1 }
+    ^kind_bits: [Int]{}
+    ^drop_functions: [Int]{}
+    ^type_flags: [U8]{}
+    ^type_width: [U8]{}
+    ^type_size: [Int]{}
+    ^type_class: [U8]{}
+    if type_workers <= 1 {
+        ^part: lint_type_range(m, param_start, params, results, pass, true, 0, tcount)
+        kind_bits = foundation.compiler_take_rows<Int>(^part.kind_bits)
+        drop_functions = foundation.compiler_take_rows<Int>(^part.drop_functions)
+        type_flags = foundation.compiler_take_rows<U8>(^part.type_flags)
+        type_width = foundation.compiler_take_rows<U8>(^part.type_width)
+        type_size = foundation.compiler_take_rows<Int>(^part.type_size)
+        type_class = foundation.compiler_take_rows<U8>(^part.type_class)
+        out.extend(foundation.compiler_take_rows<shared3.Finding>(^part.findings))
+    } else {
+        kind_bits.try_reserve(tcount) !! ()
+        drop_functions.try_reserve(tcount) !! ()
+        type_flags.try_reserve(tcount) !! ()
+        type_width.try_reserve(tcount) !! ()
+        type_size.try_reserve(tcount) !! ()
+        type_class.try_reserve(tcount) !! ()
+        ^parts: [TypeLintPart]{}
+        lint_type_parts(m, param_start, params, results, pass, true, 0, tcount, type_workers, ^parts)
+        loop parts.len() > 0 {
+            ^part: parts.pop() ?? break
+            kind_bits.extend(foundation.compiler_take_rows<Int>(^part.kind_bits))
+            drop_functions.extend(foundation.compiler_take_rows<Int>(^part.drop_functions))
+            type_flags.extend(foundation.compiler_take_rows<U8>(^part.type_flags))
+            type_width.extend(foundation.compiler_take_rows<U8>(^part.type_width))
+            type_size.extend(foundation.compiler_take_rows<Int>(^part.type_size))
+            type_class.extend(foundation.compiler_take_rows<U8>(^part.type_class))
+            out.extend(foundation.compiler_take_rows<shared3.Finding>(^part.findings))
+        }
+    }
+    name_rows: names_mod.name_count(m.names)
+    data_rows: m.data_start.len()
+    shared3.Context2{
+        param_start: ^^param_start,
+        params: ^^params,
+        results: ^^results,
+        function_names: ^^function_names,
+        names: name_rows,
+        data: data_rows,
+        kind_bits: ^^kind_bits,
+        drop_functions: ^^drop_functions,
+        data_texts: [Int]{},
+        name_decimals: [Int]{},
+        modes: modes2(),
+        typings: typings2(),
+        marked: ^^marked,
+        type_flags: ^^type_flags,
+        type_width: ^^type_width,
+        type_size: ^^type_size,
+        type_class: ^^type_class,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Entry points.
 
 module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads) -> [shared3.Finding] {
-    ^weights: [Int]{}
-    weights.try_reserve(m.functions.len()) !! ()
+    fn_count: m.functions.len()
     ^total: 0
     loop f in m.functions {
-        w: 1 + f.op.len()
-        weights.push(w)
-        total += w
+        total += 1 + f.op.len()
     }
-    workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, fn_count, total, MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
+    ^out: [shared3.Finding]{}
     if workers <= 1 {
-        ^out: [shared3.Finding]{}
-        shared3.types2(m, pass, ^out)
-        context: shared3.context2(m)
-        ^data_cache: shared3.data_cache2(m)
-        loop f in m.functions { shared3.function_cached(m, context, f, pass, ^data_cache, ^out) }
+        context: lint_build_context_and_types(m, pass, 1, ^out)
+        ^scratch: lint_scratch_new(m, context.names)
+        loop row in 0..<fn_count {
+            function_with_scratch(m, context, m.functions[row], pass, ^scratch, ^out)
+        }
         return out
     }
-    ^out: [shared3.Finding]{}
-    ^context: shared3.context_none()
-    ir_lint_prep: #Task(.Group) {
-        types_task: #Task types_list(m, pass)
-        context = shared3.context2(m)
-        out = threads_mod.compiler_threads_joined(types_task)
+    context: lint_build_context_and_types(m, pass, workers, ^out)
+    ^heavy: [LintJob]{}
+    ^light: [Int]{}
+    loop row in 0..<fn_count {
+        w: 1 + m.functions[row].op.len()
+        if w >= LINT_HEAVY_OPS {
+            heavy.push(LintJob{row: row, weight: w})
+        } else {
+            light.push(row)
+        }
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
-    done: ranges2(m, context, pass, bounds, 0)
-    loop part in ^^done {
-        loop finding in ^^part { out.push(finding) }
+    if heavy.len() > 1 {
+        heavy.sort_by(fn(left: LintJob, right: LintJob) {
+            (right.weight <=> left.weight).then(left.row <=> right.row)
+        })
     }
-    out
-}
-
-types_list: fn(m: shared3.Module, pass: String) -> [shared3.Finding] {
-    ^out: [shared3.Finding]{}
-    shared3.types2(m, pass, ^out)
+    ^work_rows: [Int]{}
+    work_rows.try_reserve(fn_count) !! ()
+    heavy_end: heavy.len()
+    loop item in heavy { work_rows.push(item.row) }
+    work_rows.extend(^^light)
+    actual_workers: if fn_count < workers { fn_count } else { workers }
+    cursor: LintCursor{}
+    ^row_found: [LintRowFindings]{}
+    lint_workers(m, context, pass, work_rows, heavy_end, cursor, actual_workers, ^row_found)
+    if row_found.len() > 1 {
+        row_found.sort_by(fn(item) { item.row })
+    }
+    loop item in ^^row_found {
+        loop finding in ^^item.found { out.push(finding) }
+    }
     out
 }
 
 // IR Lint threads (compiler_threads_admit): a thread is admitted for at
-// least this many IR instructions, a few milliseconds of checks.
-MIN_INSTRUCTIONS_PER_THREAD: 50000
+// least this many IR instructions so all available cores engage on O2 builds.
+MIN_INSTRUCTIONS_PER_THREAD: 4096
 
-// Checks `bounds[at]..<bounds[parts]`: one thread per part, the last part on
-// this thread; returns findings in part order. Every thread borrows `m`,
-// `context`, and `pass` immutably in place without moving `m.functions`.
-ranges2: fn(m: shared3.Module, context: shared3.Context2, pass: String, bounds: [Int], at: Int) -> [[shared3.Finding]] {
-    parts: bounds.len() - 1
-    ^done: [[shared3.Finding]]{}
-    if at >= parts { return done }
-    start: bounds[at]
-    end: bounds[at + 1]
-    if at == parts - 1 {
-        done.push(range2(m, context, pass, start, end))
-        return done
-    }
-    ir_lint_group: #Task(.Group) {
-        head: #Task range2(m, context, pass, start, end)
-        rest: ranges2(m, context, pass, bounds, at + 1)
-        done.push(threads_mod.compiler_threads_joined(head))
-        done.extend(^^rest)
+priv lint_worker: fn(m: shared3.Module, context: shared3.Context2, pass: String, work_rows: [Int], heavy_end: Int, cursor: LintCursor) -> [LintRowFindings] {
+    ^done: [LintRowFindings]{}
+    ^found: [shared3.Finding]{}
+    ^scratch: lint_scratch_new(m, context.names)
+    total: work_rows.len()
+    loop {
+        claim: lint_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
+            row: work_rows[pos]
+            function_with_scratch(m, context, m.functions[row], pass, ^scratch, ^found)
+            if found.len() > 0 {
+                done.push(LintRowFindings{row: row, found: replace(^found, [shared3.Finding]{})})
+            }
+        }
     }
     done
 }
 
-range2: fn(m: shared3.Module, context: shared3.Context2, pass: String, start: Int, end: Int) -> [shared3.Finding] {
-    ^found: [shared3.Finding]{}
-    ^data_cache: shared3.data_cache2(m)
-    loop at in start..<end {
-        shared3.function_cached(m, context, m.functions[at], pass, ^data_cache, ^found)
+priv lint_workers: fn(m: shared3.Module, context: shared3.Context2, pass: String, work_rows: [Int], heavy_end: Int, cursor: LintCursor, workers: Int, out: ^[LintRowFindings]) {
+    if workers <= 1 {
+        out.extend(lint_worker(m, context, pass, work_rows, heavy_end, cursor))
+        return
     }
-    found
+    ir_lint_group: #Task(.Group) {
+        head: #Task lint_worker(m, context, pass, work_rows, heavy_end, cursor)
+        lint_workers(m, context, pass, work_rows, heavy_end, cursor, workers - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv function_with_scratch: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, pass: String, scratch: ^LintScratch, out: ^[shared3.Finding]) {
+    before: out.len()
+    if arena2(m, f, pass, ^out) {
+        if f.asm {
+            if f.op.len() > 0 {
+                out.push(finding2(pass, ARENA, "an asm leaf with {f.op.len()} instructions"))
+            }
+        } else {
+            instructions_with(m, context, f, pass, ^scratch.data_cache, ^scratch.route_cache, ^scratch.open, ^scratch.elses, ^out)
+            if out.len() == before { timing(m, f, pass, ^out) }
+        }
+    }
+    if out.len() - before > FUNCTION_LIMIT {
+        more: out.len() - before - FUNCTION_LIMIT
+        loop out.len() - before > FUNCTION_LIMIT { ^_: out.pop() }
+        out.push(finding2(pass, MORE, "{more} more findings"))
+    }
+    if out.len() == before { return }
+    key: shared3.name2(m, f.key)
+    function: "{shared3.name2(m, f.name)} [{key}]"
+    loop at in before..<out.len() {
+        out[at].function = function.copy()
+        out[at].key = key.copy()
+    }
 }
 
 // Validate one `ConstText` data row on demand, memoizing in the caller's
@@ -667,22 +963,125 @@ timing: fn(m: shared3.Module, f: shared3.Function, pass: String, out: ^[shared3.
 // or not read is checked from its mode (ir_lint_modes) in the loop; every
 // control opcode's row has a field ir_lint_role reads.
 instructions: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, pass: String, data_cache: ^[U8], out: ^[shared3.Finding]) {
-    slots: f.slot_type.len()
+    ^route_cache: [I64]{}
     ^open: [Int]{}
     ^elses: [Int]{}
-    loop at in 0..<f.op.len() {
-        code: shared3.op_code(f.op[at])
+    instructions_with(m, context, f, pass, ^data_cache, ^route_cache, ^open, ^elses, ^out)
+}
+
+priv instructions_with: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, pass: String, data_cache: ^[U8], route_cache: ^[I64], open: ^[Int], elses: ^[Int], out: ^[shared3.Finding]) {
+    slots: f.slot_type.len()
+    n: f.op.len()
+    fn_count: context.results.len()
+    has_tflags: context.type_flags.len() == m.types.len()
+    open.clear()
+    elses.clear()
+    loop at in 0..<n {
+        op: f.op[at]
+        code: shared3.op_code(op)
         mode: context.modes[code]
         if mode < 0 {
+            if op == .End {
+                a: f.a[at]
+                if a >= 0 && a < at && open.len() > 0 {
+                    opener: open[open.len() - 1]
+                    if a == opener {
+                        seen: elses[elses.len() - 1]
+                        if f.op[opener] == .If {
+                            if f.c[opener] == at && f.b[opener] == seen && (seen < 0 || f.a[seen] == at) {
+                                _: open.pop()
+                                _: elses.pop()
+                                skip
+                            }
+                        } else if f.a[opener] == at {
+                            _: open.pop()
+                            _: elses.pop()
+                            skip
+                        }
+                    }
+                }
+            } else if op == .Block || op == .Loop {
+                a: f.a[at]
+                if a > at && a < n {
+                    open.push(at)
+                    elses.push(-1)
+                    skip
+                }
+            } else if op == .If {
+                a: f.a[at]
+                b: f.b[at]
+                c: f.c[at]
+                if a >= 0 && a < slots && (b == -1 || (b > at && b < n)) && c > at && c < n && context.kind_bits[f.slot_type[a]] == BOOL {
+                    open.push(at)
+                    elses.push(-1)
+                    skip
+                }
+            } else if op == .Else {
+                a: f.a[at]
+                if a > at && a < n && open.len() > 0 && f.op[open[open.len() - 1]] == .If && elses[elses.len() - 1] < 0 && f.b[open[open.len() - 1]] == at {
+                    elses[elses.len() - 1] = at
+                    skip
+                }
+            } else if op == .Br {
+                a: f.a[at]
+                if a >= 0 && a < open.len() { skip }
+            } else if op == .BrIf {
+                a: f.a[at]
+                b: f.b[at]
+                if a >= 0 && a < slots && b >= 0 && b < open.len() && context.kind_bits[f.slot_type[a]] == BOOL { skip }
+            } else if op == .Call {
+                dst: f.dst[at]
+                a: f.a[at]
+                b: f.b[at]
+                c: f.c[at]
+                if dst >= -1 && dst < slots && a >= 0 && a < fn_count && args_sound(f, b, c) {
+                    call3(m, context, f, at, pass, ^out)
+                    skip
+                }
+            } else if op == .CallRuntime {
+                dst: f.dst[at]
+                a: f.a[at]
+                b: f.b[at]
+                c: f.c[at]
+                if dst >= -1 && dst < slots && a >= 0 && a < context.names && args_sound(f, b, c) {
+                    lint_route_cached(m, context, f, at, pass, ^route_cache, ^out)
+                    skip
+                }
+            } else if op == .DropList {
+                b: f.b[at]
+                c: f.c[at]
+                if args_sound(f, b, c) {
+                    if has_tflags {
+                        loop index in b..<(b + c) {
+                            slot: f.args[index]
+                            if (context.type_flags[f.slot_type[slot]] & TFLAG_DROP_OK) == U8{0} {
+                                drop_slot2(m, context, f, at, slot, pass, ^out)
+                            }
+                        }
+                    } else {
+                        drop2(m, context, f, at, pass, ^out)
+                    }
+                    skip
+                }
+            }
             typing: context.typings[code]
             sound: operands2(m, context, f, at, shared3.OPS[code], pass, ^out)
             if typing == .Control { control(f, at, pass, ^open, ^elses, ^out) } else if sound {
-                typing2(m, context, f, at, typing, pass, ^data_cache, ^out)
+                typing2(m, context, f, at, typing, pass, ^data_cache, ^route_cache, ^out)
             }
             skip
         }
         dst: f.dst[at]
         a: f.a[at]
+        if op == .Drop && a >= 0 && a < slots && has_tflags && (context.type_flags[f.slot_type[a]] & TFLAG_DROP_OK) != U8{0} {
+            skip
+        }
+        if op == .Move && dst >= 0 && dst < slots && a >= 0 && a < slots && f.slot_type[a] == f.slot_type[dst] {
+            skip
+        }
+        if op == .Copy && dst >= 0 && dst < slots && a >= 0 && a < slots && f.slot_type[a] == f.slot_type[dst] && has_tflags && (context.type_flags[f.slot_type[a]] & TFLAG_COPY_OK) != U8{0} {
+            skip
+        }
         dst_mode: mode & 3
         a_mode: (mode >> 2) & 3
         b_mode: (mode >> 4) & 3
@@ -702,7 +1101,7 @@ instructions: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Functi
             sound = false
         }
         if sound && mode & TYPED != 0 {
-            typing2(m, context, f, at, context.typings[code], pass, ^data_cache, ^out)
+            typing2(m, context, f, at, context.typings[code], pass, ^data_cache, ^route_cache, ^out)
         }
     }
     if open.len() > 0 {
@@ -847,9 +1246,40 @@ row_text: fn(m: shared3.Module, row: Int) -> String {
     "{shared3.kind_name(kind)} ({shared3.module_row_type_name(m, row)})"
 }
 
+priv type_size_at: fn(m: shared3.Module, context: shared3.Context2, row: Int) -> Int {
+    if row < context.type_size.len() { context.type_size[row] } else { m.types[row].size }
+}
+
+priv type_width_at: fn(m: shared3.Module, context: shared3.Context2, row: Int) -> Int {
+    if row < context.type_width.len() { Int{context.type_width[row]} } else { width2(m.types[row]) }
+}
+
+priv same2_ctx: fn(m: shared3.Module, context: shared3.Context2, left: Int, right: Int) -> Bool {
+    if left == right { return true }
+    if left < context.type_size.len() && right < context.type_size.len() {
+        kb: context.kind_bits[left]
+        if kb != context.kind_bits[right] { return false }
+        if kb == WORD || kb == AGGREGATE { return context.type_size[left] == context.type_size[right] }
+        return true
+    }
+    same2(m, left, right)
+}
+
+priv transfer2_ctx: fn(m: shared3.Module, context: shared3.Context2, from: Int, to: Int) -> Bool {
+    if from == to { return true }
+    if from < context.type_class.len() && to < context.type_class.len() {
+        if context.type_class[from] != context.type_class[to] { return false }
+        if context.kind_bits[from] == AGGREGATE && context.kind_bits[to] == AGGREGATE {
+            return context.type_size[from] == context.type_size[to]
+        }
+        return true
+    }
+    transfer2(m, from, to)
+}
+
 // Instruction `at`'s typing rule `typing` (its operands are in range). Two
 // slots of one type row pass a layout check before any row is read.
-typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, typing: Typing, pass: String, data_cache: ^[U8], out: ^[shared3.Finding]) {
+typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, typing: Typing, pass: String, data_cache: ^[U8], route_cache: ^[I64], out: ^[shared3.Finding]) {
     dst: f.dst[at]
     a: f.a[at]
     b: f.b[at]
@@ -883,9 +1313,11 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
         .Address -> { word_result(m, context, f, at, ACCESS, pass, ^out) }
         .Memory -> {
             value: if f.op[at] == .Load { dst } else { c }
+            vrow: f.slot_type[value]
             // A String is its 24 bytes (layout A): it is read in place
             // (Offset) and written by CopyBytes, never as one word.
-            if shared3.text_row2(m, f.slot_type[value]) {
+            is_text: if vrow < context.type_flags.len() { (context.type_flags[vrow] & TFLAG_TEXT) != U8{0} } else { shared3.text_row2(m, vrow) }
+            if is_text {
                 out.push(shared3.at3(f, at, pass, KIND, "s{value} is a String value, which no word {shared3.op_name(f.op[at])} moves"))
             }
             if {
@@ -893,7 +1325,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
                     out.push(shared3.at3(f, at, pass, ACCESS, "displacement {b} does not fit 32 bits"))
                 }
                 else -> {
-                    within2(m, context, f, at, a, b, width2(m.types[f.slot_type[value]]), value, pass, ^out)
+                    within2(m, context, f, at, a, b, type_width_at(m, context, vrow), value, pass, ^out)
                 }
             }
         }
@@ -903,7 +1335,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
                 out.push(shared3.at3(f, at, pass, IMM, "frame storage alignment {b}"))
             }
             td: f.slot_type[dst]
-            if context.kind_bits[td] == AGGREGATE && m.types[td].size > a {
+            if context.kind_bits[td] == AGGREGATE && type_size_at(m, context, td) > a {
                 out.push(shared3.at3(f, at, pass, ACCESS, "s{dst} of {row_text(m, td)} in frame storage of {a} bytes"))
             }
             word_result(m, context, f, at, ACCESS, pass, ^out)
@@ -913,7 +1345,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
             td: f.slot_type[dst]
             // An Aggregate result views its bytes at b; any other result is
             // an address at b, which may be the storage's end.
-            width: if context.kind_bits[td] == AGGREGATE { m.types[td].size } else { 0 }
+            width: if context.kind_bits[td] == AGGREGATE { type_size_at(m, context, td) } else { 0 }
             within2(m, context, f, at, a, b, width, dst, pass, ^out)
         }
         .CopyBytes -> {
@@ -943,7 +1375,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
             ta: f.slot_type[a]
             tb: f.slot_type[b]
             td: f.slot_type[dst]
-            if (ta != tb && !same2(m, ta, tb)) || (ta != td && !same2(m, ta, td)) {
+            if (ta != tb && !same2_ctx(m, context, ta, tb)) || (ta != td && !same2_ctx(m, context, ta, td)) {
                 out.push(shared3.at3(f, at, pass, LAYOUT, "s{dst} <- s{a}, s{b} of {row_text(m, td)}, {row_text(m, ta)} and {row_text(m, tb)}"))
             }
             // Only an exact Int Add, Sub or Mul has proven inline operands
@@ -960,7 +1392,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
         .Shift -> {
             ta: f.slot_type[a]
             td: f.slot_type[dst]
-            if ta != td && !same2(m, ta, td) {
+            if ta != td && !same2_ctx(m, context, ta, td) {
                 out.push(shared3.at3(f, at, pass, LAYOUT, "s{dst} <- s{a} of {row_text(m, td)} and {row_text(m, ta)}"))
             }
             if context.kind_bits[f.slot_type[b]] & INT + WORD == 0 {
@@ -973,7 +1405,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
         .Compare -> {
             ta: f.slot_type[a]
             tb: f.slot_type[b]
-            if ta != tb && !same2(m, ta, tb) {
+            if ta != tb && !same2_ctx(m, context, ta, tb) {
                 raw: context.kind_bits[ta] | context.kind_bits[tb]
                 if raw & RAW != raw {
                     out.push(shared3.at3(f, at, pass, LAYOUT, "s{a}, s{b} of {row_text(m, ta)} and {row_text(m, tb)}"))
@@ -983,27 +1415,28 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
         .Unary -> {
             ta: f.slot_type[a]
             td: f.slot_type[dst]
-            if ta != td && !same2(m, ta, td) {
+            if ta != td && !same2_ctx(m, context, ta, td) {
                 out.push(shared3.at3(f, at, pass, LAYOUT, "s{dst} <- s{a} of {row_text(m, td)} and {row_text(m, ta)}"))
             }
         }
         .Move -> {
             ta: f.slot_type[a]
             td: f.slot_type[dst]
-            if ta != td && !transfer2(m, ta, td) {
+            if ta != td && !transfer2_ctx(m, context, ta, td) {
                 out.push(shared3.at3(f, at, pass, LAYOUT, "s{dst} <- s{a} of {row_text(m, td)} and {row_text(m, ta)}"))
             }
         }
         .Copy -> {
             source: f.slot_type[a]
             td: f.slot_type[dst]
-            if source != td && !transfer2(m, source, td) {
+            if source != td && !transfer2_ctx(m, context, source, td) {
                 out.push(shared3.at3(f, at, pass, LAYOUT, "s{dst} <- s{a} of {row_text(m, td)} and {row_text(m, source)}"))
             }
             // A Copy of an owned value makes a second owner: an exact Int
             // or a String clones, an inline Int? clones as its Int, a box or
             // function value is shared; any other owned value only moves.
-            if context.kind_bits[source] & AGGREGATE + INT == 0 && m.types[source].drop.id != U32{0} {
+            copy_ok: source < context.type_flags.len() && (context.type_flags[source] & TFLAG_COPY_OK) != U8{0}
+            if !copy_ok && context.kind_bits[source] & AGGREGATE + INT == 0 && m.types[source].drop.id != U32{0} {
                 clone: shared3.name2(m, m.types[source].clone)
                 if clone != "jet_rt_int_clone" && !SHARES.contains(clone) {
                     out.push(shared3.at3(f, at, pass, CLONE, "Copy of {row_text(m, source)} with drop {shared3.name2(m, m.types[source].drop)} and clone \"{clone}\""))
@@ -1021,8 +1454,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
         }
         .Call -> { call3(m, context, f, at, pass, ^out) }
         .Route -> {
-            symbol: shared3.name_at(m, a)
-            lint_route(m, context, f, at, symbol, pass, ^out)
+            lint_route_cached(m, context, f, at, pass, ^route_cache, ^out)
         }
         .Return -> {
             if a >= 0 {
@@ -1031,7 +1463,7 @@ typing2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
                     if context.kind_bits[ta] != UNIT {
                         out.push(shared3.at3(f, at, pass, RETURN, "s{a} of {row_text(m, ta)} from a function with no result"))
                     }
-                } else if f.result != ta && !same2(m, f.result, ta) {
+                } else if f.result != ta && !same2_ctx(m, context, f.result, ta) {
                     out.push(shared3.at3(f, at, pass, RETURN, "s{a} of {row_text(m, ta)} for result {row_text(m, f.result)}"))
                 }
             }
@@ -1062,7 +1494,7 @@ call3: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at:
             param: context.params[first + index]
             if param < 0 || param >= m.types.len() { skip }
             row: f.slot_type[f.args[start + index]]
-            if param != row && !same2(m, param, row) {
+            if param != row && !same2_ctx(m, context, param, row) {
                 out.push(shared3.at3(f, at, pass, CALL_ARG, "argument {index} s{f.args[start + index]} of {row_text(m, row)} for parameter {row_text(m, param)} of function {callee} {shared3.name2(m, context.function_names[callee])}"))
             }
         }
@@ -1078,7 +1510,7 @@ call3: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at:
         }
         return
     }
-    if result != f.slot_type[dst] && !same2(m, result, f.slot_type[dst]) {
+    if result != f.slot_type[dst] && !same2_ctx(m, context, result, f.slot_type[dst]) {
         out.push(shared3.at3(f, at, pass, CALL_RESULT, "s{dst} of {row_text(m, f.slot_type[dst])} for result {row_text(m, result)} of function {callee} {shared3.name2(m, context.function_names[callee])}"))
     }
 }
@@ -1185,9 +1617,15 @@ drop2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at:
 drop_slot2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, slot: Int, pass: String, out: ^[shared3.Finding]) {
     row: f.slot_type[slot]
     if f.op[at] == .Close {
+        if row < context.type_flags.len() && (context.type_flags[row] & TFLAG_GP_CLASS) != U8{0} {
+            return
+        }
         if class2(m.types[row].kind) != 0 {
             out.push(shared3.at3(f, at, pass, DROP, "s{slot} of {row_text(m, row)} is no general word"))
         }
+        return
+    }
+    if row < context.type_flags.len() && (context.type_flags[row] & TFLAG_DROP_OK) != U8{0} {
         return
     }
     drop: m.types[row].drop
@@ -1205,7 +1643,7 @@ drop_slot2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function
     first: context.param_start[routine]
     arity: context.param_start[routine + 1] - first
     param: if arity == 1 { context.params[first] } else { -1 }
-    takes: param >= 0 && param < m.types.len() && transfer2(m, row, param)
+    takes: param >= 0 && param < m.types.len() && transfer2_ctx(m, context, row, param)
     if !takes || context.results[routine] >= 0 {
         out.push(shared3.at3(f, at, pass, DROP, "s{slot} of {row_text(m, row)} with drop function {routine} {shared3.name2(m, context.function_names[routine])} of {arity} parameters{if context.results[routine] >= 0 { " and a result" } else { "" }}"))
     }
@@ -1238,7 +1676,7 @@ within2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
     if context.kind_bits[row] != AGGREGATE {
         return
     }
-    size: m.types[row].size
+    size: type_size_at(m, context, row)
     if offset >= 0 && offset + width <= size {
         return
     }
@@ -1250,7 +1688,7 @@ within2: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, a
 word_result: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, rule: String, pass: String, out: ^[shared3.Finding]) {
     dst: f.dst[at]
     td: f.slot_type[dst]
-    if context.kind_bits[td] == WORD && m.types[td].size != 8 {
+    if context.kind_bits[td] == WORD && type_size_at(m, context, td) != 8 {
         out.push(shared3.at3(f, at, pass, rule, "address in s{dst} of {row_text(m, td)}"))
     }
 }
@@ -1260,41 +1698,67 @@ word_result: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Functio
 
 // `_into` does not imply void: a getter can return presence, a read a
 // selector, and reopening a String a sink. Check the generated C signature
-// independently of the builder that chose the route.
-priv lint_route: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, symbol: String, pass: String, out: ^[shared3.Finding]) {
-    into: symbol.ends_with("_into")
-    index: runtime_handles.ir_key_first_at(runtime_c_exports.RUNTIME_C_EXPORTS, symbol)
-    if index < 0 {
-        // Foreign calls can share this instruction without a runtime export.
-        if !into { return }
+// independently of the builder that chose the route, memoizing per name id.
+priv lint_route_cached: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Function, at: Int, pass: String, route_cache: ^[I64], out: ^[shared3.Finding]) {
+    a: f.a[at]
+    ^cached: I64{-2}
+    if route_cache.len() > 0 && a >= 0 && a < route_cache.len() {
+        cached = route_cache[a]
+    }
+    if cached == I64{-2} {
+        symbol: shared3.name_at(m, a)
+        into: symbol.ends_with("_into")
+        index: runtime_handles.ir_key_first_at(runtime_c_exports.RUNTIME_C_EXPORTS, symbol)
+        if index < 0 {
+            cached = if into { I64{-3} } else { I64{-1} }
+        } else {
+            abi: RUNTIME_C_EXPORT_ABIS[index]
+            host: symbol == "jet_comptime_host_into" && abi.answer == .I64
+            host_no_ret: host && names_mod.name_find(m.c_abi_returns, symbol) == None
+            cached = (I64{index} << I64{3}) | (if into { I64{1} } else { I64{0} }) | (if host { I64{2} } else { I64{0} }) | (if host_no_ret { I64{4} } else { I64{0} })
+        }
+        if route_cache.len() > 0 && a >= 0 && a < route_cache.len() {
+            route_cache[a] = cached
+        }
+    }
+    if cached == I64{-1} { return }
+    if cached == I64{-3} {
+        symbol: shared3.name_at(m, a)
         out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} has no known runtime ABI"))
         return
     }
+    index: Int{cached >> I64{3}}
+    into: (cached & I64{1}) != I64{0}
+    host: (cached & I64{2}) != I64{0}
+    host_no_ret: (cached & I64{4}) != I64{0}
     abi: RUNTIME_C_EXPORT_ABIS[index]
     dst: f.dst[at]
     // Only ir_host_route can supply the first C argument as hidden result
     // storage. The host returns that address; a selector is not an address.
-    host: symbol == "jet_comptime_host_into" && abi.answer == .I64
-    hidden: host && dst >= 0 && kind2(m, f, dst) == .Aggregate && (m.types[f.slot_type[dst]].size > 16 || names_mod.name_find(m.c_abi_returns, symbol) == None)
+    hidden: host && dst >= 0 && context.kind_bits[f.slot_type[dst]] == AGGREGATE && (type_size_at(m, context, f.slot_type[dst]) > 16 || host_no_ret)
     count: f.c[at] + (if hidden { 1 } else { 0 })
     if count != abi.arity {
+        symbol: shared3.name_at(m, a)
         out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} takes {abi.arity} arguments, given {count}"))
         return
     }
     if hidden || !into { return }
     if abi.answer == .Unit || host {
         if count == 0 {
+            symbol: shared3.name_at(m, a)
             out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} needs its output address"))
         } else {
             cell: f.args[f.b[at]]
             row: f.slot_type[cell]
-            if context.kind_bits[row] & ADDRESS == 0 || width2(m.types[row]) != 8 {
+            if context.kind_bits[row] & ADDRESS == 0 || type_width_at(m, context, row) != 8 {
+                symbol: shared3.name_at(m, a)
                 out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} needs an output address, given s{cell} of {row_text(m, row)}"))
             }
         }
     }
     if abi.answer == .Unit {
         if dst >= 0 {
+            symbol: shared3.name_at(m, a)
             out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} answers no value, written to s{dst}"))
         }
         return
@@ -1305,9 +1769,11 @@ priv lint_route: fn(m: shared3.Module, context: shared3.Context2, f: shared3.Fun
     kind: context.kind_bits[row]
     if abi.answer == .Bool {
         if kind != BOOL {
+            symbol: shared3.name_at(m, a)
             out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} answers Bool, written to s{dst} of {row_text(m, row)}"))
         }
-    } else if (kind & (INT | WORD | POINTER)) == 0 || width2(m.types[row]) != 8 {
+    } else if (kind & (INT | WORD | POINTER)) == 0 || type_width_at(m, context, row) != 8 {
+        symbol: shared3.name_at(m, a)
         out.push(shared3.at3(f, at, pass, ROUTE, "{symbol} answers I64, written to s{dst} of {row_text(m, row)}"))
     }
 }
@@ -1476,6 +1942,11 @@ Context2: struct {
     // Per module function, whether a Call of it is a marked call left
     // (IR_LINT_CALL_MARKED); empty before the marked calls are inlined.
     marked: [Bool]{[Bool]{}},
+    // L1-resident per-type caches built once per module context.
+    type_flags: [U8]{[U8]{}},
+    type_width: [U8]{[U8]{}},
+    type_size: [Int]{[Int]{}},
+    type_class: [U8]{[U8]{}},
 }
 
 // A Call of an `#Inline(Always)` function left after every marked call was
@@ -1609,16 +2080,27 @@ context2: fn(m: Module) -> Context2 {
     }
     param_start.push(params.len())
     name_rows: names_mod.name_count(m.names)
-    ^kind_bits: [Int]{}
-    kind_bits.try_reserve(m.types.len()) !! ()
-    ^drop_functions: [Int]{}
-    drop_functions.try_reserve(m.types.len()) !! ()
-    loop ty in m.types {
-        kind_bits.push(kind_bit(ty.kind))
-        drop_functions.push(if ty.drop.id == U32{0} { -1 } else { named_function(m, ty.drop) ?? -1 })
-    }
+    ^part: lint_type_range(m, param_start, params, results, "", false, 0, m.types.len())
     data_rows: m.data_start.len()
-    Context2{param_start: ^^param_start, params: ^^params, results: ^^results, function_names: ^^function_names, names: name_rows, data: data_rows, kind_bits: ^^kind_bits, drop_functions: ^^drop_functions, data_texts: [Int]{}, name_decimals: [Int]{}, modes: modes2(), typings: typings2(), marked: ^^marked}
+    Context2{
+        param_start: ^^param_start,
+        params: ^^params,
+        results: ^^results,
+        function_names: ^^function_names,
+        names: name_rows,
+        data: data_rows,
+        kind_bits: foundation.compiler_take_rows<Int>(^part.kind_bits),
+        drop_functions: foundation.compiler_take_rows<Int>(^part.drop_functions),
+        data_texts: [Int]{},
+        name_decimals: [Int]{},
+        modes: modes2(),
+        typings: typings2(),
+        marked: ^^marked,
+        type_flags: foundation.compiler_take_rows<U8>(^part.type_flags),
+        type_width: foundation.compiler_take_rows<U8>(^part.type_width),
+        type_size: foundation.compiler_take_rows<Int>(^part.type_size),
+        type_class: foundation.compiler_take_rows<U8>(^part.type_class),
+    }
 }
 
 // The empty context: a module with no functions, names, data or types.

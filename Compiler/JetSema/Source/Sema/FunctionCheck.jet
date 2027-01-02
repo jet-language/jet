@@ -11,6 +11,7 @@ use {
     checked_mod: jet_foundation.checked_mod
     declarations_mod: jet_foundation.declarations_mod
     effect_scope_mod: jet_foundation.effect_scope
+    failure_law
     foundation: jet_foundation.common
     items: jet_foundation.items
     marker_hooks: jet_foundation.marker_hooks
@@ -24,6 +25,184 @@ use {
     type_id_ops: jet_foundation.type_id_ops
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+}
+
+// Per-module pre-scan hint installed by body stream workers: `Val(false)`
+// guarantees the current module has no `#FX` / `AuthorityScope` blocks or
+// block-site `#FX` rule applications, allowing `pass3` to skip the per-function
+// AST & rule-fact rescan in `scope_regions_in_program`.
+#ContextKey current_module_has_fx: Bool?{None}
+
+priv is_primitive_header_kind: fn(kind: foundation.TypeKind) -> Bool {
+    kind == foundation.TypeKind.Int || kind == foundation.TypeKind.Float || kind == foundation.TypeKind.Bool || kind == foundation.TypeKind.String || kind == foundation.TypeKind.Char || kind == foundation.TypeKind.IntN || kind == foundation.TypeKind.Float32
+}
+
+priv type_has_fn_from_clause: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Fn(params, ret, _, _, _, provenance) -> {
+            if provenance != None { return true }
+            loop pi in 0..<params.len() {
+                if type_has_fn_from_clause(params[pi]) { return true }
+            }
+            if ret == .Val(ret_ty) && type_has_fn_from_clause(ret_ty) { return true }
+            false
+        }
+        .Apply(_, args) | .Union(args) -> {
+            loop ai in 0..<args.len() {
+                if type_has_fn_from_clause(args[ai]) { return true }
+            }
+            false
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> type_has_fn_from_clause(inner)
+        .Map(key, _, value) | .Result(key, value) -> type_has_fn_from_clause(key) || type_has_fn_from_clause(value)
+        .Tuple(fields) -> {
+            loop fi in 0..<fields.len() {
+                if type_has_fn_from_clause(fields[fi].ty) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) | .Never -> false
+    }
+}
+
+priv syntax_primitive_type_id: fn(ty: foundation.Type) -> foundation.TypeID {
+    if ty == {
+        .Int -> foundation.TYPE_ID_INT
+        .Float -> foundation.TYPE_ID_FLOAT
+        .Bool -> foundation.TYPE_ID_BOOL
+        .String -> foundation.TYPE_ID_STRING
+        .Char -> foundation.TYPE_ID_CHAR
+        .Float32 -> foundation.TYPE_ID_FLOAT32
+        .IntN(signed, bits) -> {
+            if bits == {
+                8 -> if signed { foundation.TYPE_ID_I8 } else { foundation.TYPE_ID_U8 }
+                16 -> if signed { foundation.TYPE_ID_I16 } else { foundation.TYPE_ID_U16 }
+                32 -> if signed { foundation.TYPE_ID_I32 } else { foundation.TYPE_ID_U32 }
+                64 -> if signed { foundation.TYPE_ID_I64 } else { foundation.TYPE_ID_U64 }
+                else -> foundation.type_none()
+            }
+        }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> foundation.type_none()
+    }
+}
+
+priv core_walk_scalar_or_nominal_exact: fn(facts: shared3.CoreFacts, wty: U32, syntax_ty: foundation.Type) -> Bool {
+    if !foundation.type_is_none(syntax_primitive_type_id(syntax_ty)) { return true }
+    if syntax_ty == .Named(_) {
+        idx: Int{wty}
+        if wty >= shared5.TYPE_USER && idx < facts.type_symbol.len() && idx < facts.type_id.len() && !types.symbol_is_none(facts.type_symbol[idx]) && !foundation.type_is_none(facts.type_id[idx]) {
+            k: facts.program.type_kind[idx]
+            return k == shared5.KIND_STRUCT || k == shared5.KIND_ENUM || k == shared5.KIND_OPAQUE
+        }
+    }
+    false
+}
+
+priv core_fast_resolved_type_id: fn(facts: shared3.CoreFacts, wty: U32, syntax_ty: foundation.Type) -> foundation.TypeID {
+    prim: syntax_primitive_type_id(syntax_ty)
+    if !foundation.type_is_none(prim) { return prim }
+    idx: Int{wty}
+    if wty < shared5.TYPE_USER || idx >= facts.type_id.len() || foundation.type_is_none(facts.type_id[idx]) {
+        return foundation.type_none()
+    }
+    if syntax_ty == {
+        .Named(_) -> {
+            if idx < facts.type_symbol.len() && !types.symbol_is_none(facts.type_symbol[idx]) {
+                k: facts.program.type_kind[idx]
+                if k == shared5.KIND_STRUCT || k == shared5.KIND_ENUM || k == shared5.KIND_OPAQUE {
+                    return facts.type_id[idx]
+                }
+            }
+            foundation.type_none()
+        }
+        .List(inner) -> {
+            if facts.program.type_kind[idx] == shared5.KIND_LIST && core_walk_scalar_or_nominal_exact(facts, facts.program.type_row[idx], inner) {
+                facts.type_id[idx]
+            } else { foundation.type_none() }
+        }
+        .Option(inner) -> {
+            if facts.program.type_kind[idx] == shared5.KIND_OPTION && core_walk_scalar_or_nominal_exact(facts, facts.program.type_row[idx], inner) {
+                facts.type_id[idx]
+            } else { foundation.type_none() }
+        }
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> foundation.type_none()
+    }
+}
+
+priv effective_return_resolved: fn(type_delta: ^[foundation.InternerDelta], written_ret_id: foundation.TypeID, resolved_return_id: foundation.TypeID, raw_protocol_return: Bool, updated: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names_mod.ModuleID, generic_params: [foundation.TGenericParam]) -> foundation.TypeID {
+    if foundation.type_is_none(written_ret_id) {
+        unit_id: shared3.function_resolve_declared(^type_delta, updated, program, foundation.TYPE_ID_UNIT, module_identity, generic_params)
+        if raw_protocol_return { return unit_id }
+        return foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: unit_id, err: foundation.TYPE_ID_NEVER})
+    }
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, written_ret_id)
+    if kind == foundation.TypeKind.Result {
+        err_id: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, written_ret_id)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, err_id) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, err_id) == "!" {
+            ok_id: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved_return_id)
+            raw_err: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
+            resolved_err: shared3.function_resolve_declared(^type_delta, updated, program, raw_err, module_identity, generic_params)
+            return foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: ok_id, err: resolved_err})
+        }
+        return resolved_return_id
+    }
+    if raw_protocol_return || kind == foundation.TypeKind.Never || kind == foundation.TypeKind.Option {
+        return resolved_return_id
+    }
+    foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: resolved_return_id, err: foundation.TYPE_ID_NEVER})
+}
+
+priv failure_contract_source_fast: fn(return_type: foundation.Type?) -> String {
+    if return_type == .Val(declared) {
+        if declared == {
+            .Never -> return "declared Never return"
+            .Option(_) -> return "optional success"
+            .Result(_, err) -> {
+                if foundation.type_is_failure_inferred_mark(err) { return "inferred Err!" }
+                if err == .Never { return "no errors" }
+                return "explicit {foundation.type_marked_name(err)}!"
+            }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        }
+    }
+    "no errors"
+}
+
+priv contract_mode_fast: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], resolved_return_id: foundation.TypeID) -> foundation.TContractResultMode {
+    if foundation.type_is_none(resolved_return_id) {
+        return foundation.TContractResultMode.ResultPayload
+    }
+    kind: foundation.types_kind(interner, type_delta, resolved_return_id)
+    if kind == foundation.TypeKind.Never || kind == foundation.TypeKind.Option {
+        return foundation.TContractResultMode.Direct
+    }
+    if kind == foundation.TypeKind.Result {
+        err_id: type_i_ds.types_b_type(interner, type_delta, resolved_return_id)
+        if foundation.types_kind(interner, type_delta, err_id) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(interner, type_delta, err_id) == "!" {
+            return foundation.TContractResultMode.ResultPayload
+        }
+        return foundation.TContractResultMode.Direct
+    }
+    foundation.TContractResultMode.ResultPayload
+}
+
+priv function_header_poisoned_ids: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, written_param_ids: [foundation.TypeID], written_ret_id: foundation.TypeID, generic_names: [String], caller: Int, program: shared3.ProgramTables) -> Bool {
+    if caller < 0 || caller >= program.registration_graph.modules.len() { return false }
+    ^found: [foundation.Diagnostic]{}
+    loop param_index in 0..<written_param_ids.len() {
+        shared3.type_unknown_written_names(^type_delta, program.registration_graph, caller, written_param_ids[param_index], func.params[param_index].ty_span, generic_names, ^found)
+        if found.len() > 0 { return true }
+    }
+    if !foundation.type_is_none(written_ret_id) {
+        shared3.type_unknown_written_names(^type_delta, program.registration_graph, caller, written_ret_id, func.return_type_span ?? func.name_span, generic_names, ^found)
+        if found.len() > 0 { return true }
+    }
+    loop pi in 0..<func.type_params.len() {
+        loop bi in 0..<func.type_params[pi].bounds.len() {
+            if shared3.type_bound_names_nothing(^type_delta, program.registration_graph, program.registration_graph.modules[caller].module_identity, func.type_params[pi].bounds[bi]) { return true }
+        }
+    }
+    false
 }
 
 // Copies only the template row(s) covering `span` (and any enclosing template
@@ -73,18 +252,17 @@ named_type_symbol: fn(type_table: foundation.Interner, type_delta: ^[foundation.
 }
 
 function_generic_params2: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, diagnostics: ^[foundation.Diagnostic]) -> shared3.GenericParamsResult {
+    if func.type_params.len() == 0 {
+        return shared3.GenericParamsResult{params: [foundation.TGenericParam]{}, complete: true}
+    }
     ^params: [foundation.TGenericParam]{}
     ^complete: true
-    ^index: 0
-    loop index < func.type_params.len() {
-        parameter: func.type_params[index]
+    loop pi in 0..<func.type_params.len() {
         ^bounds: [foundation.SymbolID]{}
         ^poisoned: false
         ^constraints: [String]{}
-        ^bound_index: 0
-        loop bound_index < parameter.bounds.len() {
-            bound: parameter.bounds[bound_index]
-            bound_index += 1
+        loop bi in 0..<func.type_params[pi].bounds.len() {
+            bound: func.type_params[pi].bounds[bi]
             if type_constraints.is_type_constraint(bound) {
                 constraints.push("{bound}")
                 skip
@@ -104,21 +282,20 @@ function_generic_params2: fn(type_delta: ^[foundation.InternerDelta], func: foun
             resolved: shared3.type_graph_bound_symbol(^type_delta, graph, module_identity, bound, func.definition_module, func.site_names) ?? {
                 if !shared3.registration_identity_settled(graph, module_identity) { complete = false }
                 if shared3.type_bound_names_nothing(^type_delta, graph, module_identity, bound) {
-                    diagnostics.push(shared3.function_unknown_bound(graph, module_identity, bound, shared3.graph_name_text(graph, parameter.name), parameter.name_span))
+                    diagnostics.push(shared3.function_unknown_bound(graph, module_identity, bound, shared3.graph_name_text(graph, func.type_params[pi].name), func.type_params[pi].name_span))
                     poisoned = true
                     complete = false
                 }
                 skip
             }
             if shared3.resolved_kind2(graph, resolved) != types.SymbolKind.Trait {
-                diagnostics.push(shared3.error2("E0301", parameter.name_span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
+                diagnostics.push(shared3.error2("E0301", func.type_params[pi].name_span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                 complete = false
                 skip
             }
             bounds.push(shared3.resolved_id2(graph, resolved))
         }
-        params.push(foundation.TGenericParam{name: shared3.graph_name_text(graph, parameter.name), bounds: bounds, number: parameter.prep != None, poisoned: poisoned, constraints: constraints})
-        index += 1
+        params.push(foundation.TGenericParam{name: shared3.graph_name_text(graph, func.type_params[pi].name), bounds: bounds, number: func.type_params[pi].prep != None, poisoned: poisoned, constraints: constraints})
     }
     shared3.projection_validate_constraints(^type_delta, graph, module_identity, params, func.name_span, ^diagnostics)
     return shared3.GenericParamsResult{params: params, complete: complete}
@@ -131,15 +308,16 @@ function_generic_params2: fn(type_delta: ^[foundation.InternerDelta], func: foun
 function_bound_word_span: fn(graph: shared3.RegistrationGraph, row: Int, name_span: foundation.Span, word: String) -> foundation.Span? {
     source_row: shared3.span_source_row(graph, row)
     if source_row < 0 { return None }
-    bytes: graph.modules[source_row].source_bytes
+    bytes_len: graph.modules[source_row].source_bytes.len()
     letters: word.bytes()
     ^at: name_span.start
-    loop at < bytes.len() && bytes[at] != (U8{58}) && bytes[at] != (U8{62}) { at += 1 }
-    loop at + letters.len() <= bytes.len() {
-        if bytes[at] == (U8{62}) || bytes[at] == (U8{44}) || bytes[at] == (U8{40}) { return None }
+    loop at < bytes_len && graph.modules[source_row].source_bytes[at] != (U8{58}) && graph.modules[source_row].source_bytes[at] != (U8{62}) { at += 1 }
+    loop at + letters.len() <= bytes_len {
+        cur: graph.modules[source_row].source_bytes[at]
+        if cur == (U8{62}) || cur == (U8{44}) || cur == (U8{40}) { return None }
         ^matches: true
         loop index in 0..<letters.len() {
-            if bytes[at + index] != letters[index] {
+            if graph.modules[source_row].source_bytes[at + index] != letters[index] {
                 matches = false
                 break
             }
@@ -152,14 +330,18 @@ function_bound_word_span: fn(graph: shared3.RegistrationGraph, row: Int, name_sp
 
 function_merge_generic_params: fn(enclosing: [foundation.TGenericParam], current: [foundation.TGenericParam]) -> [foundation.TGenericParam] {
     ^merged: [foundation.TGenericParam]{}
-    loop outer in enclosing {
+    merged.try_reserve(enclosing.len() + current.len()) !! ()
+    loop oi in 0..<enclosing.len() {
         ^shadowed: false
-        loop inner in current {
-            if outer.name == inner.name { shadowed = true }
+        loop ii in 0..<current.len() {
+            if enclosing[oi].name == current[ii].name {
+                shadowed = true
+                break
+            }
         }
-        if !shadowed { merged.push(outer.copy()) }
+        if !shadowed { merged.push(enclosing[oi].copy()) }
     }
-    loop inner in current { merged.push(inner.copy()) }
+    loop ii in 0..<current.len() { merged.push(current[ii].copy()) }
     merged
 }
 
@@ -192,22 +374,19 @@ priv function_registration: fn(func: foundation.Func, owner_key: String, scopes:
 // parameter `updated` copied the whole graph (every module's AST) once per
 // checked function, which made checking quadratic in program size.
 function_apply_scope_policies: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, span: foundation.Span) {
-    graph: program.registration_graph
     // Snapshot: a lone program's check applies no module or function policy.
-    if graph.mode == .Snapshot {
+    if program.registration_graph.mode == .Snapshot {
         return
     }
-    shared3.scope_apply_unit_policy_for_function(^scopes, graph, environment.module_identity, span)
+    shared3.scope_apply_unit_policy_for_function(^scopes, program.registration_graph, environment.module_identity, span)
 }
 
 function_static_roots: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names_mod.ModuleID) -> [foundation.SymbolID] {
-    graph: program.registration_graph
-    shared3.ownership_static_roots(graph, module_identity)
+    shared3.ownership_static_roots(program.registration_graph, module_identity)
 }
 
 function_changeable_roots: fn(program: shared3.ProgramTables, module_identity: names_mod.ModuleID) -> [foundation.SymbolID] {
-    graph: program.registration_graph
-    shared3.ownership_changeable_roots(graph, module_identity)
+    shared3.ownership_changeable_roots(program.registration_graph, module_identity)
 }
 
 // Whether written type `ty` mentions a type name that names nothing (E0119,
@@ -216,6 +395,7 @@ function_changeable_roots: fn(program: shared3.ProgramTables, module_identity: n
 // type is in scope untyped, so its reads in the body check to nothing and add
 // no follow-on report.
 function_type_names_nothing: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, generic_names: [String], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
+    if is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return false }
     if generic_names.len() > 0 || environment.definition_module != "" || environment.generic_params.len() > 0 { return function_type_names_walk(^type_delta, ty, generic_names, environment, program) }
     caller: shared3.scope_caller_row(environment, program.registration_graph)
     if (shared3.type_facts_kept(type_delta, ty, caller) & shared3.TYPE_FACT_HEADED) != 0 { return false }
@@ -255,8 +435,8 @@ function_type_names_walk: fn(type_delta: ^[foundation.InternerDelta], ty: founda
             false
         }
         .Tuple(fields) -> {
-            loop field in fields {
-                if function_type_names_nothing(^type_delta, field.ty, generic_names, environment, program) {
+            loop fi in 0..<fields.len() {
+                if function_type_names_nothing(^type_delta, fields[fi].ty, generic_names, environment, program) {
                     return true
                 }
             }
@@ -333,17 +513,19 @@ priv function_pass_rebind_scope: fn(table: foundation.Interner, caller_delta: [f
 }
 
 priv delta_truncate_to: fn(delta: ^foundation.InternerDelta, marks: foundation.InternerMarks) {
-    names_mod.name_table_truncate(^delta.names, if marks.names < 1 { 1 } else { marks.names })
-    names_mod.name_table_truncate(^delta.places, if marks.places < 1 { 1 } else { marks.places })
-    type_i_ds.type_columns_truncate(^delta.types, marks.types)
-    type_i_ds.type_sides_truncate(^delta.key_spans, marks.key_spans)
-    type_i_ds.type_sides_truncate(^delta.ranges, marks.ranges)
-    type_i_ds.type_sides_truncate(^delta.nodes, marks.nodes)
+    target_names: if marks.names < 1 { 1 } else { marks.names }
+    if delta.names.texts.len() > target_names { names_mod.name_table_truncate(^delta.names, target_names) }
+    target_places: if marks.places < 1 { 1 } else { marks.places }
+    if delta.places.texts.len() > target_places { names_mod.name_table_truncate(^delta.places, target_places) }
+    if delta.types.kind.len() > marks.types { type_i_ds.type_columns_truncate(^delta.types, marks.types) }
+    if delta.key_spans.rows.len() > marks.key_spans { type_i_ds.type_sides_truncate(^delta.key_spans, marks.key_spans) }
+    if delta.ranges.rows.len() > marks.ranges { type_i_ds.type_sides_truncate(^delta.ranges, marks.ranges) }
+    if delta.nodes.rows.len() > marks.nodes { type_i_ds.type_sides_truncate(^delta.nodes, marks.nodes) }
     if delta.answers.used > 0 { delta.answers = foundation.AnswerTable{} }
     delta.keeps_resolved = false
-    delta.projecting.clear()
-    delta.circle.clear()
-    delta.asked.clear()
+    if delta.projecting.len() > 0 { delta.projecting.clear() }
+    if delta.circle.len() > 0 { delta.circle.clear() }
+    if delta.asked.len() > 0 { delta.asked.clear() }
 }
 
 priv delta_truncate_empty: fn(delta: ^foundation.InternerDelta) {
@@ -367,8 +549,8 @@ priv fast_body_uses_delta: fn(flat: foundation.FnBody, base_types: Int) -> Bool 
         .TraitMethod(_, _, owner_type, _, _) -> if Int{owner_type.id} >= base_types { return true }
         .TopLevel -> {}
     }
-    loop param in flat.params {
-        if Int{param.ty.id} >= base_types || Int{param.local.ty.id} >= base_types || Int{param.local.persist_ty.id} >= base_types { return true }
+    loop pi in 0..<flat.params.len() {
+        if Int{flat.params[pi].ty.id} >= base_types || Int{flat.params[pi].local.ty.id} >= base_types || Int{flat.params[pi].local.persist_ty.id} >= base_types { return true }
     }
     false
 }
@@ -380,11 +562,11 @@ priv check_side_outputs_need_delta: fn(type_delta: [foundation.InternerDelta], s
     if type_delta[0].places.texts.len() > base_places { return true }
     if comptime_requests.len() > comptime_requests_start { return true }
     if context.comptime_body_sources.len() > 0 || context.recorded_calls.len() > 0 || context.eval_walk.answers.len() > 0 { return true }
-    loop ty in context.failure_union_members {
-        if Int{ty.id} >= base_types { return true }
+    loop ti in 0..<context.failure_union_members.len() {
+        if Int{context.failure_union_members[ti].id} >= base_types { return true }
     }
-    loop ev in context.copy_events {
-        if Int{ev.facts.source.id} >= base_types || Int{ev.facts.target.id} >= base_types { return true }
+    loop ei in 0..<context.copy_events.len() {
+        if Int{context.copy_events[ei].facts.source.id} >= base_types || Int{context.copy_events[ei].facts.target.id} >= base_types { return true }
     }
     false
 }
@@ -487,10 +669,12 @@ function_delta_recycle: fn(scopes: ^shared3.ScopeTable) {
 function_pass_rebind_kind: fn(table: foundation.Interner, caller_delta: [foundation.InternerDelta], body_delta: ^[foundation.InternerDelta], kind: foundation.TFuncKind) -> foundation.TFuncKind {
     if kind == {
         .Method(self_convention, owner_type) -> {
-            foundation.TFuncKind.Method{self_convention: self_convention.copy(), owner_type: shared3.scope_rebind_type(table, caller_delta, ^body_delta, owner_type)}
+            rebound_owner: if caller_delta.len() == 0 || Int{owner_type.id} < table.types.kind.len() { owner_type } else { shared3.scope_rebind_type(table, caller_delta, ^body_delta, owner_type) }
+            foundation.TFuncKind.Method{self_convention: self_convention.copy(), owner_type: rebound_owner}
         }
         .TraitMethod(is_unsafe, self_convention, owner_type, trait_name, serde_codec) -> {
-            foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention.copy(), owner_type: shared3.scope_rebind_type(table, caller_delta, ^body_delta, owner_type), trait_name: trait_name, serde_codec: serde_codec.copy()}
+            rebound_owner: if caller_delta.len() == 0 || Int{owner_type.id} < table.types.kind.len() { owner_type } else { shared3.scope_rebind_type(table, caller_delta, ^body_delta, owner_type) }
+            foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: self_convention.copy(), owner_type: rebound_owner, trait_name: trait_name, serde_codec: serde_codec.copy()}
         }
         .TopLevel -> foundation.TFuncKind.TopLevel
     }
@@ -498,12 +682,12 @@ function_pass_rebind_kind: fn(table: foundation.Interner, caller_delta: [foundat
 
 // Whether `span` holds a `#FX`, `#Transact` or `#On(.Deep)` rule block.
 span_holds_rule_block: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication], span: foundation.Span) -> Bool {
-    loop fact in rule_facts {
-        target: fact.target ?? skip
+    loop fi in 0..<rule_facts.len() {
+        target: rule_facts[fi].target ?? skip
         if !shared3.effect_span_contains(span, target) { skip }
-        name: names_mod.ast_name_text(ast_names, fact.marker.name)
-        if fact.site == (Val(items.RuleSite.Block)) && (name == marker_names.MARKER_FX || name == marker_names.MARKER_TRANSACT) { return true }
-        if (fact.site == (Val(items.RuleSite.Block)) || fact.site == (Val(items.RuleSite.Statement))) && name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, fact.marker) == "Deep" { return true }
+        name: names_mod.ast_name_text(ast_names, rule_facts[fi].marker.name)
+        if rule_facts[fi].site == (Val(items.RuleSite.Block)) && (name == marker_names.MARKER_FX || name == marker_names.MARKER_TRANSACT) { return true }
+        if (rule_facts[fi].site == (Val(items.RuleSite.Block)) || rule_facts[fi].site == (Val(items.RuleSite.Statement))) && name == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, rule_facts[fi].marker) == "Deep" { return true }
     }
     false
 }
@@ -540,10 +724,6 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     diagnostics_start: diagnostics.len()
     comptime_requests_start: comptime_requests.len()
     module_identity: updated.module_identity
-    // The module's identity text: the symbol keys and the checked function name it.
-    module_text_value: shared3.scope_environment_module_text(updated, program)
-    module_name: updated.module_name
-    fallback_source_file: updated.source_file
     ^complete: generics.complete
     // A Core stand-in of a run bound to the Core image checks its signature
     // alone, with the Core seal's effect and failure facts (CoreSeal.jet
@@ -568,59 +748,106 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // `FnBody{stand_in: true}` shell directly, skipping `body_check_init`,
     // root-table copies, `scope_enter`, `ownership_declare_binding`,
     // `scope_regions_in_program`, `TFunc`, and `body_flat_function`.
-    is_result_return: if func.return_type == .Val(rt) {
-        if rt == .Result(_, _) { true } else { false }
-    } else { false }
-    if kept_fast && func.pre.len() == 0 && func.post.len() == 0 && func.declared_return_view_provenance == None && func.web_marker == None && !func.is_unsafe && !func.is_reactive && !func.is_comptime && !func.compiler_generated && (func.markers.len() == 0 || (func.markers.len() == 1 && func.is_inline && !func.is_inline_always)) && !is_result_return && generics.merged.len() == 0 && generics.own.len() == 0 {
-        if stand_in == .Val(replacement) {
-            graph: program.registration_graph
-            ast_names: graph.interner.names
+    if kept_fast && func.pre.len() == 0 && func.post.len() == 0 && func.declared_return_view_provenance == None && func.web_marker == None && !func.is_unsafe && !func.is_reactive && !func.is_comptime && !func.compiler_generated && (func.markers.len() == 0 || (func.markers.len() == 1 && func.is_inline && !func.is_inline_always)) && generics.merged.len() == 0 && generics.own.len() == 0 {
+        is_result_return: if func.return_type == .Val(rt) {
+            if rt == .Result(_, _) { true } else { false }
+        } else { false }
+        if !is_result_return {
+            if stand_in == .Val(replacement) {
             is_method_fast: if function_kind == {
                 .Method(_, _) | .TraitMethod(_, _, _, _, _) -> true
                 .TopLevel -> false
             }
-            ^header_ok: Int{func.name.id} < ast_names.texts.len()
+            names_len: program.registration_graph.interner.names.texts.len()
+            ^header_ok: Int{func.name.id} < names_len
             if header_ok {
-                loop param in func.params {
-                    if param.default != None || param.variadic || param.script_variable || param.default_run || param.declared_view_from_names != None || Int{param.name.id} >= ast_names.texts.len() || (!is_method_fast && param.name == names_mod.NAME_SELF) {
+                loop pi in 0..<func.params.len() {
+                    if func.params[pi].default != None || func.params[pi].variadic || func.params[pi].script_variable || func.params[pi].default_run || func.params[pi].declared_view_from_names != None || Int{func.params[pi].name.id} >= names_len || (!is_method_fast && func.params[pi].name == names_mod.NAME_SELF) {
                         header_ok = false
                         break
                     }
-                    if param.public_label == .Val(lbl) && Int{lbl.name.id} >= ast_names.texts.len() {
+                    if func.params[pi].public_label == .Val(lbl) && Int{lbl.name.id} >= names_len {
                         header_ok = false
                         break
                     }
                 }
             }
             if header_ok {
-                if shared3.shared_source_line_at(updated.source_segments, func.name_span) == .Val(source_line_value) {
+                ^source_line_opt: Int?{None}
+                ^source_file_fast: ""
+                if true {
+                    seg_guard: updated.source_segments.guard_read()
+                    source_line_opt = shared3.source_line_at(seg_guard.value, func.name_span)
+                    if source_line_opt != None {
+                        source_file_fast = shared3.source_file_at(seg_guard.value, updated.source_file, updated.source_origin, func.span)
+                    }
+                }
+                if source_line_opt == .Val(source_line_value) {
                     scopes.scratch.node_hint = 0
-                    written_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
-                    ^effective_return: shared3.checked_return_type(graph.interner, ^type_delta, written_ret_id, false)
-                    effective_return = shared3.function_resolve_declared(^type_delta, updated, program, effective_return, module_identity, generics.merged)
+                    kept_bodies_len: scopes.scratch.core[0].kept.bodies.len()
+                    kept_row: if kept_bodies_len > 0 { scopes.scratch.core[0].kept.bodies[kept_bodies_len - 1].function } else { -1 }
+                    core_row_ok: kept_row >= 0 && kept_row < program.core[0].program.func_result.len() && kept_row + 1 < program.core[0].program.func_start.len()
+                    ^effective_return: foundation.type_none()
+                    ^failure_carrier: foundation.TFailureCarrier.Infallible
+                    if func.return_type == .Val(each_type) {
+                        ^resolved_ret_id: if core_row_ok {
+                            core_fast_resolved_type_id(program.core[0], program.core[0].program.func_result[kept_row], each_type)
+                        } else {
+                            syntax_primitive_type_id(each_type)
+                        }
+                        if !foundation.type_is_none(resolved_ret_id) {
+                            if each_type == .Option(_) {
+                                effective_return = resolved_ret_id
+                                failure_carrier = foundation.TFailureCarrier.Optional{value: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved_ret_id)}
+                            } else {
+                                effective_return = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: resolved_ret_id, err: foundation.TYPE_ID_NEVER})
+                                failure_carrier = foundation.TFailureCarrier.Infallible
+                            }
+                        } else if each_type == .Never {
+                            effective_return = foundation.TYPE_ID_NEVER
+                            failure_carrier = foundation.TFailureCarrier.Diverges{value: foundation.TYPE_ID_NEVER}
+                        } else {
+                            written_ret_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type)
+                            resolved_ret_id = shared3.function_resolve_declared(^type_delta, updated, program, written_ret_id, module_identity, generics.merged)
+                            effective_return = effective_return_resolved(^type_delta, written_ret_id, resolved_ret_id, false, updated, program, module_identity, generics.merged)
+                            failure_carrier = shared3.failure_carrier2(program.registration_graph.interner, ^type_delta, effective_return)
+                        }
+                    } else {
+                        effective_return = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_NEVER})
+                        failure_carrier = foundation.TFailureCarrier.Infallible
+                    }
+                    core_p_start: if core_row_ok { Int{program.core[0].program.func_start[kept_row]} } else { 0 }
+                    core_params_ok: core_row_ok && Int{program.core[0].program.func_start[kept_row + 1]} - core_p_start == func.params.len()
                     ^fast_params: [body_mod.Parameter]{}
-                    fast_params.try_reserve(func.params.len()) !! ()
+                    if func.params.len() > 0 { fast_params.try_reserve(func.params.len()) !! () }
                     ^p_idx: 0
                     loop p_idx < func.params.len() {
                         if !function_explicit_receiver(function_kind, p_idx, func.params[p_idx]) {
-                            normalize_callable: func.params[p_idx].ty == .Fn(_, _, _, _, _, _) || func.params[p_idx].ty == .Tagged(_, _)
-                            element_id: if normalize_callable {
-                                foundation.types_intern_syntax(graph.interner, ^type_delta, types.type_with_effective_parameter_fn_return(func.params[p_idx].ty))
+                            ^parameter_ty_id: if core_params_ok {
+                                core_fast_resolved_type_id(program.core[0], program.core[0].program.param_type[core_p_start + p_idx] & shared5.PARAM_TYPE, func.params[p_idx].ty)
                             } else {
-                                foundation.types_intern_syntax(graph.interner, ^type_delta, func.params[p_idx].ty)
+                                syntax_primitive_type_id(func.params[p_idx].ty)
                             }
-                            parameter_ty_id: shared3.function_resolve_declared(^type_delta, updated, program, element_id, module_identity, generics.merged)
-                            param_name: names_mod.name_text(ast_names, func.params[p_idx].name).copy()
-                            ^local: checked_mod.symbol_local(param_name.copy(), func.params[p_idx].name_span, foundation.symbol_none(), parameter_ty_id)
+                            if foundation.type_is_none(parameter_ty_id) {
+                                normalize_callable: func.params[p_idx].ty == .Fn(_, _, _, _, _, _) || func.params[p_idx].ty == .Tagged(_, _)
+                                element_id: if normalize_callable {
+                                    foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, types.type_with_effective_parameter_fn_return(func.params[p_idx].ty))
+                                } else {
+                                    foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[p_idx].ty)
+                                }
+                                parameter_ty_id = shared3.function_resolve_declared(^type_delta, updated, program, element_id, module_identity, generics.merged)
+                            }
+                            p_name_id: Int{func.params[p_idx].name.id}
+                            ^local: checked_mod.symbol_local(program.registration_graph.interner.names.texts[p_name_id], func.params[p_idx].name_span, foundation.symbol_none(), parameter_ty_id)
                             local.mutable = func.params[p_idx].convention == foundation.AccessConvention.Write
-                            public_label: func.params[p_idx].public_label.map(fn(label) { label.name }) ?? func.params[p_idx].name
+                            public_label_text: if func.params[p_idx].public_label == .Val(label) { program.registration_graph.interner.names.texts[Int{label.name.id}].copy() } else { program.registration_graph.interner.names.texts[p_name_id].copy() }
                             fast_params.push(body_mod.Parameter{
                                 local: local,
-                                name: param_name,
+                                name: program.registration_graph.interner.names.texts[p_name_id].copy(),
                                 span: func.params[p_idx].name_span,
                                 ty: parameter_ty_id,
                                 convention: func.params[p_idx].convention,
-                                public_label: names_mod.name_text(ast_names, public_label).copy(),
+                                public_label: ^^public_label_text,
                                 zone: func.params[p_idx].zone,
                                 default: None,
                                 variadic: false,
@@ -628,22 +855,19 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                         }
                         p_idx += 1
                     }
-                    check_func_name: names_mod.name_text(ast_names, func.name).copy()
-                    ^written_row: [String]?{None}
-                    if func.declared_effects == .Val(row) {
-                        row_names: [loop entry in row { entry.name.copy() }]
-                        written_row = Val(row_names)
-                    }
-                    effect_scope: effect_scope_mod.scope_descriptor(check_func_name, owner_key, func.params.len() > 0 && names_mod.name_text(ast_names, func.params[0].name) == "path", written_row)
-                    source_file: shared3.shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
+                    fn_name_id: Int{func.name.id}
+                    effect_scope: if func.declared_effects == .Val(row) {
+                        row_names: [loop ri in 0..<row.len() { row[ri].name.copy() }]
+                        effect_scope_mod.scope_descriptor(program.registration_graph.interner.names.texts[fn_name_id], owner_key, func.params.len() > 0 && program.registration_graph.interner.names.texts[Int{func.params[0].name.id}] == "path", Val(row_names))
+                    } else { "" }
                     visibility: if func.is_pub { foundation.NameVisibility.Public } else { foundation.NameVisibility.Private }
-                    failure_carrier: shared3.failure_carrier2(graph.interner, ^type_delta, effective_return)
+                    role_text: if func.markers.len() > 0 { shared3.core_role(func.markers, program.registration_graph, module_identity) } else { "" }
                     ^flat: foundation.FnBody{
-                        name: check_func_name,
-                        module_name: module_name.copy(),
+                        name: program.registration_graph.interner.names.texts[fn_name_id].copy(),
+                        module_name: updated.module_name.copy(),
                         module_identity: module_identity,
                         key: owner_key.copy(),
-                        source_file: source_file,
+                        source_file: source_file_fast,
                         source_span: func.span,
                         failure_carrier: failure_carrier,
                         effects: replacement.effects.copy(),
@@ -651,7 +875,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                         web_marker: None,
                         endpoint: "",
                         system_run: "",
-                        role: shared3.core_role(func.markers, graph, module_identity),
+                        role: role_text,
                         visibility: visibility,
                         foreign: None,
                         params: fast_params,
@@ -683,9 +907,11 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                         stand_in: true,
                         tree: body_mod.tree_sealed(body_mod.tree_new(), true, false),
                     }
-                    if shared3.has_receiver2(func) {
-                        if shared3.registration_module_index2(graph, flat.module_identity) == .Val(module_index_value) {
-                            flat.receiver_footprint = shared3.for_method_span(graph.modules[module_index_value], func.span)
+                    if is_method_fast && shared3.has_receiver2(func) {
+                        caller_row_fast: if updated.definition_module == "" { shared3.scope_caller_row(updated, program.registration_graph) } else { -1 }
+                        receiver_row_fast: if caller_row_fast >= 0 { Val(caller_row_fast) } else { shared3.registration_module_index2(program.registration_graph, flat.module_identity) }
+                        if receiver_row_fast == .Val(module_index_value) {
+                            flat.receiver_footprint = shared3.for_method_span(program.registration_graph.modules[module_index_value], func.span)
                         }
                     }
                     base_places: if scopes.type_seed != None && scopes.light_types.len() > 0 { if scopes.seed_marks.places < 1 { 1 } else { scopes.seed_marks.places } } else { 1 }
@@ -704,20 +930,19 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                     }
                 }
             }
+            }
         }
     }
-    // Borrow the pass inputs; only the contexts and final body own lists.
-    function_generic_params: generics.own
-    generic_params: generics.merged
+    // The module's identity text: the symbol keys and the checked function name it.
+    module_text_value: shared3.scope_environment_module_text(updated, program)
     function_apply_scope_policies(updated, program, ^scopes, func.span)
     // A function a marker template of another module generated reads the
     // names that template wrote in the template's module; the caller's mark
     // drops those bindings after the pass.
     if func.definition_module != "" && func.definition_module != module_text_value {
-        graph: program.registration_graph
-        shared3.scope_bind_definition_site(^scopes, graph, func)
-        if graph.asked != None {
-            if shared3.registration_module_index_text(graph, func.definition_module) == .Val(site) { shared3.asked_module_card(^type_delta, graph, owner_key, graph.modules[site].module_identity) }
+        shared3.scope_bind_definition_site(^scopes, program.registration_graph, func)
+        if program.registration_graph.asked != None {
+            if shared3.registration_module_index_text(program.registration_graph, func.definition_module) == .Val(site) { shared3.asked_module_card(^type_delta, program.registration_graph, owner_key, program.registration_graph.modules[site].module_identity) }
         }
     }
     ^check: shared3.body_check_take(^scopes.scratch, tables, false)
@@ -750,19 +975,36 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     check.state.denies_panic = shared3.ownership_effects_deny_panic(func.declared_effects)
     roots_row: shared3.scope_caller_row(updated, program.registration_graph)
     if roots_row >= 0 {
-        loop root in program.registration_graph.modules[roots_row].static_roots {
-            check.state.static_roots.push(root)
+        static_root_len: program.registration_graph.modules[roots_row].static_roots.len()
+        if static_root_len > 0 {
+            check.state.static_roots.try_reserve(static_root_len) !! ()
+            loop ri in 0..<static_root_len {
+                check.state.static_roots.push(program.registration_graph.modules[roots_row].static_roots[ri])
+            }
         }
-        loop root in program.registration_graph.modules[roots_row].changeable_roots {
-            check.state.changeable_roots.push(root)
+        changeable_root_len: program.registration_graph.modules[roots_row].changeable_roots.len()
+        if changeable_root_len > 0 {
+            check.state.changeable_roots.try_reserve(changeable_root_len) !! ()
+            loop ri in 0..<changeable_root_len {
+                check.state.changeable_roots.push(program.registration_graph.modules[roots_row].changeable_roots[ri])
+            }
         }
     }
     // A raw protocol impl method (Comparable.compare, Display.display, …)
     // checks its body against the declared return, not the failure rail.
-    written_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
-    resolved_return_id: if func.return_type != None { shared3.function_resolve_declared(^type_delta, updated, program, written_ret_id, module_identity, generic_params) } else { foundation.type_none() }
-    ^effective_return: shared3.checked_return_type(program.registration_graph.interner, ^type_delta, written_ret_id, raw_protocol_return)
-    effective_return = shared3.function_resolve_declared(^type_delta, updated, program, effective_return, module_identity, generic_params)
+    written_ret_id: if func.return_type == .Val(each_type) {
+        prim_ret: syntax_primitive_type_id(each_type)
+        if !foundation.type_is_none(prim_ret) { prim_ret } else { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }
+    } else { foundation.type_none() }
+    ret_is_prim: !foundation.type_is_none(written_ret_id) && is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, written_ret_id))
+    resolved_return_id: if foundation.type_is_none(written_ret_id) {
+        foundation.type_none()
+    } else if ret_is_prim {
+        written_ret_id
+    } else {
+        shared3.function_resolve_declared(^type_delta, updated, program, written_ret_id, module_identity, generics.merged)
+    }
+    effective_return: effective_return_resolved(^type_delta, written_ret_id, resolved_return_id, raw_protocol_return, updated, program, module_identity, generics.merged)
     body_bindings_start: check.scopes.bindings.len()
     // The local rows a rollback drops from here on are this body's nested
     // blocks' (SemaScopeTable.retired_bindings), judged by the name-wins check.
@@ -771,16 +1013,22 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     check.scopes.retire_bindings = true
     shared3.scope_enter(^check.scopes, ^check.state, owner_key)
     check.scopes.return_type = effective_return
-    check.scopes.failure_carrier = Val(shared3.failure_carrier2(program.registration_graph.interner, ^type_delta, effective_return))
+    failure_carrier: shared3.failure_carrier2(program.registration_graph.interner, ^type_delta, effective_return)
+    check.scopes.failure_carrier = Val(failure_carrier)
     check.scopes.loop_depth = 0
     check.scopes.ownership_call_depth = 0
     check.scopes.comptime_execution_depth = 0
     if func.is_comptime { check.scopes.comptime_execution_depth = 1 }
     check.context.host_hooks = host_hooks
-    check.context.number_retypes_known = number_known.copy()
-    check.context.generic_params = generic_params.copy()
-    check.state.copy_generics = generic_params.copy()
-    check.context.failure_contract_source = shared3.failure_contract_source2(program.registration_graph.interner, type_delta, written_ret_id)
+    if number_known.len() > 0 { check.context.number_retypes_known = number_known.copy() } else { check.context.number_retypes_known.clear() }
+    if generics.merged.len() > 0 {
+        check.context.generic_params = generics.merged.copy()
+        check.state.copy_generics = generics.merged.copy()
+    } else {
+        check.context.generic_params.clear()
+        check.state.copy_generics.clear()
+    }
+    check.context.failure_contract_source = failure_contract_source_fast(func.return_type)
     if func.return_type == .Val(.Result(_, _)) {
         if func.return_type_span == .Val(return_span) {
             check.context.failure_repair = Val(shared3.FailureRepair{return_span: return_span, success: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, written_ret_id), declaration_end: func.span.end})
@@ -797,7 +1045,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     check.context.function_name = shared3.inline_member_source_name(check_func_name)
     // The written success names E0113's alias: a `T Never!` or `T Err!`
     // return shows as T.
-    if func.return_type != None {
+    if func.return_type != None && !ret_is_prim {
         ^alias_id: written_ret_id
         if func.return_type == .Val(.Result(_, error)) {
             err_id: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, written_ret_id)
@@ -810,10 +1058,11 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // The union solve reads this body's inferred route as
     // sema_failure_union_infer does: a top-level `Err!` candidate.
     // Snapshot: a lone program's check infers no failure union.
-    if function_kind == .TopLevel && shared3.failure_inference_candidate(program.registration_graph.interner, program.registration_graph.interner.names, program.registration_graph.module_table, ^type_delta, func) && program.registration_graph.mode == .Program {
+    if function_kind == .TopLevel && program.registration_graph.mode == .Program && func.return_type == .Val(.Result(_, _)) && shared3.failure_inference_candidate(program.registration_graph.interner, program.registration_graph.interner.names, program.registration_graph.module_table, ^type_delta, func) {
         check.context.failure_union_inferable = true
     }
-    check.context.runtime_policy = shared3.function_runtime_policy(program.registration_graph.interner.names, tables, func.markers)
+    has_markers: func.markers.len() > 0
+    check.context.runtime_policy = if has_markers { shared3.function_runtime_policy(program.registration_graph.interner.names, tables, func.markers) } else { None }
     check.context.compiler_generated = func.compiler_generated && !check_func_name.starts_with(shared3.test_synthetic_prefix()) && !check_func_name.starts_with("__computed_")
     check.context.generated_by_package = check.context.compiler_generated && func.definition_module != "" && !func.definition_module.starts_with(names_mod.MODULE_CORE_PREFIX)
     check.context.marker_check_call = None
@@ -826,18 +1075,18 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // its findings with `reject(finding, at: part)`
     // (sema_call_check_marker_reject).
     ^returns_rejection: false
-    if function_kind == .TopLevel && !foundation.type_is_none(written_ret_id) {
-        ^item_ty: resolved_return_id
-        if foundation.types_view(program.registration_graph.interner, type_delta, resolved_return_id) == .Option(inner) {
-            item_ty = inner
-        } else if foundation.types_view(program.registration_graph.interner, type_delta, resolved_return_id) == .List(element) {
-            item_ty = element
+    if function_kind == .TopLevel && !foundation.type_is_none(written_ret_id) && !ret_is_prim {
+        rk: foundation.types_kind(program.registration_graph.interner, type_delta, resolved_return_id)
+        item_ty: if rk == foundation.TypeKind.Option || rk == foundation.TypeKind.List {
+            type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved_return_id)
+        } else {
+            resolved_return_id
         }
-        if foundation.types_view(program.registration_graph.interner, type_delta, item_ty) == .Named(name) {
-            returns_rejection = foundation.builtin_type_is(name, "CompilerRejection")
+        if foundation.types_kind(program.registration_graph.interner, type_delta, item_ty) == foundation.TypeKind.Named {
+            returns_rejection = foundation.builtin_type_is(type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, item_ty), "CompilerRejection")
         }
     }
-    if function_kind == .TopLevel && (tool_stages.stage_hook_settled(program.registration_graph.interner.names, tables, func.markers) || returns_rejection) {
+    if function_kind == .TopLevel && (returns_rejection || (has_markers && tool_stages.stage_hook_settled(program.registration_graph.interner.names, tables, func.markers))) {
         check.context.marker_check_call = Val("")
         check.context.settled_hook = true
     }
@@ -848,30 +1097,86 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     if !complete {
         shared3.check_unsupported(^check.context, "the generic parameters of `{check_func_name}` could not be resolved against the registration graph")
     }
+    // Intern each parameter's written type once and scan rare header flags in
+    // the same pass so failure contracts, bare generics, `from` clauses,
+    // parameter declaration, and header-poison checks never re-intern `param.ty`.
+    ^written_param_ids: [foundation.TypeID]{}
+    ^has_param_default: false
+    ^has_param_variadic: false
+    ^has_param_root: false
+    ^has_param_variadic_bound_list: false
+    ^has_param_self: false
+    ^has_write_param: false
+    ^has_param_from: false
+    if func.params.len() > 0 {
+        written_param_ids.try_reserve(func.params.len()) !! ()
+        loop param_index in 0..<func.params.len() {
+            prim_p: syntax_primitive_type_id(func.params[param_index].ty)
+            if !foundation.type_is_none(prim_p) {
+                written_param_ids.push(prim_p)
+            } else {
+                written_param_ids.push(foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty))
+            }
+            is_self_param: func.params[param_index].name == names_mod.NAME_SELF
+            if is_self_param { has_param_self = true }
+            if !is_self_param && !func.params[param_index].script_variable && func.params[param_index].default != None { has_param_default = true }
+            if func.params[param_index].variadic { has_param_variadic = true }
+            if func.params[param_index].root { has_param_root = true }
+            if func.params[param_index].variadic_bound_list != None { has_param_variadic_bound_list = true }
+            if func.params[param_index].convention == foundation.AccessConvention.Write { has_write_param = true }
+            if !func.compiler_generated && !has_param_from {
+                if func.params[param_index].declared_view_from_names != None || (foundation.type_is_none(prim_p) && type_has_fn_from_clause(func.params[param_index].ty)) {
+                    has_param_from = true
+                }
+            }
+        }
+    }
     // The declared signature's failure
     // domains and `Never` slots (E2417, E2422).
-    generic_names: [loop param in generic_params { param.name.copy() }]
-    if !shared3.check_function_failure_contracts(^type_delta, func, updated, program, generic_names, ^check.diagnostics) {
+    generic_names: if generics.merged.len() > 0 { [loop gi in 0..<generics.merged.len() { generics.merged[gi].name.copy() }] } else { [String]{} }
+    failure_contracts_before: check.diagnostics.len()
+    loop param_index in 0..<written_param_ids.len() {
+        if !is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, written_param_ids[param_index])) {
+            failure_law.check_failure_contract_type(^type_delta, written_param_ids[param_index], func.params[param_index].ty_span, false, generic_names, updated, program, ^check.diagnostics)
+        }
+    }
+    header_simple_env: updated.definition_module == "" && generics.merged.len() == 0 && program.registration_graph.mode == .Program
+    header_params_clean: header_simple_env && check.diagnostics.len() == failure_contracts_before
+    ret_contracts_before: check.diagnostics.len()
+    if !foundation.type_is_none(written_ret_id) && !ret_is_prim {
+        if func.return_type_span == None && foundation.types_kind(program.registration_graph.interner, type_delta, written_ret_id) == foundation.TypeKind.Result {
+            success_id: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, written_ret_id)
+            if !is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, success_id)) {
+                failure_law.check_failure_contract_type(^type_delta, success_id, func.name_span, true, generic_names, updated, program, ^check.diagnostics)
+            }
+        } else {
+            failure_law.check_failure_contract_type(^type_delta, written_ret_id, func.return_type_span ?? func.name_span, true, generic_names, updated, program, ^check.diagnostics)
+        }
+    }
+    header_ret_clean: header_simple_env && (foundation.type_is_none(written_ret_id) || ret_is_prim || (func.return_type_span != None && check.diagnostics.len() == ret_contracts_before))
+    if check.diagnostics.len() != failure_contracts_before {
         complete = false
     }
     // E0104: a parameter or result type that writes a user generic type bare
     // (`fn(b: Box)`). A trait method's signature is the trait's: a
     // conversion's `from: fn(error: Unsent)` converts every instance.
     if (function_kind == .TopLevel || function_kind == .Method(_, _)) && !func.compiler_generated && !names_mod.module_is_core(module_identity) {
-        graph: program.registration_graph
         caller: roots_row
         bare_start: check.diagnostics.len()
-        loop param in func.params {
-            if param.name == names_mod.NAME_SELF { skip }
-            ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, param.ty)
-            shared3.type_bare_generic_names(^type_delta, graph, caller, ty_id, param.ty_span, generic_names, ^check.diagnostics)
+        loop param_index in 0..<written_param_ids.len() {
+            if func.params[param_index].name == names_mod.NAME_SELF { skip }
+            if !is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, written_param_ids[param_index])) {
+                shared3.type_bare_generic_names(^type_delta, program.registration_graph, caller, written_param_ids[param_index], func.params[param_index].ty_span, generic_names, ^check.diagnostics)
+            }
         }
-        if func.return_type != None {
+        if !foundation.type_is_none(written_ret_id) && !ret_is_prim {
             // A result without a span took its error type from the body
             // (FailureUnion.jet), so only its success type may be written.
-            inferred: func.return_type_span == None && foundation.types_view(graph.interner, type_delta, written_ret_id) == .Result(_, _)
-            named_id: if inferred { type_i_ds.types_a_type(graph.interner, type_delta, written_ret_id) } else { written_ret_id }
-            shared3.type_bare_generic_names(^type_delta, graph, caller, named_id, func.return_type_span ?? func.name_span, generic_names, ^check.diagnostics)
+            inferred: func.return_type_span == None && foundation.types_kind(program.registration_graph.interner, type_delta, written_ret_id) == foundation.TypeKind.Result
+            named_id: if inferred { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, written_ret_id) } else { written_ret_id }
+            if !is_primitive_header_kind(foundation.types_kind(program.registration_graph.interner, type_delta, named_id)) {
+                shared3.type_bare_generic_names(^type_delta, program.registration_graph, caller, named_id, func.return_type_span ?? func.name_span, generic_names, ^check.diagnostics)
+            }
         }
         if check.diagnostics.len() > bare_start {
             complete = false
@@ -879,19 +1184,32 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         }
     }
     // E2421: the public failure carrier, read from the declared signature.
-    shared3.check_public_failure_carrier(^type_delta, func, updated, program, ^check.diagnostics)
+    if func.is_pub && func.return_type == .Val(.Result(_, _)) {
+        shared3.check_public_failure_carrier(^type_delta, func, updated, program, ^check.diagnostics)
+    }
     // E0939/E0940: the `#Memo` cache contract, also proven from the declared
     // signature.
-    shared3.check_memoized_function(^type_delta, tables, func, updated, program, generic_params, ^check.diagnostics)
     // E1411: a `#DevPanel` function's panel contract, also read from the
     // declared signature.
-    shared3.check_devtools_panel(^type_delta, func, updated, program, ^check.diagnostics)
+    if has_markers {
+        shared3.check_memoized_function(^type_delta, tables, func, updated, program, generics.merged, ^check.diagnostics)
+        shared3.check_devtools_panel(^type_delta, func, updated, program, ^check.diagnostics)
+    }
     // E2309: a `from` clause on a value with no borrowed form, also read from
     // the declared signature.
-    shared3.check_from_clauses(^type_delta, func, program.registration_graph, program.copy_facts, shared3.registration_module_index2(program.registration_graph, module_identity), generic_params, ^check.diagnostics)
-    forward_defaults: shared3.function_header_check_default_forward_refs(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, ^check.diagnostics)
+    if !func.compiler_generated {
+        has_ret_from: func.declared_return_view_provenance != None || (if !ret_is_prim && func.return_type == .Val(rt) { type_has_fn_from_clause(rt) } else { false })
+        if has_param_from || has_ret_from {
+            shared3.check_from_clauses(^type_delta, func, program.registration_graph, program.copy_facts, shared3.registration_module_index2(program.registration_graph, module_identity), generics.merged, ^check.diagnostics)
+        }
+    }
+    forward_defaults: if has_param_default {
+        shared3.function_header_check_default_forward_refs(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, func, ^check.diagnostics)
+    } else {
+        [Int]{}
+    }
     if forward_defaults.len() > 0 { complete = false }
-    if !has_initial_own && !shared3.function_header_check_variadic_bound_shape(^type_delta, tables, func, updated, program, ^check.diagnostics) {
+    if !has_initial_own && has_param_variadic && !shared3.function_header_check_variadic_bound_shape(^type_delta, tables, func, updated, program, ^check.diagnostics) {
         complete = false
     }
     // copy: a shared-facts handle and its frontier, not the facts.
@@ -906,17 +1224,17 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         .Method(_, _) | .TraitMethod(_, _, _, _, _) -> true
         .TopLevel -> false
     }
-    if !shared3.function_header_check_root_params(func, is_method, ^check.diagnostics) {
+    if has_param_root && !shared3.function_header_check_root_params(func, is_method, ^check.diagnostics) {
         complete = false
     }
-    if !shared3.function_header_supported(program.registration_graph.interner.names, tables, func, ^check.context) { complete = false }
+    if (func.head_pattern != None || func.inline_foreign != None || has_param_variadic_bound_list) && !shared3.function_header_supported(program.registration_graph.interner.names, tables, func, ^check.context) { complete = false }
     // `self` is only a method's receiver; outside a type body or `impl` it
     // would silently be an ordinary parameter. An external `Type.method`
     // header left a function has an unresolved target, which E0301 reports.
-    if !is_method && !func.compiler_generated {
-        loop param in func.params {
-            if param.name == names_mod.NAME_SELF {
-                check.diagnostics.push(shared3.self_outside_method(check.context.function_name, param.name_span))
+    if !is_method && !func.compiler_generated && has_param_self {
+        loop pi in 0..<func.params.len() {
+            if func.params[pi].name == names_mod.NAME_SELF {
+                check.diagnostics.push(shared3.self_outside_method(check.context.function_name, func.params[pi].name_span))
                 complete = false
                 break
             }
@@ -950,29 +1268,32 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         } else if normalize_callable {
             foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, types.type_with_effective_parameter_fn_return(func.params[param_index].ty))
         } else {
-            foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty)
+            written_param_ids[param_index]
         }
         declared_id: if func.params[param_index].variadic { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element_id}) } else { element_id }
-        parameter_ty_id: shared3.function_resolve_declared(^type_delta, updated, program, declared_id, module_identity, generic_params)
+        decl_kind: foundation.types_kind(program.registration_graph.interner, type_delta, declared_id)
+        decl_prim: is_primitive_header_kind(decl_kind)
+        parameter_ty_id: if decl_prim { declared_id } else { shared3.function_resolve_declared(^type_delta, updated, program, declared_id, module_identity, generics.merged) }
+        param_kind: if decl_prim { decl_kind } else { foundation.types_kind(program.registration_graph.interner, type_delta, parameter_ty_id) }
         // A `group: Group` parameter is the caller's live group: a `task` in
         // this body spawns into it, and the caller's `#Task(.Group)` joins it.
-        if foundation.types_kind(program.registration_graph.interner, type_delta, parameter_ty_id) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, parameter_ty_id) == "Group" {
+        if param_kind == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, parameter_ty_id) == "Group" {
             shared3.taskgroup_push_parameter(^check.context, shared3.name_text2(program, check.context, func.params[param_index].name))
         }
         // E0502: a map in a declared parameter type needs a key-eligible key.
-        if !(param_index == 0 && func.params[param_index].name == names_mod.NAME_SELF) && !shared3.type_check_declared_map_keys(^type_delta, tables, updated, program, parameter_ty_id, func.params[param_index].ty_span, ^check.diagnostics) {
+        if !decl_prim && !(param_index == 0 && func.params[param_index].name == names_mod.NAME_SELF) && !shared3.type_check_declared_map_keys(^type_delta, tables, updated, program, parameter_ty_id, func.params[param_index].ty_span, ^check.diagnostics) {
             complete = false
         }
         ^default_expr: shared3.TExpr?{None}
         // A script variable's default names a variable of the calling script
         // lines, and a `#run` default reads the arguments each call's build
         // knows; each call checks either where it is made.
-        if !func.params[param_index].script_variable && !func.params[param_index].default_run && !forward_defaults.contains(param_index) && func.params[param_index].default == .Val(declared_default) {
+        if has_param_default && !func.params[param_index].script_variable && !func.params[param_index].default_run && !forward_defaults.contains(param_index) && func.params[param_index].default == .Val(declared_default) {
             ^default_context: shared3.check_context_init()
             default_context.interner_marks = check.context.interner_marks.copy()
             default_context.is_snapshot = true
             default_context.unsafe_depth = 0
-            default_context.generic_params = generic_params.copy()
+            default_context.generic_params = generics.merged.copy()
             default_context.host_hooks = check.context.host_hooks.copy()
             // The default's node ids are the function's ids.
             default_context.next_expr_id = check.context.next_expr_id
@@ -1020,15 +1341,16 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
                     default_context.call_facts[fact_index].discarded = false
                     default_context.call_facts[fact_index].discarded_if_infallible = false
                 }
-                check.context.call_facts.extend(replace(^default_context.call_facts, []))
+                taken_call_facts: replace(^default_context.call_facts, [shared3.CallSiteFact]{})
+                check.context.call_facts.extend(^^taken_call_facts)
             }
             shared3.ownership_fork_rollback(^check.state, default_fork)
             shared3.ownership_fork_close(^check.state, default_fork)
             if {
                 checked_default == None -> {
                     complete = false
-                    loop reason in default_context.incomplete_reasons {
-                        shared3.check_unsupported(^check.context, "default of `{shared3.name_text2(program, check.context, func.params[param_index].name)}`: {reason}")
+                    loop ri in 0..<default_context.incomplete_reasons.len() {
+                        shared3.check_unsupported(^check.context, "default of `{shared3.name_text2(program, check.context, func.params[param_index].name)}`: {default_context.incomplete_reasons[ri]}")
                     }
                 }
                 else -> {
@@ -1040,7 +1362,11 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         param_mutable: func.params[param_index].convention == foundation.AccessConvention.Write
         // A sized-integer parameter starts with its type's interval, which a
         // later exit guard narrows.
-        param_bounds: shared3.expression_type_interval(program.registration_graph.interner, type_delta, parameter_ty_id)
+        param_bounds: if param_kind == foundation.TypeKind.IntN || param_kind == foundation.TypeKind.InlineRange || param_kind == foundation.TypeKind.Tagged {
+            shared3.expression_type_interval(program.registration_graph.interner, type_delta, parameter_ty_id)
+        } else {
+            foundation.TIntegerBounds?{None}
+        }
         param_name: shared3.name_text2(program, check.context, func.params[param_index].name)
         param_key: types.symbol_key_text(types.SymbolKind.Parameter, module_text_value, owner_key, param_name)
         ^param_symbol: types.Symbol{
@@ -1053,10 +1379,12 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
             ty: parameter_ty_id,
             visibility: 0,
         }
-        written_param_id: if normalize_callable || !foundation.type_is_none(receiver_id) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty) } else { element_id }
+        written_param_id: written_param_ids[param_index]
         // The scope takes its own copy. Ownership needs only id, name
         // and span, and the checked parameter uses the resolved type id.
-        function_scope_param_in_place(^type_delta, ^param_symbol, written_param_id, generic_names, updated, program)
+        if !header_params_clean {
+            function_scope_param_in_place(^type_delta, ^param_symbol, written_param_id, generic_names, updated, program)
+        }
         if {
             !shared3.scope_declare_local(^check.scopes, param_symbol, param_key, param_mutable, func.params[param_index].convention, param_bounds, false) -> {
                 check.diagnostics.push(shared3.already_defined(shared3.name_text2(program, check.context, func.params[param_index].name), func.params[param_index].name_span))
@@ -1080,8 +1408,8 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         ^local: checked_mod.symbol_local(param_symbol.name, func.params[param_index].name_span, param_symbol.id, parameter_ty_id)
         local.mutable = param_mutable
         if !function_explicit_receiver(function_kind, param_index, func.params[param_index]) {
-            public_label: func.params[param_index].public_label.map(fn(label) { label.name }) ?? func.params[param_index].name
-            params.push(shared3.TParameter{local: local, name: ^^param_symbol.name, span: func.params[param_index].name_span, ty: parameter_ty_id, convention: func.params[param_index].convention, public_label: shared3.name_text2(program, check.context, public_label), zone: func.params[param_index].zone, default: default_expr, variadic: func.params[param_index].variadic})
+            public_label_text: if func.params[param_index].public_label == .Val(label) { shared3.name_text2(program, check.context, label.name) } else { param_symbol.name.copy() }
+            params.push(shared3.TParameter{local: local, name: ^^param_symbol.name, span: func.params[param_index].name_span, ty: parameter_ty_id, convention: func.params[param_index].convention, public_label: ^^public_label_text, zone: func.params[param_index].zone, default: default_expr, variadic: func.params[param_index].variadic})
         } else if func.params[param_index].convention == foundation.AccessConvention.Read {
             place_borrow_receiver = param_symbol.id.copy()
         }
@@ -1092,21 +1420,24 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // position free, as the contract conditions do (sema_contract_check_expr).
     // A `#Deadline(limit)` function bounds the waits of its whole body, as a
     // `#Deadline` block around it would.
-    marker_position_free: check.scopes.position_free
-    check.scopes.position_free = true
-    markers_valid: shared3.check_function_markers(^type_delta, tables, func, program, updated, ^check)
+    ^markers_valid: true
     ^deadline_guards: [shared3.TContextGuard]{}
-    loop marker in func.markers {
-        if stand_in != None || !markers_valid || !shared3.marker_is_hook(marker, marker_hooks.MarkerHook.Deadline) || marker.negated || marker.args.len() != 1 {
-            skip
+    if has_markers {
+        marker_position_free: check.scopes.position_free
+        check.scopes.position_free = true
+        markers_valid = shared3.check_function_markers(^type_delta, tables, func, program, updated, ^check)
+        loop mi in 0..<func.markers.len() {
+            if stand_in != None || !markers_valid || !shared3.marker_is_hook(func.markers[mi], marker_hooks.MarkerHook.Deadline) || func.markers[mi].negated || func.markers[mi].args.len() != 1 {
+                skip
+            }
+            if func.markers[mi].args[0] == .Expr(value) {
+                limit: shared3.check_expression(^type_delta, tables, value, foundation.type_none(), program, updated, ^check) ?? skip
+                deadline_guards.push(shared3.stmt_deadline_guard(program.registration_graph.interner, type_delta, limit, func.markers[mi].span))
+            }
         }
-        if marker.args[0] == .Expr(value) {
-            limit: shared3.check_expression(^type_delta, tables, value, foundation.type_none(), program, updated, ^check) ?? skip
-            deadline_guards.push(shared3.stmt_deadline_guard(program.registration_graph.interner, type_delta, limit, marker.span))
-        }
+        check.scopes.position_free = marker_position_free
     }
-    check.scopes.position_free = marker_position_free
-    if func.return_type != None {
+    if func.return_type != None && !ret_is_prim {
         if !shared3.type_check_declared_map_keys(^type_delta, tables, updated, program, resolved_return_id, func.return_type_span ?? func.name_span, ^check.diagnostics) {
             complete = false
         }
@@ -1121,12 +1452,12 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // and declared return value (E1102), read from the written `#Kernel`
     // marker bound to core.compute's declaration; declaration, effect, and
     // body obligations are validated by core.compute's settled hook.
-    if items.ast_func_marker(program.registration_graph.interner.names, program.registration_graph.module_table, func, marker_names.MARKER_KERNEL) == .Val(kernel_index) {
+    if has_markers && items.ast_func_marker(program.registration_graph.interner.names, program.registration_graph.module_table, func, marker_names.MARKER_KERNEL) == .Val(kernel_index) {
         kernel_span: func.markers[kernel_index].span
         ^kernel_sendable: true
-        loop param in params {
-            problem: shared3.ownership_crossing_problem(type_delta, param.ty, shared3.SendCrossing.Kernel, true, updated, program, check.scopes, check.context) ?? skip
-            check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, param.name, param.ty, problem, shared3.SendCrossing.Kernel, kernel_span))
+        loop pi in 0..<params.len() {
+            problem: shared3.ownership_crossing_problem(type_delta, params[pi].ty, shared3.SendCrossing.Kernel, true, updated, program, check.scopes, check.context) ?? skip
+            check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, params[pi].name, params[pi].ty, problem, shared3.SendCrossing.Kernel, kernel_span))
             kernel_sendable = false
             break
         }
@@ -1140,9 +1471,25 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     }
     has_raw_duty: shared3.raw_func_has_duty(func)
     if has_raw_duty && unsafe_gate_valid { check.context.unsafe_depth = 1 }
-    contract: shared3.contract_check_function(^type_delta, tables, func, program, updated, ^check)
-    check.scopes.contract_mode = contract.result.mode
-    if !contract.complete { complete = false }
+    ^contract_complete: true
+    ^contract_pre: [shared3.TContract]{}
+    ^contract_post: [shared3.TContract]{}
+    ^contract_predicates: [foundation.TPredicateRule]{}
+    ^contract_result_opt: foundation.TContractResult?{None}
+    if func.pre.len() > 0 || func.post.len() > 0 || updated.definition_module != "" || updated.site_names.len() > 0 || (func.type_params.len() > 0 && func.return_type != None) {
+        contract: shared3.contract_check_function(^type_delta, tables, func, program, updated, ^check)
+        check.scopes.contract_mode = contract.result.mode
+        contract_complete = contract.complete
+        if !contract_complete { complete = false }
+        if contract.post.len() > 0 {
+            contract_post = ^^contract.post
+            contract_result_opt = Val(^^contract.result)
+        }
+        contract_pre = ^^contract.pre
+        contract_predicates = ^^contract.predicates
+    } else {
+        check.scopes.contract_mode = contract_mode_fast(program.registration_graph.interner, type_delta, resolved_return_id)
+    }
 
     ^body: [shared3.TStmt]{}
     if stand_in == None {
@@ -1153,26 +1500,28 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         // line hands back the value its arms end in. A `Never` function hands
         // back no value: E2423 (sema_check_never_fallthrough) owns its end.
         returns_value: shared3.function_returns_value(program.registration_graph.interner, type_delta, effective_return) && !shared3.function_promises_never(func)
-        if func.body.len() > 0 && foundation.ast_over_stmt_kind(tables, check.tables_own, func.body[func.body.len() - 1]) == .Expr {
-            tail: foundation.ast_over_stmt_expr(tables, check.tables_own, func.body[func.body.len() - 1]).expr
-            if {
-                returns_value -> check.context.value_tail_span = Val(overlay.ast_over_expr_span(tables, check.tables_own, tail))
-                func.return_type_span == None && !func.compiler_generated && !function_marked_block_statement(tables, check.tables_own, tail) -> {
-                    check.context.lost_tail_span = Val(overlay.ast_over_expr_span(tables, check.tables_own, tail))
+        if func.body.len() > 0 {
+            last_stmt: func.body[func.body.len() - 1]
+            last_kind: foundation.ast_over_stmt_kind(tables, check.tables_own, last_stmt)
+            if last_kind == .Expr {
+                tail: foundation.ast_over_stmt_expr(tables, check.tables_own, last_stmt).expr
+                if {
+                    returns_value -> check.context.value_tail_span = Val(overlay.ast_over_expr_span(tables, check.tables_own, tail))
+                    func.return_type_span == None && !func.compiler_generated && !function_marked_block_statement(tables, check.tables_own, tail) -> {
+                        check.context.lost_tail_span = Val(overlay.ast_over_expr_span(tables, check.tables_own, tail))
+                    }
+                    else -> {}
                 }
-                else -> {}
-            }
-        }
-        if returns_value && func.body.len() > 0 && foundation.ast_over_stmt_kind(tables, check.tables_own, func.body[func.body.len() - 1]) == .Switch {
-            check.context.value_tail_span = Val(foundation.ast_over_stmt_switch(tables, check.tables_own, func.body[func.body.len() - 1]).span)
-        }
-        // A last-line `#Raw { … }` region checks its body as the value
-        // block, so the region's own last line is the value.
-        if returns_value && func.body.len() > 0 && foundation.ast_over_stmt_kind(tables, check.tables_own, func.body[func.body.len() - 1]) == .Marked {
-            marked_view: foundation.ast_over_stmt_marked(tables, check.tables_own, func.body[func.body.len() - 1])
-            if marked_view.kind == .Unsafe(_, _) {
-                unsafe_body: foundation.ast_view_owned(marked_view.body)
-                check.context.value_tail_span = shared3.stmt_value_tail_marker(tables, check.tables_own, unsafe_body)
+            } else if returns_value && last_kind == .Switch {
+                check.context.value_tail_span = Val(foundation.ast_over_stmt_switch(tables, check.tables_own, last_stmt).span)
+            } else if returns_value && last_kind == .Marked {
+                // A last-line `#Raw { … }` region checks its body as the value
+                // block, so the region's own last line is the value.
+                marked_view: foundation.ast_over_stmt_marked(tables, check.tables_own, last_stmt)
+                if marked_view.kind == .Unsafe(_, _) {
+                    unsafe_body: foundation.ast_view_owned(marked_view.body)
+                    check.context.value_tail_span = shared3.stmt_value_tail_marker(tables, check.tables_own, unsafe_body)
+                }
             }
         }
         // A fallback-free arm table followed by a default return needs no `else`
@@ -1181,8 +1530,10 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         if returns_value && !has_initial_own {
             shared3.stmt_value_block_tail_lints(tables, func.body, !func.compiler_generated && !names_mod.module_is_core(updated.module_identity), updated, program, ^check.context.fallback_tables, ^check.diagnostics)
         }
-        function_declared_emit_types(^type_delta, func, updated, program, module_identity, generic_params, ^check.context.declared_emit_types)
-        if func.return_type != None {
+        if func.declared_effects != None {
+            function_declared_emit_types(^type_delta, func, updated, program, module_identity, generics.merged, ^check.context.declared_emit_types)
+        }
+        if func.return_type != None && !header_ret_clean {
             check.context.return_type_poisoned = function_type_names_nothing(^type_delta, written_ret_id, generic_names, updated, program)
         }
         // A compiler-generated body (such as a lazily expanded codec template)
@@ -1196,17 +1547,25 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         shared3.function_scratch_reset<foundation.TypeID>(^check.context.declared_emit_types)
         // The caller's group joins every task this body spawned into a `Group`
         // parameter, so those handles owe no `join` here.
-        shared3.taskgroup_mark_spawns_owned(^type_delta, tables, program, updated, ^check, shared3.TaskGroupOrigin.Parameter)
+        if check.context.taskgroups.stack.len() > 0 {
+            shared3.taskgroup_mark_spawns_owned(^type_delta, tables, program, updated, ^check, shared3.TaskGroupOrigin.Parameter)
+        }
         check.context.lost_tail_span = None
         check.context.value_tail_span = None
         shared3.function_scratch_reset<Int>(^check.context.fallback_tables)
-        loop retype in check.context.number_retypes_found { number_found.push(retype) }
+        if check.context.number_retypes_found.len() > 0 {
+            loop ri in 0..<check.context.number_retypes_found.len() { number_found.push(check.context.number_retypes_found[ri].copy()) }
+        }
         if !statements.complete { complete = false }
-        shared3.sync_own_names(^check)
+        if check.context.type_delta.len() > 0 && (check.tables_own.delta_names.len() == 0 || check.context.type_delta[0].names.texts.len() > check.tables_own.delta_names[0].texts.len()) {
+            shared3.sync_own_names(^check)
+        }
         if !shared3.check_never_fallthrough(^type_delta, tables, check.tables_own, func, updated, program, check.scopes, ^check.diagnostics) {
             complete = false
         }
-        shared3.lint_inferred_never_return(func, owner_key, updated, program, ^check.diagnostics)
+        if func.is_pub && !func.compiler_generated && !names_mod.module_is_core(updated.module_identity) {
+            shared3.lint_inferred_never_return(func, owner_key, updated, program, ^check.diagnostics)
+        }
         // A value body reports E0114 when it can reach its end without a value.
         if returns_value && !shared3.stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, func.body, statements.value, effective_return, func.span, check.context.function_name, check.scopes, ^check.diagnostics) {
             complete = false
@@ -1220,8 +1579,10 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         } else {
             body = ^^statements.value
         }
-        if contract.complete && contract.post.len() > 0 {
-            body = [shared3.TStmt]{shared3.TStmt.ContractScope{pre: [shared3.TContract]{}, body: body, post: contract.post.copy(), result: contract.result.copy(), span: func.span}}
+        if contract_complete && contract_post.len() > 0 {
+            if ^^contract_result_opt == .Val(contract_result) {
+                body = [shared3.TStmt]{shared3.TStmt.ContractScope{pre: [shared3.TContract]{}, body: body, post: ^^contract_post, result: ^^contract_result, span: func.span}}
+            }
         }
     }
     // Unused-binding lints and E0514 address authored code; a
@@ -1231,13 +1592,14 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // neither: reads and writes inside the deferred arm are not checked yet,
     // so a reassigned changeable name would look unwritten until the recheck.
     staged_incomplete: !complete && (check.context.comptime_requests.len() > 0 || check.context.comptime_body_sources.len() > 0)
-    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !shared3.has_unresolved_name_since(check.diagnostics, diagnostics_start) && !function_header_poisoned(^type_delta, func, generic_names, updated, program) {
+    header_clean_for_unused: header_params_clean && header_ret_clean && func.type_params.len() == 0
+    if !check.context.compiler_generated && stand_in == None && !staged_incomplete && !shared3.has_unresolved_name_since(check.diagnostics, diagnostics_start) && (header_clean_for_unused || !function_header_poisoned_ids(^type_delta, func, written_param_ids, written_ret_id, generic_names, roots_row, program)) {
         shared3.ownership_finalize_references(program.registration_graph.interner.names, ^check)
         shared3.ownership_report_never_written(^check)
         // E0518 judges a written body that checked whole: a refused write
         // records nothing, and a trait method's marks are the trait's, in an
         // `impl` block of its own or one written in its type's body.
-        if func.body.len() > 0 && (function_kind == .TopLevel || function_kind == .Method(_, _)) && !shared3.has_error_since(check.diagnostics, diagnostics_start) && !function_trait_block_method(program, owner_key) {
+        if has_write_param && func.body.len() > 0 && (function_kind == .TopLevel || function_kind == .Method(_, _)) && !shared3.has_error_since(check.diagnostics, diagnostics_start) && (function_kind == .TopLevel || !function_trait_block_method(program, owner_key)) {
             shared3.ownership_report_unwritten_marks(program.registration_graph.interner.names, ^check, func.params)
         }
     }
@@ -1259,7 +1621,15 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     if stand_in == None { shared3.leave_scope(^check) } else {
         shared3.scope_leave(^check.scopes, ^check.state)
     }
-    source_line: shared3.shared_source_line_at(updated.source_segments, func.name_span)
+    ^source_line: Int?{None}
+    ^source_file: ""
+    if true {
+        seg_guard: updated.source_segments.guard_read()
+        source_line = shared3.source_line_at(seg_guard.value, func.name_span)
+        if complete && source_line != None {
+            source_file = shared3.source_file_at(seg_guard.value, updated.source_file, updated.source_origin, func.span)
+        }
+    }
     if source_line == None {
         complete = false
         shared3.check_unsupported(^check.context, "no source segment covers the declaration of `{check_func_name}` at offset {func.name_span.start}")
@@ -1272,7 +1642,9 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     }
     // The pass reports nothing further and checks no more code: the findings
     // and the scope table go back to the caller.
-    shared3.diagnostics_at_source(^check.diagnostics, diagnostics_start, check.context.arena.tree.templates)
+    if check.diagnostics.len() > diagnostics_start && check.context.arena.tree.templates.len() > 0 {
+        shared3.diagnostics_at_source(^check.diagnostics, diagnostics_start, check.context.arena.tree.templates)
+    }
     shared3.body_check_swap_diagnostics(^check, ^diagnostics)
     shared3.body_check_swap_scopes(^check, ^scopes)
     oversized: nodes > shared3.FUNCTION_SCRATCH_LIMIT || check.context.arena.tree.nodes.len() > shared3.FUNCTION_SCRATCH_LIMIT
@@ -1300,7 +1672,6 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         shared3.body_check_return(^scopes.scratch, ^^check, oversized)
         return res
     }
-    source_file: shared3.shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
     ^visibility: foundation.NameVisibility.Private
     if func.is_pub { visibility = foundation.NameVisibility.Public }
     ^effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}, module_state: replace(^check.context.module_state, declarations_mod.TEffectModuleState{})}
@@ -1310,45 +1681,43 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         reason: shared3.name_text2(program, check.context, func.unsafe_reason)
         unsafe_span: func.unsafe_span.copy() ?? func.span
         line: shared3.shared_source_line_at(updated.source_segments, unsafe_span) ?? source_line_value
-        unsafe_gate = Val(foundation.TUnsafeGate{file: shared3.shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
+        unsafe_gate = Val(foundation.TUnsafeGate{file: shared3.shared_source_file_at(updated.source_segments, updated.source_file, updated.source_origin, unsafe_span), line: line, reason: reason, enabled: true, fenced: false})
     }
     shared3.place_borrow_function(type_delta, ^body, params, place_borrow_receiver, program, ^check.context)
     shared3.sync_own_names(^check)
-    memo: shared3.function_header_memo_config(program.registration_graph.interner.names, tables, check.tables_own, func)
+    memo: if has_markers { shared3.function_header_memo_config(program.registration_graph.interner.names, tables, check.tables_own, func) } else { shared3.MemoConfig{bound: None, unbounded: false} }
     // `#Scalar` keeps every loop of the body on the scalar path: its loops
     // record no loop proof (LoopFacts.jet).
     ^scalar: false
-    loop marker in func.markers {
-        if shared3.name_text2(program, check.context, marker.name) == marker_names.MARKER_SCALAR { scalar = true }
+    if has_markers {
+        loop mi in 0..<func.markers.len() {
+            if shared3.name_text2(program, check.context, func.markers[mi].name) == marker_names.MARKER_SCALAR { scalar = true }
+        }
     }
-    ^written_row: [String]?{None}
-    if func.declared_effects == .Val(row) {
-        names: [loop entry in row { entry.name.copy() }]
-        written_row = Val(names)
-    }
-    effect_scope: effect_scope_mod.scope_descriptor(check_func_name, owner_key, func.params.len() > 0 && shared3.name_is(program, check.context, func.params[0].name, "path"), written_row)
-    ^endpoint: ""
-    ^system_run: ""
-    ^role: ""
-    graph: program.registration_graph
-    endpoint = marker_endpoint_fact(tables, func, graph, module_identity)
-    system_run = marker_system_run_fact(tables, func, graph, module_identity)
-    role = shared3.core_role(func.markers, graph, module_identity)
-    effect_scope_regions: if has_initial_own {
+    effect_scope: if func.declared_effects == .Val(row) {
+        row_names: [loop ri in 0..<row.len() { row[ri].name.copy() }]
+        effect_scope_mod.scope_descriptor(check_func_name, owner_key, func.params.len() > 0 && shared3.name_is(program, check.context, func.params[0].name, "path"), Val(row_names))
+    } else { "" }
+    endpoint: if has_markers { marker_endpoint_fact(tables, func, program.registration_graph, module_identity) } else { "" }
+    system_run: if has_markers { marker_system_run_fact(tables, func, program.registration_graph, module_identity) } else { "" }
+    role: if has_markers { shared3.core_role(func.markers, program.registration_graph, module_identity) } else { "" }
+    fx_hint: context.get(current_module_has_fx)
+    skip_fx_regions: has_initial_own || (updated.definition_module == "" && (if fx_hint == .Val(has_fx) { !has_fx } else { tables.list_named_span.len() == 0 && (roots_row < 0 || program.registration_graph.modules[roots_row].program.rule_facts.len() == 0) }))
+    effect_scope_regions: if skip_fx_regions {
         [body_mod.EffectScopeRegion]{}
     } else if roots_row >= 0 {
-        shared3.scope_regions_in_program(program.registration_graph.interner.names, tables, func.body, graph.modules[roots_row].program.rule_facts, func.span, check_func_name)
+        shared3.scope_regions_in_program(program.registration_graph.interner.names, tables, func.body, program.registration_graph.modules[roots_row].program.rule_facts, func.span, check_func_name)
     } else {
         shared3.scope_regions(program.registration_graph.interner.names, tables, func.body, check_func_name)
     }
     built: shared3.TFunc{
         name: ^^check_func_name,
-        module_name: module_name.copy(),
+        module_name: updated.module_name.copy(),
         module_identity: module_identity,
         key: owner_key.copy(),
         source_file: source_file,
         source_span: func.span,
-        failure_carrier: shared3.failure_carrier2(program.registration_graph.interner, ^type_delta, effective_return),
+        failure_carrier: failure_carrier,
         effects: effects,
         web_bucket: None,
         web_marker: func.web_marker.copy(),
@@ -1361,7 +1730,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         web_param_reconstructions: [foundation.TWebParamReconstruction]{},
         ret: effective_return,
         return_view_provenance: return_view_provenance,
-        generic_params: function_generic_params.copy(),
+        generic_params: generics.own.copy(),
         is_main: false,
         line: source_line_value,
         synthetic: func.compiler_generated,
@@ -1384,7 +1753,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         typed_goals: ^^check.context.typed_goals,
         catch_alls: ^^check.context.catch_alls,
         index_proofs: ^^check.context.index_proofs,
-        pre: if contract.complete { ^^contract.pre } else { [shared3.TContract]{} },
+        pre: if contract_complete { ^^contract_pre } else { [shared3.TContract]{} },
         effect_scope: effect_scope,
         effect_scope_regions: ^^effect_scope_regions,
         unchecked_bounds: ^^check.context.unchecked_bounds,
@@ -1405,16 +1774,19 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     shared3.function_scratch_reset<foundation.TypeID>(^check.context.arena.arena_syntax)
     ^flat: shared3.body_flat_function(type_delta, ^^built, ^^arena_tree, program, ^check.context, is_cold: func.is_cold, toolchain_entry: func.toolchain_entry)
     may_demand_conversion: check.context.arena.may_demand_conversion
-    if contract.complete { flat.predicates = ^^contract.predicates }
+    if contract_complete && contract_predicates.len() > 0 { flat.predicates = ^^contract_predicates }
     flat.derivations = replace(^check.context.derivations, [foundation.MarkerDerivation]{})
-    if shared3.has_receiver2(func) {
-        if shared3.registration_module_index2(graph, flat.module_identity) == .Val(module_index_value) {
-            flat.receiver_footprint = shared3.for_method_span(graph.modules[module_index_value], func.span)
+    if has_param_self && shared3.has_receiver2(func) {
+        receiver_row: if updated.definition_module == "" && roots_row >= 0 { Val(roots_row) } else { shared3.registration_module_index2(program.registration_graph, flat.module_identity) }
+        if receiver_row == .Val(module_index_value) {
+            flat.receiver_footprint = shared3.for_method_span(program.registration_graph.modules[module_index_value], func.span)
         }
     }
-    if stand_in == None && !func.compiler_generated && !has_initial_own && markers_valid && !shared3.has_error_since(diagnostics, diagnostics_start) {
-        shared3.check_function(tables, func, flat, updated, program, function_generic_params, ^type_delta, ^diagnostics)
-        shared3.diagnostics_at_source(^diagnostics, diagnostics_start, flat.tree.templates)
+    if has_markers && stand_in == None && !func.compiler_generated && !has_initial_own && markers_valid && !shared3.has_error_since(diagnostics, diagnostics_start) {
+        shared3.check_function(tables, func, flat, updated, program, generics.own, ^type_delta, ^diagnostics)
+        if diagnostics.len() > diagnostics_start && flat.tree.templates.len() > 0 {
+            shared3.diagnostics_at_source(^diagnostics, diagnostics_start, flat.tree.templates)
+        }
     }
     if has_initial_own {
         back: saved_own.pop() ?? overlay.ast_tables_over(tables)
@@ -1485,10 +1857,12 @@ function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundati
     if type_delta.len() > 0 {
         if type_delta[0].answers.used > 0 { type_delta[0].answers = foundation.AnswerTable{} }
         type_delta[0].keeps_resolved = false
-        type_delta[0].projecting.clear()
-        type_delta[0].circle.clear()
+        if type_delta[0].projecting.len() > 0 { type_delta[0].projecting.clear() }
+        if type_delta[0].circle.len() > 0 { type_delta[0].circle.clear() }
         // Before the delta may be dropped or recycled below.
-        scopes.asked = replace(^type_delta[0].asked, [foundation.AskedRow]{})
+        if type_delta[0].asked.len() > 0 || scopes.asked.len() > 0 {
+            scopes.asked = replace(^type_delta[0].asked, [foundation.AskedRow]{})
+        }
         kept: replace(^type_delta[0].settled, foundation.SettledTypes{})
         if kept.base > 0 { scopes.settled = ^^kept }
         is_seeded: scopes.type_seed != None && scopes.light_types.len() > 0
@@ -1501,7 +1875,7 @@ function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundati
                     type_delta.clear()
                 }
             } else {
-                delta_truncate_empty(^type_delta[0])
+                if type_id_ops.delta_has_rows(type_delta[0]) { delta_truncate_empty(^type_delta[0]) }
                 if scopes.scratch.spare_delta.len() == 0 {
                     if type_delta.pop() == .Val(spare) {
                         scopes.scratch.spare_delta.push(^^spare)
@@ -1526,11 +1900,10 @@ function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundati
 // True for a method of an `impl Trait { … }` block written in its type's
 // body, which registers as one of the type's methods.
 function_trait_block_method: fn(program: shared3.ProgramTables, owner_key: String) -> Bool {
-    graph: program.registration_graph
     id: shared3.symbol_find2(program, owner_key) ?? return false
-    row: shared3.registration_callable_row_of(graph, id) ?? return false
+    row: shared3.registration_callable_row_of(program.registration_graph, id) ?? return false
     if row == .NominalMethod(module_index_value, owner, index) {
-        return graph.modules[module_index_value].nominals[owner].methods[index].trait_block_index >= 0
+        return program.registration_graph.modules[module_index_value].nominals[owner].methods[index].trait_block_index >= 0
     }
     false
 }
@@ -1538,10 +1911,10 @@ function_trait_block_method: fn(program: shared3.ProgramTables, owner_key: Strin
 // Resolved `T` element types named by `Emit<T>` entries in `func.declared_effects`.
 function_declared_emit_types: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names_mod.ModuleID, generic_params: [foundation.TGenericParam], elements: ^[foundation.TypeID]) {
     entries: func.declared_effects ?? return
-    loop entry in entries {
-        if entry.name.starts_with("!") { skip }
-        if !entry.name.starts_with("Emit<") || !entry.name.ends_with(">") { skip }
-        if entry_mod.parse_type_text(entry.name) == .Val(.Apply(name, args)) && name == "Emit" && args.len() == 1 {
+    loop ei in 0..<entries.len() {
+        if entries[ei].name.starts_with("!") { skip }
+        if !entries[ei].name.starts_with("Emit<") || !entries[ei].name.ends_with(">") { skip }
+        if entry_mod.parse_type_text(entries[ei].name) == .Val(.Apply(name, args)) && name == "Emit" && args.len() == 1 {
             args_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, args[0])
             resolved: shared3.function_resolve_declared(^type_delta, env, program, args_id, module_identity, generic_params)
             elements.push(resolved)
@@ -1554,10 +1927,9 @@ function_declared_emit_types: fn(type_delta: ^[foundation.InternerDelta], func: 
 // the body's parameters and bindings, typed from that header, give no unused
 // or never-written lint.
 function_header_poisoned: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, generic_names: [String], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
-    graph: program.registration_graph
-    row: shared3.scope_caller_row(environment, graph)
-    if row < 0 || row >= graph.modules.len() { return false }
-    shared3.type_func_header_names_nothing(^type_delta, graph, row, func, generic_names)
+    row: shared3.scope_caller_row(environment, program.registration_graph)
+    if row < 0 || row >= program.registration_graph.modules.len() { return false }
+    shared3.type_func_header_names_nothing(^type_delta, program.registration_graph, row, func, generic_names)
 }
 
 // The app module's endpoint markers: a method marked `#App.SignedIn` or
@@ -1605,11 +1977,11 @@ SYSTEM_RUN_MARKERS: [String]{shared3.JOB_MARKER, EVERY_MARKER, WEBHOOK_MARKER, S
 // (FnBody.endpoint); "" when no app endpoint marker or route marker marks
 // it.
 marker_endpoint_fact: fn(tables: foundation.ASTTables, func: foundation.Func, graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID) -> String {
-    loop marker in func.markers {
-        if !endpoint_marker_is(marker, graph, module_identity) && shared3.route_marker_verb(marker, graph, module_identity) == None {
+    loop mi in 0..<func.markers.len() {
+        if !endpoint_marker_is(func.markers[mi], graph, module_identity) && shared3.route_marker_verb(func.markers[mi], graph, module_identity) == None {
             skip
         }
-        return marker_as_written(graph.interner.names, tables, marker)
+        return marker_as_written(graph.interner.names, tables, func.markers[mi])
     }
     ""
 }
@@ -1620,10 +1992,10 @@ marker_endpoint_fact: fn(tables: foundation.ASTTables, func: foundation.Func, gr
 // (FnBody.system_run); "" when none marks it. A job, a schedule, a webhook
 // and a webhook's signing key run as the system, which no row policy limits.
 marker_system_run_fact: fn(tables: foundation.ASTTables, func: foundation.Func, graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID) -> String {
-    loop marker in func.markers {
-        loop name in SYSTEM_RUN_MARKERS {
-            if shared3.marker_is(marker, graph, module_identity, shared3.MODULE_APP, name) {
-                return marker_as_written(graph.interner.names, tables, marker)
+    loop mi in 0..<func.markers.len() {
+        loop ni in 0..<SYSTEM_RUN_MARKERS.len() {
+            if shared3.marker_is(func.markers[mi], graph, module_identity, shared3.MODULE_APP, SYSTEM_RUN_MARKERS[ni]) {
+                return marker_as_written(graph.interner.names, tables, func.markers[mi])
             }
         }
     }
@@ -1634,9 +2006,9 @@ marker_system_run_fact: fn(tables: foundation.ASTTables, func: foundation.Func, 
 // String literal shows as `…`, and a labeled one keeps its label.
 marker_as_written: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, marker: foundation.Marker) -> String {
     if marker.args.len() == 0 { return "#{names_mod.ast_name_text(ast_names, marker.name)}" }
-    args: [loop (index, argument) in marker.args {
+    args: [loop index in 0..<marker.args.len() {
         ^text: "…"
-        if argument == .Expr(value) {
+        if marker.args[index] == .Expr(value) {
             if foundation.ast_expr_kind(tables, value) == .Str {
                 str_view: foundation.ast_expr_str(tables, value)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -1695,18 +2067,18 @@ item_symbol: fn(type_table: foundation.Interner, type_delta: ^[foundation.Intern
 register_item: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, scopes: ^ScopeTable, declarations: ^[ScopeDeclaration], symbols: ^types.SymbolTable, item: foundation.Item, module_name: String, source_file: String, source_origin: SourceOrigin, source_segments: [SourceSegment], diagnostics: ^[foundation.Diagnostic]) -> Bool {
     if item == {
         .Struct(value) -> {
-            loop method in value.methods {
-                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.name), names_mod.ast_name_text(ast_names, method.name))
+            loop mi in 0..<value.methods.len() {
+                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.name), names_mod.ast_name_text(ast_names, value.methods[mi].name))
             }
         }
         .Enum(value) -> {
-            loop method in value.methods {
-                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.name), names_mod.ast_name_text(ast_names, method.name))
+            loop mi in 0..<value.methods.len() {
+                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.name), names_mod.ast_name_text(ast_names, value.methods[mi].name))
             }
         }
         .Impl(value) -> {
-            loop method in value.methods {
-                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.type_name), names_mod.ast_name_text(ast_names, method.name))
+            loop mi in 0..<value.methods.len() {
+                ^_: types.symbol_mint(^symbols, types.SymbolKind.Function, module_name, names_mod.ast_name_text(ast_names, value.type_name), names_mod.ast_name_text(ast_names, value.methods[mi].name))
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -1733,14 +2105,13 @@ failure_carrier2: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
         return foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_UNIT, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
     }
     ty: foundation.TypeID{id: return_type.id}
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Never -> return foundation.TFailureCarrier.Diverges{value: ty}
-        .Option(value) -> return foundation.TFailureCarrier.Optional{value: value}
-        .Result(ok, err) -> {
-            if foundation.types_view(type_table, type_delta, err) == .Never { return foundation.TFailureCarrier.Infallible }
-            return foundation.TFailureCarrier.Result{success: ok, error: err}
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == foundation.TypeKind.Never { return foundation.TFailureCarrier.Diverges{value: ty} }
+    if kind == foundation.TypeKind.Option { return foundation.TFailureCarrier.Optional{value: type_i_ds.types_a_type(type_table, type_delta, ty)} }
+    if kind == foundation.TypeKind.Result {
+        err: type_i_ds.types_b_type(type_table, type_delta, ty)
+        if foundation.types_kind(type_table, type_delta, err) == foundation.TypeKind.Never { return foundation.TFailureCarrier.Infallible }
+        return foundation.TFailureCarrier.Result{success: type_i_ds.types_a_type(type_table, type_delta, ty), error: err}
     }
     foundation.TFailureCarrier.Result{success: ty, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
 }
@@ -1748,14 +2119,13 @@ failure_carrier2: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
 // A return that hands back a value: not `Unit` (bare or as a unit-fallible
 // success) and not a `Stream` generator.
 function_returns_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], effective_return: foundation.TypeID) -> Bool {
-    success: if foundation.types_view(type_table, type_delta, effective_return) == {
-        // copy: `ok` is a payload of read parameter `effective_return`, which keeps the original; the assigned `success` owns this one
-        .Result(ok, _) -> ok.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> effective_return
-    }
-    if foundation.types_view(type_table, type_delta, success) == (foundation.TypeView.Named{name: "Unit"}) { return false }
-    if foundation.types_view(type_table, type_delta, effective_return) == .Apply(name, _) && name == "Stream" { return false }
-    if foundation.types_view(type_table, type_delta, success) == .Apply(name, _) && name == "Stream" { return false }
+    if foundation.type_is_none(effective_return) { return true }
+    ek: foundation.types_kind(type_table, type_delta, effective_return)
+    if ek == foundation.TypeKind.Apply && type_i_ds.types_a_name_text(type_table, type_delta, effective_return) == "Stream" { return false }
+    success: if ek == foundation.TypeKind.Result { type_i_ds.types_a_type(type_table, type_delta, effective_return) } else { effective_return }
+    sk: foundation.types_kind(type_table, type_delta, success)
+    if sk == foundation.TypeKind.Named && type_i_ds.types_a_name_text(type_table, type_delta, success) == "Unit" { return false }
+    if sk == foundation.TypeKind.Apply && type_i_ds.types_a_name_text(type_table, type_delta, success) == "Stream" { return false }
     true
 }
 
@@ -1772,7 +2142,7 @@ function_unknown_bound: fn(graph: RegistrationGraph, module_identity: names_mod.
     ^fix: "declare or import the trait `{bound}`, or correct the bound's spelling"
     if registration_module_index2(graph, module_identity) == .Val(row) {
         span = function_bound_word_span(graph, row, name_span, bound) ?? name_span
-        traits: [loop symbol in graph.modules[row].symbols if symbol.kind == types.SymbolKind.Trait { symbol.name.copy() }]
+        traits: [loop si in 0..<graph.modules[row].symbols.len() if graph.modules[row].symbols[si].kind == types.SymbolKind.Trait { graph.modules[row].symbols[si].name.copy() }]
         if closest2(bound, traits) == .Val(closest) {
             fix = "did you mean `{closest}`?"
         }
@@ -1781,46 +2151,47 @@ function_unknown_bound: fn(graph: RegistrationGraph, module_identity: names_mod.
 }
 
 function_normalize_owner_type: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, owner_type: foundation.TypeID, caller_module_identity: names_mod.ModuleID) -> foundation.TypeID {
-    if foundation.types_view(graph.interner, type_delta, owner_type) == {
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, owner_type))
-            nominal_row: type_resolve_nominal_row(^type_delta, graph, owner_type, caller_module_identity) ?? {
-                if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(name) {
-                    param_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "T"})
-                    return foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: name, args: [foundation.TypeID]{param_ty}})
-                }
-                return owner_type
-            }
-            nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-            // An impl of an imported type (`impl math.Decimal.Shown`) names it
-            // through the caller's import; its methods' owner is the type's
-            // own identity, the one its values carry, as the impl row's
-            // self type is (sema_checked_impl_row).
-            owner_name: if name.contains(".") || graph.modules[nominal_row.module_index].module_identity != caller_module_identity {
-                resolved_owner_ty: type_resolve_declared(^type_delta, graph, owner_type, caller_module_identity)
-                if foundation.types_view(graph.interner, type_delta, resolved_owner_ty) == .Named(resolved) { resolved } else { name }
-            } else { name }
-            // copy: the normalized owner type is a new owned Type. For a non-generic nominal it
-            // equals `owner_type`, the caller's owner type (a read parameter), which the caller
-            // keeps.
-            if nominal.generic_params.len() == 0 { return foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: owner_name}) }
-            args: [loop parameter in nominal.generic_params { foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: parameter.name.copy()}) }]
-            return foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: owner_name, args: args})
-        }
-        // copy: the normalized owner type is a new owned Type. For other kinds it equals
-        // `owner_type`, the caller's owner type (a read parameter), which the caller keeps.
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return owner_type.copy()
+    kind: foundation.types_kind(graph.interner, type_delta, owner_type)
+    if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Never {
+        return owner_type.copy()
     }
+    name: if kind == foundation.TypeKind.Never { "Never" } else { type_i_ds.types_a_name_text(graph.interner, type_delta, owner_type) }
+    nominal_row: type_resolve_nominal_row(^type_delta, graph, owner_type, caller_module_identity) ?? {
+        if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(name) {
+            param_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "T"})
+            return foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: name, args: [foundation.TypeID]{param_ty}})
+        }
+        return owner_type
+    }
+    // An impl of an imported type (`impl math.Decimal.Shown`) names it
+    // through the caller's import; its methods' owner is the type's
+    // own identity, the one its values carry, as the impl row's
+    // self type is (sema_checked_impl_row).
+    needs_qual: name.contains(".") || graph.modules[nominal_row.module_index].module_identity != caller_module_identity
+    owner_name: if needs_qual {
+        resolved_owner_ty: type_resolve_declared(^type_delta, graph, owner_type, caller_module_identity)
+        if foundation.types_kind(graph.interner, type_delta, resolved_owner_ty) == foundation.TypeKind.Named {
+            type_i_ds.types_a_name_text(graph.interner, type_delta, resolved_owner_ty)
+        } else { name }
+    } else { name }
+    if graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params.len() == 0 {
+        if !needs_qual && kind == foundation.TypeKind.Named { return owner_type }
+        return foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: owner_name})
+    }
+    args: [loop pi in 0..<graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params.len() { foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[pi].name.copy()}) }]
+    foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: owner_name, args: args})
 }
 
 function_owner_generic_params: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, owner_type: foundation.TypeID, caller_module_identity: names_mod.ModuleID, diagnostics: ^[foundation.Diagnostic]) -> GenericParamsResult {
     ^complete: true
     normalized_owner_type: function_normalize_owner_type(^type_delta, graph, owner_type, caller_module_identity)
     nominal_row: type_resolve_nominal_row(^type_delta, graph, normalized_owner_type, caller_module_identity) ?? {
-        if foundation.types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(handle_name, handle_args) {
-            if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
-                if foundation.types_view(graph.interner, type_delta, handle_args[0]) == .Named(param_name) {
-                    return GenericParamsResult{params: [foundation.TGenericParam]{foundation.TGenericParam{name: param_name, bounds: [foundation.SymbolID]{}, number: false}}, complete: true}
+        if foundation.types_kind(graph.interner, type_delta, normalized_owner_type) == foundation.TypeKind.Apply {
+            handle_name: type_i_ds.types_a_name_text(graph.interner, type_delta, normalized_owner_type)
+            if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) && foundation.types_child_count(graph.interner, type_delta, normalized_owner_type) == 1 {
+                first_arg: type_i_ds.types_child_type(graph.interner, type_delta, normalized_owner_type, 0)
+                if foundation.types_kind(graph.interner, type_delta, first_arg) == foundation.TypeKind.Named {
+                    return GenericParamsResult{params: [foundation.TGenericParam]{foundation.TGenericParam{name: type_i_ds.types_a_name_text(graph.interner, type_delta, first_arg), bounds: [foundation.SymbolID]{}, number: false}}, complete: true}
                 }
             }
             complete = false
@@ -1828,55 +2199,60 @@ function_owner_generic_params: fn(type_delta: ^[foundation.InternerDelta], graph
         // A structural impl's methods (`impl [T#N].Trait`) see its head's
         // parameters; a fixed array's length is a number parameter.
         names: types.type_structural_head_names(foundation.types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return GenericParamsResult{params: [foundation.TGenericParam]{}, complete: complete}
-        fixed: foundation.types_view(graph.interner, type_delta, normalized_owner_type) == .FixedList(_, _)
-        return GenericParamsResult{params: [loop (index, name) in names { foundation.TGenericParam{name: name, bounds: [foundation.SymbolID]{}, number: fixed && index == 1} }], complete: complete}
+        fixed: foundation.types_kind(graph.interner, type_delta, normalized_owner_type) == foundation.TypeKind.FixedList
+        return GenericParamsResult{params: [loop index in 0..<names.len() { foundation.TGenericParam{name: names[index].copy(), bounds: [foundation.SymbolID]{}, number: fixed && index == 1} }], complete: complete}
     }
-    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    owner_args: if foundation.types_view(graph.interner, type_delta, normalized_owner_type) == {
-        .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [foundation.TypeID]{}
+    nom_generic_count: graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params.len()
+    norm_kind: foundation.types_kind(graph.interner, type_delta, normalized_owner_type)
+    if nom_generic_count == 0 && norm_kind != foundation.TypeKind.Apply {
+        return GenericParamsResult{params: [foundation.TGenericParam]{}, complete: true}
     }
-    if nominal.generic_params.len() != owner_args.len() {
-        if nominal.generic_params.len() > 0 || owner_args.len() > 0 { complete = false }
+    owner_args: if norm_kind == foundation.TypeKind.Apply {
+        if foundation.types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(_, args) { args } else { [foundation.TypeID]{} }
+    } else {
+        [foundation.TypeID]{}
+    }
+    if nom_generic_count != owner_args.len() {
+        if nom_generic_count > 0 || owner_args.len() > 0 { complete = false }
         return GenericParamsResult{params: [foundation.TGenericParam]{}, complete: complete}
     }
-    owner_module_index: registration_module_index2(graph, nominal.symbol.module_identity) ?? {
-        if nominal.generic_params.len() > 0 { complete = false }
+    owner_module_index: registration_module_index2(graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.module_identity) ?? {
+        if nom_generic_count > 0 { complete = false }
         return GenericParamsResult{params: [foundation.TGenericParam]{}, complete: complete}
     }
-    owner_module: graph.modules[owner_module_index]
+    owner_module_identity: graph.modules[owner_module_index].module_identity
     ^params: [foundation.TGenericParam]{}
     ^index: 0
-    loop index < nominal.generic_params.len() {
-        parameter: nominal.generic_params[index]
-        if foundation.types_view(graph.interner, type_delta, owner_args[index]) != (foundation.TypeView.Named{name: parameter.name.copy()}) {
+    loop index < nom_generic_count {
+        if foundation.types_kind(graph.interner, type_delta, owner_args[index]) != foundation.TypeKind.Named || type_i_ds.types_a_name_text(graph.interner, type_delta, owner_args[index]) != graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].name {
             index += 1
             skip
         }
         ^bounds: [foundation.SymbolID]{}
         ^constraints: [String]{}
-        loop bound in parameter.bounds {
+        loop bi in 0..<graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].bounds.len() {
+            bound: graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].bounds[bi]
             if type_constraints.is_type_constraint(bound) {
                 constraints.push("{bound}")
                 skip
             }
-            resolved: type_graph_bound_symbol(^type_delta, graph, owner_module.module_identity, bound)
+            resolved: type_graph_bound_symbol(^type_delta, graph, owner_module_identity, bound)
             // An unregistered bound name is never rejected at the declaration.
             if resolved == None {
-                if !registration_identity_settled(graph, owner_module.module_identity) {
+                if !registration_identity_settled(graph, owner_module_identity) {
                     complete = false
                 }
                 skip
             }
             symbol: resolved
             if resolved_kind2(graph, symbol) != types.SymbolKind.Trait {
-                diagnostics.push(error2("E0301", parameter.span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
+                diagnostics.push(error2("E0301", graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                 complete = false
                 skip
             }
             bounds.push(resolved_id2(graph, symbol))
         }
-        params.push(foundation.TGenericParam{name: parameter.name.copy(), bounds: bounds, number: parameter.number, constraints: constraints})
+        params.push(foundation.TGenericParam{name: graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].name.copy(), bounds: bounds, number: graph.modules[nominal_row.module_index].nominals[nominal_row.row].generic_params[index].number, constraints: constraints})
         index += 1
     }
     return GenericParamsResult{params: params, complete: complete}
@@ -1910,10 +2286,10 @@ function_check: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     if unregistered(func, owner_key, function_kind, module_scopes, program) == .Val(unavailable) {
         return unavailable
     }
-    previous_def_module: replace(^environment.definition_module, func.definition_module.copy())
-    previous_site_names: replace(^environment.site_names, func.site_names.copy())
+    previous_def_module: replace(^environment.definition_module, if func.definition_module == "" { "" } else { func.definition_module.copy() })
+    previous_site_names: replace(^environment.site_names, if func.site_names.len() == 0 { [String]{} } else { func.site_names.copy() })
     generics: generics2(^type_delta, func, environment, program)
-    base_generic_params: replace(^environment.generic_params, generics.merged.copy())
+    base_generic_params: replace(^environment.generic_params, if generics.merged.len() == 0 { [foundation.TGenericParam]{} } else { generics.merged.copy() })
     environment.function_name = scope_name_text(program, module_scopes, func.name)
     checked: passes2(^type_delta, tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references, tables_own: ^^tables_own)
     environment.definition_module = previous_def_module
@@ -1962,8 +2338,11 @@ Generics: struct {
 }
 
 generics2: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, environment: ScopeEnvironment, program: ProgramTables) -> Generics {
+    if func.type_params.len() == 0 && environment.generic_params.len() == 0 {
+        return Generics{own: [foundation.TGenericParam]{}, merged: [foundation.TGenericParam]{}, enclosing_names: [String]{}, diagnostics: [foundation.Diagnostic]{}, complete: true}
+    }
     ^diagnostics: [foundation.Diagnostic]{}
-    enclosing_names: [loop param in environment.generic_params { param.name.copy() }]
+    enclosing_names: [loop pi in 0..<environment.generic_params.len() { environment.generic_params[pi].name.copy() }]
     own_result: function_generic_params2(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics)
     merged: function_merge_generic_params(environment.generic_params, own_result.params)
     Generics{own: ^^own_result.params, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
@@ -1981,10 +2360,10 @@ asked_module_card: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
     ^answer: ""
     if shared3.registration_module_index2(graph, module_identity) == .Val(at) {
         ^parts: [String]{text.copy(), graph.modules[at].module_name.copy(), graph.modules[at].module_path.copy(), graph.modules[at].package_identity.copy(), "{graph.modules[at].memory_kernel} {graph.modules[at].toolchain}"}
-        loop imported in graph.modules[at].imports {
-            parts.push(names_mod.module_text(graph.module_table, imported.target_module_identity))
-            loop binding in imported.bindings {
-                parts.push("{binding.local}={binding.original} {names_mod.module_text(graph.module_table, binding.target_module_identity)} {registration_symbol_key(graph, binding.symbol.id)}")
+        loop ii in 0..<graph.modules[at].imports.len() {
+            parts.push(names_mod.module_text(graph.module_table, graph.modules[at].imports[ii].target_module_identity))
+            loop bi in 0..<graph.modules[at].imports[ii].bindings.len() {
+                parts.push("{graph.modules[at].imports[ii].bindings[bi].local}={graph.modules[at].imports[ii].bindings[bi].original} {names_mod.module_text(graph.module_table, graph.modules[at].imports[ii].bindings[bi].target_module_identity)} {registration_symbol_key(graph, graph.modules[at].imports[ii].bindings[bi].symbol.id)}")
             }
         }
         answer = sha256.hex2("{parts:Debug}")
@@ -1998,14 +2377,14 @@ asked_module_card: fn(type_delta: ^[foundation.InternerDelta], graph: Registrati
 // form of call records (expr_record_call_fact).
 asked_heads: fn(asked: ^[foundation.AskedRow], program: ProgramTables, owner_key: String, references: [NameReferenceFact], calls: [CallSiteFact]) {
     ^seen: [String:Bool]{}
-    loop reference in references {
-        if reference.symbol.kind == types.SymbolKind.Local || reference.symbol.kind == types.SymbolKind.Parameter { skip }
-        asked_head(^asked, ^seen, program, owner_key, reference.symbol)
+    loop ri in 0..<references.len() {
+        if references[ri].symbol.kind == types.SymbolKind.Local || references[ri].symbol.kind == types.SymbolKind.Parameter { skip }
+        asked_head(^asked, ^seen, program, owner_key, references[ri].symbol)
     }
-    loop call in calls {
-        callee: call.callee ?? skip
+    loop ci in 0..<calls.len() {
+        callee: calls[ci].callee ?? skip
         if types.symbol_is_local(callee) { skip }
-        asked_head(^asked, ^seen, program, owner_key, asked_callee(program.registration_graph, callee, call.span))
+        asked_head(^asked, ^seen, program, owner_key, asked_callee(program.registration_graph, callee, calls[ci].span))
     }
 }
 
@@ -2020,17 +2399,16 @@ asked_callee: fn(graph: RegistrationGraph, callee: foundation.SymbolID, span: fo
 }
 
 asked_head: fn(asked: ^[foundation.AskedRow], seen: ^[String:Bool], program: ProgramTables, owner_key: String, symbol: NameReferent) {
-    graph: program.registration_graph
-    key: registration_symbol_key(graph, symbol.id)
+    key: registration_symbol_key(program.registration_graph, symbol.id)
     // A symbol without a key of the run is named by its place, and its
     // answer stays unknown.
-    name: if key == "" { "{names_mod.module_text(graph.module_table, symbol.module_identity)} {symbol.owner} {symbol.name}" } else { key.copy() }
+    name: if key == "" { "{names_mod.module_text(program.registration_graph.module_table, symbol.module_identity)} {symbol.owner} {symbol.name}" } else { key.copy() }
     if seen.has_key(name) { return }
     seen[name.copy()] = true
-    answer: if key == "" { "" } else { asked_head_digest(graph, symbol) }
-    asked.push(asked_row(graph, owner_key, foundation.AskedFacet.Head, name, answer))
+    answer: if key == "" { "" } else { asked_head_digest(program.registration_graph, symbol) }
+    asked.push(asked_row(program.registration_graph, owner_key, foundation.AskedFacet.Head, name, answer))
     if symbol.kind == types.SymbolKind.Constant {
-        asked.push(asked_row(graph, owner_key, foundation.AskedFacet.ConstantValue, name, asked_constant_digest(program, symbol)))
+        asked.push(asked_row(program.registration_graph, owner_key, foundation.AskedFacet.ConstantValue, name, asked_constant_digest(program, symbol)))
     }
 }
 
@@ -2038,21 +2416,20 @@ asked_head: fn(asked: ^[foundation.AskedRow], seen: ^[String:Bool], program: Pro
 // with, else its staged one, else a literal as it is written. Any other
 // written value may hang on another constant, so it is "", unknown.
 asked_constant_digest: fn(program: ProgramTables, symbol: NameReferent) -> String {
-    graph: program.registration_graph
     if program.constant_values.get(symbol.id.id) == .Val(landed) { return sha256.hex2("{landed:Debug}") }
-    at: shared3.registration_module_index2(graph, symbol.module_identity) ?? return ""
-    loop constant in graph.modules[at].constants {
-        if constant.symbol.id != symbol.id { skip }
-        if constant.declaration.ct == .Val(staged) {
+    at: shared3.registration_module_index2(program.registration_graph, symbol.module_identity) ?? return ""
+    loop ci in 0..<program.registration_graph.modules[at].constants.len() {
+        if program.registration_graph.modules[at].constants[ci].symbol.id != symbol.id { skip }
+        if program.registration_graph.modules[at].constants[ci].declaration.ct == .Val(staged) {
             // The types it interns are the question's own, not the body's.
             ^scratch: [foundation.InternerDelta]{}
-            value: shared3.comptime2(graph.interner, ^scratch, staged) ?? return ""
+            value: shared3.comptime2(program.registration_graph.interner, ^scratch, staged) ?? return ""
             return sha256.hex2("{value:Debug}")
         }
-        tables: graph.modules[at].program.tables
-        kind: foundation.ast_over_expr_kind(tables, tables, constant.declaration.value)
+        cval: program.registration_graph.modules[at].constants[ci].declaration.value
+        kind: foundation.ast_over_expr_kind(program.registration_graph.modules[at].program.tables, program.registration_graph.modules[at].program.tables, cval)
         if kind != .Int && kind != .Float && kind != .Bool { return "" }
-        text: stmt_source_text(graph.modules[at].source_bytes, overlay.ast_over_expr_span(tables, tables, constant.declaration.value)) ?? return ""
+        text: stmt_source_text(program.registration_graph.modules[at].source_bytes, overlay.ast_over_expr_span(program.registration_graph.modules[at].program.tables, program.registration_graph.modules[at].program.tables, cval)) ?? return ""
         return sha256.hex2("written {text}")
     }
     ""
@@ -2101,15 +2478,14 @@ asked_head_digest: fn(graph: RegistrationGraph, symbol: NameReferent) -> String 
         if body.len() > 0 {
             // `n + 1` or `a.b()` is spanned after its left side: the heading
             // ends at the statement's leftmost byte, or it would hold body text.
-            tables: graph.modules[at].program.tables
-            heading.end = if foundation.ast_over_stmt_kind(tables, tables, body[0]) == {
-                .Expr -> parser.jfmt_expr_start(tables, tables, foundation.ast_over_stmt_expr(tables, tables, body[0]).expr)
-                .Assign -> parser.jfmt_expr_start(tables, tables, foundation.ast_over_stmt_assign(tables, tables, body[0]).place)
-                .Val | .Return | .Switch | .Jump | .Loop | .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> compiler_index_stmt_span(tables, tables, body[0]).start
+            heading.end = if foundation.ast_over_stmt_kind(graph.modules[at].program.tables, graph.modules[at].program.tables, body[0]) == {
+                .Expr -> parser.jfmt_expr_start(graph.modules[at].program.tables, graph.modules[at].program.tables, foundation.ast_over_stmt_expr(graph.modules[at].program.tables, graph.modules[at].program.tables, body[0]).expr)
+                .Assign -> parser.jfmt_expr_start(graph.modules[at].program.tables, graph.modules[at].program.tables, foundation.ast_over_stmt_assign(graph.modules[at].program.tables, graph.modules[at].program.tables, body[0]).place)
+                .Val | .Return | .Switch | .Jump | .Loop | .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> compiler_index_stmt_span(graph.modules[at].program.tables, graph.modules[at].program.tables, body[0]).start
             }
         }
         if foundation.type_is_none(signature) { return "" }
-        ^spans: [loop marker in func.markers { marker.span }]
+        ^spans: [loop mi in 0..<func.markers.len() { func.markers[mi].span }]
         spans.push(heading)
         return asked_text_digest(graph, at, spans, [foundation.TypeID]{signature})
     }
@@ -2119,27 +2495,30 @@ asked_head_digest: fn(graph: RegistrationGraph, symbol: NameReferent) -> String 
     }
     if nominal == .Val(row) {
         item: registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return ""
-        ^tys: [loop field in graph.modules[row.module_index].nominals[row.row].fields { field.ty }]
-        tys.extend([loop variant in graph.modules[row.module_index].nominals[row.row].variants { variant.payload_type }])
+        field_count: graph.modules[row.module_index].nominals[row.row].fields.len()
+        variant_count: graph.modules[row.module_index].nominals[row.row].variants.len()
+        ^tys: [foundation.TypeID]{}
+        tys.try_reserve(field_count + variant_count) !! ()
+        loop fi in 0..<field_count { tys.push(graph.modules[row.module_index].nominals[row.row].fields[fi].ty) }
+        loop vi in 0..<variant_count { tys.push(graph.modules[row.module_index].nominals[row.row].variants[vi].payload_type) }
         return asked_text_digest(graph, row.module_index, [foundation.Span]{item_span2(item)}, tys)
     }
     if symbol.kind == types.SymbolKind.Constant {
         at: shared3.registration_module_index2(graph, symbol.module_identity) ?? return ""
-        loop constant in graph.modules[at].constants {
-            if constant.symbol.id == symbol.id {
+        loop ci in 0..<graph.modules[at].constants.len() {
+            if graph.modules[at].constants[ci].symbol.id == symbol.id {
                 // A folded integer has a separate ConstantValue read. Including
                 // its digits here too would hide a missing read of that value.
                 // Keep the full declaration for typed and compound expressions.
-                span: constant.declaration.span
-                tables: graph.modules[at].program.tables
-                if graph.modules[at].source_bytes.len() > 0 && expr_number_plain_integer(tables, constant) {
-                    value: overlay.ast_over_expr_span(tables, tables, constant.declaration.value)
+                span: graph.modules[at].constants[ci].declaration.span
+                if graph.modules[at].source_bytes.len() > 0 && expr_number_plain_integer(graph.modules[at].program.tables, graph.modules[at].constants[ci]) {
+                    value: overlay.ast_over_expr_span(graph.modules[at].program.tables, graph.modules[at].program.tables, graph.modules[at].constants[ci].declaration.value)
                     if span.start >= value.start || value.start >= value.end || value.end > span.end || span.end > graph.modules[at].source_bytes.len() { return "" }
                     ^spans: [foundation.Span]{foundation.Span{start: span.start, end: value.start}}
                     if value.end < span.end { spans.push(foundation.Span{start: value.end, end: span.end}) }
-                    return asked_text_digest(graph, at, spans, [foundation.TypeID]{constant.ty})
+                    return asked_text_digest(graph, at, spans, [foundation.TypeID]{graph.modules[at].constants[ci].ty})
                 }
-                return asked_text_digest(graph, at, [foundation.Span]{span}, [foundation.TypeID]{constant.ty})
+                return asked_text_digest(graph, at, [foundation.Span]{span}, [foundation.TypeID]{graph.modules[at].constants[ci].ty})
             }
         }
     }
@@ -2154,9 +2533,9 @@ asked_head_digest: fn(graph: RegistrationGraph, symbol: NameReferent) -> String 
 asked_text_digest: fn(graph: RegistrationGraph, at: Int, spans: [foundation.Span], tys: [foundation.TypeID]) -> String {
     ^parts: [String]{names_mod.module_text(graph.module_table, graph.modules[at].module_identity)}
     if graph.modules[at].source_bytes.len() > 0 || !names_mod.module_is_core(graph.modules[at].module_identity) {
-        loop span in spans { parts.push(stmt_source_text(graph.modules[at].source_bytes, span) ?? return "") }
+        loop si in 0..<spans.len() { parts.push(stmt_source_text(graph.modules[at].source_bytes, spans[si]) ?? return "") }
     }
-    loop ty in tys { parts.push(if foundation.type_is_none(ty) { "no type" } else { foundation.type_name(foundation.type_syntax(graph.interner, ty)) }) }
+    loop ti in 0..<tys.len() { parts.push(if foundation.type_is_none(tys[ti]) { "no type" } else { foundation.type_name(foundation.type_syntax(graph.interner, tys[ti])) }) }
     sha256.hex2("{parts:Debug}")
 }
 
@@ -2182,7 +2561,7 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
         comptime_body_work_count(environment.comptime_body_values, ComptimeBodyWorkOperation.CheckPassStarted)
         // copy: every pass starts from the generic checks' reports; a rechecked
         // pass discards its own list.
-        ^pass_diagnostics: generics.diagnostics.copy()
+        ^pass_diagnostics: if generics.diagnostics.len() > 0 { generics.diagnostics.copy() } else { [foundation.Diagnostic]{} }
         ^pass_call_facts: [CallSiteFact]{}
         ^pass_comptime_requests: [ComptimeRequest]{}
         ^pass_name_references: [NameReferenceFact]{}
@@ -2197,21 +2576,22 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
             skip
         }
         if !retypes {
-            graph: program.registration_graph
-            if graph.asked == .Val(log) {
+            if program.registration_graph.asked == .Val(log) {
                 ^asked: replace(^module_scopes.asked, [foundation.AskedRow]{})
                 asked_heads(^asked, program, owner_key, pass_name_references, pass_call_facts)
                 ^guard: log.guard_edit()
                 guard.value.extend(^^asked)
             }
-            func_name_text: if name_delta.len() > 0 { foundation.delta_name_text(graph.interner, name_delta[0], func.name) } else { program_name_text(program, func.name) }
-            instance: name_instance_span(graph, environment.module_identity, func_name_text)
-            if instance == .Val(owner) {
-                loop diagnostic in pass_diagnostics {
-                    placed: name_at_instance(diagnostic, owner) ?? skip
-                    diagnostics.push(placed)
-                }
-            } else { diagnostics.extend(^^pass_diagnostics) }
+            if pass_diagnostics.len() > 0 {
+                func_name_text: if name_delta.len() > 0 { foundation.delta_name_text(program.registration_graph.interner, name_delta[0], func.name) } else { program_name_text(program, func.name) }
+                instance: name_instance_span(program.registration_graph, environment.module_identity, func_name_text)
+                if instance == .Val(owner) {
+                    loop diagnostic in ^^pass_diagnostics {
+                        placed: name_at_instance(diagnostic, owner) ?? skip
+                        diagnostics.push(placed)
+                    }
+                } else { diagnostics.extend(^^pass_diagnostics) }
+            }
             foundation.compiler_transfer_rows<CallSiteFact>(^call_facts, ^pass_call_facts)
             if name_delta.pop() == .Val(nd) {
                 nremap: merge_delta_into(program, ^module_scopes.type_delta, ^^nd)
@@ -2223,7 +2603,7 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
             }
             foundation.compiler_transfer_rows<ComptimeRequest>(^comptime_requests, ^pass_comptime_requests)
             // Snapshot: a lone program's check keeps every name reference.
-            keep_locals: graph.mode == .Snapshot || graph.keep_local_name_references || graph.retain_programs || graph.core_seal
+            keep_locals: program.registration_graph.mode == .Snapshot || program.registration_graph.keep_local_name_references || program.registration_graph.retain_programs || program.registration_graph.core_seal
             first_reference: name_references.len()
             if keep_locals {
                 foundation.compiler_transfer_rows<NameReferenceFact>(^name_references, ^pass_name_references)
@@ -2248,7 +2628,8 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
 }
 
 function_resolve_declared: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, module_identity: names_mod.ModuleID, generic_params: [foundation.TGenericParam]) -> foundation.TypeID {
-    graph: program.registration_graph
-    type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, generic_params, environment.definition_module, environment.site_names)
+    type_resolve_declared_with_generics(^type_delta, program.registration_graph, ty, module_identity, generic_params, environment.definition_module, environment.site_names)
 }
 }
+
+shared5: module {}

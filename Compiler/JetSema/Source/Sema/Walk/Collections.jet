@@ -196,7 +196,31 @@ priv machine_shape_find: fn(cache: ^MachineTypeCache, program: Program, idx: Int
 text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
     first: Int{tables.expr_a[row]}
-    end: first + Int{tables.expr_b[row]}
+    part_len: Int{tables.expr_b[row]}
+    end: first + part_len
+    begin: Int{tables.expr_span_start[row]}
+    end_byte: Int{tables.expr_span_end[row]}
+    // Fast path for plain non-interpolated single-part string literals (>85% of strings).
+    if part_len == 1 && tables.list_str_part[first] == .Lit(single_text) {
+        if file.source.len() == 0 {
+            if names.texts[Int{single_text.id}].contains("\n") && text_has_html_tag(names.texts[Int{single_text.id}]) { return refuse(^body, 309) }
+        } else {
+            if begin < 0 || end_byte < begin || end_byte > file.source.len() { return refuse(^body, 309) }
+            if end_byte - begin >= 6 && file.source[begin] == (U8{34}) && file.source[begin + 1] == (U8{34}) && file.source[begin + 2] == (U8{34}) {
+                ^has_nl: false
+                loop bi in begin..<end_byte {
+                    if file.source[bi] == U8{10} {
+                        has_nl = true
+                        break
+                    }
+                }
+                if has_nl && text_has_html_tag(names.texts[Int{single_text.id}]) {
+                    told(^body, "L0524", foundation.Span{start: begin, end: begin + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`")
+                }
+            }
+        }
+        return node_add(^body, NODE_TEXT, TYPE_STRING, U32{body.list.len()}, U32{0}, node)
+    }
     // Only interpolations have children. Nested calls and text expressions
     // get their own slots after this contiguous range.
     ^count: 0
@@ -207,24 +231,35 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     ^slot: start
     // Only triple-quoted interpolations can acquire an indentation block.
     // Check the actual opening delimiter, as JetSema StringIndent does.
-    begin: Int{tables.expr_span_start[row]}
-    end_byte: Int{tables.expr_span_end[row]}
     if file.source.len() == 0 {
         // Core modules keep no source bytes (`Facts.jet`); only refuse if a
         // literal part has both a newline and an HTML tag where L0524 matters.
         loop index in first..<end {
             if tables.list_str_part[index] == .Lit(text) {
-                piece: names_mod.name_text(names, text)
-                if piece.contains("\n") && text_has_html_tag(piece) { return refuse(^body, 309) }
+                if names.texts[Int{text.id}].contains("\n") && text_has_html_tag(names.texts[Int{text.id}]) { return refuse(^body, 309) }
             }
         }
     } else {
         if begin < 0 || end_byte < begin || end_byte > file.source.len() { return refuse(^body, 309) }
         triple: end_byte - begin >= 6 && file.source[begin] == (U8{34}) && file.source[begin + 1] == (U8{34}) && file.source[begin + 2] == (U8{34})
-        if triple && file.source[begin..<end_byte].contains(U8{10}) {
-            ^tagged: false
-            loop index in first..<end { if tables.list_str_part[index] == .Lit(text) { if text_has_html_tag(names_mod.name_text(names, text)) { tagged = true } } }
-            if tagged { told(^body, "L0524", foundation.Span{start: begin, end: begin + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`") }
+        if triple {
+            ^has_nl: false
+            loop bi in begin..<end_byte {
+                if file.source[bi] == U8{10} {
+                    has_nl = true
+                    break
+                }
+            }
+            if has_nl {
+                ^tagged: false
+                loop index in first..<end {
+                    if tables.list_str_part[index] == .Lit(text) && text_has_html_tag(names.texts[Int{text.id}]) {
+                        tagged = true
+                        break
+                    }
+                }
+                if tagged { told(^body, "L0524", foundation.Span{start: begin, end: begin + 3}, "This multiline HTML fragment is still a plain `String`", "Plain String interpolation cannot distinguish trusted HTML fragments from text that must be escaped", "Wrap the literal in `HTML{{…}}` and type any trusted fragment holes as `HTML`") }
+            }
         }
     }
     ^leading: true
@@ -232,8 +267,8 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     loop index in first..<end {
         if tables.list_str_part[index] == {
             .Lit(text) -> {
-                if slot < start + count {
-                    loop byte in names_mod.name_text(names, text).bytes() {
+                if slot < start + count && !body.extended_literal {
+                    loop byte in names.texts[Int{text.id}].bytes() {
                         if byte == (U8{10}) {
                             leading = true
                             indented = false
@@ -250,7 +285,7 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
                 ^use_debug: false
                 if format == .Val(selector) {
                     is_debug: selector.name == names_mod.NAME_DEBUG
-                    is_pretty: !is_debug && names_mod.name_text(names, selector.name) == "Pretty"
+                    is_pretty: !is_debug && (if body.worker_cache.len() == 1 { selector.name.id == body.worker_cache[0].extra_ids.id_pretty } else { names.texts[Int{selector.name.id}] == "Pretty" })
                     if (!is_debug && !is_pretty) || selector.args.len() > 0 { return refuse(^body, 305) }
                     use_debug = true
                     if is_pretty { body.extended_literal = true }
@@ -258,9 +293,9 @@ text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
                 value: expr(^body, ^program, file, names, tables, inner.id, TYPE_NONE)
                 if value < 0 { return -1 }
                 ty: body.node_type[value]
-                explicit_display: !use_debug && ty >= TYPE_USER && body.opaque_display.has_key(ty)
-                if !explicit_display && !(if use_debug { debugged(program, names, ty, 8) } else { shown(program, ty, 8) }) { return refuse(^body, 306) }
-                if explicit_display || (ty >= TYPE_USER && shows_own(program, names, ty, use_debug, 8)) { fact(^body, FACT_OPEN, U32{0}, node) }
+                explicit_display: !use_debug && ty >= TYPE_USER && body.opaque_display.len() > 0 && body.opaque_display.has_key(ty)
+                if !explicit_display && !(if use_debug { debugged_cached(^body, program, names, ty) } else { shown_cached(^body, program, ty) }) { return refuse(^body, 306) }
+                if explicit_display || (ty >= TYPE_USER && shows_own_cached(^body, program, names, ty, use_debug)) { fact(^body, FACT_OPEN, U32{0}, node) }
                 if indented && (ty == TYPE_STRING || ty == TYPE_CHAR || ty >= TYPE_USER) {
                     body.extended_literal = true
                 }
@@ -374,6 +409,7 @@ guard_made: fn(body: ^Body, program: ^Program, tables: foundation.ASTTables, pla
     if body.node_kind[at] != NODE_LOCAL { return refuse(^body, 311) }
     made: core_table(^program, head, element)
     if made == TYPE_NONE { return refuse(^body, 311) }
+    body.body_has_guard = true
     if body.later >= 8 { told(^body, "L0206", row_span(tables, node), "`Shared.{if edits { "guard_edit" } else { "guard_read" }}()` keeps its lock through a long lexical scope", "the guard releases at scope exit, so later statements and nested guard acquisitions run while this lock is held", "move the guarded work into a smaller block; when nesting guards is necessary, acquire them in one stable order") }
     fact(^body, FACT_OPEN, U32{0}, node)
     node_add(^body, NODE_COPY, made, U32{place}, U32{4}, node)
@@ -401,6 +437,7 @@ guard_over: fn(body: Body, program: Program, node: Int) -> U32 {
 // asked of, in the function that took it; no part with an owner leaves it, and
 // one taken to read changes nothing (E0120, E0205, E0236).
 guards_kept: fn(body: ^Body, program: Program) -> Bool {
+    if body.worker_cache.len() == 1 && !body.body_has_guard && !body.worker_cache[0].worker_has_guard { return true }
     ^open: 0
     ^last: -1
     loop node in 0..<body.node_kind.len() {
@@ -445,24 +482,35 @@ item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
     if place < 0 { return -1 }
     ty: body.node_type[place]
+    tk: if ty < TYPE_USER { U8{0} } else { program.type_kind[Int{ty}] }
     ^element: TYPE_NONE
     ^key: TYPE_INT
-    if program.type_kind[Int{ty}] == KIND_LIST {
+    ^is_seq: false
+    if tk == KIND_LIST {
         element = program.type_row[Int{ty}]
-    } else if program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map {
-        part: Int{program.core_start[Int{program.type_row[Int{ty}]}]}
-        key = program.core_part[part]
-        element = program.core_part[part + 1]
-    } else if view_type(program, ty) { element = program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] } else if table_type(program, ty) {
+        is_seq = true
+    } else if tk == KIND_CORE {
+        crow: Int{program.type_row[Int{ty}]}
+        chead: program.core_head[crow]
+        if chead == program.heads.map {
+            part: Int{program.core_start[crow]}
+            key = program.core_part[part]
+            element = program.core_part[part + 1]
+        } else if chead == program.heads.view {
+            element = program.core_part[Int{program.core_start[crow]}]
+            is_seq = true
+        } else { return refuse(^body, 307) }
+    } else if table_type(program, ty) {
         element = program.argument[Int{ty}]
         key = core_table(^program, program.heads.row, element)
     } else { return refuse(^body, 307) }
     ^index: expr(^body, ^program, file, names, tables, tables.extra[base + 1], key)
     if index < 0 { return -1 }
-    if program.type_kind[Int{ty}] == KIND_LIST || view_type(program, ty) {
-        if !type_number(body.node_type[index]) { return refuse(^body, 307) }
+    if is_seq {
+        idx_ty: body.node_type[index]
+        if !type_number(idx_ty) { return refuse(^body, 307) }
         // A position of a fixed width stands for the Int it names.
-        index = number_widen(^body, index, TYPE_INT, body.node_expr[index])
+        if idx_ty != TYPE_INT { index = number_widen(^body, index, TYPE_INT, body.node_expr[index]) }
     } else if !fits(program, ^body, tables, index, key) || text_window(body, program, index) { return refuse(^body, 307) }
     // JetSema adds the panic edge for every list, map and range index.
     if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
@@ -521,8 +569,85 @@ map_keys_hold: fn(program: Program, fields: [U32]) -> Bool {
 // Whether `{value}` in a text can show a value of type `ty`: all in it must
 // be, and an `#Error` type never is (JetSema type_item_auto_display).
 shown: fn(program: Program, ty: U32, depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT) || ty == TYPE_STRING || ty == TYPE_ERR { return true }
+    if ty < TYPE_USER { return false }
     ^seen: [U32:Bool]{}
     shown_inner(program, ty, ^seen, if depth < 64 { 64 } else { depth })
+}
+
+priv fmt_cache_ensure: fn(body: ^Body, idx: Int) {
+    if body.worker_cache[0].fmt_cache.len() <= idx {
+        body.worker_cache[0].fmt_cache.try_reserve(idx + 1 - body.worker_cache[0].fmt_cache.len()) !! ()
+        loop body.worker_cache[0].fmt_cache.len() <= idx { body.worker_cache[0].fmt_cache.push(U8{0}) }
+    }
+}
+
+shown_cached: fn(body: ^Body, program: Program, ty: U32) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT) || ty == TYPE_STRING || ty == TYPE_ERR { return true }
+    if ty < TYPE_USER { return false }
+    if body.worker_cache.len() == 1 {
+        idx: Int{ty}
+        if idx < body.worker_cache[0].fmt_cache.len() {
+            flags: body.worker_cache[0].fmt_cache[idx]
+            if (flags & U8{1}) != U8{0} { return (flags & U8{2}) != U8{0} }
+        }
+        if body.copy_seen.len() > 0 { body.copy_seen.clear() }
+        ok: shown_inner(program, ty, ^body.copy_seen, 64)
+        fmt_cache_ensure(^body, idx)
+        body.worker_cache[0].fmt_cache[idx] = body.worker_cache[0].fmt_cache[idx] | U8{1} | (if ok { U8{2} } else { U8{0} })
+        return ok
+    }
+    shown(program, ty, 8)
+}
+
+debugged_cached: fn(body: ^Body, program: Program, names: names_mod.NameTable, ty: U32) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT && ty != TYPE_NEVER) || ty == TYPE_STRING || ty == TYPE_ERR || ty == TYPE_DYN || ty == TYPE_RANGE { return true }
+    if ty < TYPE_USER { return false }
+    if body.worker_cache.len() == 1 {
+        idx: Int{ty}
+        if idx < body.worker_cache[0].fmt_cache.len() {
+            flags: body.worker_cache[0].fmt_cache[idx]
+            if (flags & U8{4}) != U8{0} { return (flags & U8{8}) != U8{0} }
+        }
+        if body.copy_seen.len() > 0 { body.copy_seen.clear() }
+        ok: debugged_inner(program, names, ty, ^body.copy_seen, 64)
+        fmt_cache_ensure(^body, idx)
+        body.worker_cache[0].fmt_cache[idx] = body.worker_cache[0].fmt_cache[idx] | U8{4} | (if ok { U8{8} } else { U8{0} })
+        return ok
+    }
+    debugged(program, names, ty, 8)
+}
+
+shows_own_cached: fn(body: ^Body, program: Program, names: names_mod.NameTable, ty: U32, use_debug: Bool) -> Bool {
+    if ty < TYPE_USER { return false }
+    if body.worker_cache.len() == 1 {
+        idx: Int{ty}
+        known_bit: if use_debug { U8{64} } else { U8{16} }
+        true_bit: if use_debug { U8{128} } else { U8{32} }
+        if idx < body.worker_cache[0].fmt_cache.len() {
+            flags: body.worker_cache[0].fmt_cache[idx]
+            if (flags & known_bit) != U8{0} { return (flags & true_bit) != U8{0} }
+        }
+        word_id: if body.name_ids.ready {
+            if use_debug { body.name_ids.id_debug } else { body.name_ids.id_display }
+        } else if names_mod.name_find(names, if use_debug { "debug" } else { "display" }) == .Val(w) {
+            w.id
+        } else {
+            U32{0xffffffff}
+        }
+        ok: if word_id == U32{0xffffffff} {
+            false
+        } else if Int{word_id} < body.worker_cache[0].member_flags.len() && (body.worker_cache[0].member_flags[Int{word_id}] & FLAG_METHOD_LOOSE) != U8{0} {
+            true
+        } else {
+            if body.copy_seen.len() > 0 { body.copy_seen.clear() }
+            shows_method_inner(program, ty, word_id, ^body.copy_seen, 64)
+        }
+        fmt_cache_ensure(^body, idx)
+        body.worker_cache[0].fmt_cache[idx] = body.worker_cache[0].fmt_cache[idx] | known_bit | (if ok { true_bit } else { U8{0} })
+        return ok
+    }
+    shows_own(program, names, ty, use_debug, 8)
 }
 
 shown_inner: fn(program: Program, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
@@ -562,6 +687,7 @@ shows_own: fn(program: Program, names: names_mod.NameTable, ty: U32, use_debug: 
 }
 
 shows_method: fn(program: Program, ty: U32, word: U32, depth: Int) -> Bool {
+    if ty < TYPE_USER { return false }
     ^seen: [U32:Bool]{}
     shows_method_inner(program, ty, word, ^seen, if depth < 64 { 64 } else { depth })
 }
@@ -596,6 +722,7 @@ shows_method_inner: fn(program: Program, ty: U32, word: U32, seen: ^[U32:Bool], 
 // Only indexed checks enable these lookups. Other walks use the original
 // declaration order, even when they share this worker between checks.
 TypeNameIndex: struct {
+    active: Bool{false},
     at_module: Int{-1},
     local_keys: [Int]{[Int]{}},
     limit: U32{U32{0}},
@@ -604,6 +731,11 @@ TypeNameIndex: struct {
 priv member_name_key: fn(ty: U32) -> Int { -2 - 2 * Int{ty} }
 
 check_indexed: fn(index: ^TypeNameIndex, at_module: Int, body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, func: foundation.Func) -> Bool {
+    if !index.active {
+        taken: check_one(^body, ^program, file, names, tables, function, func)
+        if body.reports.len() > 0 { index.active = true }
+        return taken
+    }
     if index.at_module < 0 {
         index.limit = U32{program.type_kind.len()}
         // Finish the ordered traversal before writing to the same map.
@@ -670,6 +802,8 @@ type_text: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32)
 // Whether `{value:Debug}` shows a value of type `ty`: unlike a plain hole also
 // errors, maps and the records of Core's modules.
 debugged: fn(program: Program, names: names_mod.NameTable, ty: U32, depth: Int) -> Bool {
+    if (type_plain(ty) && ty != TYPE_UNIT && ty != TYPE_NEVER) || ty == TYPE_STRING || ty == TYPE_ERR || ty == TYPE_DYN || ty == TYPE_RANGE { return true }
+    if ty < TYPE_USER { return false }
     ^seen: [U32:Bool]{}
     debugged_inner(program, names, ty, ^seen, if depth < 64 { 64 } else { depth })
 }
@@ -733,8 +867,7 @@ slice_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     if !listed && !view_type(program, ty) { return refuse(^body, 387) }
     item: if listed { program.type_row[Int{ty}] } else { program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}] }
     if listed {
-        ^seen: [U32:Bool]{}
-        if !copy_shape(program, item, ^seen, 128) { return refuse(^body, 387) }
+        if !copy_shape_cached(^body, program, names, item, false) { return refuse(^body, 387) }
     }
     range: if parts.range == .Val(r) { r } else {
         if !listed || named { return refuse(^body, 387) }
@@ -750,7 +883,7 @@ slice_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         ^at: place
         loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX { at = Int{body.node_a[at]} }
         if body.node_kind[at] == NODE_CONST || body.node_kind[at] == NODE_CHOICE || body.node_kind[at] == NODE_FALLBACK { return refuse(^body, 387) }
-        if body.node_kind[at] == NODE_LOCAL { made = type_core(^program, program.heads.view, [U32]{item}) }
+        if body.node_kind[at] == NODE_LOCAL { made = type_core1(^program, program.heads.view, item) }
         if made == TYPE_NONE { return refuse(^body, 387) }
     }
     if METHOD_PANIC < 0 || (listed && !type_plain(item) && item != TYPE_STRING) { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }

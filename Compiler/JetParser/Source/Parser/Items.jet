@@ -1293,7 +1293,10 @@ parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItem
         }
         marker_index += 1
     }
-    foundation.Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded.copy(), name_span: field_name.span.copy(), ty: field_type.ty.copy(), ty_span: field_type.span.copy(), serde_markers: field_markers.copy(), redact: redact, computed: ^^computed, default: ^^default, default_ct: None, effect_edit_span: field_type.fn_effect_span.copy(), effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
+    field_ty_span: field_type.span
+    field_fn_effect_span: field_type.fn_effect_span
+    field_fn_effect_replaces: field_type.fn_effect_replaces_arrow
+    foundation.Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: ^^field_type.ty, ty_span: field_ty_span, serde_markers: ^^field_markers, redact: redact, computed: ^^computed, default: ^^default, default_ct: None, effect_edit_span: field_fn_effect_span.copy(), effect_edit_replaces_arrow: field_fn_effect_replaces}
 }
 
 parse_struct_field_loop: fn(state: ^shared.State) -> foundation.StructFieldLoop {
@@ -1830,12 +1833,13 @@ parse_trait: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers) -> 
                     skip
                 }
                 parsed: shared.parse_function(^state, method_modifiers, false)
-                method: parsed.value
+                has_body: parsed.has_body
+                method: ^^parsed.value
                 ^default_body: [foundation.StmtNode]?{None}
-                if parsed.has_body { default_body = Val(method.body.copy()) } else {
+                if has_body { default_body = Val(^^method.body) } else {
                     shared.finish_data_member(^state, "requirement")
                 }
-                methods.push(foundation.TraitMethodSig{name: method.name, name_span: method.name_span, type_params: method.type_params.copy(), params: method.params.copy(), return_type: method.return_type.copy(), span: method.span, default_body: ^^default_body, is_pure: method.is_pure, declared_effects: method.declared_effects.copy(), return_view_provenance: method.return_view_provenance.copy(), declared_return_view_provenance: method.declared_return_view_provenance.copy(), markers: method.markers.copy(), effect_edit_span: method.effect_edit_span.copy(), effect_edit_replaces_arrow: method.effect_edit_replaces_arrow})
+                methods.push(foundation.TraitMethodSig{name: method.name, name_span: method.name_span, type_params: ^^method.type_params, params: ^^method.params, return_type: ^^method.return_type, span: method.span, default_body: ^^default_body, is_pure: method.is_pure, declared_effects: ^^method.declared_effects, return_view_provenance: ^^method.return_view_provenance, declared_return_view_provenance: ^^method.declared_return_view_provenance, markers: ^^method.markers, effect_edit_span: method.effect_edit_span.copy(), effect_edit_replaces_arrow: method.effect_edit_replaces_arrow})
             }
             else -> {
                 shared.add_error_here(^state, "expected a trait method, associated type or trait constant", "trait bodies declare callable requirements, associated types and compile-time constants", "write `name: fn(...)`, `Name: type` or `name: Type`")
@@ -2032,9 +2036,9 @@ parse_item_or_import: fn(state: ^State) -> ParsedItemOrImport {
                 }
                 rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
                 function: parse_function(^state, modifiers, true)
-                return ParsedItemOrImport{item: Val(foundation.Item.Func{value: function.value.copy()}), handled: true}
+                return ParsedItemOrImport{item: Val(foundation.Item.Func{value: ^^function.value}), handled: true}
             }
-            return ParsedItemOrImport{item: Val(foundation.Item.Func{value: parsed.value.copy()}), handled: true}
+            return ParsedItemOrImport{item: Val(foundation.Item.Func{value: ^^parsed.value}), handled: true}
         }
         lexer.TOKEN_KW_STRUCT -> {
             ^value: parse_struct(^state, modifiers)
@@ -2654,9 +2658,9 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     }
     signature: parse_callable_result(^state)
     contract_at: lookahead(^state, -1).span.end
-    ^return_type: signature.return_type.copy()
+    ^return_type: ^^signature.return_type
     ^return_type_span: signature.return_type_span.copy()
-    declared_effects: signature.effects
+    declared_effects: ^^signature.effects
     declared_return_view: if current_kind(^state) == lexer.TOKEN_IDENT {
         cur_tok: current2(^state)
         if decoded_first_byte(state, cur_tok) == 102 && name_byte_len(state, cur_tok.decoded) == 4 {
@@ -2742,19 +2746,19 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     func.is_pub = modifiers.is_pub
     func.is_package_pub = modifiers.is_package_pub
     func.is_comptime = modifiers.is_comptime
-    func.type_params = type_params
-    func.params = params.copy()
-    func.return_type = return_type.copy()
+    func.type_params = ^^type_params
+    func.params = ^^params
+    func.return_type = ^^return_type
     func.return_type_span = return_type_span
     func.contract_at = contract_at
     func.effect_edit_span = signature.effect_edit_span.copy()
     func.effect_edit_replaces_arrow = signature.effect_edit_replaces_arrow
-    func.declared_effects = declared_effects.copy()
-    func.declared_return_view_provenance = declared_return_view
     if declared_effects == .Val(row) {
         if row.len() == 0 { func.is_pure = true }
     }
-    func.head_pattern = head_pattern
+    func.declared_effects = ^^declared_effects
+    func.declared_return_view_provenance = ^^declared_return_view
+    func.head_pattern = ^^head_pattern
     func.markers = modifiers.markers.copy()
     ^has_body: false
     if {
@@ -2770,11 +2774,12 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
             outer_depth: state.inbody_marker_depth
             outer_len: state.inbody_markers.len()
             state.inbody_marker_depth = state.block_depth + 1
-            has_ret_val: return_type_has_value(return_type)
+            has_ret_val: return_type_has_value(func.return_type)
             body: parse_callable_body(^state, has_ret_val, has_ret_val)
             state.inbody_marker_depth = outer_depth
-            func.body = body.statements.copy()
-            func.span = cover(modifiers.start_span, body.span)
+            body_span: body.span
+            func.body = ^^body.statements
+            func.span = cover(modifiers.start_span, body_span)
             if state.inbody_markers.len() > outer_len {
                 ^reversed_inside: [foundation.Marker]{}
                 loop state.inbody_markers.len() > outer_len {
@@ -2787,7 +2792,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
                     inside.push(marker)
                 }
                 func_name: name_text2(state, func_sym)
-                merged: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, body.span.end - 1, "function `{func_name}`")
+                merged: merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, body_span.end - 1, "function `{func_name}`")
                 func.markers = drop_body_shaping_lines(^state, merged)
             } else if modifiers.markers.len() > 0 {
                 func.markers = drop_body_shaping_lines(^state, modifiers.markers.copy())
@@ -2821,7 +2826,7 @@ parse_function: fn(state: ^State, modifiers: ParsedItemModifiers, body_required:
     }
     if guest_import && !is_ffi { bind_guest_import_symbol(^state, ^func) }
     if service_import { bind_service_import_symbol(^state, ^func, has_body || value_body) }
-    ParsedFunction{value: func, has_body: has_body}
+    ParsedFunction{value: ^^func, has_body: has_body}
 }
 
 // The import of one compiler or build service, `#Import(jet.compiler, symbol:
@@ -2939,29 +2944,26 @@ parse_callable_result: fn(state: ^State) -> ParsedCallableResult {
     if {
         effects.effects != None -> {
             parsed_ret: try_parse_result_type_after_arrow(^state)
-            result = if parsed_ret == .Val(rt) { Val(rt.copy()) } else { parse_unit_fallible_return(^state) }
+            result = if ^^parsed_ret == .Val(v) { Val(^^v) } else { parse_unit_fallible_return(^state) }
         }
         at_unified_arrow(^state) -> {
             before: state.position
             arrow_tok: bump(^state)
             parsed_ret: try_parse_result_type_after_arrow(^state)
-            if {
-                parsed_ret == .Val(rt) -> {
+            if ^^parsed_ret == .Val(v) {
+                plain_arrow = true
+                effect_edit_span = Val(arrow_tok.span)
+                effect_edit_replaces_arrow = true
+                result = Val(^^v)
+            } else {
+                result = parse_unit_fallible_return(^state)
+                if has_type(result) {
                     plain_arrow = true
-                    effect_edit_span = Val(arrow_tok.span.copy())
+                    effect_edit_span = Val(arrow_tok.span)
                     effect_edit_replaces_arrow = true
-                    result = Val(rt.copy())
-                }
-                else -> {
-                    result = parse_unit_fallible_return(^state)
-                    if has_type(result) {
-                        plain_arrow = true
-                        effect_edit_span = Val(arrow_tok.span.copy())
-                        effect_edit_replaces_arrow = true
-                    } else {
-                        state.position = before
-                        effect_edit_span = Val(foundation.Span{start: close_end, end: close_end})
-                    }
+                } else {
+                    state.position = before
+                    effect_edit_span = Val(foundation.Span{start: close_end, end: close_end})
                 }
             }
         }
@@ -2973,17 +2975,18 @@ parse_callable_result: fn(state: ^State) -> ParsedCallableResult {
     if result == None && current_kind(^state) == lexer.TOKEN_BANG { refuse_lone_failure_mark(^state) }
     ^return_type: foundation.Type?{None}
     ^return_type_span: foundation.Span?{None}
-    if result == .Val(parsed) {
-        return_type_span = Val(parsed.span.copy())
-        ^written: parsed.ty.copy()
-        if plain_arrow && is_unit_fallible(parsed.ty) {
-            refuse_arrow_marked_result(^state, parsed.span)
+    if ^^result == .Val(parsed) {
+        parsed_span: parsed.span
+        return_type_span = Val(parsed_span)
+        ^written: ^^parsed.ty
+        if plain_arrow && is_unit_fallible(written) {
+            refuse_arrow_marked_result(^state, parsed_span)
             // Read as its repair, `-> T Err!`, so the body still checks.
-            if parsed.ty == .Result(_, err) { written = foundation.Type.Result{ok: err, err: foundation.Type.Named{name: "Err"}} }
+            if written == .Result(_, err) { written = foundation.Type.Result{ok: err, err: foundation.Type.Named{name: "Err"}} }
         }
-        return_type = Val(written)
+        return_type = Val(^^written)
     }
-    ParsedCallableResult{return_type: ^^return_type, return_type_span: ^^return_type_span, effects: effects.effects.copy(), prefix_effect: ^^prefix_effect, plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
+    ParsedCallableResult{return_type: ^^return_type, return_type_span: ^^return_type_span, effects: ^^effects.effects, prefix_effect: prefix_effect, plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
 }
 
 // A written `Err!` leaves the errors unnamed. On a function with a Jet body
@@ -3268,7 +3271,7 @@ parse_struct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.St
         if current_kind(^state) == {
             lexer.TOKEN_KW_FN -> {
                 method: parse_function(^state, member_modifiers, true)
-                value.methods.push(method.value.copy())
+                value.methods.push(^^method.value)
             }
             lexer.TOKEN_KW_IMPL -> {
                 if {
@@ -3367,7 +3370,8 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
         kind: current_kind(^state)
         if {
             kind == lexer.TOKEN_KW_FN -> {
-                value.methods.push(parse_function(^state, member_modifiers, true).value)
+                method: parse_function(^state, member_modifiers, true)
+                value.methods.push(^^method.value)
             }
             kind == lexer.TOKEN_KW_IMPL && value_at(^state, 1) == "Effect" && kind_at(^state, 2) == lexer.TOKEN_LBRACE -> {
                 parsed: parse_effect_impl(^state, name_text2(state, value.name), value.effect_impl != None)
@@ -3421,7 +3425,10 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
                     }
                     marker_index += 1
                 }
-                field: foundation.Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded.copy(), name_span: field_name.span.copy(), ty: field_type.ty.copy(), ty_span: field_type.span.copy(), serde_markers: field_markers.copy(), redact: redact, computed: None, default: ^^default, default_ct: None, effect_edit_span: field_type.fn_effect_span.copy(), effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
+                field_ty_span: field_type.span
+                field_fn_effect_span: field_type.fn_effect_span
+                field_fn_effect_replaces: field_type.fn_effect_replaces_arrow
+                field: foundation.Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: ^^field_type.ty, ty_span: field_ty_span, serde_markers: field_markers.copy(), redact: redact, computed: None, default: ^^default, default_ct: None, effect_edit_span: field_fn_effect_span.copy(), effect_edit_replaces_arrow: field_fn_effect_replaces}
                 if value.variants.len() > 0 || value.groups.len() > 0 {
                     interp_name_2723_0: name_text2(state, field.name)
                     interp_name_2723_1: name_text2(state, value.name)
@@ -3513,7 +3520,8 @@ method_starts_here: fn(state: ^State) -> Bool {
 parse_type_method: fn(state: ^State) -> foundation.Func {
     ^modifiers: parse_item_modifiers(^state, false)
     if take_prep_fn(^state) { modifiers.is_comptime = true }
-    parse_function(^state, modifiers, true).value
+    parsed: parse_function(^state, modifiers, true)
+    ^^parsed.value
 }
 
 // A data member of a brace body (a struct field or command binding, an enum

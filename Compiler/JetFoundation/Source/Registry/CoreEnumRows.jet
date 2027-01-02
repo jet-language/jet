@@ -27,25 +27,26 @@ CORE_RECORD_SOURCE_DEMANDS: #run core_record_source_demands(common.CORE_DECLARAT
 core_enum_case_rows: fn(declared: common.CoreDeclarations) -> [common.CoreModuleTypeExport] {
     ^rows: [common.CoreModuleTypeExport]{}
     // Each enum leaf's id in `seen` binds its first variants in `variant_sets`.
-    ^seen: names_mod.name_column_table()
-    ^seen_rows: names_mod.name_column()
+    ^seen: names_mod.name_column_table(512)
+    ^seen_rows: names_mod.name_column(512)
     ^variant_sets: [String]{}
-    loop entry in declared.modules {
-        loop leaf in entry.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
-            variants: leaf.variants.join("|")
-            if names_mod.name_column_get(seen, seen_rows, leaf.name) == {
+    loop m in 0..<declared.modules.len() {
+        tcount: declared.modules[m].types.len()
+        loop t in 0..<tcount {
+            if declared.modules[m].types[t].generic_arity > 0 || declared.modules[m].types[t].variants.len() == 0 { skip }
+            variants: declared.modules[m].types[t].variants.join("|")
+            if names_mod.name_column_get(seen, seen_rows, declared.modules[m].types[t].name) == {
                 .Val(earlier) -> {
                     if variant_sets[earlier] != variants {
-                        build_time.time_refused("{common.CORE_DECLARATIONS_CORE_PATH}:{entry.line}: Core enum leaf {leaf.name} has different variants in {entry.name}")
+                        build_time.time_refused("{common.CORE_DECLARATIONS_CORE_PATH}:{declared.modules[m].line}: Core enum leaf {declared.modules[m].types[t].name} has different variants in {declared.modules[m].name}")
                     }
                 }
                 .None -> {
-                    names_mod.name_column_set(^seen, ^seen_rows, leaf.name, variant_sets.len())
-                    variant_sets.push(variants)
+                    names_mod.name_column_set(^seen, ^seen_rows, declared.modules[m].types[t].name, variant_sets.len())
+                    variant_sets.push(^^variants)
                 }
             }
-            rows.push(common.CoreModuleTypeExport{name: leaf.name.copy(), kind: common.CoreLeafKind.Enum{variants: leaf.variants.copy()}})
+            rows.push(common.CoreModuleTypeExport{name: declared.modules[m].types[t].name.copy(), kind: common.CoreLeafKind.Enum{variants: declared.modules[m].types[t].variants.copy()}})
         }
     }
     rows
@@ -53,19 +54,32 @@ core_enum_case_rows: fn(declared: common.CoreDeclarations) -> [common.CoreModule
 
 core_enum_case_payloads: fn(declared: common.CoreDeclarations) -> [[[common.Type]]] {
     ^rows: [[[common.Type]]]{}
-    loop entry in declared.modules {
-        loop leaf in entry.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
-            carried: loop payload in leaf.payloads {
-                if payload != "" {
-                    break true
+    loop m in 0..<declared.modules.len() {
+        tcount: declared.modules[m].types.len()
+        loop t in 0..<tcount {
+            if declared.modules[m].types[t].generic_arity > 0 || declared.modules[m].types[t].variants.len() == 0 { skip }
+            pcount: declared.modules[m].types[t].payloads.len()
+            ^carried: false
+            loop p in 0..<pcount {
+                if declared.modules[m].types[t].payloads[p] != "" {
+                    carried = true
+                    break
                 }
-            } ?? false
+            }
             if !carried {
                 rows.push([[common.Type]]{})
                 skip
             }
-            rows.push([loop payload in leaf.payloads { if payload == "" { [common.Type]{} } else { [common.Type]{core_enum_payload_type(payload)} } }])
+            ^entry_payloads: [[common.Type]]{}
+            entry_payloads.try_reserve(pcount) !! ()
+            loop p in 0..<pcount {
+                if declared.modules[m].types[t].payloads[p] == "" {
+                    entry_payloads.push([common.Type]{})
+                } else {
+                    entry_payloads.push([common.Type]{core_enum_payload_type(declared.modules[m].types[t].payloads[p])})
+                }
+            }
+            rows.push(^^entry_payloads)
         }
     }
     rows
@@ -107,9 +121,10 @@ core_enum_payload_type: fn(text: String) -> common.Type {
 
 core_source_owned_types: fn(declared: common.CoreDeclarations) -> [common.CoreSourceOwnedType] {
     ^rows: [common.CoreSourceOwnedType]{}
-    loop source in declared.source_rows {
-        loop owned in source.owned_types {
-            rows.push(common.CoreSourceOwnedType{path: source.path.copy(), name: owned.copy()})
+    loop s in 0..<declared.source_rows.len() {
+        ocount: declared.source_rows[s].owned_types.len()
+        loop o in 0..<ocount {
+            rows.push(common.CoreSourceOwnedType{path: declared.source_rows[s].path.copy(), name: declared.source_rows[s].owned_types[o].copy()})
         }
     }
     rows
@@ -118,43 +133,62 @@ core_source_owned_types: fn(declared: common.CoreDeclarations) -> [common.CoreSo
 core_record_source_demands: fn(declared: common.CoreDeclarations, rows: [common.CoreRecordFieldRow]) -> [CoreRecordSourceDemand] {
     // Each Core type's declaring module: the source module that owns it, else
     // the first module line that exports it. A type's id in `types` binds its
-    // module's row in `modules`, an enum's -1.
-    ^types: names_mod.name_column_table()
-    ^type_rows: names_mod.name_column()
-    ^modules: [String]{}
-    loop source in declared.source_rows {
-        loop owned in source.owned_types {
-            if names_mod.name_column_value(types, type_rows, owned) == None {
-                names_mod.name_column_set(^types, ^type_rows, owned, modules.len())
-                modules.push(source.module_name.copy())
+    // module's interned id in `mod_names` (0 is ""), an enum's -1.
+    ^types: names_mod.name_column_table(2048)
+    ^type_rows: names_mod.name_column(2048)
+    ^mod_names: names_mod.name_column_table(256)
+    loop s in 0..<declared.source_rows.len() {
+        ocount: declared.source_rows[s].owned_types.len()
+        if ocount == 0 { skip }
+        mod_id: names_mod.name_index(names_mod.name_intern(^mod_names, declared.source_rows[s].module_name))
+        loop o in 0..<ocount {
+            tid: names_mod.name_index(names_mod.name_intern(^types, declared.source_rows[s].owned_types[o]))
+            loop type_rows.len() <= tid { type_rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+            if type_rows[tid] == names_mod.NAME_COLUMN_UNBOUND {
+                type_rows[tid] = mod_id
             }
         }
     }
-    loop entry in declared.modules {
-        loop leaf in entry.types {
-            if {
-                leaf.generic_arity == 0 && leaf.variants.len() > 0 -> { names_mod.name_column_set(^types, ^type_rows, leaf.name, -1) }
-                names_mod.name_column_value(types, type_rows, leaf.name) == None -> {
-                    names_mod.name_column_set(^types, ^type_rows, leaf.name, modules.len())
-                    modules.push(entry.name.copy())
-                }
+    loop m in 0..<declared.modules.len() {
+        tcount: declared.modules[m].types.len()
+        if tcount == 0 { skip }
+        mod_id: names_mod.name_index(names_mod.name_intern(^mod_names, declared.modules[m].name))
+        loop t in 0..<tcount {
+            tid: names_mod.name_index(names_mod.name_intern(^types, declared.modules[m].types[t].name))
+            loop type_rows.len() <= tid { type_rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+            if declared.modules[m].types[t].generic_arity == 0 && declared.modules[m].types[t].variants.len() > 0 {
+                type_rows[tid] = -1
+            } else if type_rows[tid] == names_mod.NAME_COLUMN_UNBOUND {
+                type_rows[tid] = mod_id
             }
         }
     }
     ^demands: [CoreRecordSourceDemand]{}
-    ^seen: names_mod.name_column_table()
-    ^seen_rows: names_mod.name_column()
-    loop row in rows {
-        owner_module: if names_mod.name_column_get(types, type_rows, row.owner) == .Val(at) { modules[at].copy() } else { "" }
-        ^names: [String]{}
-        core_record_layout_names(row.ty, ^names)
-        loop name in ^^names {
-            module_name: if names_mod.name_column_get(types, type_rows, name) == .Val(at) { modules[at].copy() } else { "" }
-            key: "{owner_module} {name}"
-            if module_name == "" || module_name == owner_module || names_mod.name_column_get(seen, seen_rows, key) != None { skip }
-            names_mod.name_column_set(^seen, ^seen_rows, key, 0)
-            // copy: `modules` keeps each type's module for the rows after this one.
-            demands.push(CoreRecordSourceDemand{owner_module: owner_module.copy(), type_name: ^^name, module_name: module_name.copy()})
+    ^seen: [Int:Bool]{}
+    ^names: [String]{}
+    ^last_owner_row: -1
+    ^owner_mod_id: 0
+    loop r in 0..<rows.len() {
+        if names.len() > 0 { names.clear() }
+        core_record_layout_names(rows[r].ty, ^names)
+        if names.len() == 0 { skip }
+        if last_owner_row < 0 || rows[r].owner != rows[last_owner_row].owner {
+            owner_mod_id = names_mod.name_column_get(types, type_rows, rows[r].owner) ?? 0
+            last_owner_row = r
+        }
+        loop ni in 0..<names.len() {
+            found_target: names_mod.name_find(types, names[ni]) ?? skip
+            target_tid: names_mod.name_index(found_target)
+            target_mod_id: if target_tid < type_rows.len() { type_rows[target_tid] } else { -1 }
+            if target_mod_id <= 0 || target_mod_id == owner_mod_id { skip }
+            seen_key: (owner_mod_id << 32) | target_tid
+            if seen.has_key(seen_key) { skip }
+            seen[seen_key] = true
+            demands.push(CoreRecordSourceDemand{
+                owner_module: names_mod.name_text(mod_names, names_mod.Name{id: U32{owner_mod_id}}),
+                type_name: names[ni].copy(),
+                module_name: names_mod.name_text(mod_names, names_mod.Name{id: U32{target_mod_id}}),
+            })
         }
     }
     demands
@@ -167,7 +201,7 @@ core_record_layout_names: fn(ty: common.Type, names: ^[String]) {
         .Named(name) -> { names.push(name.copy()) }
         .Apply(name, args) -> {
             names.push(name.copy())
-            loop arg in args { core_record_layout_names(arg, ^names) }
+            loop i in 0..<args.len() { core_record_layout_names(args[i], ^names) }
         }
         .List(element) -> { core_record_layout_names(element, ^names) }
         .Map(key, _, value) -> {
@@ -181,13 +215,13 @@ core_record_layout_names: fn(ty: common.Type, names: ^[String]) {
             core_record_layout_names(err, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields { core_record_layout_names(field.ty, ^names) }
+            loop i in 0..<fields.len() { core_record_layout_names(fields[i].ty, ^names) }
         }
         .FixedList(elem, _) -> { core_record_layout_names(elem, ^names) }
         .InlineRange(base, _, _) -> core_record_layout_names(base, ^names)
         .Tagged(_, inner) | .Case(_, inner) -> { core_record_layout_names(inner, ^names) }
         .Union(members) -> {
-            loop member in members { core_record_layout_names(member, ^names) }
+            loop i in 0..<members.len() { core_record_layout_names(members[i], ^names) }
         }
         .Quantity(base, _) -> core_record_layout_names(base, ^names)
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}

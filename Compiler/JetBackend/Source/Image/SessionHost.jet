@@ -12,9 +12,16 @@ use {
 }
 use {
     comptime_wire
+    direct_bind
+    dwarf
+    emission
+    encoder
+    link
     linux
     loader
+    memory_link
     names: jet_foundation.names
+    object_mod: object
 }
 
 // The child's descriptors are kept above every descriptor the child is given
@@ -50,6 +57,7 @@ X64ComptimeChild: struct {
     shm_value: Bool{false},
     vm_read_ok: Bool{true},
     write_pending: Bool{false},
+    rpc_reply: Bool{false},
 }
 
 // Starts the linked executable `image` (Image/Loader.jet
@@ -143,6 +151,7 @@ priv x64_comptime_finish_hello: fn(child: ^X64ComptimeChild, hello: [U8], stdout
     child.shm_texts = child.shm_ready && comptime_wire.x64_comptime_word(hello, 24) == comptime_wire.X64_COMPTIME_SHM_TEXTS
     child.shm_value = child.shm_ready && comptime_wire.x64_comptime_word(hello, 40) == comptime_wire.X64_COMPTIME_SHM_VALUE
     count: comptime_wire.x64_comptime_word(hello, 8)
+    child.rpc_reply = true
     table: x64_comptime_receive_bytes(^child, 8 * count) ?? {
         child.failure = x64_comptime_end_text(child, "before it started")
         x64_comptime_close(^child)
@@ -308,7 +317,7 @@ x64_comptime_filter_child: fn(child: ^X64ComptimeChild, stdout: Bool, tracer: In
 x64_comptime_admit: fn(child: ^X64ComptimeChild, open: Bool{false}) -> Bool {
     if child.admitted == open { return true }
     child.admitted = open
-    x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_ADMIT, [Int]{if open { 1 } else { 0 }}), [U8]{})
+    x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_ADMIT, if open { 1 } else { 0 })
 }
 
 // What the child left behind when it ended `when`.
@@ -368,6 +377,19 @@ x64_comptime_tie: fn(fd: Int, pid: Int) -> Int {
     0
 }
 
+// Writes `count` bytes starting at `buffer` to `fd`; 0 or a failed call's result.
+#Unsafe("the caller owns `count` bytes at `buffer`")
+priv x64_comptime_write_buf: fn(fd: Int, buffer: Int, count: Int) -> Int {
+    ^done: 0
+    loop done < count {
+        moved: Int{linux.os_write_i64(I64{fd}, I64{buffer + done}, I64{count - done})}
+        if moved == -4 { skip }
+        if linux.os_failed(moved) { return moved }
+        done += moved
+    }
+    0
+}
+
 // Writes all of `bytes` to `fd` through the `size`-byte buffer at `buffer`;
 // 0 or a failed call's result.
 #Unsafe("the caller owns the `size` bytes at `buffer`, a multiple of 8")
@@ -376,30 +398,88 @@ x64_comptime_write_all: fn(fd: Int, bytes: [U8], buffer: Int, size: Int) -> Int 
     loop at < bytes.len() {
         count: if bytes.len() - at < size { bytes.len() - at } else { size }
         linux.os_copy_in_range(buffer, bytes, at, count)
-        ^done: 0
-        loop done < count {
-            moved: Int{linux.os_write_i64(I64{fd}, I64{buffer + done}, I64{count - done})}
-            if moved == -4 { skip }
-            if linux.os_failed(moved) { return moved }
-            done += moved
-        }
+        error: x64_comptime_write_buf(fd, buffer, count)
+        if error != 0 { return error }
         at += count
     }
     0
+}
+
+priv x64_comptime_is_rpc_kind: fn(kind: Int) -> Bool {
+    kind == comptime_wire.X64_COMPTIME_SHM_VALUE || kind == comptime_wire.X64_COMPTIME_SHM_TEXT || kind == comptime_wire.X64_COMPTIME_SHM_TEXTS || kind == comptime_wire.X64_COMPTIME_SHM_WRITE || kind == comptime_wire.X64_COMPTIME_SHM_LOAD || kind == comptime_wire.X64_COMPTIME_ALLOC || kind == comptime_wire.X64_COMPTIME_TEXT || kind == comptime_wire.X64_COMPTIME_INT || kind == comptime_wire.X64_COMPTIME_READ || kind == comptime_wire.X64_COMPTIME_MAP || kind == comptime_wire.X64_COMPTIME_PROTECT
+}
+
+// Writes one 64-byte frame directly into the scratch buffer without heap
+// allocating `[Int]` or `[U8]` frame buffers.
+priv x64_comptime_send_words: fn(child: ^X64ComptimeChild, kind: Int, a: Int{0}, b: Int{0}, c: Int{0}, d: Int{0}, via_shm: Bool{false}) -> Bool {
+    if child.pid <= 0 { return false }
+    buf: child.scratch + 4096
+    ^error: 0
+    #Raw("the buffer is the child's scratch mapping past its first page") {
+        linux.os_store_word(buf, kind)
+        linux.os_store_word(buf + 8, a)
+        linux.os_store_word(buf + 16, b)
+        linux.os_store_word(buf + 24, c)
+        linux.os_store_word(buf + 32, d)
+        linux.os_store_word(buf + 40, 0)
+        linux.os_store_word(buf + 48, 0)
+        linux.os_store_word(buf + 56, 0)
+        error = x64_comptime_write_buf(child.command, buf, comptime_wire.X64_COMPTIME_FRAME_BYTES)
+    }
+    if error == 0 {
+        if !via_shm && kind == comptime_wire.X64_COMPTIME_WRITE { child.write_pending = true }
+        child.rpc_reply = x64_comptime_is_rpc_kind(kind)
+        return true
+    }
+    x64_comptime_reap(^child, false)
+    false
+}
+
+// Reads one 64-byte RPC reply frame directly from `child.reply` without `poll`
+// or `[U8]` allocation and returns its first two words.
+priv x64_comptime_receive_rpc_words: fn(child: ^X64ComptimeChild) -> {ok: Bool, w0: Int, w1: Int} {
+    if child.pid <= 0 { return {ok: false, w0: 0, w1: 0} }
+    child.rpc_reply = false
+    buf: child.scratch + 4096
+    ^got: 0
+    loop got < comptime_wire.X64_COMPTIME_FRAME_BYTES {
+        moved: Int{linux.os_read_i64(I64{child.reply}, I64{buf + got}, I64{comptime_wire.X64_COMPTIME_FRAME_BYTES - got})}
+        if moved == -4 { skip }
+        if moved <= 0 {
+            x64_comptime_reap(^child, false)
+            return {ok: false, w0: 0, w1: 0}
+        }
+        got += moved
+    }
+    child.write_pending = false
+    ^w0: 0
+    ^w1: 0
+    #Raw("os_read_i64 just filled 64 bytes past the scratch page's first page") {
+        w0 = linux.os_load_word(buf)
+        w1 = linux.os_load_word(buf + 8)
+    }
+    {ok: true, w0: w0, w1: w1}
 }
 
 // Sends one frame and its payload (or stages payload at child.shm when via_shm).
 x64_comptime_send: fn(child: ^X64ComptimeChild, frame: [U8], payload: [U8], via_shm: Bool{false}) -> Bool {
     if child.pid <= 0 { return false }
     ^error: 0
+    buf: child.scratch + 4096
     #Raw("the buffer is the child's scratch mapping past its first page") {
         if via_shm && child.shm != 0 && payload.len() > 0 && payload.len() <= comptime_wire.X64_COMPTIME_SHM_SIZE - 8 {
             linux.os_copy_in_range(child.shm, payload, 0, payload.len())
         }
-        // Always write the 64-byte command frame on the command pipe.
-        error = x64_comptime_write_all(child.command, frame, child.scratch + 4096, X64_COMPTIME_BUFFER)
-        if error == 0 && !via_shm && payload.len() > 0 {
-            error = x64_comptime_write_all(child.command, payload, child.scratch + 4096, X64_COMPTIME_BUFFER)
+        if !via_shm && payload.len() > 0 && frame.len() == comptime_wire.X64_COMPTIME_FRAME_BYTES && frame.len() + payload.len() <= X64_COMPTIME_BUFFER {
+            linux.os_copy_in_range(buf, frame, 0, frame.len())
+            linux.os_copy_in_range(buf + frame.len(), payload, 0, payload.len())
+            error = x64_comptime_write_buf(child.command, buf, frame.len() + payload.len())
+        } else {
+            // Always write the 64-byte command frame on the command pipe.
+            error = x64_comptime_write_all(child.command, frame, buf, X64_COMPTIME_BUFFER)
+            if error == 0 && !via_shm && payload.len() > 0 {
+                error = x64_comptime_write_all(child.command, payload, buf, X64_COMPTIME_BUFFER)
+            }
         }
         // Payload was either staged in child.shm or written over child.command.
     }
@@ -413,6 +493,35 @@ x64_comptime_send: fn(child: ^X64ComptimeChild, frame: [U8], payload: [U8], via_
 x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int, wait: Bool{true}) -> [U8]? {
     ^bytes: [U8]{}
     if child.pid <= 0 { return None }
+    direct: wait && (child.rpc_reply || (child.output < 0 && child.errors < 0))
+    child.rpc_reply = false
+    if count <= 0 {
+        child.write_pending = false
+        return Val(bytes)
+    }
+    bytes.try_reserve(count) !! ()
+    if direct {
+        loop bytes.len() < count {
+            want: if count - bytes.len() < X64_COMPTIME_BUFFER { count - bytes.len() } else { X64_COMPTIME_BUFFER }
+            moved: Int{linux.os_read_i64(I64{child.reply}, I64{child.scratch + 4096}, I64{want})}
+            if moved == -4 { skip }
+            if moved <= 0 {
+                x64_comptime_reap(^child, false)
+                return None
+            }
+            ^appended: false
+            #Raw("os_read_i64 just wrote `moved` bytes past the scratch page's first page") {
+                appended = x64_comptime_take(child.scratch + 4096, moved, ^bytes)
+            }
+            if !appended {
+                child.failure = "the comptime child's {moved} reply bytes don't fit in memory"
+                x64_comptime_reap(^child, true)
+                return None
+            }
+        }
+        child.write_pending = false
+        return Val(bytes)
+    }
     poll: child.scratch
     loop bytes.len() < count {
         // pollfd {fd: i32, events: POLLIN, revents}; a closed (-1) output is skipped.
@@ -431,13 +540,17 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int, wait: Bool{
             x64_comptime_reap(^child, true)
             return None
         }
-        ^events: [Int]{}
+        ^ev0: 0
+        ^ev1: 0
+        ^ev2: 0
         #Raw("poll wrote the entries' returned events") {
-            loop index in 0..<3 { events.push((linux.os_load_word(poll + 8 * index) >> 48) & 65535) }
+            ev0 = (linux.os_load_word(poll) >> 48) & 65535
+            ev1 = (linux.os_load_word(poll + 8) >> 48) & 65535
+            ev2 = (linux.os_load_word(poll + 16) >> 48) & 65535
         }
-        if events[1] != 0 { ^_: x64_comptime_drain(^child, false) }
-        if events[2] != 0 { ^_: x64_comptime_drain(^child, true) }
-        if events[0] != 0 {
+        if ev1 != 0 { ^_: x64_comptime_drain(^child, false) }
+        if ev2 != 0 { ^_: x64_comptime_drain(^child, true) }
+        if ev0 != 0 {
             want: if count - bytes.len() < X64_COMPTIME_BUFFER { count - bytes.len() } else { X64_COMPTIME_BUFFER }
             moved: Int{linux.os_read_i64(I64{child.reply}, I64{child.scratch + 4096}, I64{want})}
             if moved == -4 { skip }
@@ -482,12 +595,14 @@ x64_comptime_settle: fn(child: ^X64ComptimeChild, wait: Bool{false}) {
         if ready <= 0 {
             return
         }
-        ^events: [Int]{}
+        ^ev0: 0
+        ^ev1: 0
         #Raw("poll wrote the entries' returned events") {
-            loop index in 0..<2 { events.push((linux.os_load_word(poll + 8 * index) >> 48) & 65535) }
+            ev0 = (linux.os_load_word(poll) >> 48) & 65535
+            ev1 = (linux.os_load_word(poll + 8) >> 48) & 65535
         }
-        if events[0] != 0 { ^_: x64_comptime_drain(^child, false) }
-        if events[1] != 0 { ^_: x64_comptime_drain(^child, true) }
+        if ev0 != 0 { ^_: x64_comptime_drain(^child, false) }
+        if ev1 != 0 { ^_: x64_comptime_drain(^child, true) }
     }
 }
 
@@ -564,9 +679,10 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
 // Ends a live child and releases its buffers.
 x64_comptime_close: fn(child: ^X64ComptimeChild) {
     if child.pid > 0 {
-        ^_: x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_EXIT, [Int]{}), [U8]{})
+        ^_: x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_EXIT)
         x64_comptime_reap(^child, false)
     }
+    child.rpc_reply = false
     x64_comptime_close_fd(child.command)
     x64_comptime_close_fd(child.reply)
     x64_comptime_close_fd(child.output)
@@ -594,10 +710,39 @@ x64_comptime_receive: fn(child: ^X64ComptimeChild) -> [U8]? {
     x64_comptime_receive_bytes(^child, comptime_wire.X64_COMPTIME_FRAME_BYTES)
 }
 
+// Waits until any descriptor in `fds` is readable or has hung up/errored,
+// returning its index. Uses the caller's 4096-byte `scratch` page (at most 512 fds).
+x64_comptime_poll_ready: fn(fds: [Int], scratch: Int) -> Int {
+    if fds.len() <= 1 || scratch == 0 { return 0 }
+    count: if fds.len() > 512 { 512 } else { fds.len() }
+    loop i in 0..<count {
+        if fds[i] < 0 { return i }
+    }
+    loop {
+        ^ready: 0
+        #Raw("the caller's scratch page holds up to 512 8-byte pollfd entries") {
+            loop i in 0..<count {
+                linux.os_store_word(scratch + i * 8, (fds[i] & 4294967295) | (1 << 32))
+            }
+            ready = Int{linux.os_poll_i64(I64{scratch}, I64{count}, I64{-1})}
+        }
+        if ready == -4 { skip }
+        if ready <= 0 { return 0 }
+        loop i in 0..<count {
+            ^ev: 0
+            #Raw("poll wrote the entry's returned events into the caller's scratch page") {
+                ev = (linux.os_load_word(scratch + i * 8) >> 48) & 65535
+            }
+            if ev != 0 { return i }
+        }
+        return 0
+    }
+}
+
 // Opens and maps the child's shared staging memfd; returns the child-side fd
 // (above X64_COMPTIME_FD_FLOOR) or -1 if unavailable.
 x64_comptime_shm_open: fn(child: ^X64ComptimeChild) -> Int {
-    window: x64_comptime_window_open(child.scratch, comptime_wire.X64_COMPTIME_SHM_SIZE)
+    window: x64_comptime_window_open(child.scratch + 4096, comptime_wire.X64_COMPTIME_SHM_SIZE)
     child.shm = window.address
     window.fd
 }
@@ -611,7 +756,17 @@ X64ComptimeWindow: struct {
 
 x64_comptime_code_open: fn(child: X64ComptimeChild) -> X64ComptimeWindow {
     if child.code_capacity == 0 || child.scratch == 0 { return X64ComptimeWindow{} }
-    x64_comptime_window_open(child.scratch, comptime_wire.X64_COMPTIME_CODE_SIZE)
+    x64_comptime_window_open(child.scratch + 4096, comptime_wire.X64_COMPTIME_CODE_SIZE)
+}
+
+// Opens the session's shared 64 MiB code window before spawning the primary
+// child so primary and replicas both inherit fd 7 and share one staging copy.
+x64_comptime_code_window_open: fn() -> X64ComptimeWindow {
+    scratch: linux.os_map(4096, linux.OS_PROT_READ + linux.OS_PROT_WRITE)
+    if linux.os_failed(scratch) { return X64ComptimeWindow{} }
+    window: x64_comptime_window_open(scratch, comptime_wire.X64_COMPTIME_CODE_SIZE)
+    ^_: linux.os_unmap(scratch, 4096)
+    window
 }
 
 x64_comptime_code_close: fn(window: ^X64ComptimeWindow) {
@@ -622,10 +777,10 @@ x64_comptime_code_close: fn(window: ^X64ComptimeWindow) {
     window = X64ComptimeWindow{}
 }
 
-priv x64_comptime_window_open: fn(scratch: Int, size: Int) -> X64ComptimeWindow {
+priv x64_comptime_window_open: fn(byte_addr: Int, size: Int) -> X64ComptimeWindow {
     raw: loader.memfd2(false)
     if linux.os_failed(raw) { return X64ComptimeWindow{} }
-    sized: linux.os_pwrite64_i64(I64{raw}, I64{scratch + 4096}, I64{1}, I64{size - 1})
+    sized: linux.os_pwrite64_i64(I64{raw}, I64{byte_addr}, I64{1}, I64{size - 1})
     if sized != (I64{1}) {
         ^_: linux.os_close_i64(I64{raw})
         return X64ComptimeWindow{}
@@ -650,9 +805,12 @@ x64_comptime_spawn_fds: fn(pipes: [Int], shm_fd: Int, code_fd: Int) -> [Int] {
     [Int]{-1, pipes[5], pipes[7], pipes[0], pipes[3], pipes[8]}
 }
 
-// Records an asynchronous pipe WRITE so process_vm_readv drains it first.
+// Records an asynchronous pipe WRITE so process_vm_readv drains it first,
+// and marks RPC commands whose reply never writes stdout/stderr.
 x64_comptime_sent: fn(child: ^X64ComptimeChild, frame: [U8], via_shm: Bool) -> Bool {
-    if !via_shm && comptime_wire.x64_comptime_word(frame, 0) == comptime_wire.X64_COMPTIME_WRITE { child.write_pending = true }
+    kind: comptime_wire.x64_comptime_word(frame, 0)
+    if !via_shm && kind == comptime_wire.X64_COMPTIME_WRITE { child.write_pending = true }
+    child.rpc_reply = x64_comptime_is_rpc_kind(kind)
     true
 }
 
@@ -667,7 +825,7 @@ x64_comptime_read_memory: fn(child: ^X64ComptimeChild, address: Int, count: Int)
         }
     }
     was_pending: child.write_pending
-    if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_READ, [Int]{address, count}), [U8]{}) {
+    if !x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_READ, address, count) {
         return None
     }
     bytes: x64_comptime_receive_bytes(^child, count) ?? return None
@@ -681,37 +839,70 @@ x64_comptime_read_memory: fn(child: ^X64ComptimeChild, address: Int, count: Int)
 x64_comptime_shm_text: fn(child: ^X64ComptimeChild, bytes: [U8], count: Int{0}) -> Int? {
     if !child.shm_ready || child.shm == 0 || bytes.len() > comptime_wire.X64_COMPTIME_SHM_SIZE - 8 { return None }
     if count < 0 || count * 8 > bytes.len() || (count > 0 && !child.shm_texts) { return None }
-    frame: if {
-        count > 0 -> comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_TEXTS, [Int]{count, bytes.len()})
-        else -> comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_TEXT, [Int]{bytes.len()})
+    if child.pid <= 0 { return None }
+    if bytes.len() > 0 {
+        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes") {
+            linux.os_copy_in_range(child.shm, bytes, 0, bytes.len())
+        }
     }
-    if !x64_comptime_send(^child, frame, bytes, via_shm: true) {
-        return None
+    sent_ok: if count > 0 {
+        x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_TEXTS, count, bytes.len(), via_shm: true)
+    } else {
+        x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_TEXT, bytes.len(), via_shm: true)
     }
-    reply: x64_comptime_receive(^child) ?? return None
-    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
+    if !sent_ok { return None }
+    rpc: x64_comptime_receive_rpc_words(^child)
+    if !rpc.ok { return None }
+    if rpc.w0 != comptime_wire.X64_COMPTIME_DONE {
         command: if count > 0 { "SHM_TEXTS" } else { "SHM_TEXT" }
-        child.failure = "the comptime child answered {command} with frame {comptime_wire.x64_comptime_word(reply, 0)}"
+        child.failure = "the comptime child answered {command} with frame {rpc.w0}"
         x64_comptime_reap(^child, true)
         return None
     }
-    Val(comptime_wire.x64_comptime_word(reply, 8))
+    Val(rpc.w1)
 }
 
 // Writes `bytes` at `address` in the child through the shared staging window
 // when it fits; returns false if SHM is unavailable or the write failed.
 x64_comptime_shm_write: fn(child: ^X64ComptimeChild, address: Int, bytes: [U8]) -> Bool {
-    if !child.shm_ready || bytes.len() > comptime_wire.X64_COMPTIME_SHM_SIZE - 8 { return false }
-    if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_WRITE, [Int]{address, bytes.len()}), bytes, via_shm: true) {
+    if !child.shm_ready || child.shm == 0 || bytes.len() > comptime_wire.X64_COMPTIME_SHM_SIZE - 8 { return false }
+    if child.pid <= 0 { return false }
+    if bytes.len() > 0 {
+        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes") {
+            linux.os_copy_in_range(child.shm, bytes, 0, bytes.len())
+        }
+    }
+    if !x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_WRITE, address, bytes.len(), via_shm: true) {
         return false
     }
-    reply: x64_comptime_receive(^child) ?? return false
-    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
-        child.failure = "the comptime child answered SHM_WRITE with frame {comptime_wire.x64_comptime_word(reply, 0)}"
+    rpc: x64_comptime_receive_rpc_words(^child)
+    if !rpc.ok { return false }
+    if rpc.w0 != comptime_wire.X64_COMPTIME_DONE {
+        child.failure = "the comptime child answered SHM_WRITE with frame {rpc.w0}"
         x64_comptime_reap(^child, true)
         return false
     }
     true
+}
+
+// Writes `payload` into the child via `X64_COMPTIME_SHM_VALUE` at `target`
+// using zero-allocation 64-byte RPC frames. Returns 1 on success, 0 if the
+// child rejected the allocation, or -1 if the child transport was lost.
+x64_comptime_shm_value: fn(child: ^X64ComptimeChild, payload: [U8], target: Int, is_bytes: Bool) -> Int {
+    if !child.shm_ready || child.shm == 0 || payload.len() > comptime_wire.X64_COMPTIME_SHM_SIZE - 8 { return -1 }
+    if child.pid <= 0 { return -1 }
+    if payload.len() > 0 {
+        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes") {
+            linux.os_copy_in_range(child.shm, payload, 0, payload.len())
+        }
+    }
+    if !x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_VALUE, payload.len(), target, if is_bytes { 1 } else { 0 }, 0, via_shm: true) {
+        return -1
+    }
+    rpc: x64_comptime_receive_rpc_words(^child)
+    if !rpc.ok { return -1 }
+    if rpc.w0 == comptime_wire.X64_COMPTIME_DONE && rpc.w1 == target { return 1 }
+    0
 }
 
 // The part of an executable bound at a program base (MemoryLink.jet
@@ -732,24 +923,708 @@ x64_comptime_code: fn(exe: common.X64Executable, from: Int) -> X64ComptimeCode {
     if parsed.failure != "" { return code }
     ^first: -1
     ^last: 0
-    loop segment in parsed.segments {
-        if segment.vaddr < from { skip }
-        if first < 0 || segment.offset < first { first = segment.offset }
-        if segment.offset + segment.file_size > last { last = segment.offset + segment.file_size }
+    loop si in 0..<parsed.segments.len() {
+        if parsed.segments[si].vaddr < from { skip }
+        if first < 0 || parsed.segments[si].offset < first { first = parsed.segments[si].offset }
+        if parsed.segments[si].offset + parsed.segments[si].file_size > last { last = parsed.segments[si].offset + parsed.segments[si].file_size }
     }
     if first < 0 { return code }
     if first < exe.tail_at {
         code.failure = "a segment from {from} up lies before the program part"
         return code
     }
-    code.bytes.extend(exe.tail[(first - exe.tail_at)..<(last - exe.tail_at)])
-    loop segment in parsed.segments {
-        if segment.vaddr < from { skip }
-        code.segments.push(loader.X64Segment{vaddr: segment.vaddr, file_size: segment.file_size, memory_size: segment.memory_size, flags: segment.flags, offset: segment.offset - first})
-        end: linux.os_page_round(segment.vaddr + segment.memory_size)
+    code.bytes = exe.tail.slice(first - exe.tail_at, last - exe.tail_at)
+    loop si in 0..<parsed.segments.len() {
+        if parsed.segments[si].vaddr < from { skip }
+        code.segments.push(loader.X64Segment{vaddr: parsed.segments[si].vaddr, file_size: parsed.segments[si].file_size, memory_size: parsed.segments[si].memory_size, flags: parsed.segments[si].flags, offset: parsed.segments[si].offset - first})
+        end: linux.os_page_round(parsed.segments[si].vaddr + parsed.segments[si].memory_size)
         if end > code.high { code.high = end }
     }
     code
+}
+
+// Like `x64_comptime_code`, moving `exe.tail` without copying when the program
+// segments span the entire tail buffer (always true for non-debug direct binds).
+x64_comptime_code_take: fn(exe: ^common.X64Executable, from: Int) -> X64ComptimeCode {
+    parsed: loader.segments2(common.x64_executable_header(exe), exe.tail, exe.tail_at, exe.tail_at + exe.tail.len())
+    ^code: X64ComptimeCode{segments: [loader.X64Segment]{}, bytes: [U8]{}, high: from, failure: parsed.failure.copy()}
+    if parsed.failure != "" { return code }
+    ^first: -1
+    ^last: 0
+    loop si in 0..<parsed.segments.len() {
+        if parsed.segments[si].vaddr < from { skip }
+        if first < 0 || parsed.segments[si].offset < first { first = parsed.segments[si].offset }
+        if parsed.segments[si].offset + parsed.segments[si].file_size > last { last = parsed.segments[si].offset + parsed.segments[si].file_size }
+    }
+    if first < 0 { return code }
+    if first < exe.tail_at {
+        code.failure = "a segment from {from} up lies before the program part"
+        return code
+    }
+    if first == exe.tail_at && last == exe.tail_at + exe.tail.len() {
+        code.bytes = replace(^exe.tail, [U8]{})
+    } else {
+        code.bytes = exe.tail.slice(first - exe.tail_at, last - exe.tail_at)
+    }
+    loop si in 0..<parsed.segments.len() {
+        if parsed.segments[si].vaddr < from { skip }
+        code.segments.push(loader.X64Segment{vaddr: parsed.segments[si].vaddr, file_size: parsed.segments[si].file_size, memory_size: parsed.segments[si].memory_size, flags: parsed.segments[si].flags, offset: parsed.segments[si].offset - first})
+        end: linux.os_page_round(parsed.segments[si].vaddr + parsed.segments[si].memory_size)
+        if end > code.high { code.high = end }
+    }
+    code
+}
+
+// Session-cached runtime image metadata and export addresses for fast parallel
+// comptime batch binding (`x64_comptime_direct_bind`).
+X64ComptimeBindCache: struct {
+    initialized: Bool{false},
+    valid: Bool{false},
+    view: memory_link.LinkImageView?{None},
+    frames: Bool{false},
+    startup: common.LinkSynth?{None},
+    phdrs_load: [U8]{[U8]{}},
+    phdrs_other: [U8]{[U8]{}},
+    import_names: names.NameTable{names.name_table_sized(256)},
+    import_looked: [Bool]{[Bool]{}},
+    import_at: [Int]{[Int]{}},
+}
+
+X64ComptimeDirectBind: struct {
+    ok: Bool{false},
+    code: X64ComptimeCode{X64ComptimeCode{segments: [loader.X64Segment]{}, bytes: [U8]{}, high: 0, failure: ""}},
+    direct_functions: [direct_bind.X64DirectFunction]{[direct_bind.X64DirectFunction]{}},
+}
+
+priv comptime_append_bytes: fn(dst: ^[U8], src: [U8]) {
+    n: src.len()
+    if n == 0 { return }
+    #Raw("src holds n contiguous U8 bytes starting at src[0]") {
+        ^_: mem.list_append<U8>(^dst, mem.Ptr<U8>.from_addr(mem.address_of(src[0])), n)
+    }
+}
+
+priv comptime_bind_cache_init: fn(cache: ^X64ComptimeBindCache, image: ^[U8], gap_at: Int, gap: Int) -> Bool {
+    if cache.initialized { return cache.valid }
+    cache.initialized = true
+    ^c: common.link_context([[U8]]{[U8]{}, replace(^image, [U8]{})}, common.LINK_RUN_BASE)
+    view: memory_link.link_image_view(^c, 1, gap_at, gap)
+    if c.errors.len() == 0 && view.exports_slots != 0 {
+        frames: memory_link.link_image_defines(c, view, "__register_frame_info")
+        startup: memory_link.link_bind_startup(frames)
+        loop k in 0..<view.phnum {
+            at: view.phoff + common.LINK_PHDR_SIZE * k
+            hdr: c.bufs[1].slice(at, at + common.LINK_PHDR_SIZE)
+            if common.link_u32(c.bufs, 1, at) == 1 {
+                cache.phdrs_load.extend(^^hdr)
+            } else {
+                cache.phdrs_other.extend(^^hdr)
+            }
+        }
+        cache.view = Val(^^view)
+        cache.frames = frames
+        cache.startup = Val(^^startup)
+        cache.valid = true
+    }
+    image = c.bufs.remove(1, .Slot) ?? [U8]{}
+    cache.valid
+}
+
+priv comptime_bind_resolve_imports: fn(cache: ^X64ComptimeBindCache, image: ^[U8], view: memory_link.LinkImageView, syms: [String]) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(syms.len()) !! ()
+    ^miss_pos: [Int]{}
+    ^miss_ids: [Int]{}
+    loop pos in 0..<syms.len() {
+        id: names.name_index(names.name_intern(^cache.import_names, syms[pos]))
+        loop cache.import_looked.len() <= id {
+            cache.import_looked.push(false)
+            cache.import_at.push(-1)
+        }
+        if cache.import_looked[id] {
+            out.push(cache.import_at[id])
+        } else {
+            out.push(-1)
+            miss_pos.push(pos)
+            miss_ids.push(id)
+        }
+    }
+    if miss_pos.len() > 0 {
+        ^c: common.link_context([[U8]]{[U8]{}, replace(^image, [U8]{})}, common.LINK_RUN_BASE)
+        loop mi in 0..<miss_pos.len() {
+            pos: miss_pos[mi]
+            id: miss_ids[mi]
+            if !cache.import_looked[id] {
+                cache.import_looked[id] = true
+                if syms[pos] != "main" && !syms[pos].starts_with("__jet_bind") {
+                    k: memory_link.link_image_export(c, view, syms[pos])
+                    if k >= 0 {
+                        cache.import_at[id] = common.link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8)
+                    }
+                }
+            }
+            out[pos] = cache.import_at[id]
+        }
+        image = c.bufs.remove(1, .Slot) ?? [U8]{}
+    }
+    out
+}
+
+priv ComptimeRelocScan: struct {
+    ok: Bool{true},
+    data_targets: [Int]{[Int]{}},
+    extra_syms: [String]{[String]{}},
+}
+
+priv comptime_scan_fn_relocs_range: fn(functions: [emission.X64CompiledFunction], function_rows: [Int], data_count: Int, start: Int, end: Int) -> ComptimeRelocScan {
+    ^scan: ComptimeRelocScan{}
+    frows_len: function_rows.len()
+    loop i in start..<end {
+        rcount: functions[i].relocs.len()
+        loop ri in 0..<rcount {
+            kind: functions[i].relocs[ri].kind
+            target: functions[i].relocs[ri].target
+            if kind == emission.X64_RELOC_FUNCTION {
+                if target < -1 || target + 1 >= frows_len || function_rows[target + 1] < 0 {
+                    scan.ok = false
+                    return scan
+                }
+            } else if kind == emission.X64_RELOC_DATA {
+                if target < 0 || target >= data_count {
+                    scan.ok = false
+                    return scan
+                }
+                scan.data_targets.push(target)
+            } else if functions[i].relocs[ri].symbol != "" {
+                scan.extra_syms.push(functions[i].relocs[ri].symbol.copy())
+            }
+        }
+    }
+    scan
+}
+
+priv comptime_scan_fn_relocs_parts: fn(functions: [emission.X64CompiledFunction], function_rows: [Int], data_count: Int, start: Int, end: Int, workers: Int) -> [ComptimeRelocScan] {
+    if workers <= 1 || end - start < 32 {
+        return [ComptimeRelocScan]{comptime_scan_fn_relocs_range(functions, function_rows, data_count, start, end)}
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out: [ComptimeRelocScan]{}
+    ct_reloc_scan_group: #Task(.Group) {
+        head: #Task comptime_scan_fn_relocs_parts(functions, function_rows, data_count, start, mid, left)
+        tail: comptime_scan_fn_relocs_parts(functions, function_rows, data_count, mid, end, workers - left)
+        first: threads.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv comptime_eh_frame_parallel: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [Int], pool: threads.CompilerThreads) -> dwarf.SectionRows {
+    symbols: common.X64DwarfSymbols{
+        text: object_mod.ELF64_OBJECT_SYMBOL_TEXT,
+        abbrev: object_mod.ELF64_OBJECT_SYMBOL_ABBREV,
+        line: object_mod.ELF64_OBJECT_SYMBOL_LINE,
+        loclists: object_mod.ELF64_OBJECT_SYMBOL_LOCLISTS,
+        addr: object_mod.ELF64_OBJECT_SYMBOL_ADDR,
+        rnglists: object_mod.ELF64_OBJECT_SYMBOL_RNGLISTS,
+        functions: [Int]{},
+    }
+    count: sizes.len()
+    workers: if count >= 64 { threads.compiler_threads_admit(pool, count, count, 32, 0, 0) } else { 1 }
+    if workers <= 1 {
+        return dwarf.eh_frame(debug_value, offsets, sizes, symbols)
+    }
+    ^eh: dwarf.eh_frame([emission.X64FunctionDebug]{}, [Int]{}, [Int]{}, symbols).bytes
+    ^bounds: [Int]{}
+    bounds.try_reserve(workers + 1) !! ()
+    loop p in 0..<workers { bounds.push((count * p) /% workers) }
+    bounds.push(count)
+    ^chunks: dwarf.eh_chunks(debug_value, offsets, sizes, symbols, bounds, 0)
+    ^total_bytes: eh.len()
+    ^total_relas: 0
+    loop ci in 0..<chunks.len() {
+        total_bytes += chunks[ci].bytes.len()
+        total_relas += chunks[ci].relas.len()
+    }
+    eh.try_reserve(total_bytes) !! ()
+    ^relas: [common.X64ObjectRela]{}
+    relas.try_reserve(total_relas) !! ()
+    chunks.reverse()
+    loop chunks.len() > 0 {
+        chunk: chunks.pop() ?? break
+        base: eh.len()
+        comptime_append_bytes(^eh, chunk.bytes)
+        loop pi in 0..<chunk.patches.len() {
+            at: base + chunk.patches[pi]
+            common.patch_u32(^eh, at, at)
+        }
+        loop ri in 0..<chunk.relas.len() {
+            relas.push(common.X64ObjectRela{at: base + chunk.relas[ri].at, symbol: chunk.relas[ri].symbol, kind: chunk.relas[ri].kind, addend: chunk.relas[ri].addend})
+        }
+    }
+    dwarf.SectionRows{bytes: ^^eh, relas: ^^relas}
+}
+
+priv ComptimeTextChunk: struct {
+    bytes: [U8],
+    ok: Bool,
+}
+
+priv comptime_text_chunk: fn(functions: [emission.X64CompiledFunction], offsets: [Int], function_rows: [Int], data_addr: [Int], rt_at: [Int], import_names: names.NameTable, import_at: [Int], code_at: Int, text_size: Int, start: Int, end: Int) -> ComptimeTextChunk {
+    if start >= end { return ComptimeTextChunk{bytes: [U8]{}, ok: true} }
+    chunk_base: offsets[start]
+    chunk_end: if end < functions.len() { offsets[end] } else { text_size }
+    ^buf: [U8]{}
+    buf.try_reserve(chunk_end - chunk_base) !! ()
+    rt_len: rt_at.len()
+    loop index in start..<end {
+        rel_off: offsets[index] - chunk_base
+        common.link_pad_to(^buf, rel_off, 0xcc)
+        comptime_append_bytes(^buf, functions[index].code)
+        rcount: functions[index].relocs.len()
+        fn_addr: code_at + offsets[index]
+        loop ri in 0..<rcount {
+            kind: functions[index].relocs[ri].kind
+            rel_target: functions[index].relocs[ri].target
+            target: if kind == {
+                emission.X64_RELOC_FUNCTION -> code_at + offsets[function_rows[rel_target + 1]]
+                emission.X64_RELOC_DATA -> data_addr[rel_target]
+                else -> if functions[index].relocs[ri].symbol == "" {
+                    if rel_target >= 0 && rel_target < rt_len { rt_at[rel_target] } else { -1 }
+                } else if names.name_find(import_names, functions[index].relocs[ri].symbol) == .Val(sym_id) {
+                    import_at[names.name_index(sym_id)]
+                } else {
+                    -1
+                }
+            }
+            if target < 0 { return ComptimeTextChunk{bytes: [U8]{}, ok: false} }
+            rel_at: functions[index].relocs[ri].at
+            value: target - 4 - (fn_addr + rel_at)
+            if !common.link_fits32(value) { return ComptimeTextChunk{bytes: [U8]{}, ok: false} }
+            common.link_put32(^buf, rel_off + rel_at, value)
+        }
+    }
+    common.link_pad_to(^buf, chunk_end - chunk_base, 0xcc)
+    ComptimeTextChunk{bytes: ^^buf, ok: true}
+}
+
+priv comptime_text_parts: fn(functions: [emission.X64CompiledFunction], offsets: [Int], function_rows: [Int], data_addr: [Int], rt_at: [Int], import_names: names.NameTable, import_at: [Int], code_at: Int, text_size: Int, bounds: [Int], first: Int, last: Int) -> [ComptimeTextChunk] {
+    if first + 1 >= last {
+        return [ComptimeTextChunk]{comptime_text_chunk(functions, offsets, function_rows, data_addr, rt_at, import_names, import_at, code_at, text_size, bounds[first], bounds[first + 1])}
+    }
+    mid: first + (last - first) /% 2
+    ^done: [ComptimeTextChunk]{}
+    ct_text_group: #Task(.Group) {
+        head: #Task comptime_text_parts(functions, offsets, function_rows, data_addr, rt_at, import_names, import_at, code_at, text_size, bounds, first, mid)
+        rest: comptime_text_parts(functions, offsets, function_rows, data_addr, rt_at, import_names, import_at, code_at, text_size, bounds, mid, last)
+        left: threads.compiler_threads_joined(^^head)
+        done = ^^left
+        done.try_reserve(rest.len()) !! ()
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv comptime_build_ro_buf: fn(program: emission.X64ObjectModule, order: [Int], data_offsets: [Int], rodata_live: Bool, rodata_at: Int, eh_start: Int, eh: dwarf.SectionRows, code_at: Int) -> {bytes: [U8], ok: Bool} {
+    ro_start: if rodata_live { rodata_at } else { eh_start }
+    ^buf: [U8]{}
+    buf.try_reserve((eh_start - ro_start) + eh.bytes.len() + 4) !! ()
+    if rodata_live {
+        loop index in order {
+            if !object_mod.x64_object_read_only(program.data[index]) { skip }
+            common.link_pad_to(^buf, data_offsets[index], 0)
+            comptime_append_bytes(^buf, program.data[index].bytes)
+        }
+    }
+    common.link_pad_to(^buf, eh_start - ro_start, 0)
+    eh_from: buf.len()
+    comptime_append_bytes(^buf, eh.bytes)
+    loop ri in 0..<eh.relas.len() {
+        value: code_at + eh.relas[ri].addend - (eh_start + eh.relas[ri].at)
+        if !common.link_fits32(value) { return {bytes: [U8]{}, ok: false} }
+        common.link_put32(^buf, eh_from + eh.relas[ri].at, value)
+    }
+    loop _ in 0..<4 { buf.push(U8{0}) }
+    {bytes: ^^buf, ok: true}
+}
+
+priv comptime_build_rw_buf: fn(program: emission.X64ObjectModule, order: [Int], placed: [Bool], data_offsets: [Int], data_size: Int, rodata_at: Int, data_at: Int, code_at: Int, offsets: [Int], function_rows: [Int], import_names: names.NameTable, import_at: [Int]) -> {bytes: [U8], ok: Bool} {
+    ^buf: [U8]{}
+    buf.try_reserve(data_size) !! ()
+    loop index in order {
+        if object_mod.x64_object_read_only(program.data[index]) { skip }
+        common.link_pad_to(^buf, data_offsets[index], 0)
+        comptime_append_bytes(^buf, program.data[index].bytes)
+    }
+    data_count: program.data.len()
+    loop index in 0..<data_count {
+        if !placed[index] { skip }
+        rcount: program.data[index].relocs.len()
+        loop ri in 0..<rcount {
+            r_off: program.data[index].relocs[ri].offset
+            r_add: program.data[index].relocs[ri].addend
+            if program.data[index].relocs[ri].kind == {
+                .Data -> {
+                    row: program.data[index].relocs[ri].target.value
+                    section: if object_mod.x64_object_read_only(program.data[row]) { rodata_at } else { data_at }
+                    common.link_put64(^buf, data_offsets[index] + r_off, section + data_offsets[row] + r_add)
+                }
+                .Function -> {
+                    row: function_rows[program.data[index].relocs[ri].function.value + 1]
+                    common.link_put64(^buf, data_offsets[index] + r_off, code_at + offsets[row] + r_add)
+                }
+                .Runtime -> {
+                    target: if names.name_find(import_names, program.data[index].relocs[ri].symbol) == .Val(sym_id) {
+                        import_at[names.name_index(sym_id)]
+                    } else {
+                        -1
+                    }
+                    if target < 0 { return {bytes: [U8]{}, ok: false} }
+                    common.link_put64(^buf, data_offsets[index] + r_off, target + r_add)
+                }
+            }
+        }
+    }
+    {bytes: ^^buf, ok: true}
+}
+
+priv comptime_build_rw_buf_opt: fn(data_live: Bool, program: emission.X64ObjectModule, order: [Int], placed: [Bool], data_offsets: [Int], data_size: Int, rodata_at: Int, data_at: Int, code_at: Int, offsets: [Int], function_rows: [Int], import_names: names.NameTable, import_at: [Int]) -> {bytes: [U8], ok: Bool} {
+    if !data_live { return {bytes: [U8]{}, ok: true} }
+    comptime_build_rw_buf(program, order, placed, data_offsets, data_size, rodata_at, data_at, code_at, offsets, function_rows, import_names, import_at)
+}
+
+priv comptime_bind_phase2_parallel: fn(
+    program: emission.X64ObjectModule,
+    functions: [emission.X64CompiledFunction],
+    order: [Int],
+    placed: [Bool],
+    data_offsets: [Int],
+    data_size: Int,
+    rodata_live: Bool,
+    data_live: Bool,
+    rodata_at: Int,
+    eh_start: Int,
+    eh: dwarf.SectionRows,
+    data_at: Int,
+    code_at: Int,
+    text_size: Int,
+    offsets: [Int],
+    function_rows: [Int],
+    data_addr: [Int],
+    rt_at: [Int],
+    import_names: names.NameTable,
+    import_at: [Int],
+    bounds: [Int],
+    ro_out: ^{bytes: [U8], ok: Bool},
+    rw_out: ^{bytes: [U8], ok: Bool},
+    text_out: ^[ComptimeTextChunk],
+) {
+    ct_bind_phase2: #Task(.Group) {
+        ro_task: #Task comptime_build_ro_buf(program, order, data_offsets, rodata_live, rodata_at, eh_start, eh, code_at)
+        rw_task: #Task comptime_build_rw_buf_opt(data_live, program, order, placed, data_offsets, data_size, rodata_at, data_at, code_at, offsets, function_rows, import_names, import_at)
+        text_out = comptime_text_parts(functions, offsets, function_rows, data_addr, rt_at, import_names, import_at, code_at, text_size, bounds, 0, bounds.len() - 1)
+        ro_out = threads.compiler_threads_joined(^^ro_task)
+        rw_out = threads.compiler_threads_joined(^^rw_task)
+    }
+}
+
+// Fast parallel zero-copy comptime direct binder producing `X64ComptimeCode`
+// and sorted `X64DirectFunction` ranges directly without ELF serialization or
+// re-parsing. Returns `ok: false` on any edge case so the caller falls back
+// to `direct_bind.x64_bind_functions_comptime_at` for exact error reports.
+x64_comptime_direct_bind: fn(cache: ^X64ComptimeBindCache, image: ^[U8], gap_at: Int, gap: Int, program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], debug_value: [emission.X64FunctionDebug], program_base: Int, pool: threads.CompilerThreads) -> X64ComptimeDirectBind {
+    if !comptime_bind_cache_init(^cache, ^image, gap_at, gap) { return X64ComptimeDirectBind{} }
+    view: cache.view.copy() ?? return X64ComptimeDirectBind{}
+    startup: cache.startup.copy() ?? return X64ComptimeDirectBind{}
+    if program_base & (common.LINK_PAGE - 1) != 0 || program_base < view.program_base {
+        return X64ComptimeDirectBind{}
+    }
+    fn_count: functions.len()
+    if fn_count == 0 || debug_value.len() != fn_count { return X64ComptimeDirectBind{} }
+    ^max_id: -1
+    loop i in 0..<fn_count {
+        fid: functions[i].id.value
+        if fid < -1 { return X64ComptimeDirectBind{} }
+        if fid > max_id { max_id = fid }
+    }
+    ^function_rows: [Int]{}
+    function_rows.try_reserve(max_id + 2) !! ()
+    loop _ in 0..<(max_id + 2) { function_rows.push(-1) }
+    loop i in 0..<fn_count {
+        at: functions[i].id.value + 1
+        if function_rows[at] < 0 { function_rows[at] = i }
+    }
+    main_row: function_rows[0]
+    if main_row < 0 { return X64ComptimeDirectBind{} }
+    ^offsets: [Int]{}
+    ^sizes: [Int]{}
+    offsets.try_reserve(fn_count) !! ()
+    sizes.try_reserve(fn_count) !! ()
+    ^text_size: 0
+    ^text_align: link.X64_FUNCTION_ALIGN
+    loop i in 0..<fn_count {
+        al: functions[i].align
+        if al > text_align { text_align = al }
+        if al > 1 {
+            rem: text_size % al
+            if rem != 0 { text_size += al - rem }
+        }
+        offsets.push(text_size)
+        clen: functions[i].code.len()
+        sizes.push(clen)
+        text_size += clen
+    }
+    if !encoder.x64_fits_i32(text_size) { return X64ComptimeDirectBind{} }
+    data_count: program.data.len()
+    limit: threads.compiler_threads_limit(pool)
+    // Overlap parallel `.eh_frame` emission with parallel function-reloc scanning.
+    ^eh: dwarf.SectionRows{bytes: [U8]{}, relas: [common.X64ObjectRela]{}}
+    ^reloc_scans: [ComptimeRelocScan]{}
+    if limit >= 2 && fn_count >= 32 {
+        eh_cap: if limit >= 8 { limit /% 2 } else { 1 }
+        eh_pool: threads.compiler_threads_capped(pool, eh_cap)
+        scan_workers: threads.compiler_threads_admit(threads.compiler_threads_beside(pool, eh_cap), fn_count, fn_count, 32, 0, 0)
+        ct_bind_phase1: #Task(.Group) {
+            eh_task: #Task comptime_eh_frame_parallel(debug_value, offsets, sizes, eh_pool)
+            reloc_scans = comptime_scan_fn_relocs_parts(functions, function_rows, data_count, 0, fn_count, scan_workers)
+            eh = threads.compiler_threads_joined(^^eh_task)
+        }
+    } else {
+        reloc_scans = [ComptimeRelocScan]{comptime_scan_fn_relocs_range(functions, function_rows, data_count, 0, fn_count)}
+        eh = comptime_eh_frame_parallel(debug_value, offsets, sizes, pool)
+    }
+    ^placed: [Bool]{}
+    ^data_offsets: [Int]{}
+    placed.try_reserve(data_count) !! ()
+    data_offsets.try_reserve(data_count) !! ()
+    loop _ in 0..<data_count {
+        placed.push(false)
+        data_offsets.push(0)
+    }
+    ^order: [Int]{}
+    ^data_live: false
+    ^rodata_live: false
+    ^extra_syms: [String]{}
+    loop si in 0..<reloc_scans.len() {
+        if !reloc_scans[si].ok { return X64ComptimeDirectBind{} }
+        loop ti in 0..<reloc_scans[si].data_targets.len() {
+            t: reloc_scans[si].data_targets[ti]
+            if object_mod.x64_object_read_only(program.data[t]) { rodata_live = true } else { data_live = true }
+            object_mod.x64_object_data_place(program.data, t, ^placed, ^order)
+        }
+        loop ei in 0..<reloc_scans[si].extra_syms.len() { extra_syms.push(reloc_scans[si].extra_syms[ei].copy()) }
+    }
+    ^data_size: 0
+    ^data_align: 1
+    ^rodata_size: 0
+    ^rodata_align: 1
+    loop index in order {
+        align: program.data[index].align
+        byte_len: program.data[index].bytes.len()
+        if object_mod.x64_object_read_only(program.data[index]) {
+            if align > 1 { rodata_size = common.link_align(rodata_size, align) }
+            if align > rodata_align { rodata_align = align }
+            data_offsets[index] = rodata_size
+            rodata_size += byte_len
+        } else {
+            if align > 1 { data_size = common.link_align(data_size, align) }
+            if align > data_align { data_align = align }
+            data_offsets[index] = data_size
+            data_size += byte_len
+        }
+    }
+    loop index in 0..<data_count {
+        if !placed[index] { skip }
+        obj_len: program.data[index].bytes.len()
+        rcount: program.data[index].relocs.len()
+        loop ri in 0..<rcount {
+            r_off: program.data[index].relocs[ri].offset
+            if r_off < 0 || r_off % 8 != 0 || r_off > obj_len - 8 { return X64ComptimeDirectBind{} }
+            if program.data[index].relocs[ri].kind == {
+                .Data -> {
+                    t: program.data[index].relocs[ri].target.value
+                    if t < 0 || t >= data_count || !placed[t] { return X64ComptimeDirectBind{} }
+                    if data_live && object_mod.x64_object_read_only(program.data[t]) { rodata_live = true }
+                }
+                .Function -> {
+                    fn_id: program.data[index].relocs[ri].function.value
+                    if fn_id < -1 || fn_id + 1 >= function_rows.len() || function_rows[fn_id + 1] < 0 {
+                        return X64ComptimeDirectBind{}
+                    }
+                }
+                .Runtime -> {
+                    if program.data[index].relocs[ri].symbol == "" { return X64ComptimeDirectBind{} }
+                    extra_syms.push(program.data[index].relocs[ri].symbol.copy())
+                }
+            }
+        }
+    }
+    if (data_live && data_size == 0) || (rodata_live && rodata_size == 0) {
+        return X64ComptimeDirectBind{}
+    }
+    loop k in 0..<startup.def_names.len() {
+        section: startup.def_sections[k]
+        if section != 1 && section != 3 { return X64ComptimeDirectBind{} }
+    }
+    has_rw: data_live || cache.frames
+    phnum: view.phnum + 2 + (if has_rw { 1 } else { 0 })
+    ^addr: program_base + common.LINK_PHDR_SIZE * phnum
+    ^rodata_at: addr
+    if rodata_live {
+        rodata_at = common.link_align(addr, rodata_align)
+        addr = rodata_at + rodata_size
+    }
+    eh_start: common.link_align(addr, 8)
+    eh_size: eh.bytes.len() + 4
+    r_end: eh_start + eh_size
+    text_start: common.link_align(r_end, common.LINK_PAGE)
+    code_at: common.link_align(text_start, text_align)
+    startup_at: common.link_align(code_at + text_size, 16)
+    text_end: startup_at + startup.text.len()
+    rw_start: common.link_align(text_end, common.LINK_PAGE)
+    ^data_at: rw_start
+    ^file_end: rw_start
+    if data_live {
+        data_at = common.link_align(rw_start, data_align)
+        file_end = data_at + data_size
+    }
+    ^bss_at: file_end
+    ^mem_end: file_end
+    if cache.frames {
+        bss_at = common.link_align(file_end, 16)
+        mem_end = bss_at + startup.bss
+    }
+    main_at: code_at + offsets[main_row]
+    start_addr: direct_bind.link_direct_startup_address(startup, "__jet_bind_main", startup_at, bss_at)
+    loop k in 0..<view.sites.len().div_nonneg(3) {
+        address: view.sites[3 * k]
+        kind: view.sites[3 * k + 1]
+        addend: view.sites[3 * k + 2]
+        at: address - view.base
+        width: if kind == common.LINK_R_64 { 8 } else { 4 }
+        if at < common.LINK_EHDR_SIZE || at + width > view.load_end { return X64ComptimeDirectBind{} }
+        if kind != common.LINK_R_64 && !common.link_fits32(start_addr + addend - address) {
+            return X64ComptimeDirectBind{}
+        }
+    }
+    // Resolve startup external imports + program runtime_symbols + any named reloc imports via cache.
+    loop k in 0..<startup.rel_at.len() {
+        if startup.rel_names[k] != "__jet_bind_eh" && startup.rel_names[k] != "main" && direct_bind.link_direct_startup_address(startup, startup.rel_names[k], startup_at, bss_at) < 0 {
+            extra_syms.push(startup.rel_names[k].copy())
+        }
+    }
+    rt_at: comptime_bind_resolve_imports(^cache, ^image, view, program.runtime_symbols)
+    if extra_syms.len() > 0 {
+        ^_: comptime_bind_resolve_imports(^cache, ^image, view, extra_syms)
+    }
+    ^data_addr: [Int]{}
+    data_addr.try_reserve(data_count) !! ()
+    loop index in 0..<data_count {
+        data_addr.push((if object_mod.x64_object_read_only(program.data[index]) { rodata_at } else { data_at }) + data_offsets[index])
+    }
+    // Parallel Phase 2: build `.text` chunks, `.rodata`+`.eh_frame`, `.data`, and `direct_functions` concurrently.
+    ^weights: [Int]{}
+    ^total_text_weight: 0
+    if limit >= 2 && fn_count >= 16 {
+        weights.try_reserve(fn_count) !! ()
+        loop i in 0..<fn_count {
+            w: 16 + functions[i].code.len() + functions[i].relocs.len() * 8
+            total_text_weight += w
+            weights.push(w)
+        }
+    }
+    text_workers: if total_text_weight >= 2048 {
+        threads.compiler_threads_admit(pool, fn_count, total_text_weight, 1024, 0, 0)
+    } else { 1 }
+    ^ro_res: {bytes: [U8]{}, ok: true}
+    ^rw_res: {bytes: [U8]{}, ok: true}
+    ^text_chunks: [ComptimeTextChunk]{}
+    if text_workers > 1 {
+        bounds: threads.compiler_threads_partition(weights, text_workers)
+        comptime_bind_phase2_parallel(program, functions, order, placed, data_offsets, data_size, rodata_live, data_live, rodata_at, eh_start, eh, data_at, code_at, text_size, offsets, function_rows, data_addr, rt_at, cache.import_names, cache.import_at, bounds, ^ro_res, ^rw_res, ^text_chunks)
+    } else {
+        ro_res = comptime_build_ro_buf(program, order, data_offsets, rodata_live, rodata_at, eh_start, eh, code_at)
+        if data_live {
+            rw_res = comptime_build_rw_buf(program, order, placed, data_offsets, data_size, rodata_at, data_at, code_at, offsets, function_rows, cache.import_names, cache.import_at)
+        }
+        text_chunks = [ComptimeTextChunk]{comptime_text_chunk(functions, offsets, function_rows, data_addr, rt_at, cache.import_names, cache.import_at, code_at, text_size, 0, fn_count)}
+    }
+    if !ro_res.ok || !rw_res.ok { return X64ComptimeDirectBind{} }
+    loop ci in 0..<text_chunks.len() {
+        if !text_chunks[ci].ok { return X64ComptimeDirectBind{} }
+    }
+    // Assemble exact `out` image bytes.
+    ^out: [U8]{}
+    out.try_reserve(file_end - program_base) !! ()
+    comptime_append_bytes(^out, cache.phdrs_load)
+    common.link_phdr(^out, program_base - view.base, 1, 4, program_base, r_end - program_base, r_end - program_base, common.LINK_PAGE)
+    common.link_phdr(^out, text_start - view.base, 1, 5, text_start, text_end - text_start, text_end - text_start, common.LINK_PAGE)
+    if has_rw {
+        common.link_phdr(^out, rw_start - view.base, 1, 6, rw_start, file_end - rw_start, mem_end - rw_start, common.LINK_PAGE)
+    }
+    comptime_append_bytes(^out, cache.phdrs_other)
+    ro_start: if rodata_live { rodata_at } else { eh_start }
+    common.link_pad_to(^out, ro_start - program_base, 0)
+    comptime_append_bytes(^out, ro_res.bytes)
+    common.link_pad_to(^out, code_at - program_base, 0xcc)
+    text_chunks.reverse()
+    loop text_chunks.len() > 0 {
+        chunk: text_chunks.pop() ?? break
+        comptime_append_bytes(^out, chunk.bytes)
+    }
+    common.link_pad_to(^out, startup_at - program_base, 0xcc)
+    startup_from: out.len()
+    comptime_append_bytes(^out, startup.text)
+    loop k in 0..<startup.rel_at.len() {
+        at: startup.rel_at[k]
+        kind: startup.rel_types[k]
+        if kind != common.LINK_R_PC32 && kind != common.LINK_R_PLT32 { return X64ComptimeDirectBind{} }
+        ^target: direct_bind.link_direct_startup_address(startup, startup.rel_names[k], startup_at, bss_at)
+        if startup.rel_names[k] == {
+            "__jet_bind_eh" -> target = eh_start
+            "main" -> target = main_at
+            else -> {}
+        }
+        if target < 0 && names.name_find(cache.import_names, startup.rel_names[k]) == .Val(sym_id) {
+            target = cache.import_at[names.name_index(sym_id)]
+        }
+        if target < 0 { return X64ComptimeDirectBind{} }
+        value: target + startup.rel_addends[k] - (startup_at + at)
+        if !common.link_fits32(value) { return X64ComptimeDirectBind{} }
+        common.link_put32(^out, startup_from + at, value)
+    }
+    common.link_pad_to(^out, rw_start - program_base, 0)
+    if data_live {
+        common.link_pad_to(^out, data_at - program_base, 0)
+        comptime_append_bytes(^out, rw_res.bytes)
+    }
+    if has_rw { common.link_pad_to(^out, file_end - program_base, 0) }
+    ^direct_fns: [direct_bind.X64DirectFunction]{}
+    direct_fns.try_reserve(fn_count) !! ()
+    loop index in 0..<fn_count {
+        start_at: code_at + offsets[index]
+        fid: functions[index].id.value
+        if index == main_row {
+            direct_fns.push(direct_bind.X64DirectFunction{id: -1, start: start_at, end: start_at + sizes[index]})
+        } else if fid != -1 && functions[index].name != "" {
+            direct_fns.push(direct_bind.X64DirectFunction{id: fid, start: start_at, end: start_at + sizes[index]})
+        }
+    }
+    ^segs: [loader.X64Segment]{
+        loader.X64Segment{vaddr: program_base, file_size: r_end - program_base, memory_size: r_end - program_base, flags: 4, offset: 0},
+        loader.X64Segment{vaddr: text_start, file_size: text_end - text_start, memory_size: text_end - text_start, flags: 5, offset: text_start - program_base},
+    }
+    if has_rw {
+        segs.push(loader.X64Segment{vaddr: rw_start, file_size: file_end - rw_start, memory_size: mem_end - rw_start, flags: 6, offset: rw_start - program_base})
+    }
+    high: linux.os_page_round(if has_rw { mem_end } else { text_end })
+    X64ComptimeDirectBind{
+        ok: true,
+        code: X64ComptimeCode{segments: ^^segs, bytes: ^^out, high: high, failure: ""},
+        direct_functions: ^^direct_fns,
+    }
 }
 
 // The debug facts of an executable bound with them
@@ -762,7 +1637,7 @@ x64_comptime_code: fn(exe: common.X64Executable, from: Int) -> X64ComptimeCode {
 // the child runs.
 x64_comptime_facts: fn(exe: common.X64Executable) -> [U8] {
     ^facts: common.x64_executable_header(exe)
-    facts.extend(exe.tail.copy())
+    comptime_append_bytes(^facts, exe.tail)
     shift: exe.tail_at - 64
     x64_comptime_facts_put(^facts, 32, 8, 0)
     x64_comptime_facts_put(^facts, 56, 2, 0)
@@ -800,21 +1675,17 @@ x64_comptime_shm_write_range: fn(child: ^X64ComptimeChild, address: Int, source:
     ^done: 0
     loop done < length {
         chunk: if length - done < max_chunk { length - done } else { max_chunk }
-        frame: comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_WRITE, [Int]{address + done, chunk})
         if child.pid <= 0 { return false }
-        ^error: 0
-        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes and child.scratch + 4096 holds the 64-byte frame scratch") {
+        #Raw("child.shm holds X64_COMPTIME_SHM_SIZE bytes") {
             linux.os_copy_in_range(child.shm, source, offset + done, chunk)
-            error = x64_comptime_write_all(child.command, frame, child.scratch + 4096, X64_COMPTIME_BUFFER)
         }
-        if error != 0 {
-            x64_comptime_reap(^child, false)
+        if !x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_WRITE, address + done, chunk, via_shm: true) {
             return false
         }
-        if !x64_comptime_sent(^child, frame, true) { return false }
-        reply: x64_comptime_receive(^child) ?? return false
-        if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
-            child.failure = "the comptime child answered SHM_WRITE with frame {comptime_wire.x64_comptime_word(reply, 0)}"
+        rpc: x64_comptime_receive_rpc_words(^child)
+        if !rpc.ok { return false }
+        if rpc.w0 != comptime_wire.X64_COMPTIME_DONE {
+            child.failure = "the comptime child answered SHM_WRITE with frame {rpc.w0}"
             x64_comptime_reap(^child, true)
             return false
         }
@@ -825,9 +1696,9 @@ x64_comptime_shm_write_range: fn(child: ^X64ComptimeChild, address: Int, source:
 
 // The caller holds the session exclusively until every signalled reader
 // has acknowledged the image or been reaped.
-x64_comptime_stage: fn(window: X64ComptimeWindow, code: X64ComptimeCode) -> Bool {
+x64_comptime_stage: fn(window: X64ComptimeWindow, code: X64ComptimeCode, workers: Int{1}) -> Bool {
     if window.address == 0 { return false }
-    x64_comptime_stage_at(window.address, comptime_wire.X64_COMPTIME_CODE_SIZE, code)
+    x64_comptime_stage_at(window.address, comptime_wire.X64_COMPTIME_CODE_SIZE, code, 0, 0, workers)
 }
 
 // Place all resident tables first, then their payloads. Every segment
@@ -852,50 +1723,91 @@ x64_comptime_stage_residents: fn(window: X64ComptimeWindow, images: [X64Comptime
     count
 }
 
-priv x64_comptime_stage_at: fn(address: Int, capacity: Int, code: X64ComptimeCode, table: Int{0}, payload: Int{0}) -> Bool {
+priv x64_comptime_copy_chunk: fn(dst: Int, bytes: [U8], start: Int, count: Int) {
+    if count <= 0 { return }
+    #Raw("dst + start holds count bytes within the caller's staging mapping") {
+        mem.list_copy<U8>(mem.Ptr<U8>.from_addr(dst + start), bytes, start, count)
+    }
+}
+
+priv x64_comptime_copy_parts: fn(dst: Int, bytes: [U8], start: Int, end: Int, workers: Int) {
+    if workers <= 1 || end - start < 1048576 {
+        x64_comptime_copy_chunk(dst, bytes, start, end - start)
+        return
+    }
+    left: workers /% 2
+    raw_mid: start + ((end - start) * left) /% workers
+    mid: (raw_mid /% 4096) * 4096
+    if mid <= start || mid >= end {
+        x64_comptime_copy_chunk(dst, bytes, start, end - start)
+        return
+    }
+    stage_copy_group: #Task(.Group) {
+        head: #Task x64_comptime_copy_parts(dst, bytes, start, mid, left)
+        x64_comptime_copy_parts(dst, bytes, mid, end, workers - left)
+        threads.compiler_threads_joined(head)
+    }
+}
+
+priv x64_comptime_stage_at: fn(address: Int, capacity: Int, code: X64ComptimeCode, table: Int{0}, payload: Int{0}, workers: Int{1}) -> Bool {
     if code.segments.len() == 0 || table < 0 || table % 8 != 0 { return false }
     end_table: table + code.segments.len() * 48
     table_bytes: if payload == 0 { end_table } else { payload }
     if table_bytes < end_table || code.bytes.len() > capacity - table_bytes { return false }
     #Raw("the aligned table and the payload both fit within the staging mapping") {
         ^at: address + table
-        loop segment in code.segments {
-            low: segment.vaddr - segment.vaddr % linux.OS_PAGE_SIZE
-            end: linux.os_page_round(segment.vaddr + segment.memory_size)
+        loop si in 0..<code.segments.len() {
+            vaddr: code.segments[si].vaddr
+            low: vaddr - vaddr % linux.OS_PAGE_SIZE
+            end: linux.os_page_round(vaddr + code.segments[si].memory_size)
+            flags: code.segments[si].flags
             ^protection: 0
-            if segment.flags & 1 != 0 { protection += 4 }
-            if segment.flags & 2 != 0 { protection += 2 }
-            if segment.flags & 4 != 0 { protection += 1 }
+            if flags & 1 != 0 { protection += 4 }
+            if flags & 2 != 0 { protection += 2 }
+            if flags & 4 != 0 { protection += 1 }
             linux.os_store_word(at, low)
             linux.os_store_word(at + 8, end - low)
-            linux.os_store_word(at + 16, segment.vaddr)
-            linux.os_store_word(at + 24, segment.file_size)
+            linux.os_store_word(at + 16, vaddr)
+            linux.os_store_word(at + 24, code.segments[si].file_size)
             linux.os_store_word(at + 32, protection)
-            linux.os_store_word(at + 40, table_bytes + segment.offset)
+            linux.os_store_word(at + 40, table_bytes + code.segments[si].offset)
             at += 48
         }
-        if code.bytes.len() > 0 {
-            linux.os_copy_in_range(address + table_bytes, code.bytes, 0, code.bytes.len())
+    }
+    total: code.bytes.len()
+    if total > 0 {
+        copy_workers: if workers > 4 { 4 } else { workers }
+        if copy_workers > 1 && total >= 4194304 {
+            x64_comptime_copy_parts(address + table_bytes, code.bytes, 0, total, copy_workers)
+            pad: (total + 7) /% 8 * 8 - total
+            if pad > 0 {
+                #Raw("the staging mapping is page-rounded past total bytes") {
+                    mem.fill<U8>(mem.Ptr<U8>.from_addr(address + table_bytes + total), U8{0}, pad)
+                }
+            }
+        } else {
+            #Raw("the payload fits within the staging mapping") {
+                linux.os_copy_in_range(address + table_bytes, code.bytes, 0, total)
+            }
         }
     }
     true
 }
 
 x64_comptime_load_begin: fn(child: ^X64ComptimeChild, count: Int, broadcast: Bool) -> Bool {
-    frame: comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_SHM_LOAD, [Int]{count, if broadcast { 1 } else { 0 }})
-    x64_comptime_send(^child, frame, [U8]{}, via_shm: true)
+    x64_comptime_send_words(^child, comptime_wire.X64_COMPTIME_SHM_LOAD, count, if broadcast { 1 } else { 0 }, via_shm: true)
 }
 
 x64_comptime_load_finish: fn(child: ^X64ComptimeChild) -> String {
-    reply: x64_comptime_receive(^child) ?? return x64_comptime_end_text(child, "while its code loaded")
-    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {
-        child.failure = "the comptime child answered SHM_LOAD with frame {comptime_wire.x64_comptime_word(reply, 0)}"
+    rpc: x64_comptime_receive_rpc_words(^child)
+    if !rpc.ok { return x64_comptime_end_text(child, "while its code loaded") }
+    if rpc.w0 != comptime_wire.X64_COMPTIME_DONE {
+        child.failure = "the comptime child answered SHM_LOAD with frame {rpc.w0}"
         x64_comptime_reap(^child, true)
         return x64_comptime_end_text(child, "while its code loaded")
     }
-    status: comptime_wire.x64_comptime_word(reply, 8)
-    if status != 0 {
-        return "the comptime child couldn't load its code via shared memory ({status})"
+    if rpc.w1 != 0 {
+        return "the comptime child couldn't load its code via shared memory ({rpc.w1})"
     }
     ""
 }
@@ -908,35 +1820,37 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
         }
         return x64_comptime_load_finish(^child)
     }
-    loop segment in code.segments {
-        low: segment.vaddr - segment.vaddr % linux.OS_PAGE_SIZE
-        end: linux.os_page_round(segment.vaddr + segment.memory_size)
+    loop si in 0..<code.segments.len() {
+        vaddr: code.segments[si].vaddr
+        low: vaddr - vaddr % linux.OS_PAGE_SIZE
+        end: linux.os_page_round(vaddr + code.segments[si].memory_size)
         mapped: x64_comptime_ask(^child, comptime_wire.X64_COMPTIME_MAP, [Int]{low, end - low}) ?? return x64_comptime_end_text(child, "while its code loaded")
         if mapped != low {
             return "the comptime child couldn't map {end - low} bytes at {low} ({mapped})"
         }
-        if segment.file_size > 0 {
+        file_size: code.segments[si].file_size
+        offset: code.segments[si].offset
+        if file_size > 0 {
             if {
                 child.shm_ready -> {
-                    if !x64_comptime_shm_write_range(^child, segment.vaddr, code.bytes, segment.offset, segment.file_size) {
+                    if !x64_comptime_shm_write_range(^child, vaddr, code.bytes, offset, file_size) {
                         return x64_comptime_end_text(child, "while its code loaded")
                     }
                 }
                 else -> {
-                    ^bytes: [U8]{}
-                    bytes.try_reserve(segment.file_size) !! ()
-                    bytes.extend(code.bytes[segment.offset..<(segment.offset + segment.file_size)])
-                    if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_WRITE, [Int]{segment.vaddr, segment.file_size}), bytes) {
+                    bytes: code.bytes.slice(offset, offset + file_size)
+                    if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(comptime_wire.X64_COMPTIME_WRITE, [Int]{vaddr, file_size}), bytes) {
                         return x64_comptime_end_text(child, "while its code loaded")
                     }
                 }
             }
         }
         // PF_X, PF_W, PF_R to PROT_EXEC, PROT_WRITE, PROT_READ.
+        flags: code.segments[si].flags
         ^protection: 0
-        if segment.flags & 1 != 0 { protection += 4 }
-        if segment.flags & 2 != 0 { protection += 2 }
-        if segment.flags & 4 != 0 { protection += 1 }
+        if flags & 1 != 0 { protection += 4 }
+        if flags & 2 != 0 { protection += 2 }
+        if flags & 4 != 0 { protection += 1 }
         protected: x64_comptime_ask(^child, comptime_wire.X64_COMPTIME_PROTECT, [Int]{low, end - low, protection}) ?? return x64_comptime_end_text(child, "while its code loaded")
         if protected != 0 {
             return "the comptime child couldn't protect its code at {low} ({protected})"
@@ -948,6 +1862,21 @@ x64_comptime_load: fn(child: ^X64ComptimeChild, code: X64ComptimeCode) -> String
 // Sends command `kind` and returns its DONE word; None when the child
 // ended or answered anything else.
 x64_comptime_ask: fn(child: ^X64ComptimeChild, kind: Int, operands: [Int]) -> Int? {
+    if operands.len() <= 4 && x64_comptime_is_rpc_kind(kind) {
+        a: if operands.len() > 0 { operands[0] } else { 0 }
+        b: if operands.len() > 1 { operands[1] } else { 0 }
+        c: if operands.len() > 2 { operands[2] } else { 0 }
+        d: if operands.len() > 3 { operands[3] } else { 0 }
+        if !x64_comptime_send_words(^child, kind, a, b, c, d) { return None }
+        rpc: x64_comptime_receive_rpc_words(^child)
+        if !rpc.ok { return None }
+        if rpc.w0 != comptime_wire.X64_COMPTIME_DONE {
+            child.failure = "the comptime child answered command {kind} with frame {rpc.w0}"
+            x64_comptime_reap(^child, true)
+            return None
+        }
+        return Val(rpc.w1)
+    }
     if !x64_comptime_send(^child, comptime_wire.x64_comptime_frame(kind, operands), [U8]{}) { return None }
     reply: x64_comptime_receive(^child) ?? return None
     if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_DONE {

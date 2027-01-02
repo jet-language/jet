@@ -3,6 +3,7 @@
 // slice so consumers cannot treat its checked tree as a complete semantic program.
 use naming: core.text.naming
 use casing: jet_foundation.casing
+use function_check.[current_module_has_fx]
 use {
     body_remap: jet_foundation.body_remap
     diagnostic_mod: jet_foundation.diagnostic
@@ -79,9 +80,8 @@ pass_facts_claimers: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
         return
     }
     if from + 1 == workers {
-        ^local: pass_facts_claimed(graph, queue, threads, jobs)
-        loop local.len() > 0 {
-            done: local.pop() ?? break
+        local: pass_facts_claimed(graph, queue, threads, jobs)
+        loop done in ^^local {
             pass_fact_join(^^done, ^facts)
         }
         return
@@ -89,11 +89,47 @@ pass_facts_claimers: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
     sema_pass_facts_threads: #Task(.Group) {
         head: #Task pass_facts_claimed(graph, queue, threads, jobs)
         pass_facts_claimers(^type_delta, graph, queue, threads, jobs, from + 1, workers, ^facts)
-        ^claimed: threads_mod.compiler_threads_joined(head)
-        loop claimed.len() > 0 {
-            done: claimed.pop() ?? break
+        claimed: threads_mod.compiler_threads_joined(head)
+        loop done in ^^claimed {
             pass_fact_join(^^done, ^facts)
         }
+    }
+}
+
+priv pass_fact_boxed_edges: fn(graph: shared3.RegistrationGraph) -> [U32:[String]] {
+    ^td: [foundation.InternerDelta]{}
+    shared3.program_boxed_edges(^td, graph)
+}
+
+priv pass_fact_copy_table: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> shared3.FactsTable {
+    ^td: [foundation.InternerDelta]{}
+    shared3.facts_table_threads(^td, graph, threads)
+}
+
+priv pass_fact_fixed_length: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> [shared3.WindowParam] {
+    ^td: [foundation.InternerDelta]{}
+    shared3.fixed_length_write_params_in_graph_threads(^td, graph, threads)
+}
+
+priv pass_facts_direct3: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, facts: ^shared3.PassFacts) {
+    sema_pass_facts_direct3: #Task(.Group) {
+        boxed_task: #Task pass_fact_boxed_edges(graph)
+        win_task: #Task pass_fact_fixed_length(graph, threads)
+        facts.copy_facts = shared3.facts_table_threads(^type_delta, graph, threads)
+        facts.fixed_length_write_params = threads_mod.compiler_threads_joined(win_task)
+        facts.boxed_edges = threads_mod.compiler_threads_joined(boxed_task)
+    }
+}
+
+priv pass_facts_direct4: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, facts: ^shared3.PassFacts) {
+    sema_pass_facts_direct4: #Task(.Group) {
+        boxed_task: #Task pass_fact_boxed_edges(graph)
+        copy_task: #Task pass_fact_copy_table(graph, threads)
+        win_task: #Task pass_fact_fixed_length(graph, threads)
+        facts.memory_plan = shared3.plan_from_graph(^type_delta, graph, threads)
+        facts.fixed_length_write_params = threads_mod.compiler_threads_joined(win_task)
+        facts.copy_facts = threads_mod.compiler_threads_joined(copy_task)
+        facts.boxed_edges = threads_mod.compiler_threads_joined(boxed_task)
     }
 }
 
@@ -108,9 +144,9 @@ pass_facts_claimed: fn(graph: shared3.RegistrationGraph, queue: shared3.CoreQueu
         job: jobs - 1 - rank
         ^fact: PassFact{job: job, facts: shared3.pass_facts_new()}
         pass_fact_run(^type_delta, job, graph, threads, ^fact.facts)
-        claimed.push(fact)
+        claimed.push(^^fact)
     }
-    claimed
+    ^^claimed
 }
 
 // A module check between its top-level bodies and its method bodies: what
@@ -201,6 +237,7 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
         ^return_view_rows: [U32:Int]{}
         trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
         reserve_body_rows(^module_result, ready.bodies)
+        is_core_mod: names.module_is_core(module_identity)
         ^item_index: 0
         loop item_index < item_count {
             if count_work { items_scanned += 1 }
@@ -210,7 +247,7 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
                 if trace_sink == .Val(sink) { sink.progress("sema.bodies", item_index, item_count) }
             }
             if shared3.check_registered_item_is_jet_function(environment, program, module_index_value, item_index) {
-                if !shared3.check_registered_item_deferred(environment, program, module_index_value, item_index) {
+                if !is_core_mod || !shared3.check_registered_item_deferred(environment, program, module_index_value, item_index) {
                     shared3.check_registration_top_level(^type_delta, program.registration_graph, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready.bodies, ^ready.body_deltas, host_hooks, ^core_cache, ^module_result, ^prelude_demands, ^scopes_changed, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
                 }
             } else if program.registration_graph.modules[module_index_value].program.items[item_index] == .Test(_) {
@@ -274,9 +311,9 @@ priv reserve_body_rows: fn(result: ^shared3.GraphModuleResult, bodies: [shared3.
     if bodies.len() == 0 { return }
     ^calls: 0
     ^references: 0
-    loop body in bodies {
-        calls += body.calls
-        references += body.references
+    loop bi in 0..<bodies.len() {
+        calls += bodies[bi].calls
+        references += bodies[bi].references
     }
     result.functions.try_reserve(bodies.len()) !! ()
     result.call_facts.try_reserve(calls) !! ()
@@ -300,14 +337,17 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
     ^generated_calls: [foundation.Span]{}
     if run.check_bodies {
         // From here on the bodies check against the module result's own rows.
-        shared3.scope_rebind_types(program.registration_graph.interner, type_delta, ^module_result.type_delta, ^scopes)
+        need_rebind: type_delta.len() > 0 && type_delta[0].types.kind.len() > 0
+        if all_method_jobs.len() > 0 && need_rebind {
+            shared3.scope_rebind_types(program.registration_graph.interner, type_delta, ^module_result.type_delta, ^scopes)
+        }
         reserve_body_rows(^module_result, method_ready.bodies)
-        loop job in all_method_jobs {
+        loop ji in 0..<all_method_jobs.len() {
             if run.count_work { method_jobs += 1 }
-            generated: shared3.check_generated_method_author_span(job, module_index_value, environment, program) != None || shared3.check_generated_codec_method(job, module_index_value, program)
+            generated: shared3.check_generated_method_author_span(all_method_jobs[ji], module_index_value, environment, program) != None || shared3.check_generated_codec_method(all_method_jobs[ji], module_index_value, program)
             references_from: module_result.name_references.len()
             calls_from: module_result.call_facts.len()
-            if !shared3.check_apply_method_job(tables, module_index_value, memory_plan, job, ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.generic_crossing_facts, ^module_result.failure_facts, ^module_result.recorded_calls, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, ^module_result.faults, pending_obligations) {
+            if !shared3.check_apply_method_job(tables, module_index_value, memory_plan, all_method_jobs[ji], ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.generic_crossing_facts, ^module_result.failure_facts, ^module_result.recorded_calls, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, ^module_result.faults, pending_obligations) {
                 module_result.complete = false
             }
             if generated {
@@ -315,16 +355,33 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
                 generated_calls.push(foundation.Span{start: calls_from, end: module_result.call_facts.len()})
             }
         }
-        injected_from: module_result.functions.len()
-        references_from: module_result.name_references.len()
-        calls_from: module_result.call_facts.len()
-        if !shared3.inject_prelude_error_conversions(tables, shared3.check_registered_module_text(program, run.module_identity), ^environment, program, ^scopes, shared3.host_services(host_hooks), ^module_result.functions, prelude_demands, ^module_result.type_delta, ^module_result.diagnostics, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.incomplete_reasons) {
-            module_result.complete = false
+        ^need_inject: false
+        loop pos in 0..<module_result.functions.len() {
+            if prelude_demands.get(pos) == .Val(found) {
+                if found.len() > 0 {
+                    need_inject = true
+                    break
+                }
+            } else {
+                need_inject = true
+                break
+            }
         }
-        generated_references.push(foundation.Span{start: references_from, end: module_result.name_references.len()})
-        generated_calls.push(foundation.Span{start: calls_from, end: module_result.call_facts.len()})
-        loop index in injected_from..<module_result.functions.len() {
-            module_result.injected_function_keys.push(module_result.functions[index].key.copy())
+        if need_inject {
+            if all_method_jobs.len() == 0 && need_rebind {
+                shared3.scope_rebind_types(program.registration_graph.interner, type_delta, ^module_result.type_delta, ^scopes)
+            }
+            injected_from: module_result.functions.len()
+            references_from: module_result.name_references.len()
+            calls_from: module_result.call_facts.len()
+            if !shared3.inject_prelude_error_conversions(tables, shared3.check_registered_module_text(program, run.module_identity), ^environment, program, ^scopes, shared3.host_services(host_hooks), ^module_result.functions, prelude_demands, ^module_result.type_delta, ^module_result.diagnostics, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.incomplete_reasons) {
+                module_result.complete = false
+            }
+            generated_references.push(foundation.Span{start: references_from, end: module_result.name_references.len()})
+            generated_calls.push(foundation.Span{start: calls_from, end: module_result.call_facts.len()})
+            loop index in injected_from..<module_result.functions.len() {
+                module_result.injected_function_keys.push(module_result.functions[index].key.copy())
+            }
         }
         shared3.check_record_unusable_bodies(^type_delta, program, module_index_value, ^module_result)
     }
@@ -363,6 +420,7 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
 // entry package's, and would fail a build over a dependency's names.
 check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: Int, diagnostics: ^[foundation.Diagnostic]) {
     if names.module_is_core(graph.modules[module_index_value].module_identity) { return }
+    if graph.modules[module_index_value].program.items.len() == 0 { return }
     start: diagnostics.len()
     package_name: naming.snake(graph.modules[module_index_value].package.name)
     // The package's own names come first: a private name meets only those.
@@ -375,22 +433,50 @@ check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: 
         parts: graph.modules[module_index_value].declared_module.split(".").to_list()
         owners.push(naming.snake(parts[parts.len() - 1]))
     }
-    loop item in graph.modules[module_index_value].program.items {
-        name: shared3.registration_root_name(graph.interner.names, item)
-        if name == "" || name.starts_with("_") { skip }
-        span: shared3.registration_root_span(item)
-        if (shared3.stmt_source_text(graph.modules[module_index_value].source_bytes, span) ?? "") != name { skip }
-        if item == .Func(function) {
+    ^can_filter: true
+    ^all_first_mask: 0
+    ^pkg_first_mask: 0
+    loop oi in 0..<owners.len() {
+        if owners[oi].len() == 0 { skip }
+        b0: Int{owners[oi].bytes()[0]}
+        if b0 >= 97 && b0 <= 122 {
+            bit: 1 << (b0 - 97)
+            all_first_mask = all_first_mask | bit
+            if oi < package_owners { pkg_first_mask = pkg_first_mask | bit }
+        } else {
+            can_filter = false
+            break
+        }
+    }
+    if can_filter && all_first_mask == 0 { return }
+    owner_prefixes: [loop oi in 0..<owners.len() { if owners[oi].len() > 0 { "{owners[oi]}_" } else { "" } }]
+    loop ii in 0..<graph.modules[module_index_value].program.items.len() {
+        if graph.modules[module_index_value].program.items[ii] == .Func(function) {
             if function.compiler_generated || function.inline_foreign != None || shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, function) || shared3.function_is_guest_export(graph.interner.names, graph.modules[module_index_value].program.tables, function) { skip }
         }
+        name: shared3.registration_root_name(graph.interner.names, graph.modules[module_index_value].program.items[ii])
+        if name == "" || name.starts_with("_") { skip }
+        if can_filter {
+            nb0: Int{name.bytes()[0]}
+            lower0: if nb0 >= 65 && nb0 <= 90 { nb0 + 32 } else { nb0 }
+            if lower0 < 97 || lower0 > 122 || (all_first_mask & (1 << (lower0 - 97))) == 0 { skip }
+        }
+        span: shared3.registration_root_span(graph.modules[module_index_value].program.items[ii])
+        if span.end - span.start != name.count_bytes() { skip }
+        if (shared3.stmt_source_text(graph.modules[module_index_value].source_bytes, span) ?? "") != name { skip }
         position: shared3.registration_symbol_position(graph.modules[module_index_value], name, names.name_text_hash(name)) ?? skip
         if graph.modules[module_index_value].symbols[position].kind == .Foreign { skip }
         public: graph.modules[module_index_value].symbols[position].visibility >= 2
+        if can_filter && !public {
+            nb0: Int{name.bytes()[0]}
+            lower0: if nb0 >= 65 && nb0 <= 90 { nb0 + 32 } else { nb0 }
+            if (pkg_first_mask & (1 << (lower0 - 97))) == 0 { skip }
+        }
         normalized: naming.snake(name)
         ^owner: ""
-        loop (place, candidate) in owners {
+        loop place in 0..<owners.len() {
             if !public && place >= package_owners { break }
-            if candidate.len() > owner.len() && normalized.starts_with("{candidate}_") { owner = candidate.copy() }
+            if owners[place].len() > owner.len() && normalized.starts_with(owner_prefixes[place]) { owner = owners[place].copy() }
         }
         if owner == "" { skip }
         shorter: casing.name_without_owner(name, owner) ?? skip
@@ -435,19 +521,22 @@ priv check_single_module_top_jobs: fn(graph: shared3.RegistrationGraph, module_i
     if graph.codec_wave_rows.len() > 0 || graph.derive_wave_rows.len() > 0 || shared3.held5(graph, graph.modules[module_index_value]) || shared3.inc_bodies_held(graph, graph.modules[module_index_value]) {
         return jobs
     }
-    ^item_index: 0
     module_name: graph.module_table.identities.texts[names.module_index(graph.modules[module_index_value].module_identity)]
-    loop item in graph.modules[module_index_value].program.items {
-        if item == .Func(func) {
+    has_demand: shared3.any2(graph.core_demand) && names.module_is_core(graph.modules[module_index_value].module_identity)
+    has_unusable: names.name_count(graph.unusable_bodies) > 1
+    loop item_index in 0..<graph.modules[module_index_value].program.items.len() {
+        if graph.modules[module_index_value].program.items[item_index] == .Func(func) {
+            if func.inline_foreign != None { skip }
             name: shared3.graph_name_text(graph, func.name)
-            key: shared3.check_top_level_key(module_name, name)
-            waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { shared3.deferred2(graph, key) }
-            if name != "" && func.inline_foreign == None && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && !waiting && !shared3.check_unusable_body(graph, key) && types.symbol_find(graph.symbols, key) == .Val(registered) {
-                jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
-                weights.push(func.span.end - func.span.start)
+            if name != "" {
+                key: shared3.check_top_level_key(module_name, name)
+                waiting: if core_wave { names.name_find(graph.core_wave_rows, key) == None } else { has_demand && shared3.deferred2(graph, key) }
+                if !waiting && !shared3.function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, func) && (!has_unusable || !shared3.check_unusable_body(graph, key)) && types.symbol_find(graph.symbols, key) == .Val(registered) {
+                    jobs.push(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index, registered_id: registered.id})
+                    weights.push(func.span.end - func.span.start)
+                }
             }
         }
-        item_index += 1
     }
     jobs
 }
@@ -487,11 +576,10 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
     ^complete: input.script_body.len() == 0 && input.imports.len() == 0 && input.block_spans.len() == 0 && input.web_target_ceiling == None && !input.no_prelude && input.html_path == None && !has_unsupported_policies(input.policy_declarations) && !has_unsupported_applications(type_table.names, input)
     ^item_index: 0
     loop item_index < input.items.len() {
-        item: input.items[item_index]
-        if !register_item(type_table, ^type_delta, type_table.names, input.tables, ^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SourceOrigin.Snapshot, source_segments, ^diagnostics) {
+        if !register_item(type_table, ^type_delta, type_table.names, input.tables, ^scopes, ^local_declarations, ^symbols, input.items[item_index], module_name, source_file, SourceOrigin.Snapshot, source_segments, ^diagnostics) {
             complete = false
         }
-        if item == {
+        if input.items[item_index] == {
             .Func(_) -> {}
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
                 complete = false
@@ -499,9 +587,8 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
         }
         item_index += 1
     }
-    loop diagnostic in check11(type_table, ^type_delta, ast_names, input.tables, input.items, input.has_scope_member) {
-        diagnostics.push(diagnostic)
-    }
+    extra_diags: check11(type_table, ^type_delta, ast_names, input.tables, input.items, input.has_scope_member)
+    diagnostics.extend(^^extra_diags)
     ^environment: scope_environment_init(names.module_none(), "", module_name, source_file, SourceOrigin.Snapshot, source_segments, local_declarations)
     // One program, the empty graph of a snapshot and no checked types; its
     // symbols are the snapshot's own.
@@ -530,8 +617,8 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
                         if memory_plan.functions[position].function == .Val(planned) {
                             planned_func = Val(planned.copy())
                         }
-                        loop diagnostic in memory_plan.functions[position].diagnostics {
-                            diagnostics.push(diagnostic)
+                        loop di in 0..<memory_plan.functions[position].diagnostics.len() {
+                            diagnostics.push(memory_plan.functions[position].diagnostics[di].copy())
                         }
                         if !memory_plan.functions[position].complete { complete = false }
                     }
@@ -631,12 +718,18 @@ pass_facts: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGra
         loop job in 0..<jobs { pass_fact_run(^type_delta, job, owned, threads, ^facts) }
         return owned
     }
+    if jobs == 3 && workers >= 3 {
+        pass_facts_direct3(^type_delta, owned, threads, ^facts)
+        return owned
+    }
+    if jobs == 4 && workers >= 4 {
+        pass_facts_direct4(^type_delta, owned, threads, ^facts)
+        return owned
+    }
     queue: CoreQueue{next: 0}
-    limit: threads_mod.compiler_threads_limit(threads)
-    parallel_jobs: if workers > 1 { workers - 1 } else { 1 }
-    sub_cap: if limit > parallel_jobs { (limit - 1) /% parallel_jobs } else { 1 }
-    sub_threads: threads_mod.compiler_threads_capped(threads, if sub_cap < 1 { 1 } else { sub_cap })
-    pass_facts_claimers(^type_delta, owned, queue, sub_threads, jobs, 0, workers, ^facts)
+    // Let concurrent graph readers share the full work-stealing pool instead of
+    // statically capping `copy_facts` and `fixed_length_write_params` to half the cores.
+    pass_facts_claimers(^type_delta, owned, queue, threads, jobs, 0, workers, ^facts)
     owned
 }
 
@@ -659,6 +752,19 @@ check_registered_module_item_count: fn(environment: ScopeEnvironment, program: P
 // copy `body_program` holds; the wave makes that copy only if
 // `body_program` holds none yet.
 check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], check_bodies: Bool, pending_obligations: Bool, prepared: ^^PreparedBodies, threads: threads_mod.CompilerThreads?, body_program: ^Shared<SemaBodyProgramShared>?, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult Err! {
+    if check_bodies && context.get(current_module_has_fx) == None {
+        has_fx: module_has_fx_regions_of(program.registration_graph.interner.names, program.registration_graph.modules[module_index_value].program.tables, program.registration_graph.modules[module_index_value].program.rule_facts)
+        ^out: [GraphModuleResult]{}
+        #Context(current_module_has_fx: Val(has_fx)) {
+            out.push(check_registration_module_inner(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, check_bodies, pending_obligations, ^^prepared, threads, ^body_program, ^hoisted_core, counter_phase, trace_sink)!)
+        }
+        out.pop() ?? panic("missing checked module result")
+    } else {
+        check_registration_module_inner(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, check_bodies, pending_obligations, ^^prepared, threads, ^body_program, ^hoisted_core, counter_phase, trace_sink)!
+    }
+}
+
+priv check_registration_module_inner: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], check_bodies: Bool, pending_obligations: Bool, prepared: ^^PreparedBodies, threads: threads_mod.CompilerThreads?, body_program: ^Shared<SemaBodyProgramShared>?, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult Err! {
     ^ready: ^^prepared
     trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
     if check_bodies && ready.bodies.len() == 0 && ready.scopes.len() == 0 && !trace_functions {
@@ -706,6 +812,19 @@ check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environme
 // wave of its own unless `threads` is provided; a method body the stream did
 // not check is checked here (in parallel when `threads` admits a wave).
 check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?, threads: threads_mod.CompilerThreads?{None}) -> GraphModuleResult {
+    if context.get(current_module_has_fx) == None {
+        has_fx: module_has_fx_regions_of(program.registration_graph.interner.names, program.registration_graph.modules[module_index_value].program.tables, program.registration_graph.modules[module_index_value].program.rule_facts)
+        ^out: [GraphModuleResult]{}
+        #Context(current_module_has_fx: Val(has_fx)) {
+            out.push(check_registration_module_lent_inner(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, pending_obligations, ^^prepared, ^hoisted_core, counter_phase, trace_sink, threads))
+        }
+        out.pop() ?? panic("missing checked module result")
+    } else {
+        check_registration_module_lent_inner(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, pending_obligations, ^^prepared, ^hoisted_core, counter_phase, trace_sink, threads)
+    }
+}
+
+priv check_registration_module_lent_inner: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?, threads: threads_mod.CompilerThreads?{None}) -> GraphModuleResult {
     ^ready: ^^prepared
     ^body_program: Shared<SemaBodyProgramShared>?{None}
     trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
@@ -769,10 +888,13 @@ CHECK_PROGRESS_STRIDE: 64
 
 // The checked type definitions a finalization reads: every staged module's.
 stage_checked_types: fn(modules: [GraphModuleResult]) -> [foundation.TTypeDef] {
+    ^total: 0
+    loop m in 0..<modules.len() { total += modules[m].declarations.type_defs.len() }
     ^checked_types: [foundation.TTypeDef]{}
+    checked_types.try_reserve(total) !! ()
     loop m in 0..<modules.len() {
-        loop type_definition in modules[m].declarations.type_defs {
-            checked_types.push(type_definition.copy())
+        loop ti in 0..<modules[m].declarations.type_defs.len() {
+            checked_types.push(modules[m].declarations.type_defs[ti].copy())
         }
     }
     checked_types

@@ -51,6 +51,22 @@ IRX64Relax: struct {
     align: Int,
 }
 
+IRX64RelaxScratch: struct {
+    pinned_sorted: [Int]{[Int]{}},
+    targets: [Int]{[Int]{}},
+    end_heads: [Int]{[Int]{}},
+    target_branches: [Int]{[Int]{}},
+    target_heads: [Int]{[Int]{}},
+    head_branches: [Int]{[Int]{}},
+    head_end_branches: [Int]{[Int]{}},
+    shorten: [Int]{[Int]{}},
+    landed: [Int]{[Int]{}},
+}
+
+empty: fn() -> IRX64Relax {
+    IRX64Relax{sites: [Int]{}, starts: [Int]{}, lengths: [Int]{}, short: [Bool]{}, stays_long: [Bool]{}, gone: [Bool]{}, shrunk: [Int]{}, heads: [Int]{}, ends: [Int]{}, pads: [Int]{}, padded: [Int]{}, align: link.X64_FUNCTION_ALIGN}
+}
+
 // A loop head starts on the functions' alignment, as LLVM's x86 loop
 // alignment does; a loop of at most IR_X64_LOOP_WINDOW bytes (the core's
 // fetch window, half a cache line) that a 16-byte start could leave across
@@ -68,8 +84,36 @@ x64_loop_align: fn(length: Int) -> Int {
 // instruction starts, in any order, no loop inside another), each loop
 // ending at `ends` (the same index), and returns the layout map.
 x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int]) -> IRX64Relax {
-    ^r: IRX64Relax{sites: [Int]{}, starts: [Int]{}, lengths: [Int]{}, short: [Bool]{}, stays_long: [Bool]{}, gone: [Bool]{}, shrunk: [Int]{}, heads: [Int]{}, ends: [Int]{}, pads: [Int]{}, padded: [Int]{}, align: link.X64_FUNCTION_ALIGN}
-    if sites.len() == 0 && heads.len() == 0 { return r }
+    ^r: empty()
+    ^scratch: IRX64RelaxScratch{}
+    relax_in(^code, sites, pinned, heads, ends, ^r, ^scratch)
+    r
+}
+
+#Inline(Always) priv relax_copy_bytes: fn(out: ^[U8], code: [U8], from: Int, to: Int) {
+    n: to - from
+    if n <= 0 { return }
+    if n <= 128 {
+        loop k in from..<to { out.push(code[k]) }
+        return
+    }
+    out.extend(code[from..<to])
+}
+
+relax_in: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int], r: ^IRX64Relax, scratch: ^IRX64RelaxScratch) {
+    r.sites.clear()
+    r.starts.clear()
+    r.lengths.clear()
+    r.short.clear()
+    r.stays_long.clear()
+    r.gone.clear()
+    r.shrunk.clear()
+    r.heads.clear()
+    r.ends.clear()
+    r.pads.clear()
+    r.padded.clear()
+    r.align = link.X64_FUNCTION_ALIGN
+    if sites.len() == 0 && heads.len() == 0 { return }
     ^sorted: true
     loop i in 1..<sites.len() {
         if sites[i] < sites[i - 1] {
@@ -79,7 +123,8 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
     }
     // Sort only disordered input. Keep a single owned site column and
     // compact repeats before constructing the parallel layout columns.
-    r.sites = sites.copy()
+    r.sites.try_reserve(sites.len()) !! ()
+    loop site in sites { r.sites.push(site) }
     if !sorted { r.sites.sort() }
     ^unique: 0
     loop i in 0..<r.sites.len() {
@@ -89,8 +134,22 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
         unique += 1
     }
     loop r.sites.len() > unique { _: r.sites.pop() }
-    has_pinned: pinned.len() > 0
-    ^targets: [Int]{}
+    scratch.pinned_sorted.clear()
+    if pinned.len() > 0 {
+        ^pin_ok: true
+        loop i in 1..<pinned.len() {
+            if pinned[i] < pinned[i - 1] {
+                pin_ok = false
+                break
+            }
+        }
+        scratch.pinned_sorted.try_reserve(pinned.len()) !! ()
+        loop p in pinned { scratch.pinned_sorted.push(p) }
+        if !pin_ok { scratch.pinned_sorted.sort() }
+    }
+    pin_len: scratch.pinned_sorted.len()
+    ^pin_cur: 0
+    scratch.targets.clear()
     if unique > 0 {
         r.starts.try_reserve(unique) !! ()
         r.lengths.try_reserve(unique) !! ()
@@ -98,17 +157,18 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
         r.stays_long.try_reserve(unique) !! ()
         r.gone.try_reserve(unique) !! ()
         r.shrunk.try_reserve(unique) !! ()
-        targets.try_reserve(unique) !! ()
+        scratch.targets.try_reserve(unique) !! ()
     }
     loop site in r.sites {
         jump: Int{code[site - 1]} == 0xe9
         r.starts.push(if jump { site - 1 } else { site - 2 })
         r.lengths.push(if jump { 5 } else { 6 })
         r.short.push(false)
-        r.stays_long.push(has_pinned && pinned.contains(site))
+        loop pin_cur < pin_len && scratch.pinned_sorted[pin_cur] < site { pin_cur += 1 }
+        r.stays_long.push(pin_cur < pin_len && scratch.pinned_sorted[pin_cur] == site)
         r.gone.push(false)
         r.shrunk.push(0)
-        targets.push(site + 4 + x64_rel32_at(code, site))
+        scratch.targets.push(site + 4 + x64_rel32_at(code, site))
     }
     // The heads in code order (few per function).
     loop (index, head) in heads {
@@ -127,37 +187,52 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
             at -= 1
         }
     }
-    fuse(^code, ^r, ^targets)
+    fuse_in(^code, ^r, ^scratch.targets, ^scratch.landed)
     shrink(^r)
     has_heads: r.heads.len() > 0
+    head_count: r.heads.len()
     site_count: r.sites.len()
-    ^end_heads: [Int]{}
-    ^target_branches: [Int]{}
-    ^target_heads: [Int]{}
-    target_branches.try_reserve(site_count) !! ()
+    scratch.end_heads.clear()
+    scratch.target_branches.clear()
+    scratch.target_heads.clear()
+    scratch.target_branches.try_reserve(site_count) !! ()
     if has_heads {
-        end_heads.try_reserve(site_count) !! ()
-        target_heads.try_reserve(site_count) !! ()
+        scratch.end_heads.try_reserve(site_count) !! ()
+        scratch.target_heads.try_reserve(site_count) !! ()
     }
+    ^eh_cur: 0
     loop index in 0..<site_count {
-        target_branches.push(branches_to(r, targets[index]))
+        scratch.target_branches.push(branches_to(r, scratch.targets[index]))
         if has_heads {
             end: r.starts[index] + r.lengths[index]
-            end_heads.push(heads_to(r, end, false))
-            target_heads.push(heads_to(r, targets[index], true))
+            loop eh_cur < head_count && r.heads[eh_cur] < end { eh_cur += 1 }
+            scratch.end_heads.push(eh_cur)
+            scratch.target_heads.push(heads_to(r, scratch.targets[index], true))
+        }
+    }
+    scratch.head_branches.clear()
+    scratch.head_end_branches.clear()
+    if has_heads {
+        scratch.head_branches.try_reserve(head_count) !! ()
+        scratch.head_end_branches.try_reserve(head_count) !! ()
+        ^hb_cur: 0
+        loop index in 0..<head_count {
+            h: r.heads[index]
+            loop hb_cur < site_count && r.starts[hb_cur] + r.lengths[hb_cur] <= h { hb_cur += 1 }
+            scratch.head_branches.push(hb_cur)
+            scratch.head_end_branches.push(branches_to(r, r.ends[index]))
         }
     }
     ^changed: true
-    ^shorten: [Int]{}
     loop changed {
         changed = false
         if has_heads {
-            pad2(^r)
+            pad2_indexed(^r, scratch.head_branches, scratch.head_end_branches)
             // A short branch the padding pushed out of reach goes back to long.
             loop index in 0..<site_count {
                 if !r.short[index] { skip }
                 end: r.starts[index] + r.lengths[index]
-                reach: moved2(r, targets[index], target_branches[index], target_heads[index]) - moved2(r, end, index + 1, end_heads[index])
+                reach: moved2(r, scratch.targets[index], scratch.target_branches[index], scratch.target_heads[index]) - moved2(r, end, index + 1, scratch.end_heads[index])
                 if reach < -128 || reach > 127 {
                     r.short[index] = false
                     r.stays_long[index] = true
@@ -169,29 +244,31 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
                 skip
             }
         }
-        shorten.clear()
+        scratch.shorten.clear()
+        ^remaining: 0
         loop index in 0..<site_count {
             if r.short[index] || r.stays_long[index] || r.gone[index] { skip }
+            remaining += 1
             end: r.starts[index] + r.lengths[index]
             saving: r.lengths[index] - 2
             // Where this branch would end, and its target would be, were it
             // short too.
-            eh: if has_heads { end_heads[index] } else { 0 }
-            th: if has_heads { target_heads[index] } else { 0 }
+            eh: if has_heads { scratch.end_heads[index] } else { 0 }
+            th: if has_heads { scratch.target_heads[index] } else { 0 }
             from: moved2(r, end, index + 1, eh) - saving
-            to: moved2(r, targets[index], target_branches[index], th) - (if targets[index] >= end { saving } else { 0 })
+            to: moved2(r, scratch.targets[index], scratch.target_branches[index], th) - (if scratch.targets[index] >= end { saving } else { 0 })
             reach: to - from
-            if reach >= -128 && reach <= 127 { shorten.push(index) }
+            if reach >= -128 && reach <= 127 { scratch.shorten.push(index) }
         }
-        loop index in shorten { r.short[index] = true }
-        if shorten.len() > 0 {
+        loop si in 0..<scratch.shorten.len() { r.short[scratch.shorten[si]] = true }
+        if scratch.shorten.len() > 0 {
             shrink(^r)
-            changed = true
+            changed = has_heads || scratch.shorten.len() < remaining
         }
     }
     saved: if site_count > 0 { r.shrunk[site_count - 1] } else { 0 }
     padding: if has_heads { r.padded[r.heads.len() - 1] } else { 0 }
-    if saved == 0 && padding == 0 { return r }
+    if saved == 0 && padding == 0 { return }
     ^out: [U8]{}
     out.try_reserve(code.len() - saved + padding) !! ()
     ^copied: 0
@@ -200,7 +277,7 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
     loop branch < site_count || head < r.heads.len() {
         // A head's no-ops go before a branch that starts there.
         if head < r.heads.len() && (branch >= site_count || r.heads[head] <= r.starts[branch]) {
-            if copied < r.heads[head] { out.extend(code[copied..<r.heads[head]]) }
+            if copied < r.heads[head] { relax_copy_bytes(^out, code, copied, r.heads[head]) }
             copied = r.heads[head]
             encoder.x64_nops(^out, r.pads[head])
             head += 1
@@ -209,14 +286,14 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
         index: branch
         branch += 1
         start: r.starts[index]
-        if copied < start { out.extend(code[copied..<start]) }
+        if copied < start { relax_copy_bytes(^out, code, copied, start) }
         end: r.starts[index] + r.lengths[index]
         if r.gone[index] {
             copied = end
             skip
         }
-        th: if has_heads { target_heads[index] } else { 0 }
-        target: moved2(r, targets[index], target_branches[index], th)
+        th: if has_heads { scratch.target_heads[index] } else { 0 }
+        target: moved2(r, scratch.targets[index], scratch.target_branches[index], th)
         jump: r.lengths[index] == 5
         if r.short[index] {
             out.push(if jump { (U8{0xeb}) } else { (U8{0x70 + (Int{code[start + 1]} - 0x80)}) })
@@ -227,15 +304,16 @@ x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int
                 out.push(U8{0x0f})
                 out.push(code[start + 1])
             }
-            field: out.len()
-            loop _ in 0..<4 { out.push(U8{0}) }
-            encoder.x64_patch_rel32(^out, field, target)
+            relative: target - (out.len() + 4)
+            out.push(U8{relative & 255})
+            out.push(U8{(relative >> 8) & 255})
+            out.push(U8{(relative >> 16) & 255})
+            out.push(U8{(relative >> 24) & 255})
         }
         copied = end
     }
-    if copied < code.len() { out.extend(code[copied..<code.len()]) }
+    if copied < code.len() { relax_copy_bytes(^out, code, copied, code.len()) }
     code = ^^out
-    r
 }
 
 // How many bytes the code up to and including each branch shrank by, from
@@ -258,11 +336,18 @@ shrink: fn(r: ^IRX64Relax) {
 // jmp or a loop head starts there, as that code would no longer exist. A
 // tail jump is a relocation, not a listed branch, so it never fuses.
 fuse: fn(code: ^[U8], r: ^IRX64Relax, targets: ^[Int]) {
+    ^landed: [Int]{}
+    fuse_in(^code, ^r, ^targets, ^landed)
+}
+
+priv fuse_in: fn(code: ^[U8], r: ^IRX64Relax, targets: ^[Int], landed: ^[Int]) {
     if r.sites.len() < 2 {
         return
     }
-    ^landed: [Int]{}
+    landed.clear()
     ^seen: 0
+    ^h_seen: 0
+    h_len: r.heads.len()
     ^index: 0
     loop index + 1 < r.sites.len() {
         jump: index + 1
@@ -273,11 +358,13 @@ fuse: fn(code: ^[U8], r: ^IRX64Relax, targets: ^[Int]) {
         }
         // No targets have changed before the first possible fusion.
         if landed.len() == 0 {
-            landed = targets.copy()
+            landed.try_reserve(targets.len()) !! ()
+            loop ti in 0..<targets.len() { landed.push(targets[ti]) }
             landed.sort()
         }
         loop seen < landed.len() && landed[seen] < start { seen += 1 }
-        if !(seen < landed.len() && landed[seen] == start) && !r.heads.contains(start) {
+        loop h_seen < h_len && r.heads[h_seen] < start { h_seen += 1 }
+        if !(seen < landed.len() && landed[seen] == start) && !(h_seen < h_len && r.heads[h_seen] == start) {
             opcode: r.starts[index] + 1
             code[opcode] = U8{Int{code[opcode]} ~ 1}
             targets[index] = targets[jump]
@@ -295,6 +382,23 @@ pad2: fn(r: ^IRX64Relax) {
     loop index in 0..<r.heads.len() {
         at: r.heads[index] - shrunk2(r, r.heads[index]) + total
         length: r.ends[index] - shrunk2(r, r.ends[index]) + total - at
+        align: x64_loop_align(length)
+        if align > r.align { r.align = align }
+        r.pads[index] = (align - at % align) % align
+        total += r.pads[index]
+        r.padded[index] = total
+    }
+}
+
+priv pad2_indexed: fn(r: ^IRX64Relax, head_branches: [Int], head_end_branches: [Int]) {
+    ^total: 0
+    loop index in 0..<r.heads.len() {
+        hb: head_branches[index]
+        eb: head_end_branches[index]
+        s_head: if hb == 0 { 0 } else { r.shrunk[hb - 1] }
+        s_end: if eb == 0 { 0 } else { r.shrunk[eb - 1] }
+        at: r.heads[index] - s_head + total
+        length: r.ends[index] - s_end + total - at
         align: x64_loop_align(length)
         if align > r.align { r.align = align }
         r.pads[index] = (align - at % align) % align

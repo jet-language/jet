@@ -53,6 +53,8 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
     if lex_diags.len() > 0 {
         return ParsedDSLHole{parsed: None, diagnostics: lex_diags}
     }
+    has_paste: tables.has_paste
+    has_fences: tables.has_fences
     ^state: shared.State{
         tokens: tokens,
         position: 0,
@@ -65,6 +67,8 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
         statement_start: -1,
         in_hole: true,
         tables: [lexer.TokenTables]{tables},
+        has_paste: has_paste,
+        has_fences: has_fences,
     }
     parsed: shared.parse_expression(^state, 1, 0)
     if state.diagnostics.len() == 0 && shared.current_kind(^state) != lexer.TOKEN_EOF {
@@ -423,6 +427,23 @@ parse_tokens: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> foundation
     shared.parse_prepared(prepared, [foundation.Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables, true)
 }
 
+priv reserve_state_ast: fn(ast: ^foundation.ASTTables, token_count: Int) {
+    if token_count < 64 { return }
+    expr_cap: token_count >> 2
+    stmt_cap: token_count >> 4
+    extra_cap: token_count >> 3
+    ast.expr_tag.try_reserve(expr_cap) !! ()
+    ast.expr_span_start.try_reserve(expr_cap) !! ()
+    ast.expr_span_end.try_reserve(expr_cap) !! ()
+    ast.expr_fact_id.try_reserve(expr_cap) !! ()
+    ast.expr_a.try_reserve(expr_cap) !! ()
+    ast.expr_b.try_reserve(expr_cap) !! ()
+    ast.stmt_tag.try_reserve(stmt_cap) !! ()
+    ast.stmt_a.try_reserve(stmt_cap) !! ()
+    ast.stmt_b.try_reserve(stmt_cap) !! ()
+    ast.extra.try_reserve(extra_cap) !! ()
+}
+
 priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: ^[Int], source: ^[U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool, declares_hooks: Bool, source_offset: Int{0}) -> foundation.ParseResult {
     ^prepared: ^^input
     if prepared.diagnostics.len() > 0 {
@@ -433,30 +454,31 @@ priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: 
     tokens: ^^prepared.tokens
     prepared.tokens = [lexer.Token]{}
     word_ids: shared.word_ids_for(tables)
-    ^state: shared.State{tokens: ^^tokens, tables: [lexer.TokenTables]{^^tables}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, source_offset: source_offset, allow_environment_reads: allow_environment_reads, words: word_ids}
+    has_paste: tables.has_paste
+    has_fences: tables.has_fences
+    ^state: shared.State{tokens: ^^tokens, tables: [lexer.TokenTables]{^^tables}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, source_offset: source_offset, allow_environment_reads: allow_environment_reads, words: word_ids, has_paste: has_paste, has_fences: has_fences}
+    reserve_state_ast(^state.ast[0], state.tokens.len())
     if !declares_hooks { state.marker_scopes = shared.marker_scopes2(state.tokens, state.tables[0]) }
     state.bound_size_rows = shared.bound_size_rows(state.tokens, state.tables[0])
     ^program: parse_program(^state)
     program.has_scope_member = state.has_scope_member
     program.block_spans = ^^state.block_spans
     program.else_arms = ^^state.else_arms
-    loop declaration in state.block_policy_declarations {
-        program.policy_declarations.push(declaration)
-    }
+    foundation.compiler_transfer_rows<foundation.PolicyDeclaration>(^program.policy_declarations, ^state.block_policy_declarations)
     loop application in state.statement_rules {
         program.applied_rules.push(application.copy())
         program.rule_facts.push(application)
     }
     program.fenced_statements = ^^prepared.fenced_statements
-    program.used_import_names = used_import_names(state.tokens, state.tables[0], program.imports, program.items)
+    source = state.sources.pop() ?? panic("parser lost its source buffer")
+    line_starts = ^^state.line_starts
+    post: unit_post_scan(state.tokens, state.tables[0], source, source_offset, program.imports, program.items)
+    program.used_import_names = ^^post.used_import_names
+    program.debug_sites = ^^post.debug_sites
+    program.tables.call_closes = ^^post.call_closes
     // After the names an import reads: a re-export spells its target.
     program.items = shared.reexport_declarations(^state.tables[0], program.tables, ^^program.items, ^program.imports)
     if join_effects { join_effect_impls_with_tables(^state.tables[0], ^program, ^state.diagnostics) }
-    source = state.sources.pop() ?? panic("parser lost its source buffer")
-    line_starts = ^^state.line_starts
-    post: unit_debug_and_call_closes(state.tokens, state.tables[0], source, source_offset)
-    program.debug_sites = ^^post.debug_sites
-    program.tables.call_closes = ^^post.call_closes
     final_tables: state.tables.pop() ?? lexer.token_tables()
     late: collect_late_names(final_tables)
     parsed_names: if final_tables.global_mask == 0 { ^^final_tables.names } else { names.name_table_compilation() }
@@ -711,8 +733,13 @@ chunk_remap_name: fn(old: names.Name, old_tables: lexer.TokenTables, new_names: 
     if id <= 0 { return names.name_empty() }
     mapped: name_map[id]
     if mapped >= 0 { return names.Name{id: U32{mapped}} }
-    old_names: old_tables.names
-    new_id: names.name_index(names.name_intern_bytes(^new_names, old_names.bytes, names.name_start(old_names, id), old_names.ends[id]))
+    new_id: if id < new_names.texts.len() && new_names.hashes[id] == old_tables.names.hashes[id] && new_names.texts[id] == old_tables.names.texts[id] {
+        id
+    } else if !old_tables.names.texts[id].is_empty() {
+        names.name_index(names.name_intern_hashed(^new_names, old_tables.names.texts[id], old_tables.names.hashes[id]))
+    } else {
+        names.name_index(names.name_intern_bytes(^new_names, old_tables.names.bytes, names.name_start(old_tables.names, id), old_tables.names.ends[id]))
+    }
     name_map[id] = new_id
     loop local_to_old.len() <= new_id { local_to_old.push(names.name_empty()) }
     local_to_old[new_id] = names.Name{id: old.id}
@@ -722,28 +749,31 @@ chunk_remap_name: fn(old: names.Name, old_tables: lexer.TokenTables, new_names: 
 // Copies and remaps one `TokenLiteral` row (including nested interpolation
 // tokens and typed-head readings) into `new_tables`.
 chunk_remap_literal: fn(old_row: Int, old_tables: lexer.TokenTables, new_tables: ^lexer.TokenTables, name_map: ^[Int], local_to_old: ^[names.Name]) -> Int {
-    literal: old_tables.literals[old_row]
-    head: if literal.head >= 0 { chunk_remap_literal(literal.head, old_tables, ^new_tables, ^name_map, ^local_to_old) } else { -1 }
-    head_decoded: chunk_remap_name(literal.head_decoded, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
-    suffix: chunk_remap_name(literal.suffix, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
+    old_head: old_tables.literals[old_row].head
+    head: if old_head >= 0 { chunk_remap_literal(old_head, old_tables, ^new_tables, ^name_map, ^local_to_old) } else { -1 }
+    head_decoded: chunk_remap_name(old_tables.literals[old_row].head_decoded, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
+    suffix: chunk_remap_name(old_tables.literals[old_row].suffix, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
     ^parts: [lexer.StringPart]{}
-    if literal.string_parts.len() > 0 {
-        parts.try_reserve(literal.string_parts.len()) !! ()
-        loop part in literal.string_parts {
+    part_count: old_tables.literals[old_row].string_parts.len()
+    if part_count > 0 {
+        parts.try_reserve(part_count) !! ()
+        loop pi in 0..<part_count {
             ^nested: [lexer.Token]{}
-            if part.tokens.len() > 0 {
-                nested.try_reserve(part.tokens.len()) !! ()
-                loop tok in part.tokens {
+            nested_count: old_tables.literals[old_row].string_parts[pi].tokens.len()
+            if nested_count > 0 {
+                nested.try_reserve(nested_count) !! ()
+                loop tok in old_tables.literals[old_row].string_parts[pi].tokens {
                     text: chunk_remap_name(tok.text, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
-                    decoded: chunk_remap_name(tok.decoded, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
+                    decoded: if tok.decoded.id == tok.text.id { text } else { chunk_remap_name(tok.decoded, old_tables, ^new_tables.names, ^name_map, ^local_to_old) }
                     lit: if tok.literal >= 0 { chunk_remap_literal(tok.literal, old_tables, ^new_tables, ^name_map, ^local_to_old) } else { tok.literal }
                     nested.push(lexer.Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
                 }
             }
-            parts.push(lexer.StringPart{kind: part.kind, span: part.span, text: chunk_remap_name(part.text, old_tables, ^new_tables.names, ^name_map, ^local_to_old), byte: part.byte, tokens: ^^nested})
+            part_text: chunk_remap_name(old_tables.literals[old_row].string_parts[pi].text, old_tables, ^new_tables.names, ^name_map, ^local_to_old)
+            parts.push(lexer.StringPart{kind: old_tables.literals[old_row].string_parts[pi].kind, span: old_tables.literals[old_row].string_parts[pi].span, text: part_text, byte: old_tables.literals[old_row].string_parts[pi].byte, tokens: ^^nested})
         }
     }
-    new_tables.literals.push(lexer.TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: suffix, interpolations: literal.interpolations, string_parts: ^^parts, head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
+    new_tables.literals.push(lexer.TokenLiteral{integer: old_tables.literals[old_row].integer.copy(), decimal: old_tables.literals[old_row].decimal.copy(), suffix: suffix, interpolations: old_tables.literals[old_row].interpolations, string_parts: ^^parts, head: head, head_decoded: head_decoded, deferred: old_tables.literals[old_row].deferred.copy(), escapes: old_tables.literals[old_row].escapes.copy()})
     new_tables.literals.len() - 1
 }
 
@@ -1079,8 +1109,7 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
     #Raw("0 <= index < count == tokens.len(), total_names == ident_seen.len(), and token.literal < tables.literals.len() when >= 0") {
         #Unchecked(bounds) {
             loop index in 0..<count {
-                token: tokens[index]
-                kind: token.kind
+                kind: tokens[index].kind
                 if {
                     depth > 0 -> {
                         if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LPAREN { depth += 1 }
@@ -1092,20 +1121,21 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
                 }
                 if {
                     kind == lexer.TOKEN_IDENT -> {
-                        id: names.name_index(token.decoded)
-                        local_id: if no_global { id } else { names.name_index(tokens_mod.token_local_name(tables, token.decoded)) }
+                        decoded: tokens[index].decoded
+                        id: names.name_index(decoded)
+                        local_id: if no_global { id } else { names.name_index(tokens_mod.token_local_name(tables, decoded)) }
                         if local_id >= 0 && local_id < total_names && !ident_seen[local_id] {
-                            if !has_spans || !inside_import_span(indexed_spans, token.span) {
+                            if !has_spans || !inside_import_span(indexed_spans, tokens[index].span) {
                                 ident_seen[local_id] = true
                             }
                         }
-                        if has_debug_name && !has_debug_call && token.decoded == debug_name && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+                        if has_debug_name && !has_debug_call && decoded == debug_name && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
                             has_debug_call = true
                         }
                         if index > 0 && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_DOT {
                             before: tokens[index - 1].kind
                             if before == lexer.TOKEN_HASH || (depth == 1 && (before == lexer.TOKEN_LBRACKET || before == lexer.TOKEN_COMMA)) {
-                                name: lexer.token_decoded(tables, token)
+                                name: lexer.token_decoded(tables, tokens[index])
                                 if !marker_qualifiers.contains(name) { marker_qualifiers.push(name) }
                             }
                         }
@@ -1137,7 +1167,7 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
                     kind == lexer.TOKEN_RPAREN -> {
                         if opens.len() > 0 {
                             slot: opens.pop() ?? -1
-                            if slot >= 0 { closes[slot].close_end = token.span.end }
+                            if slot >= 0 { closes[slot].close_end = tokens[index].span.end }
                         }
                     }
                     !low_level && kind == lexer.TOKEN_STAR -> {
@@ -1150,8 +1180,8 @@ priv chunk_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
                             }
                         }
                     }
-                    (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && token.literal >= 0 && tables.literals[token.literal].interpolations > 0 -> {
-                        loop part in tables.literals[token.literal].string_parts {
+                    (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && tokens[index].literal >= 0 && tables.literals[tokens[index].literal].interpolations > 0 -> {
+                        loop part in tables.literals[tokens[index].literal].string_parts {
                             if part.kind == lexer.STRING_PART_INTERPOLATION {
                                 collect_call_closes(part.tokens, tables, ^closes)
                                 chunk_scan_interp_idents(part.tokens, tables, indexed_spans, has_spans, ^ident_seen)
@@ -1211,7 +1241,10 @@ parse_slot_part: fn(marker_scopes: [shared.MarkerScope2], source_end: Int, allow
     data: ^^input
     chunk_tokens: if chunk < chosen_by_chunk.len() && chosen_by_chunk[chunk].len() > 0 { shared.colon_insert_module_heads(^^data.tokens, chosen_by_chunk[chunk]) } else { ^^data.tokens }
     word_ids: shared.word_ids_for(data.tables)
-    ^state: shared.State{tokens: ^^chunk_tokens, tables: [lexer.TokenTables]{^^data.tables}, position: 0, diagnostics: [foundation.Diagnostic]{}, source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: ^^data.line_starts, sources: [[U8]]{^^data.source}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids}
+    has_paste: data.tables.has_paste
+    has_fences: data.tables.has_fences
+    ^state: shared.State{tokens: ^^chunk_tokens, tables: [lexer.TokenTables]{^^data.tables}, position: 0, diagnostics: [foundation.Diagnostic]{}, source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: ^^data.line_starts, sources: [[U8]]{^^data.source}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids, has_paste: has_paste, has_fences: has_fences}
+    reserve_state_ast(^state.ast[0], state.tokens.len())
     if marker_scopes.len() > 0 { state.marker_scopes = marker_scopes.copy() }
     program: parse_program(^state)
     post: chunk_post_scan(state.tokens, state.tables[0], state.sources[0], state.source_offset, program.imports, program.items)
@@ -1363,15 +1396,15 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], base_tables: ^lexer.To
         ^declared_modules: [String]{}
         ^declared_others: [String]{}
         loop chunk in 0..<chunk_count {
-            data: ready[chunk_count - 1 - chunk]
-            loop id in data.colon.declared_modules {
-                declared_modules.push(lexer.token_name_text(data.tables, names.Name{id: U32{id}}))
+            at: chunk_count - 1 - chunk
+            loop id in ready[at].colon.declared_modules {
+                declared_modules.push(lexer.token_name_text(ready[at].tables, names.Name{id: U32{id}}))
             }
-            loop id in data.colon.declared_others {
-                declared_others.push(lexer.token_name_text(data.tables, names.Name{id: U32{id}}))
+            loop id in ready[at].colon.declared_others {
+                declared_others.push(lexer.token_name_text(ready[at].tables, names.Name{id: U32{id}}))
             }
-            loop cand in data.colon.candidates {
-                named_candidates.push(shared.ColonNamedCandidate{chunk: chunk, head: cand.head, name: lexer.token_name_text(data.tables, names.Name{id: U32{cand.name}}), target: lexer.token_name_text(data.tables, names.Name{id: U32{cand.target}}), typed: cand.typed, snake: cand.snake})
+            loop cand in ready[at].colon.candidates {
+                named_candidates.push(shared.ColonNamedCandidate{chunk: chunk, head: cand.head, name: lexer.token_name_text(ready[at].tables, names.Name{id: U32{cand.name}}), target: lexer.token_name_text(ready[at].tables, names.Name{id: U32{cand.target}}), typed: cand.typed, snake: cand.snake})
             }
         }
         chosen_by_chunk = shared.colon_resolve_named_instances(chunk_count, named_candidates, declared_modules, declared_others)
@@ -1428,15 +1461,10 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], base_tables: ^lexer.To
                 if final_count > local_base {
                     chunk_remap.try_reserve(final_count - local_base) !! ()
                     if base_tables.global_mask == 0 {
-                        loop local_id in local_base..<final_count {
-                            text: outputs[index].tables[0].names.texts[local_id]
-                            hash: outputs[index].tables[0].names.hashes[local_id]
-                            chunk_remap.push(if text.is_empty() { names.name_empty() } else { names.name_intern_hashed(^base_tables.names, text, hash) })
-                        }
+                        chunk_remap.extend(names.name_table_merge(^base_tables.names, outputs[index].tables[0].names, local_base))
                     } else {
                         loop local_id in local_base..<final_count {
-                            text: outputs[index].tables[0].names.texts[local_id]
-                            chunk_remap.push(tokens_mod.token_intern_name(^base_tables, text))
+                            chunk_remap.push(tokens_mod.token_intern_name(^base_tables, outputs[index].tables[0].names.texts[local_id]))
                         }
                     }
                 }
@@ -1454,33 +1482,32 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], base_tables: ^lexer.To
         remaps.push([names.Name]{})
         if outputs.len() > 1 && outputs[0].tables.len() > 0 {
             wk: names.NAME_WELL_KNOWN_COUNT
-            loop index in 1..<outputs.len() {
-                bases.push(wk)
-                ^chunk_remap: [names.Name]{}
-                if outputs[index].tables.len() > 0 {
-                    final_count: names.name_count(outputs[index].tables[0].names)
-                    if final_count > wk {
-                        chunk_remap.try_reserve(final_count - wk) !! ()
-                        if outputs[0].tables[0].global_mask == 0 {
-                            loop local_id in wk..<final_count {
-                                text: outputs[index].tables[0].names.texts[local_id]
-                                hash: outputs[index].tables[0].names.hashes[local_id]
-                                chunk_remap.push(if text.is_empty() { names.name_empty() } else { names.name_intern_hashed(^outputs[0].tables[0].names, text, hash) })
-                            }
-                        } else {
-                            loop local_id in wk..<final_count {
-                                text: outputs[index].tables[0].names.texts[local_id]
-                                chunk_remap.push(tokens_mod.token_intern_name(^outputs[0].tables[0], text))
+            if outputs[0].tables.pop() == .Val(popped_t0) {
+                ^t0: ^^popped_t0
+                loop index in 1..<outputs.len() {
+                    bases.push(wk)
+                    ^chunk_remap: [names.Name]{}
+                    if outputs[index].tables.len() > 0 {
+                        final_count: names.name_count(outputs[index].tables[0].names)
+                        if final_count > wk {
+                            if t0.global_mask == 0 {
+                                chunk_remap = names.name_table_merge(^t0.names, outputs[index].tables[0].names, wk)
+                            } else {
+                                chunk_remap.try_reserve(final_count - wk) !! ()
+                                loop local_id in wk..<final_count {
+                                    chunk_remap.push(tokens_mod.token_intern_name(^t0, outputs[index].tables[0].names.texts[local_id]))
+                                }
                             }
                         }
                     }
+                    if chunk_remap.len() > 0 && !chunk_remap_is_identity(wk, chunk_remap) {
+                        any_remap = true
+                        remaps.push(^^chunk_remap)
+                    } else {
+                        remaps.push([names.Name]{})
+                    }
                 }
-                if chunk_remap.len() > 0 && !chunk_remap_is_identity(wk, chunk_remap) {
-                    any_remap = true
-                    remaps.push(^^chunk_remap)
-                } else {
-                    remaps.push([names.Name]{})
-                }
+                outputs[0].tables.push(^^t0)
             }
         }
     }
@@ -1587,7 +1614,7 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], base_tables: ^lexer.To
     }
     program.debug_sites = ^^debug_sites
     program.tables.call_closes = ^^call_closes
-    ChunksOutcome{ok: true, fences: false, result: foundation.ParseResult{program: ^^program, diagnostics: ^^diagnostics, names: ^^parsed_names, late_name_base: late.base, late_names: late.names.copy()}}
+    ChunksOutcome{ok: true, fences: false, result: foundation.ParseResult{program: ^^program, diagnostics: ^^diagnostics, names: ^^parsed_names, late_name_base: late.base, late_names: ^^late.names}}
 }
 
 // The result of chunks that didn't join: no program, only the fenced
@@ -1936,11 +1963,31 @@ collect_marker_import_names: fn(tokens: [lexer.Token], tables: lexer.TokenTables
 }
 
 import_span_index: fn(spans: [foundation.Span]) -> [foundation.Span] {
+    if spans.len() == 0 { return [foundation.Span]{} }
+    ^already_sorted: true
+    loop idx in 1..<spans.len() {
+        if spans[idx].start < spans[idx - 1].start {
+            already_sorted = false
+            break
+        }
+    }
+    if already_sorted {
+        ^indexed: [foundation.Span]{}
+        indexed.try_reserve(spans.len()) !! ()
+        ^max_end: spans[0].end
+        loop span in spans {
+            if span.end > max_end { max_end = span.end }
+            indexed.push(foundation.Span{start: span.start, end: max_end})
+        }
+        return indexed
+    }
     ^order: [Int]{}
+    order.try_reserve(spans.len()) !! ()
     loop index in 0..<spans.len() { order.push(index) }
     ^width: 1
     loop width < order.len() {
         ^merged: [Int]{}
+        merged.try_reserve(order.len()) !! ()
         ^start: 0
         loop start < order.len() {
             middle: if start + width < order.len() { start + width } else { order.len() }
@@ -1965,6 +2012,7 @@ import_span_index: fn(spans: [foundation.Span]) -> [foundation.Span] {
         width *= 2
     }
     ^indexed: [foundation.Span]{}
+    indexed.try_reserve(order.len()) !! ()
     loop position in order {
         span: spans[position]
         // Prefix maximum ends preserve containment even for overlapping spans.
@@ -2030,11 +2078,68 @@ debug_trace_sites: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source: 
 }
 
 priv UnitPostScan: struct {
+    used_import_names: [String],
     debug_sites: [items_mod.DebugTraceSite],
     call_closes: [nodes.CallClose],
 }
 
-priv unit_debug_and_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source: [U8], source_offset: Int) -> UnitPostScan {
+// Single-pass post-parse scan over a unit's tokens, fusing `used_import_names`,
+// `debug_trace_sites`, and `call_closes` into one cache-resident sweep.
+priv unit_post_scan: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source: [U8], source_offset: Int, imports: [foundation.ImportDecl], program_items: [foundation.Item]) -> UnitPostScan {
+    ^candidates: [String]{}
+    ^used: [String]{}
+    ^import_spans: [foundation.Span]{}
+    import_roots(tables, imports, program_items, ^used, ^candidates, ^import_spans)
+    has_candidates: candidates.len() > 0
+    indexed_spans: if has_candidates { import_span_index(import_spans) } else { [foundation.Span]{} }
+    total_names: if has_candidates { names.name_count(tables.names) } else { 0 }
+    ^candidate_ids: [Bool]{}
+    ^used_ids: [Bool]{}
+    ^remaining_candidates: 0
+    ^marker_aliases: [String]{}
+    ^marker_spelling_ids: [Int]{}
+    ^marker_matched: [Bool]{}
+    if has_candidates {
+        candidate_ids.try_reserve(total_names) !! ()
+        used_ids.try_reserve(total_names) !! ()
+        loop _ in 0..<total_names {
+            candidate_ids.push(false)
+            used_ids.push(false)
+        }
+        loop name in used {
+            if names.name_find(tables.names, name) == .Val(found) { used_ids[names.name_index(found)] = true }
+        }
+        loop candidate in candidates {
+            if names.name_find(tables.names, candidate) == .Val(name) {
+                idx: names.name_index(name)
+                if !candidate_ids[idx] {
+                    candidate_ids[idx] = true
+                    if !used_ids[idx] { remaining_candidates += 1 }
+                }
+            }
+        }
+        loop candidate in candidates {
+            spelled: casing.sema_casing_marker_qualifier(candidate)
+            if spelled != candidate {
+                if names.name_find(tables.names, spelled) == .Val(found_spelled) {
+                    marker_aliases.push(candidate.copy())
+                    marker_spelling_ids.push(names.name_index(found_spelled))
+                    marker_matched.push(false)
+                }
+            }
+        }
+    }
+    has_markers: marker_aliases.len() > 0
+    needs_low_level: has_candidates && has_core_mem_import(tables, imports)
+    uninit_id: if needs_low_level { if lexer.token_find_name(tables, "uninit") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    ptr_id: if needs_low_level { if lexer.token_find_name(tables, "Ptr") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    asm_id: if needs_low_level { if lexer.token_find_name(tables, "asm") == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    ffi_id: if needs_low_level { if lexer.token_find_name(tables, marker_names.MARKER_FFI) == .Val(id) { names.name_index(id) } else { -1 } } else { -1 }
+    has_asm_ffi: asm_id >= 0 && ffi_id >= 0
+    has_ll_idents: uninit_id >= 0 || ptr_id >= 0 || has_asm_ffi
+    ^low_level: false
+    ^depth: 0
+    no_global: tables.global_mask == 0
     ^debug_sites: [items_mod.DebugTraceSite]{}
     debug_opt: if source.len() > 0 { lexer.token_find_name(tables, "debug") } else { None }
     has_debug_name: debug_opt != None
@@ -2045,12 +2150,65 @@ priv unit_debug_and_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTa
     if count >= 32 { closes.try_reserve((count >> 4) + 8) !! () }
     ^opens: [Int]{}
     opens.try_reserve(16) !! ()
-    #Raw("0 <= index < count == tokens.len(), name/slot indices come from valid tokens/closes pushes") {
+    #Raw("0 <= index < count == tokens.len(), total_names == candidate_ids.len() == used_ids.len(), and name/slot indices come from valid tokens/closes pushes") {
         #Unchecked(bounds) {
             loop index in 0..<count {
-                token: tokens[index]
-                kind: token.kind
-                if kind == lexer.TOKEN_LPAREN {
+                kind: tokens[index].kind
+                if has_markers {
+                    if {
+                        depth > 0 -> {
+                            if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LPAREN { depth += 1 }
+                            if kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RPAREN { depth -= 1 }
+                        }
+                        kind == lexer.TOKEN_LBRACKET && index > 0 && tokens[index - 1].kind == lexer.TOKEN_HASH -> {
+                            depth = 1
+                        }
+                    }
+                }
+                if kind == lexer.TOKEN_IDENT {
+                    if has_debug_name && !has_debug_call && tokens[index].decoded == debug_name && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
+                        has_debug_call = true
+                    }
+                    if remaining_candidates > 0 || has_markers || (needs_low_level && !low_level && has_ll_idents) {
+                        decoded: tokens[index].decoded
+                        local_id: if no_global { names.name_index(decoded) } else { names.name_index(tokens_mod.token_local_name(tables, decoded)) }
+                        if remaining_candidates > 0 && local_id < total_names && candidate_ids[local_id] && !used_ids[local_id] {
+                            if !inside_import_span(indexed_spans, tokens[index].span) {
+                                used_ids[local_id] = true
+                                remaining_candidates -= 1
+                                used.push(lexer.token_decoded(tables, tokens[index]))
+                            }
+                        }
+                        if has_markers && index > 0 && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_DOT {
+                            before: tokens[index - 1].kind
+                            if before == lexer.TOKEN_HASH || (depth == 1 && (before == lexer.TOKEN_LBRACKET || before == lexer.TOKEN_COMMA)) {
+                                loop pos in 0..<marker_spelling_ids.len() {
+                                    if !marker_matched[pos] && marker_spelling_ids[pos] == local_id {
+                                        marker_matched[pos] = true
+                                        if names.name_find(tables.names, marker_aliases[pos]) == .Val(alias_name) {
+                                            alias_idx: names.name_index(alias_name)
+                                            if !used_ids[alias_idx] {
+                                                used_ids[alias_idx] = true
+                                                if candidate_ids[alias_idx] { remaining_candidates -= 1 }
+                                            }
+                                        }
+                                        if !used.contains(marker_aliases[pos]) {
+                                            used.push(marker_aliases[pos].copy())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if needs_low_level && !low_level && has_ll_idents {
+                            id: names.name_index(decoded)
+                            if id == uninit_id || id == ptr_id {
+                                low_level = true
+                            } else if has_asm_ffi && id == asm_id && index >= 2 && tokens[index - 1].kind == lexer.TOKEN_LPAREN && tokens[index - 2].kind == lexer.TOKEN_IDENT && names.name_index(tokens[index - 2].decoded) == ffi_id {
+                                low_level = true
+                            }
+                        }
+                    }
+                } else if kind == lexer.TOKEN_LPAREN {
                     if index > 0 {
                         prev_kind: tokens[index - 1].kind
                         if prev_kind != lexer.TOKEN_GT && prev_kind != lexer.TOKEN_SHR {
@@ -2068,18 +2226,26 @@ priv unit_debug_and_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTa
                 } else if kind == lexer.TOKEN_RPAREN {
                     if opens.len() > 0 {
                         slot: opens.pop() ?? -1
-                        if slot >= 0 { closes[slot].close_end = token.span.end }
+                        if slot >= 0 { closes[slot].close_end = tokens[index].span.end }
                     }
-                } else if kind == lexer.TOKEN_IDENT {
-                    if has_debug_name && !has_debug_call && token.decoded == debug_name && index + 1 < count && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
-                        has_debug_call = true
+                } else if needs_low_level && !low_level && kind == lexer.TOKEN_STAR {
+                    if index == 0 {
+                        low_level = true
+                    } else {
+                        before: tokens[index - 1].kind
+                        value_end: before == lexer.TOKEN_IDENT || before == lexer.TOKEN_RAW_STRING || before == lexer.TOKEN_STRING || before == lexer.TOKEN_INT || before == lexer.TOKEN_FLOAT || before == lexer.TOKEN_UNIT_NUMBER || before == lexer.TOKEN_CHAR || before == lexer.TOKEN_TRUE || before == lexer.TOKEN_FALSE || before == lexer.TOKEN_SELF || before == lexer.TOKEN_RPAREN || before == lexer.TOKEN_RBRACKET || before == lexer.TOKEN_RBRACE
+                        if !value_end { low_level = true }
                     }
-                } else if (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && token.literal >= 0 && tables.literals[token.literal].interpolations > 0 {
-                    loop part in tables.literals[token.literal].string_parts {
+                } else if (kind == lexer.TOKEN_STRING || kind == lexer.TOKEN_RAW_STRING) && tokens[index].literal >= 0 && tables.literals[tokens[index].literal].interpolations > 0 {
+                    loop part in tables.literals[tokens[index].literal].string_parts {
                         if part.kind == lexer.STRING_PART_INTERPOLATION {
                             collect_call_closes(part.tokens, tables, ^closes)
                             if has_debug_name {
                                 collect_debug_trace_sites_at(part.tokens, tables, debug_name, source, source_offset, ^debug_sites)
+                            }
+                            if has_candidates {
+                                collect_used_import_names(part.tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
+                                collect_selector_import_names(part.tokens, tables, candidate_ids, ^used_ids, ^used)
                             }
                         }
                     }
@@ -2100,7 +2266,11 @@ priv unit_debug_and_call_closes: fn(tokens: [lexer.Token], tables: lexer.TokenTa
     if has_debug_call {
         collect_debug_trace_sites_outer(tokens, debug_name, source, source_offset, ^debug_sites)
     }
-    UnitPostScan{debug_sites: ^^debug_sites, call_closes: ^^closes}
+    if low_level {
+        collect_core_mem_gate_names(tables, imports, ^used)
+    }
+    used.sort()
+    UnitPostScan{used_import_names: ^^used, debug_sites: ^^debug_sites, call_closes: ^^closes}
 }
 
 priv collect_debug_trace_sites_outer: fn(tokens: [lexer.Token], debug_name: names.Name, source: [U8], source_offset: Int, sites: ^[items_mod.DebugTraceSite]) {
@@ -2131,7 +2301,7 @@ priv collect_debug_trace_sites_outer: fn(tokens: [lexer.Token], debug_name: name
         start: tokens[open + 1].span.start
         end: tokens[last].span.end
         if start < source_offset || end <= start || tokens[close].span.end > limit { skip }
-        text: String.from_bytes(source.slice(start - source_offset, end - source_offset)) !! skip
+        text: String.from_bytes(source[(start - source_offset)..<(end - source_offset)]) !! skip
         grouped: debug_argument_compound(tokens, open + 1, last) && debug_call_tight_at(tokens, source, source_offset, index, close)
         sites.push(items_mod.DebugTraceSite{name_start: token.span.start, text: text, grouped: grouped})
     }
@@ -2199,7 +2369,7 @@ collect_debug_trace_sites_at: fn(tokens: [lexer.Token], tables: lexer.TokenTable
         start: tokens[open + 1].span.start
         end: tokens[last].span.end
         if start < source_offset || end <= start || tokens[close].span.end > limit { skip }
-        text: String.from_bytes(source.slice(start - source_offset, end - source_offset)) !! skip
+        text: String.from_bytes(source[(start - source_offset)..<(end - source_offset)]) !! skip
         grouped: debug_argument_compound(tokens, open + 1, last) && debug_call_tight_at(tokens, source, source_offset, index, close)
         sites.push(items_mod.DebugTraceSite{name_start: token.span.start, text: text, grouped: grouped})
     }
@@ -2382,14 +2552,17 @@ reserve_nodes: fn(tables: ^foundation.ASTTables, tokens: Int) {
     tables.pattern_tag.try_reserve(patterns) !! ()
     tables.pattern_a.try_reserve(patterns) !! ()
     tables.pattern_b.try_reserve(patterns) !! ()
-    tables.extra.try_reserve(tokens /% 2) !! ()
-    tables.ints.try_reserve(tokens /% 12) !! ()
+    tables.extra.try_reserve(tokens) !! ()
+    tables.ints.try_reserve(tokens /% 8) !! ()
     tables.list_expr.try_reserve(tokens /% 12) !! ()
     tables.list_stmt.try_reserve(statements) !! ()
     tables.list_call_arg.try_reserve(statements) !! ()
-    tables.list_type.try_reserve(tokens /% 24) !! ()
+    tables.list_type.try_reserve(tokens /% 12) !! ()
     tables.list_expr_field.try_reserve(tokens /% 12) !! ()
+    tables.list_enum_lit_arg.try_reserve(tokens /% 24) !! ()
+    tables.list_str_part.try_reserve(tokens /% 32) !! ()
     tables.list_switch_arm.try_reserve(patterns) !! ()
+    tables.typed_lit_bodies.try_reserve(tokens /% 12) !! ()
     tables.calls.try_reserve(tokens /% 16) !! ()
     tables.bindings.try_reserve(tokens /% 24) !! ()
 }
@@ -2397,7 +2570,13 @@ reserve_nodes: fn(tables: ^foundation.ASTTables, tokens: Int) {
 parse_program: fn(state: ^shared.State) -> foundation.Program {
     ^program: items_mod.ast_program()
     reserve_nodes(^state.ast[0], state.tokens.len())
-    if state.tokens.len() >= 64 { state.block_spans.try_reserve(state.tokens.len() /% 48) !! () }
+    if state.tokens.len() >= 64 {
+        state.block_spans.try_reserve(state.tokens.len() /% 48) !! ()
+        state.scratch_exprs.try_reserve(32) !! ()
+        state.scratch_stmts.try_reserve(64) !! ()
+        state.scratch_fields.try_reserve(32) !! ()
+        state.scratch_call_args.try_reserve(16) !! ()
+    }
     loop {
         shared.skip_semicolons(^state)
         head: shared.current2(^state)
@@ -2412,9 +2591,9 @@ parse_program: fn(state: ^shared.State) -> foundation.Program {
                 shared.add_error_code(^state, "E0063", at.span, "applied rules use `#`, not `@`", "`#` marks attributes, instructions, and properties; prefix `@` marks compile-time names and fact reads, while infix `@` stays a package-source separator", "replace the leading `@` with `#`")
                 shared.sync_top(^state)
             }
-            section_label_ahead(^state) -> report_section_label(^state)
-            file_head_site(^state) == .Val(site) -> parse_file_directive(^state, ^program, site)
-            shared.persist_binding_ahead(^state) -> {
+            head.kind == lexer.TOKEN_KW_PRIV && section_label_ahead(^state) -> report_section_label(^state)
+            head.kind == lexer.TOKEN_HASH && file_head_site(^state) == .Val(site) -> parse_file_directive(^state, ^program, site)
+            head.kind == lexer.TOKEN_HASH && shared.persist_binding_ahead(^state) -> {
                 errors_before: state.diagnostics.len()
                 item: shared.parse_persist_binding(^state)
                 if {
@@ -2423,7 +2602,7 @@ parse_program: fn(state: ^shared.State) -> foundation.Program {
                     else -> { shared.sync_top(^state) }
                 }
             }
-            marked_module_binding_ahead(^state) -> {
+            head.kind == lexer.TOKEN_HASH && marked_module_binding_ahead(^state) -> {
                 ^markers: [foundation.Marker]{}
                 loop shared.current_kind(^state) == lexer.TOKEN_HASH && !shared.aborting(^state) {
                     if shared.kind_at(^state, 1) == lexer.TOKEN_LBRACKET {
@@ -2573,8 +2752,8 @@ marked_module_binding_ahead: fn(state: ^shared.State) -> Bool {
     if shared.kind_at(^state, offset) != lexer.TOKEN_IDENT { return false }
     if shared.kind_at(^state, offset + 1) != lexer.TOKEN_COLON { return false }
     name: shared.lookahead(^state, offset)
-    bytes: shared.value2(state, name).bytes()
-    if bytes.len() == 0 || !((bytes[0] >= 97 && bytes[0] <= 122) || bytes[0] == 95) { return false }
+    fb: shared.decoded_first_byte(state, name)
+    if !((fb >= 97 && fb <= 122) || fb == 95) { return false }
     // Markers on lines of their own above a function or another item take
     // the item route, which attaches them the same way.
     if offset == head_end || (offset == head_end + 1 && shared.kind_at(^state, head_end) == lexer.TOKEN_CARET) {
@@ -2870,7 +3049,7 @@ report_grouped_target_conflict: fn(state: ^shared.State, marker: foundation.Mark
 // A `priv:` section label would let one line flip the visibility of
 // everything below it; E0415 rejects the label itself.
 section_label_ahead: fn(state: ^shared.State) -> Bool {
-    shared.kind_at(^state, 1) == lexer.TOKEN_COLON && shared.current_kind(^state) == lexer.TOKEN_KW_PRIV
+    shared.current_kind(^state) == lexer.TOKEN_KW_PRIV && shared.kind_at(^state, 1) == lexer.TOKEN_COLON
 }
 
 report_section_label: fn(state: ^shared.State) {
@@ -2908,6 +3087,8 @@ parse_config_default: fn(source: [U8]) -> lexer.Lexed? {
         if token.kind == lexer.TOKEN_SEMI && !tokens_mod.token_is_authored_semicolon(token) { skip }
         tokens.push(token)
     }
+    has_paste: lexed.tables.has_paste
+    has_fences: lexed.tables.has_fences
     ^state: State{
         tokens: ^^tokens,
         position: 0,
@@ -2919,6 +3100,8 @@ parse_config_default: fn(source: [U8]) -> lexer.Lexed? {
         pending_type_gt_span: foundation.Span{start: 0, end: 0},
         statement_start: -1,
         tables: [lexer.TokenTables]{^^lexed.tables},
+        has_paste: has_paste,
+        has_fences: has_fences,
     }
     ty: parse_type(^state, 0)
     if state.diagnostics.len() > 0 || current_kind(^state) != lexer.TOKEN_LBRACE { return None }
@@ -2998,14 +3181,18 @@ constant_name2: fn(name: String) -> Bool {
 // values `#package`, `#here` and `#caller` written as one word, which is no
 // marker path (`#here.Name`); sema decides where `#caller` is legal.
 site_value_ahead: fn(state: ^State) -> Bool {
-    word: value_at(^state, 1)
+    tok1: lookahead(^state, 1)
+    fb1: decoded_first_byte(state, tok1)
+    if fb1 != 98 && fb1 != 112 && fb1 != 104 && fb1 != 99 { return false }
+    if lookahead(^state, 0).span.end != tok1.span.start { return false }
+    word: value2(state, tok1)
     if word != "build" && word != "phase" && word != "program" && word != "package" && word != "here" && word != "caller" {
         return false
     }
-    if lookahead(^state, 0).span.end != lookahead(^state, 1).span.start { return false }
     if kind_at(^state, 2) == lexer.TOKEN_DOT && kind_at(^state, 3) == lexer.TOKEN_IDENT {
-        next: value_at(^state, 3)
-        if next != "" && next.bytes()[0] >= (U8{65}) && next.bytes()[0] <= (U8{90}) { return false }
+        tok3: lookahead(^state, 3)
+        fb3: decoded_first_byte(state, tok3)
+        if fb3 >= 65 && fb3 <= 90 { return false }
     }
     true
 }

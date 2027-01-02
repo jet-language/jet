@@ -577,4 +577,35 @@ check_reserved_import: fn(ast_names: names_mod.NameTable, declaration: foundatio
     }
     true
 }
+
+check_reserved_import_indexed: fn(lookup: ModuleLookupIndex, reserved_names: names_mod.NameTable, ast_names: names_mod.NameTable, declaration: foundation.ImportDecl, root_index: Int, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if declaration.kind == .Unqualified(_, _, _, _, _) { return true }
+    if core_import_module(ast_names, declaration) != None { return true }
+    ^mod_text: ""
+    ^is_mod: false
+    ^mod_span: declaration.span
+    if declaration.kind == .Module(name, span) {
+        mod_text = names_mod.ast_name_text(ast_names, name)
+        is_mod = true
+        mod_span = span
+        if mod_text == "board.sensor_v1" || mod_text == "board.virt_aarch64" { return true }
+    }
+    declared_dependency: is_mod && !mod_text.contains(".") && find_dependency_index_indexed(lookup, root_index, mod_text) >= 0
+    alias: names_mod.ast_name_text(ast_names, declaration.alias)
+    if names_mod.name_find(reserved_names, alias) != None {
+        same_as_dependency: declared_dependency && mod_text == alias
+        if !same_as_dependency {
+            diagnostics.push(diagnostic2("E1002", declaration.alias_span, "`{alias}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "rename the module, or import it as `other_name: …`"))
+            return false
+        }
+    }
+    if !declared_dependency && is_mod {
+        root: if mod_text.split_once(".") == .Val(parts) { parts.before } else { mod_text.copy() }
+        if names_mod.name_find(reserved_names, root) != None {
+            diagnostics.push(diagnostic2("E1002", mod_span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
+            return false
+        }
+    }
+    true
+}
 }

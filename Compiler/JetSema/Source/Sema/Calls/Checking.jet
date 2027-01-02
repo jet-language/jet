@@ -34,6 +34,8 @@ use {
 // to refuse it for the `.copy()` it needs (sema_copy_site_refuse_window_take).
 CallWindowForm: struct {
     ty: foundation.TypeID,
+    element: foundation.TypeID,
+    expect_view: Bool,
     on_own: Bool,
 }
 
@@ -48,32 +50,56 @@ call_window_form: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     if required_kind == .List {
         if !named && !(read && kind == .Slice && shared3.expression_is_place(tables, own, argument.expr)) { return None }
         element: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, required)
+        // Named/field arguments are checked on their own and matched structurally
+        // without interning a speculative `View<element>` type in `type_delta`.
+        if named {
+            return Val(CallWindowForm{ty: foundation.type_none(), element: element, expect_view: true, on_own: true})
+        }
         window: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "View", args: [foundation.TypeID]{element}})
-        return Val(CallWindowForm{ty: window, on_own: named})
+        return Val(CallWindowForm{ty: window, element: element, expect_view: true, on_own: false})
     }
     if required_kind != .Apply || !read || !named || !shared3.lends_view(program.registration_graph.interner, type_delta, required) {
         return None
     }
     element: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, required, 0)
-    Val(CallWindowForm{ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}), on_own: true})
+    Val(CallWindowForm{ty: foundation.type_none(), element: element, expect_view: false, on_own: true})
 }
 
 // Whether `offered` is the window form `form` names.
 call_window_fits: fn(type_delta: ^[foundation.InternerDelta], form: CallWindowForm?, offered: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
     if form == .Val(window) {
+        offered_kind: foundation.types_kind(program.registration_graph.interner, type_delta, offered)
+        if window.expect_view {
+            if offered_kind == .List { return false }
+            resolved: shared3.call_resolved_type(^type_delta, offered, environment, program)
+            if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) != .Apply || foundation.types_child_count(program.registration_graph.interner, type_delta, resolved) != 1 || !shared3.ownership_head_is(program.registration_graph.interner, type_delta, resolved, "View") {
+                return false
+            }
+            return shared3.call_identity_equal(program.registration_graph.interner, type_delta, window.element, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, resolved, 0))
+        }
+        if offered_kind == .Apply && shared3.ownership_head_is(program.registration_graph.interner, type_delta, offered, "View") { return false }
         resolved: shared3.call_resolved_type(^type_delta, offered, environment, program)
-        return shared3.call_identity_equal(program.registration_graph.interner, type_delta, window.ty, resolved)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) != .List { return false }
+        return shared3.call_identity_equal(program.registration_graph.interner, type_delta, window.element, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved))
     }
     false
 }
 
 // An argument a window form checked on its own: kept when it is that form,
 // else it meets the parameter's type as any argument does.
-call_window_argument: fn(type_delta: ^[foundation.InternerDelta], checked: ^^shared3.TExpr?, form: CallWindowForm?, required: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
+call_window_argument: fn(type_delta: ^[foundation.InternerDelta], checked: ^^shared3.TExpr?, form: CallWindowForm?, required: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic], matched_window: ^Bool) -> shared3.TExpr? {
     value: ^^checked ?? return None
     on_own: if form == .Val(window) { window.on_own } else { false }
-    if !on_own || call_window_fits(^type_delta, form, value.ty, environment, program) { return Val(^^value) }
+    if !on_own { return Val(^^value) }
+    if call_window_fits(^type_delta, form, value.ty, environment, program) {
+        matched_window = true
+        return Val(^^value)
+    }
     shared3.expr_expected_owned(^type_delta, ^^value, required, environment, program, ^diagnostics)
+}
+
+priv call_type_is_primitive_leaf: fn(kind: foundation.TypeKind) -> Bool {
+    kind == .Int || kind == .Float || kind == .Bool || kind == .String || kind == .Char || kind == .Never || kind == .IntN || kind == .Float32 || kind == .InlineRange || kind == .Measure || kind == .TraitObject
 }
 
 call_box_as_resolved_trait: fn(type_delta: ^[foundation.InternerDelta], required_resolved: foundation.TypeID, offered: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID {
@@ -93,8 +119,8 @@ call_default_ref_equal: fn(left: foundation.FunctionDefaultRef, right: foundatio
 }
 
 call_default_value: fn(reference: foundation.FunctionDefaultRef, defaults: [shared3.CallDefaultValue]) -> shared3.CallDefaultValue? {
-    loop candidate in defaults {
-        if call_default_ref_equal(reference, candidate.reference) { return Val(candidate.copy()) }
+    loop ci in 0..<defaults.len() {
+        if call_default_ref_equal(reference, defaults[ci].reference) { return Val(defaults[ci].copy()) }
     }
     None
 }
@@ -164,15 +190,17 @@ priv call_return_view_collect_source: fn(ast_names: names_mod.NameTable, tables:
         }
         temporaries.push(temporary)
     }
-    loop source_place in source_places {
-        ^place: shared3.ownership_append_view_source_projections(source_place, remaining, span)
-        place.lent_by = shared3.ownership_reborrow_parent(ast_names, tables, check.tables_own, check.state, projected_expr, source_place, foundation.AccessConvention.Read, check.scopes)
-        duplicate: loop existing in places {
-            if call_view_place_equal(existing, place) {
-                break true
+    loop si in 0..<source_places.len() {
+        ^place: shared3.ownership_append_view_source_projections(source_places[si], remaining, span)
+        place.lent_by = shared3.ownership_reborrow_parent(ast_names, tables, check.tables_own, check.state, projected_expr, source_places[si], foundation.AccessConvention.Read, check.scopes)
+        ^duplicate: false
+        loop ei in 0..<places.len() {
+            if call_view_place_equal(places[ei], place) {
+                duplicate = true
+                break
             }
-        } ?? false
-        if !duplicate { places.push(place) }
+        }
+        if !duplicate { places.push(^^place) }
     }
 }
 
@@ -181,8 +209,9 @@ call_static_text_literal: fn(tables: foundation.ASTTables, own: foundation.ASTTa
     if foundation.ast_over_expr_kind(tables, own, expression) == {
         .Paren -> return call_static_text_literal(tables, own, foundation.ast_over_expr_paren(tables, own, expression).value)
         .Str -> {
-            loop part in foundation.ast_over_expr_str(tables, own, expression).parts {
-                if part == .Interp(_, _) { return false }
+            str_view: foundation.ast_over_expr_str(tables, own, expression)
+            loop pi in 0..<str_view.parts.len() {
+                if str_view.parts[pi] == .Interp(_, _) { return false }
             }
             return true
         }
@@ -194,10 +223,9 @@ call_static_text_literal: fn(tables: foundation.ASTTables, own: foundation.ASTTa
 // none; sema_registration_function_body reads it from the row's item. The
 // check of module `reader` rests on it, so its file is noted.
 call_registered_function_body: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, function: shared3.RegistrationFunction, reader: names_mod.ModuleID) -> [foundation.StmtNode] {
-    graph: program.registration_graph
-    if shared3.registration_module_index2(graph, function.symbol.module_identity) == .Val(owner_row) {
-        shared3.place_note_body(graph, ^type_delta, owner_row, reader)
-        return shared3.registration_function_body(graph.modules[owner_row], function)
+    if shared3.registration_module_index2(program.registration_graph, function.symbol.module_identity) == .Val(owner_row) {
+        shared3.place_note_body(program.registration_graph, ^type_delta, owner_row, reader)
+        return shared3.registration_function_body(program.registration_graph.modules[owner_row], function)
     }
     function.declaration.body.copy()
 }
@@ -259,7 +287,7 @@ call_c_callback_context_read: fn(type_delta: ^[foundation.InternerDelta], enviro
         name: ident_view.name
         ^_: names_mod.name_intern(^visited, shared3.name_text2(program, check.context, name))
         function: find_function(program, environment, check, shared3.name_text2(program, check.context, name)) ?? return None
-        loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<function.declaration.params.len() { inner.push(shared3.name_text2(program, check.context, function.declaration.params[pi].name)) }
         body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
@@ -273,7 +301,7 @@ call_c_callback_context_read: fn(type_delta: ^[foundation.InternerDelta], enviro
     } else if foundation.ast_over_expr_kind(environment_tables, check.tables_own, argument) == .Lambda {
         lambda_view: foundation.ast_over_expr_lambda(environment_tables, check.tables_own, argument)
         lambda: lambda_view.lambda
-        loop parameter in lambda.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<lambda.params.len() { inner.push(shared3.name_text2(program, check.context, lambda.params[pi].name)) }
         if lambda.body == {
             .Expr(value) -> {
                 ^visit_exprs_641: [foundation.ExprNode]{}
@@ -296,26 +324,27 @@ call_c_callback_context_read: fn(type_delta: ^[foundation.InternerDelta], enviro
 }
 
 call_context_read_in_sites: fn(type_delta: ^[foundation.InternerDelta], reads: [CallContextReadSite], inner: [String], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> String? {
-    loop read in reads {
-        if inner.contains(read.root) { skip }
-        if shared3.scope_resolve_index(check.scopes, read.root) == .Val(found) {
+    loop ri in 0..<reads.len() {
+        if inner.contains(reads[ri].root) { skip }
+        if shared3.scope_resolve_index(check.scopes, reads[ri].root) == .Val(found) {
             if check.scopes.bindings[found].symbol.kind != types.SymbolKind.Import { skip }
-            imported: shared3.call_core_import_target(environment, program, read.root) ?? skip
-            if imported.module_name == "core.context" { return Val(read.member.copy()) }
-        } else if read.root == "context" && shared3.expression_type_symbol(^type_delta, ^check.scopes, environment, program, read.root) == None {
-            return Val(read.member.copy())
+            imported: shared3.call_core_import_target(environment, program, reads[ri].root) ?? skip
+            if imported.module_name == "core.context" { return Val(reads[ri].member.copy()) }
+        } else if reads[ri].root == "context" && shared3.expression_type_symbol(^type_delta, ^check.scopes, environment, program, reads[ri].root) == None {
+            return Val(reads[ri].member.copy())
         }
     }
     None
 }
 
 call_c_callback_context_in_callees: fn(type_delta: ^[foundation.InternerDelta], environment_tables: foundation.ASTTables, callees: [String], visited: ^names_mod.NameTable, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> String? {
-    loop callee_name in callees {
+    loop ci in 0..<callees.len() {
+        callee_name: callees[ci]
         if names_mod.name_find(visited, callee_name) != None { skip }
         ^_: names_mod.name_intern(^visited, callee_name)
         function: find_function(program, environment, check, callee_name) ?? skip
         ^inner: [String]{}
-        loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<function.declaration.params.len() { inner.push(shared3.name_text2(program, check.context, function.declaration.params[pi].name)) }
         ^reads: [CallContextReadSite]{}
         ^nested: [String]{}
         body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
@@ -391,7 +420,7 @@ call_c_callback_storage_touch: fn(type_delta: ^[foundation.InternerDelta], envir
         name: ident_view.name
         ^_: names_mod.name_intern(^visited, shared3.name_text2(program, check.context, name))
         function: find_function(program, environment, check, shared3.name_text2(program, check.context, name)) ?? return None
-        loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<function.declaration.params.len() { inner.push(shared3.name_text2(program, check.context, function.declaration.params[pi].name)) }
         body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
@@ -405,7 +434,7 @@ call_c_callback_storage_touch: fn(type_delta: ^[foundation.InternerDelta], envir
     } else if foundation.ast_over_expr_kind(environment_tables, check.tables_own, argument) == .Lambda {
         lambda_view: foundation.ast_over_expr_lambda(environment_tables, check.tables_own, argument)
         lambda: lambda_view.lambda
-        loop parameter in lambda.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<lambda.params.len() { inner.push(shared3.name_text2(program, check.context, lambda.params[pi].name)) }
         if lambda.body == {
             .Expr(value) -> {
                 ^visit_exprs_767: [foundation.ExprNode]{}
@@ -444,24 +473,24 @@ call_note_ident_or_call: fn(ast_names: names_mod.NameTable, tables: foundation.A
 }
 
 call_storage_binding_in_names: fn(names: [String], inner: [String], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> String? {
-    loop name in names {
-        if inner.contains(name) { skip }
-        index: shared3.scope_resolve_index(check.scopes, name) ?? skip
-        binding: check.scopes.bindings[index]
-        if binding.symbol.kind == types.SymbolKind.Constant && shared3.scope_module_storage_binding(environment, program, binding.symbol) != None {
-            return Val(name.copy())
+    loop ni in 0..<names.len() {
+        if inner.contains(names[ni]) { skip }
+        index: shared3.scope_resolve_index(check.scopes, names[ni]) ?? skip
+        if check.scopes.bindings[index].symbol.kind == types.SymbolKind.Constant && shared3.scope_module_storage_binding(environment, program, check.scopes.bindings[index].symbol) != None {
+            return Val(names[ni].copy())
         }
     }
     None
 }
 
 call_c_callback_storage_in_callees: fn(type_delta: ^[foundation.InternerDelta], environment_tables: foundation.ASTTables, callees: [String], visited: ^names_mod.NameTable, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> String? {
-    loop callee_name in callees {
+    loop ci in 0..<callees.len() {
+        callee_name: callees[ci]
         if names_mod.name_find(visited, callee_name) != None { skip }
         ^_: names_mod.name_intern(^visited, callee_name)
         function: find_function(program, environment, check, callee_name) ?? skip
         ^inner: [String]{}
-        loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
+        loop pi in 0..<function.declaration.params.len() { inner.push(shared3.name_text2(program, check.context, function.declaration.params[pi].name)) }
         ^names: [String]{}
         ^nested: [String]{}
         body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
@@ -493,7 +522,7 @@ call_c_callback_storage_error: fn(ast_names: names_mod.NameTable, tables: founda
 // parameters and bindings, may be a local of the enclosing function or a
 // changeable module storage binding.
 call_lambda_captures_local: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, lambda: foundation.Lambda, scopes: shared3.ScopeTable) -> Bool {
-    ^inner: ([loop parameter in lambda.params { foundation.ast_over_name_text(program.registration_graph.interner.names, own, parameter.name) }])
+    ^inner: ([loop pi in 0..<lambda.params.len() { foundation.ast_over_name_text(program.registration_graph.interner.names, own, lambda.params[pi].name) }])
     ^names: [String]{}
     if lambda.body == {
         .Expr(value) -> {
@@ -533,9 +562,9 @@ call_lambda_captures_local: fn(type_delta: ^[foundation.InternerDelta], tables: 
             }
         }
     }
-    loop name in names {
-        if inner.contains(name) { skip }
-        index: shared3.scope_resolve_index(scopes, name) ?? skip
+    loop ni in 0..<names.len() {
+        if inner.contains(names[ni]) { skip }
+        index: shared3.scope_resolve_index(scopes, names[ni]) ?? skip
         kind: scopes.bindings[index].symbol.kind
         if kind == types.SymbolKind.Local || kind == types.SymbolKind.Parameter { return true }
         if kind == types.SymbolKind.Constant && shared3.scope_module_storage_binding(environment, program, scopes.bindings[index].symbol) != None {
@@ -613,8 +642,8 @@ call_foreign_thread_safe_expr: fn(tables: foundation.ASTTables, own: foundation.
         .CompareChain -> {
             compare_chain_view: foundation.ast_over_expr_compare_chain(tables, own, expression)
             operands: compare_chain_view.operands
-            loop operand in operands {
-                if !call_foreign_thread_safe_expr(tables, own, operand) { return false }
+            loop oi in 0..<operands.len() {
+                if !call_foreign_thread_safe_expr(tables, own, operands[oi]) { return false }
             }
             true
         }
@@ -663,11 +692,11 @@ call_note_route_implicit_takes: fn(type_delta: ^[foundation.InternerDelta], tabl
         target: shared3.ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, values[index].ty, required, environment, program, check.context.generic_params, check.scopes) ?? skip
         if types.symbol_is_none(target) { skip }
         ^twice: false
-        loop reference in check.context.name_references {
-            if reference.symbol.id != target { skip }
+        loop ri in 0..<check.context.name_references.len() {
+            if check.context.name_references[ri].symbol.id != target { skip }
             loop other in index + 1..<args.len() {
                 other_span: overlay.ast_over_expr_span(tables, check.tables_own, args[other].expr)
-                if reference.span.start >= other_span.start && reference.span.end <= other_span.end {
+                if check.context.name_references[ri].span.start >= other_span.start && check.context.name_references[ri].span.end <= other_span.end {
                     twice = true
                 }
             }
@@ -686,8 +715,8 @@ call_literal_has_nul: fn(ast_names: names_mod.NameTable, context: shared3.CheckC
         // Valid UTF-8: NUL is one ASCII byte, so the lossy decode keeps every byte.
         nul: String.from_bytes_lossy([U8{0}])
         ^found: false
-        loop part in parts {
-            if part == {
+        loop pi in 0..<parts.len() {
+            if parts[pi] == {
                 .Lit(text) -> {
                     if shared3.check_name_text(ast_names, context, text).contains(nul) { found = true }
                 }
@@ -764,8 +793,8 @@ crypto_known_length: fn(type_table: foundation.Interner, type_delta: [foundation
     if foundation.ast_over_expr_kind(tables, own, value) == .ListLit {
         list_lit_view: foundation.ast_over_expr_list_lit(tables, own, value)
         elements: list_lit_view.elements
-        loop element in elements {
-            if foundation.ast_over_expr_kind(tables, own, element) == .Spread { return None }
+        loop ei in 0..<elements.len() {
+            if foundation.ast_over_expr_kind(tables, own, elements[ei]) == .Spread { return None }
         }
         return Val(elements.len())
     }
@@ -806,21 +835,21 @@ call_crypto_misuse: fn(type_table: foundation.Interner, type_delta: [foundation.
     ^iterations: Int?{None}
     ^memory_span: foundation.Span?{None}
     ^refused: false
-    loop bound in bounds {
-        index: crypto_argument_index(params, slots, bound.parameter) ?? skip
-        known: if bound.bytes { crypto_known_length(type_table, type_delta, tables, check.tables_own, args[index].expr, rows[index].value.ty) } else { call_compute_literal_int(tables, check.tables_own, args[index].expr) }
+    loop bi in 0..<bounds.len() {
+        index: crypto_argument_index(params, slots, bounds[bi].parameter) ?? skip
+        known: if bounds[bi].bytes { crypto_known_length(type_table, type_delta, tables, check.tables_own, args[index].expr, rows[index].value.ty) } else { call_compute_literal_int(tables, check.tables_own, args[index].expr) }
         actual: known ?? skip
-        if bound.parameter == "memory_kib" {
+        if bounds[bi].parameter == "memory_kib" {
             memory = Val(actual)
             memory_span = Val(overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr))
         }
-        if bound.parameter == "iterations" { iterations = Val(actual) }
-        ^expected: "at least {bound.low}"
-        if bound.high == .Val(high) {
-            if actual >= bound.low && actual <= high { skip }
-            expected = if bound.low == high { "exactly {high}" } else { "{bound.low}..{high}" }
-        } else if actual >= bound.low { skip }
-        check.diagnostics.push(crypto_misuse(operation, bound, expected, actual, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
+        if bounds[bi].parameter == "iterations" { iterations = Val(actual) }
+        ^expected: "at least {bounds[bi].low}"
+        if bounds[bi].high == .Val(high) {
+            if actual >= bounds[bi].low && actual <= high { skip }
+            expected = if bounds[bi].low == high { "exactly {high}" } else { "{bounds[bi].low}..{high}" }
+        } else if actual >= bounds[bi].low { skip }
+        check.diagnostics.push(crypto_misuse(operation, bounds[bi], expected, actual, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
         refused = true
     }
     if refused || callee != "core.crypto.expert.argon2id" {
@@ -907,10 +936,9 @@ call_argument_fix_hint: fn(type_table: foundation.Interner, type_delta: [foundat
 // (sema_type_bare_generic_names); an argument's mismatch against it is that
 // same error again (#6294).
 call_parameter_type_undeclared: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
-    generic_names: [loop param in environment.generic_params { param.name.copy() }]
-    graph: program.registration_graph
-    caller: shared3.scope_caller_row(environment, graph)
-    shared3.type_names_undeclared(^type_delta, graph, caller, required, generic_names) || shared3.type_names_bare_generic(^type_delta, graph, caller, required, generic_names)
+    generic_names: if environment.generic_params.len() > 0 { [loop pi in 0..<environment.generic_params.len() { environment.generic_params[pi].name.copy() }] } else { [String]{} }
+    caller: shared3.scope_caller_row(environment, program.registration_graph)
+    shared3.type_names_undeclared(^type_delta, program.registration_graph, caller, required, generic_names) || shared3.type_names_bare_generic(^type_delta, program.registration_graph, caller, required, generic_names)
 }
 
 // Drops the generic E0108 the argument's own check reported against an
@@ -996,9 +1024,9 @@ call_enter_binder_refs: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     span: foundation.Span{start: parser.jfmt_expr_start(tables, own, default_expr), end: overlay.ast_over_expr_span(tables, own, default_expr).end}
     owner: shared3.scope_function_owner_key(scopes)
     ^_: shared3.scope_enter(^scopes, ^state, owner)
-    ids: [loop reference in refs {
-        ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, reference.ty)
-        symbol: shared3.call_binder_ref_symbol(type_delta, environment, program, ^context, owner, site, reference.slot, shared3.name_text2(program, context, reference.name), ty_id, span)
+    ids: [loop ri in 0..<refs.len() {
+        ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, refs[ri].ty)
+        symbol: shared3.call_binder_ref_symbol(type_delta, environment, program, ^context, owner, site, refs[ri].slot, shared3.name_text2(program, context, refs[ri].name), ty_id, span)
         ^_: shared3.scope_declare_local(^scopes, symbol, shared3.symbol_key3(program, context, symbol.id), false, foundation.AccessConvention.Read, None, false)
         symbol.id.copy()
     }]
@@ -1046,10 +1074,11 @@ call_run_default: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     ^prepared_values: [foundation.TComptimeValue]{}
     ^prepared_sources: [shared3.RuleFunctionSource?]{}
     ^missing_slot: false
-    loop (ref_index, reference) in argument.flags.binder_refs {
+    loop ref_index in 0..<argument.flags.binder_refs.len() {
+        ref_slot: argument.flags.binder_refs[ref_index].slot
         ^slot_found: false
         loop value_index in 0..<rows.len() {
-            if slots[value_index] != reference.slot { skip }
+            if slots[value_index] != ref_slot { skip }
             slot_found = true
             ^known_opt: shared3.expr_comptime_value(rows[value_index].value, check.context)
             if known_opt == None { known_opt = shared3.fact_constant_path_value(rows[value_index].value, check.context) }
@@ -1059,7 +1088,7 @@ call_run_default: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
                 prepared_sources.push(None)
                 break
             }
-            if call_run_default_function(^type_delta, tables, rows[value_index].value.ty, reference.slot, args, binding, program, environment, ^check) == .Val(fn_info) {
+            if call_run_default_function(^type_delta, tables, rows[value_index].value.ty, ref_slot, args, binding, program, environment, ^check) == .Val(fn_info) {
                 prepared_slots.push(ref_index)
                 prepared_values.push(fn_info.info.copy())
                 prepared_sources.push(Val(fn_info.source.copy()))
@@ -1129,7 +1158,7 @@ call_run_default_finish: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         shared3.body_check_swap_state(^check, ^scope.state)
         shared3.default_owner_scope_release(^check, ^scope)
         use_span: call_default_use_span(check.scopes, call_span)
-        loop diagnostic in owner_diagnostics {
+        loop diagnostic in ^^owner_diagnostics {
             check.diagnostics.push(shared3.default_use_site_diagnostic(diagnostic, use_span))
         }
         if refused { return CheckedOwnerDefault{expr: None, binder_keys: ^^binder_keys} }
@@ -1212,8 +1241,7 @@ call_run_default_function: fn(type_delta: ^[foundation.InternerDelta], tables: f
 // not the name of a parameter of the function being checked whose own
 // default is a `#run` default of the same source text.
 call_run_default_refused: fn(tables: foundation.ASTTables, argument: foundation.ExprNode, reference: foundation.FunctionDefaultRef, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
-    graph: program.registration_graph
-    if !shared3.registration_default_is_run(graph, reference) { return false }
+    if !shared3.registration_default_is_run(program.registration_graph, reference) { return false }
     if foundation.ast_over_expr_kind(tables, check.tables_own, argument) == .Ident {
         ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, argument)
         name: ident_view.name
@@ -1221,7 +1249,7 @@ call_run_default_refused: fn(tables: foundation.ASTTables, argument: foundation.
         if check.scopes.bindings[index].symbol.kind != types.SymbolKind.Parameter { return true }
         owner_key: shared3.scope_function_owner_key(check.scopes)
         if check.scopes.bindings[index].symbol.owner != Val(owner_key) { return true }
-        own: call_own_run_default(graph, owner_key, shared3.name_text2(program, check.context, name)) ?? return true
+        own: call_own_run_default(program.registration_graph, owner_key, shared3.name_text2(program, check.context, name)) ?? return true
         written: call_default_ref_text(program, reference) ?? return true
         return call_default_ref_text(program, own) != Val(written)
     }
@@ -1241,17 +1269,16 @@ call_own_run_default: fn(graph: shared3.RegistrationGraph, owner_key: String, na
 }
 
 call_run_default_named: fn(parameters: [shared3.RegistrationParameter], name: String) -> foundation.FunctionDefaultRef? {
-    loop parameter in parameters {
-        if parameter.name == name && parameter.default_run { return parameter.default_ref.copy() }
+    loop pi in 0..<parameters.len() {
+        if parameters[pi].name == name && parameters[pi].default_run { return parameters[pi].default_ref.copy() }
     }
     None
 }
 
 // The source text of the default `reference` names, in its declaring module.
 call_default_ref_text: fn(program: shared3.ProgramTables, reference: foundation.FunctionDefaultRef) -> String? {
-    graph: program.registration_graph
-    module_index: shared3.registration_module_index2(graph, call_default_ref_module(program, reference) ?? return None) ?? return None
-    shared3.stmt_source_text(graph.modules[module_index].source_bytes, reference.span)
+    module_index: shared3.registration_module_index2(program.registration_graph, call_default_ref_module(program, reference) ?? return None) ?? return None
+    shared3.stmt_source_text(program.registration_graph.modules[module_index].source_bytes, reference.span)
 }
 
 // The declaring module's scope for a default argument this call takes, when
@@ -1268,13 +1295,12 @@ call_default_owner_scope: fn(tables: foundation.ASTTables, source: shared3.CallA
 
 // The module that declares the callable a default belongs to.
 call_default_ref_module: fn(program: shared3.ProgramTables, reference: foundation.FunctionDefaultRef) -> names_mod.ModuleID? {
-    graph: program.registration_graph
-    row: shared3.registration_callable_row(graph, reference.owner_key) ?? return None
+    row: shared3.registration_callable_row(program.registration_graph, reference.owner_key) ?? return None
     module_index: if row == {
         .Function(index, _) | .Foreign(index, _) -> index
         .NominalMethod(index, _, _) | .ImplMethod(index, _, _) -> index
     }
-    Val(graph.modules[module_index].module_identity)
+    Val(program.registration_graph.modules[module_index].module_identity)
 }
 
 CheckedOwnerDefault: struct {
@@ -1308,7 +1334,7 @@ call_check_owner_default: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     shared3.body_check_swap_state(^check, ^scope.state)
     shared3.default_owner_scope_release(^check, ^scope)
     use_span: call_default_use_span(check.scopes, call_span)
-    loop diagnostic in owner_diagnostics {
+    loop diagnostic in ^^owner_diagnostics {
         check.diagnostics.push(shared3.default_use_site_diagnostic(diagnostic, use_span))
     }
     CheckedOwnerDefault{expr: checked, binder_keys: binder_keys}
@@ -1347,12 +1373,15 @@ call_prepare_variadic_element: fn(type_delta: ^[foundation.InternerDelta], table
     if shared3.is_copy2(^type_delta, ty, environment, program, check.context.generic_params) { return Val(^^value) }
     places: shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, arg.expr, check.scopes, check.state)
     ^borrowed: false
-    loop place in places {
-        loop binding in check.scopes.bindings {
-            if binding.symbol.id == place.root_id && shared3.ownership_binding_is_borrowed_param(binding) {
+    loop pi in 0..<places.len() {
+        root_id: places[pi].root_id
+        loop bi in 0..<check.scopes.bindings.len() {
+            if check.scopes.bindings[bi].symbol.id == root_id && shared3.ownership_binding_is_borrowed_param(check.scopes.bindings[bi]) {
                 borrowed = true
+                break
             }
         }
+        if borrowed { break }
     }
     if places.len() > 0 && (borrowed || !shared3.ownership_unmarked_moves_name(tables, check.tables_own, arg.expr)) {
         if !shared3.expression_list_check_clone(^type_delta, ty, span, program, environment, ^check) { return None }
@@ -1372,7 +1401,12 @@ call_prepare_variadic_element: fn(type_delta: ^[foundation.InternerDelta], table
 // callee makes names each function the value went through.
 call_compiler_handoffs: fn(type_delta: ^[foundation.InternerDelta], callee: String, args: ^[shared3.TCallArg], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, span: foundation.Span) {
     loop index in 0..<args.len() {
-        if foundation.types_kind(program.registration_graph.interner, type_delta, args[index].value.ty) != .Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, args[index].value.ty) != "Compiler" { skip }
+        arg_ty: args[index].value.ty
+        if foundation.types_kind(program.registration_graph.interner, type_delta, arg_ty) != .Named { skip }
+        head: type_i_ds.types_a_name(program.registration_graph.interner, type_delta, arg_ty)
+        local: type_i_ds.types_name_local(type_delta, head)
+        is_compiler: if local == 0 { program.registration_graph.interner.names.texts[Int{head.id}] == "Compiler" } else { type_delta[0].names.texts[local] == "Compiler" }
+        if !is_compiler { skip }
         location: shared3.expression_panic_location(environment, program, check.scopes, span)
         step: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
         // copy: the handoff's receiver is the argument's checked value, which is written back as the
@@ -1409,7 +1443,11 @@ call_only_argument_mismatches: fn(diagnostics: [foundation.Diagnostic], start: I
 // A `SharedGuard` argument for a write parameter that is neither a
 // `guard_edit()` lease nor a binding the caller holds with write access.
 call_read_shared_guard_argument: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, required: foundation.TypeID, offered: foundation.TypeID, expr: foundation.ExprNode) -> Bool {
-    if foundation.types_kind(type_table, type_delta, required) != .Apply || type_i_ds.types_a_name_text(type_table, type_delta, required) != "SharedGuard" { return false }
+    if foundation.types_kind(type_table, type_delta, required) != .Apply { return false }
+    head: type_i_ds.types_a_name(type_table, type_delta, required)
+    local: type_i_ds.types_name_local(type_delta, head)
+    is_guard: if local == 0 { type_table.names.texts[Int{head.id}] == "SharedGuard" } else { type_delta[0].names.texts[local] == "SharedGuard" }
+    if !is_guard { return false }
     if foundation.types_kind(type_table, type_delta, offered) == .Tagged {
         side: foundation.types_side(type_table, type_delta, offered)
         marker: if type_delta.len() > 0 { foundation.delta_tag_of(type_table, type_delta[0], side) } else { foundation.type_tag_of(type_table, side) }
@@ -1417,8 +1455,10 @@ call_read_shared_guard_argument: fn(type_table: foundation.Interner, type_delta:
             return false
         }
     }
-    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .Ident && shared3.ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) == .Val(binding) && binding.access == foundation.AccessConvention.Write {
-        return false
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .Ident {
+        if shared3.ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) == .Val(binding) {
+            if binding.access == foundation.AccessConvention.Write { return false }
+        }
     }
     true
 }
@@ -1438,24 +1478,26 @@ call_crossed_param_name: fn(param: shared3.CallParam) -> String {
 // variable names.
 call_crossed_arg_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> names_mod.Name? {
     if arg.label != None || arg.spread { return None }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, arg.expr).name) }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Copy {
+    kind: foundation.ast_over_expr_kind(tables, own, arg.expr)
+    if kind == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, arg.expr).name) }
+    if kind == .Copy {
         copy_view: foundation.ast_over_expr_copy(tables, own, arg.expr)
         inner: copy_view.value
         if foundation.ast_over_expr_kind(tables, own, inner) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, inner).name) }
+        return None
     }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Place {
+    if kind == .Place {
         place_view: foundation.ast_over_expr_place(tables, own, arg.expr)
         if place_view.access == foundation.PlaceAccess.Take && foundation.ast_over_expr_kind(tables, own, place_view.value) == .Ident {
             return Val(foundation.ast_over_expr_ident(tables, own, place_view.value).name)
         }
+        return None
     }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
+    if kind == .MethodCall {
         method_call_view: foundation.ast_over_expr_method_call(tables, own, arg.expr)
         receiver: method_call_view.receiver
         method: method_call_view.method
-        method_args: method_call_view.args
-        if method_args.len() == 0 && (method == names_mod.NAME_COPY || method == names_mod.NAME_MOVE || overlay.ast_over_name_is(ast_names, own, method, syntax_registry.METHOD_FREEZE)) {
+        if method_call_view.args.len() == 0 && (method == names_mod.NAME_COPY || method == names_mod.NAME_MOVE || overlay.ast_over_name_is(ast_names, own, method, syntax_registry.METHOD_FREEZE)) {
             if foundation.ast_over_expr_kind(tables, own, receiver) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, receiver).name) }
         }
     }
@@ -1490,13 +1532,35 @@ call_crossed_same_type: fn(type_delta: ^[foundation.InternerDelta], params: [sha
 call_check_crossed_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [shared3.CallParam], binding: shared3.CallBinding, args: [foundation.CallArg], slots: [Int], required_types: [foundation.TypeID], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     param_count: params.len()
     arg_count: args.len()
+    source_count: shared3.call_source_count(binding)
+    // Zero-allocation fast screen: a directed cycle of length >= 2 requires at
+    // least two written bare-name arguments whose variable names match another
+    // parameter slot's public label.
+    ^edge_candidates: 0
+    loop index in 0..<arg_count {
+        slot: slots[index]
+        if slot < 0 || slot >= param_count { skip }
+        if index >= source_count || !call_source_is_written(shared3.call_source_at(binding, index)) { skip }
+        if params[slot].zone == foundation.ParamZone.PositionalOnly || params[slot].label == "" { skip }
+        arg_id: call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[index]) ?? skip
+        if overlay.ast_over_name_is(program.registration_graph.interner.names, check.tables_own, arg_id, params[slot].label) { skip }
+        loop other_slot in 0..<param_count {
+            if other_slot == slot || params[other_slot].zone == foundation.ParamZone.PositionalOnly || params[other_slot].label == "" { skip }
+            if overlay.ast_over_name_is(program.registration_graph.interner.names, check.tables_own, arg_id, params[other_slot].label) {
+                edge_candidates += 1
+                break
+            }
+        }
+        if edge_candidates >= 2 { break }
+    }
+    if edge_candidates < 2 { return }
     ^slot_type_index: ([loop _ in 0..<param_count { -1 }])
     ^slot_written_index: ([loop _ in 0..<param_count { -1 }])
     loop index in 0..<arg_count {
         slot: slots[index]
         if slot >= 0 && slot < param_count {
             if slot_type_index[slot] < 0 { slot_type_index[slot] = index }
-            if index < shared3.call_source_count(binding) && call_source_is_written(shared3.call_source_at(binding, index)) && slot_written_index[slot] < 0 {
+            if index < source_count && call_source_is_written(shared3.call_source_at(binding, index)) && slot_written_index[slot] < 0 {
                 slot_written_index[slot] = index
             }
         }
@@ -1604,15 +1668,14 @@ find_function: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvi
 
 priv find_function_position: fn(program: shared3.ProgramTables, check: shared3.BodyCheck, name: String) -> {module_index: Int, index: Int}? {
     index: shared3.scope_resolve_index(check.scopes, name) ?? return None
-    symbol: check.scopes.bindings[index].symbol
-    if symbol.kind != types.SymbolKind.Function { return None }
-    graph: program.registration_graph
-    if shared3.registration_callable_row_of(graph, symbol.id) == .Val(.Function(module_row_index, function_index)) {
+    if check.scopes.bindings[index].symbol.kind != types.SymbolKind.Function { return None }
+    sym_id: check.scopes.bindings[index].symbol.id
+    if shared3.registration_callable_row_of(program.registration_graph, sym_id) == .Val(.Function(module_row_index, function_index)) {
         return Val({module_index: module_row_index, index: function_index})
     }
-    loop module_row_index in 0..<graph.modules.len() {
-        loop function_index in 0..<graph.modules[module_row_index].functions.len() {
-            if graph.modules[module_row_index].functions[function_index].symbol.id == symbol.id {
+    loop module_row_index in 0..<program.registration_graph.modules.len() {
+        loop function_index in 0..<program.registration_graph.modules[module_row_index].functions.len() {
+            if program.registration_graph.modules[module_row_index].functions[function_index].symbol.id == sym_id {
                 return Val({module_index: module_row_index, index: function_index})
             }
         }
@@ -1679,23 +1742,21 @@ call_resolved_type: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.T
     if kind == .Int || kind == .Float || kind == .Bool || kind == .String || kind == .Char || kind == .Float32 || kind == .IntN {
         return foundation.TypeID{id: ty.id}
     }
-    graph: program.registration_graph
-    def_row: if environment.definition_module != "" { registration_module_index_text(graph, environment.definition_module) ?? -1 } else { -1 }
-    type_resolve_declared_recursive(^type_delta, graph, ty, scope_caller_row(environment, graph), environment.generic_params, def_row, environment.site_names)
+    def_row: if environment.definition_module != "" { registration_module_index_text(program.registration_graph, environment.definition_module) ?? -1 } else { -1 }
+    type_resolve_declared_recursive(^type_delta, program.registration_graph, ty, scope_caller_row(environment, program.registration_graph), environment.generic_params, def_row, environment.site_names)
 }
 
 // sema_type_alias_shown from the checked scope: how a diagnostic names a
 // written generic alias, or None for any other type.
 call_alias_shown: fn(type_delta: ^[foundation.InternerDelta], written: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -[]> String? {
-    graph: program.registration_graph
-    type_alias_shown(^type_delta, graph, written, scope_caller_row(environment, graph), environment.generic_params)
+    type_alias_shown(^type_delta, program.registration_graph, written, scope_caller_row(environment, program.registration_graph), environment.generic_params)
 }
 
 call_type_assignable: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool? {
-    graph: program.registration_graph
+    if !foundation.type_is_none(required) && required.id == offered.id { return Val(true) }
     req: if environment.definition_module != "" { call_resolved_type(^type_delta, required, environment, program) } else { required }
     off: if environment.definition_module != "" { call_resolved_type(^type_delta, offered, environment, program) } else { offered }
-    type_assignable_in_graph_at(^type_delta, graph, req, off, scope_caller_row(environment, graph), environment.generic_params)
+    type_assignable_in_graph_at(^type_delta, program.registration_graph, req, off, scope_caller_row(environment, program.registration_graph), environment.generic_params)
 }
 
 // An exact ID hit needs no syntax tree. Different rows can still have
@@ -1711,8 +1772,8 @@ call_box_as_trait: fn(type_delta: ^[foundation.InternerDelta], required: foundat
 
 call_registration_defaults: fn(graph: RegistrationGraph, binding: CallBinding, own: ^foundation.ASTTables) -> [CallDefaultValue]? {
     ^defaults: [CallDefaultValue]{}
-    loop reference in binding.default_refs {
-        defaults.push(registration_resolve_default_into(graph, reference, ^own) ?? return None)
+    loop ri in 0..<binding.default_refs.len() {
+        defaults.push(registration_resolve_default_into(graph, binding.default_refs[ri], ^own) ?? return None)
     }
     Val(defaults)
 }
@@ -1721,16 +1782,16 @@ call_registration_defaults: fn(graph: RegistrationGraph, binding: CallBinding, o
 // The returned binding keeps source indices stable for evaluation-order lowering.
 call_materialize_defaults: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, context: ^CheckContext, params: [CallParam], binding: CallBinding, args: ^[foundation.CallArg], defaults: [CallDefaultValue], call_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallBinding? {
     if binding.default_refs.len() == 0 { return Val(binding) }
-    loop reference in binding.default_refs {
-        if call_default_value(reference, defaults) == None {
+    loop ri in 0..<binding.default_refs.len() {
+        if call_default_value(binding.default_refs[ri], defaults) == None {
             diagnostics.push(error2("E0906", call_span, "a default argument for this call could not be resolved", "callable defaults retain their owning declaration and source identity", "make the owning declaration available to Registration before checking this call"))
             return None
         }
     }
     ^rewritten: context.call_buffers.pop() ?? [foundation.CallArg]{}
     rewritten.try_reserve(binding.sources.len()) !! ()
-    loop source in binding.sources {
-        if source == {
+    loop si in 0..<binding.sources.len() {
+        if binding.sources[si] == {
             .Written(original_index) -> {
                 if original_index < 0 || original_index >= args.len() {
                     diagnostics.push(call_arity_diagnostic("this call", params.len(), args.len(), false, call_span))
@@ -1805,32 +1866,32 @@ call_return_view_facts: fn(type_table: foundation.Interner, type_delta: ^[founda
     }
     if provenance_opt == .Val(map) {
         ^facts: [CallReturnViewFact]{}
-        loop entry in map.entries {
+        loop ei in 0..<map.entries.len() {
             ^places: [OwnershipPlace]{}
             ^temporaries: [foundation.Span]{}
-            loop source_path in entry.value.sources {
-                if source_path.source == {
+            loop spi in 0..<map.entries[ei].value.sources.len() {
+                if map.entries[ei].value.sources[spi].source == {
                     .Receiver -> {
                         if receiver == .Val(expression) {
-                            call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                            call_return_view_collect_source(ast_names, tables, expression, map.entries[ei].value.sources[spi].projections, span, ^check, ^places, ^temporaries)
                         }
                     }
                     .Parameter(parameter) -> {
                         if call_return_view_parameter_expr(parameter, binding, args) == .Val(expression) {
-                            call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                            call_return_view_collect_source(ast_names, tables, expression, map.entries[ei].value.sources[spi].projections, span, ^check, ^places, ^temporaries)
                         }
                     }
                     .Static(_, _) -> {}
                 }
             }
-            access: if entry.value.mutable { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
+            access: if map.entries[ei].value.mutable { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
             facts.push(
                 CallReturnViewFact{
-                    slot: entry.slot.copy(),
+                    slot: map.entries[ei].slot.copy(),
                     access: access,
-                    places: places,
-                    sources: entry.value.sources.copy(),
-                    temporaries: temporaries,
+                    places: ^^places,
+                    sources: map.entries[ei].value.sources.copy(),
+                    temporaries: ^^temporaries,
                 },
             )
         }
@@ -1848,32 +1909,30 @@ call_return_view_facts: fn(type_table: foundation.Interner, type_delta: ^[founda
     ^raw_facts: ownership_eval_call_value_views(type_table, ^type_delta, ast_names, tables, check.tables_own, check.state, args, span)
     if raw_facts.len() == 0 {
         if receiver == .Val(recv_expr) {
-            loop fact in ownership_call_arg_view_facts(type_table, ^type_delta, ast_names, tables, check.tables_own, check.state, recv_expr) {
-                raw_facts.push(fact)
-            }
+            recv_facts: ownership_call_arg_view_facts(type_table, ^type_delta, ast_names, tables, check.tables_own, check.state, recv_expr)
+            loop fact in ^^recv_facts { raw_facts.push(^^fact) }
         }
-        loop arg in args {
-            loop fact in ownership_call_arg_view_facts(type_table, ^type_delta, ast_names, tables, check.tables_own, check.state, arg.expr) {
-                raw_facts.push(fact)
-            }
+        loop ai in 0..<args.len() {
+            arg_facts: ownership_call_arg_view_facts(type_table, ^type_delta, ast_names, tables, check.tables_own, check.state, args[ai].expr)
+            loop fact in ^^arg_facts { raw_facts.push(^^fact) }
         }
     }
     ^facts: [CallReturnViewFact]{}
-    loop fact in raw_facts {
+    loop fact in ^^raw_facts {
         if fact.places.len() == 0 && fact.sources.len() == 0 && fact.temporaries.len() == 0 { skip }
         ^slot: [String]{}
         if !direct_view_ret {
-            loop part in fact.slot {
-                slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part.copy() })
+            loop pi in 0..<fact.slot.len() {
+                slot.push(if fact.slot[pi].starts_with(".") { fact.slot[pi].slice(1, fact.slot[pi].len()) } else { fact.slot[pi].copy() })
             }
         }
         facts.push(
             CallReturnViewFact{
-                slot: slot,
-                access: fact.access.copy(),
-                places: fact.places.copy(),
-                sources: fact.sources.copy(),
-                temporaries: fact.temporaries.copy(),
+                slot: ^^slot,
+                access: fact.access,
+                places: ^^fact.places,
+                sources: ^^fact.sources,
+                temporaries: ^^fact.temporaries,
                 span: Val(span),
             },
         )
@@ -1895,8 +1954,8 @@ call_view_result_success: fn(type_table: foundation.Interner, type_delta: [found
 // A view-returning call whose source owner is a temporary. A source span is
 // reported once.
 call_report_temporary_view_source: fn(span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
-    loop previous in diagnostics {
-        if previous.code == "E2305" && previous.span == span {
+    loop pi in 0..<diagnostics.len() {
+        if diagnostics[pi].code == "E2305" && diagnostics[pi].span == span {
             return
         }
     }
@@ -1999,7 +2058,6 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         source: call_source_at(binding, index)
         slot: call_bound_slot(binding, source, args[index])
         if slot < 0 || slot >= params.len() { return None }
-        parameter: params[slot]
         is_default: source == .Default(_)
         // A `Type{#run value}` default in run-time code is computed for this
         // call while building (sema_call_run_default); code that already runs
@@ -2008,10 +2066,14 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // A written argument for a `#run` default would stand in for the value
         // the build computes from this call's arguments (E0642); forwarding
         // the caller's own parameter with the same default keeps it.
-        if !is_default && parameter.default_ref == .Val(reference) && call_run_default_refused(tables, args[index].expr, reference, program, environment, check) {
-            check.diagnostics.push(run_default_written(parameter.name, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
-            complete = false
-            skip
+        if !is_default {
+            if params[slot].default_ref == .Val(reference) {
+                if call_run_default_refused(tables, args[index].expr, reference, program, environment, check) {
+                    check.diagnostics.push(run_default_written(params[slot].name, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
+                    complete = false
+                    skip
+                }
+            }
         }
         if is_default {
             // A `#caller` default is the place of this call.
@@ -2021,41 +2083,43 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             // A script variable's default reads the caller's binding at the
             // call; a caller that hasn't bound it is refused, and so is a task
             // that would change it beside the script.
-            if script_variable_default(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr, parameter) == .Val(declared) {
-                if scope_resolve_index_at(check.scopes, parameter.name, span) == None {
-                    check.diagnostics.push(script_unbound_variable(^type_delta, declared, parameter.name, span, program, environment, check))
+            if script_variable_default(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr, params[slot]) == .Val(declared) {
+                if scope_resolve_index_at(check.scopes, params[slot].name, span) == None {
+                    check.diagnostics.push(script_unbound_variable(^type_delta, declared, params[slot].name, span, program, environment, check))
                     complete = false
                     skip
                 }
-                if check.context.taskgroups.in_spawn && parameter.convention == foundation.AccessConvention.Write {
-                    check.diagnostics.push(script_task_diagnostic(call_reflection_leaf_name(callee), parameter.name, span))
+                if check.context.taskgroups.in_spawn && params[slot].convention == foundation.AccessConvention.Write {
+                    check.diagnostics.push(script_task_diagnostic(call_reflection_leaf_name(callee), params[slot].name, span))
                     complete = false
                     skip
                 }
-                args[index].expr = script_variable_read(program.registration_graph.interner.names, ^check.tables_own, ^check.context, parameter.name, span)
+                args[index].expr = script_variable_read(program.registration_graph.interner.names, ^check.tables_own, ^check.context, params[slot].name, span)
                 sync_own_names(^check)
             }
         }
-        required_declared: call_argument_parameter_type(program.registration_graph.interner, type_delta, parameter, args[index])
+        required_declared: call_argument_parameter_type(program.registration_graph.interner, type_delta, params[slot], args[index])
         if foundation.type_is_none(required_declared) {
             check.diagnostics.push(error2("E0112", args[index].span, "this callable parameter has no checked type", "call checking cannot prove an argument safe without the declaration type", "register the complete callable signature"))
             return None
         }
         required: call_resolved_type(^type_delta, required_declared, environment, program)
         // An unmarked place a write parameter receives is its write access.
-        if call_unmarked_write_place(program.registration_graph.interner.names, tables, check.tables_own, parameter, args[index]) {
+        if call_unmarked_write_place(program.registration_graph.interner.names, tables, check.tables_own, params[slot], args[index]) {
             args[index].convention = foundation.AccessConvention.Write
         }
         // `place.move()` handed to a take parameter is the call's take of that place.
-        if parameter.convention == foundation.AccessConvention.Move && expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, args[index], check.scopes) == .Val(taken) {
-            args[index].flags.written_move_span = Val(overlay.ast_over_expr_written_span(tables, check.tables_own, args[index].expr) ?? overlay.ast_over_expr_source_span(tables, check.tables_own, args[index].expr))
-            args[index].expr = taken
-            args[index].convention = foundation.AccessConvention.Move
+        if params[slot].convention == foundation.AccessConvention.Move {
+            if expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, args[index], check.scopes) == .Val(taken) {
+                args[index].flags.written_move_span = Val(overlay.ast_over_expr_written_span(tables, check.tables_own, args[index].expr) ?? overlay.ast_over_expr_source_span(tables, check.tables_own, args[index].expr))
+                args[index].expr = taken
+                args[index].convention = foundation.AccessConvention.Move
+            }
         }
         if args[index].convention == foundation.AccessConvention.Write {
             stmt_uninit_write_arg(program.registration_graph.interner.names, tables, args[index], ^check)
         }
-        decision: call_argument_convention(tables, check.tables_own, parameter, args[index])
+        decision: call_argument_convention(tables, check.tables_own, params[slot], args[index])
         // A default names earlier parameters through their declaration-slot
         // temporaries, so they shadow any caller binding of the same name.
         has_binder_refs: args[index].flags.binder_refs.len() > 0
@@ -2065,7 +2129,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // `#run` default declared in another module checks and stages in its
         // declaring module while binding its earlier parameters to this call's
         // argument facts.
-        owner_scope: if is_default { call_default_owner_scope(tables, source, parameter, args[index].expr, program, environment, ^check) } else { None }
+        owner_scope: if is_default { call_default_owner_scope(tables, source, params[slot], args[index].expr, program, environment, ^check) } else { None }
         default_in_owner: owner_scope != None
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
@@ -2075,6 +2139,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             skip
         }
         ^binder_keys: if has_binder_refs && !default_in_owner { call_enter_binder_refs(^type_delta, tables, check.tables_own, args[index].flags.binder_refs, args[index].flags.binder_site ?? span.start, environment, program, ^check.scopes, ^check.state, ^check.context, args[index].expr) } else { [foundation.SymbolID]{} }
+        arg_expr_kind: foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr)
         // A self-typed numeric read widens into the parameter after it is
         // checked on its own.
         required_kind: foundation.types_kind(program.registration_graph.interner, type_delta, required)
@@ -2083,20 +2148,20 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         trait_parameter: required_kind == .TraitObject
         // A borrowed trait parameter lends the original concrete storage.
         // Expected-type coercion would instead construct an owned TraitBox.
-        borrowed_trait: trait_parameter && parameter.convention != foundation.AccessConvention.Move
+        borrowed_trait: trait_parameter && params[slot].convention != foundation.AccessConvention.Move
         // A unit parameter checks its argument on its own, so another unit of
         // its family can convert into it below.
-        may_be_unit: required_kind == .Named || required_kind == .Never || required_kind == .Apply || required_kind == .Tagged || required_kind == .Quantity || required_kind == .Measure
-        unit_parameter: may_be_unit && expr_unit_fact(type_delta, required, environment, program) != None
+        may_be_unit: program.registration_graph.unit_facts.len() > 0 && (required_kind == .Named || required_kind == .Never || required_kind == .Apply || required_kind == .Tagged || required_kind == .Quantity || required_kind == .Measure)
+        unit_parameter: may_be_unit && registration_unit_fact_for_type(type_delta, program.registration_graph, required) != None
         // A variadic bounded by a compiler-owned trait has the trait's name as
         // its type; like a trait parameter's, its argument is checked on its
         // own and then against the bound (E1313 below).
-        owned_bound_variadic: parameter.variadic && call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) != None
+        owned_bound_variadic: params[slot].variadic && call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) != None
         unary_fn: required_kind == .Fn && foundation.types_child_count(program.registration_graph.interner, type_delta, required) == 1
         fn_takes_key_path: if !default_in_owner && !run_default && unary_fn {
-            foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) != .Lambda && !expr_is_bare_member_chain(tables, check.tables_own, args[index].expr)
+            arg_expr_kind != .Lambda && !expr_is_bare_member_chain(tables, check.tables_own, args[index].expr)
         } else { false }
-        fp_expected_ty: if !default_in_owner && !run_default { field_path_resolve(^type_delta, required, program, environment, check) } else { foundation.type_none() }
+        fp_expected_ty: if !default_in_owner && !run_default && required_kind == .Apply && foundation.types_child_count(program.registration_graph.interner, type_delta, required) == 1 { field_path_resolve(^type_delta, required, program, environment, check) } else { foundation.type_none() }
         fp_selector_arg: !foundation.type_is_none(fp_expected_ty) && field_path_selector(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr)
         key_path_on_own: (fn_takes_key_path || (!foundation.type_is_none(fp_expected_ty) && !fp_selector_arg)) && key_path_expr_hint(^type_delta, tables, args[index].expr, program, environment, check)
         // The expected type is already interned in this worker's ID space.
@@ -2106,7 +2171,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         }
         // A read window's other form the parameter also meets
         // (sema_call_window_form) changes how its argument is checked.
-        window_form: if !foundation.type_is_none(argument_expected) && !default_in_owner && !run_default { call_window_form(^type_delta, tables, check.tables_own, parameter, args[index], required, program) } else { CallWindowForm?{None} }
+        window_form: if !foundation.type_is_none(argument_expected) && !default_in_owner && !run_default && (required_kind == .List || required_kind == .Apply) { call_window_form(^type_delta, tables, check.tables_own, params[slot], args[index], required, program) } else { CallWindowForm?{None} }
         if window_form == .Val(form) {
             argument_expected = if form.on_own { foundation.type_none() } else { foundation.TypeID{id: form.ty.id} }
         }
@@ -2136,16 +2201,16 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         diagnostic_start: check.diagnostics.len()
         // A writer lambda written at a local named function's call runs
         // inside that call unless the parameter takes it.
-        local_writer: local_callee && !default_in_owner && !run_default && parameter.convention != foundation.AccessConvention.Move && call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
-        lambda_escapes: if apply_lambda_escape_override { call_lambda_escape_policy(program.registration_graph.interner, type_delta, parameter, abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes.copy() }
-        read_arg: if parameter.convention == foundation.AccessConvention.Read && !default_in_owner && !run_default { Val(args[index].expr) } else { foundation.ExprNode?{None} }
+        local_writer: local_callee && !default_in_owner && !run_default && params[slot].convention != foundation.AccessConvention.Move && call_writer_lambda_argument(tables, check.tables_own, args[index].expr)
+        lambda_escapes: if apply_lambda_escape_override { call_lambda_escape_policy(program.registration_graph.interner, type_delta, params[slot], abi) } else if local_writer { Val(false) } else { check.context.lambda_escapes.copy() }
+        read_arg: if params[slot].convention == foundation.AccessConvention.Read && !default_in_owner && !run_default { Val(args[index].expr) } else { foundation.ExprNode?{None} }
         has_read_arg: read_arg != None
         previous_read: replace(^check.read_argument, read_arg)
-        previous_lender: replace(^check.lambda_lender, if !default_in_owner && !run_default && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda { "`{callee}`" } else { "" })
+        previous_lender: replace(^check.lambda_lender, if !default_in_owner && !run_default && arg_expr_kind == .Lambda { "`{callee}`" } else { "" })
         // Only a bare name is lent: a view inside a larger argument still
         // meets its own destination's rule.
         previous_view_read: check.context.allow_string_view_read
-        if lends_string_views && has_read_arg && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident && expr_unwrap_tag(program.registration_graph.interner, type_delta, required) == foundation.TYPE_ID_STRING {
+        if lends_string_views && has_read_arg && arg_expr_kind == .Ident && expr_unwrap_tag(program.registration_graph.interner, type_delta, required) == foundation.TYPE_ID_STRING {
             check.context.allow_string_view_read = true
         }
         ^typed_argument: if {
@@ -2159,7 +2224,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 ^^run_checked.expr
             }
             default_in_owner -> {
-                owner_checked: call_check_owner_default(^type_delta, tables, owner_scope, args[index], argument_expected, parameter, abi, apply_lambda_escape_override, program, environment, ^check, span)
+                owner_checked: call_check_owner_default(^type_delta, tables, owner_scope, args[index], argument_expected, params[slot], abi, apply_lambda_escape_override, program, environment, ^check, span)
                 if owner_checked.binder_keys.len() > 0 { binder_keys = ^^owner_checked.binder_keys }
                 ^^owner_checked.expr
             }
@@ -2172,15 +2237,18 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         }
         if typed_argument == None && !key_path_on_own && (fn_takes_key_path || (!foundation.type_is_none(fp_expected_ty) && !fp_selector_arg)) {
             ^kp_probe_diags: [foundation.Diagnostic]{}
-            if probe_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check, ^kp_probe_diags) == .Val(kp_probed) && !foundation.type_is_none(key_path_resolve(^type_delta, kp_probed.ty, program, environment, check)) {
-                loop check.diagnostics.len() > diagnostic_start { ^_: check.diagnostics.pop() }
-                typed_argument = check_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check)
+            if probe_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check, ^kp_probe_diags) == .Val(kp_probed) {
+                if !foundation.type_is_none(key_path_resolve(^type_delta, kp_probed.ty, program, environment, check)) {
+                    loop check.diagnostics.len() > diagnostic_start { ^_: check.diagnostics.pop() }
+                    typed_argument = check_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check)
+                }
             }
         }
         check.read_argument = previous_read
         check.lambda_lender = previous_lender
         check.context.allow_string_view_read = previous_view_read
-        checked_argument: call_window_argument(^type_delta, ^^typed_argument, window_form, required, environment, program, ^check.diagnostics)
+        ^window_matched: false
+        checked_argument: call_window_argument(^type_delta, ^^typed_argument, window_form, required, environment, program, ^check.diagnostics, ^window_matched)
         if has_binder_refs {
             if !default_in_owner { scope_leave(^check.scopes, ^check.state) }
             if call_binder_refs_read(binder_keys, binder_start, check.context) {
@@ -2204,18 +2272,25 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // lent to this call (sema_expression_lambda_bound_forwarded_argument):
         // a callee that may keep it is refused (E0233), and the call runs its
         // changes, so its captures are checked as at a direct call.
-        if !default_in_owner && !run_default && ownership_forwarded_writer(program.registration_graph.interner.names, tables, ^check, args[index].expr) == .Val(forwarded) {
-            runs_inside: if apply_lambda_escape_override { lambda_escapes == (Val(false)) } else { local_callee && parameter.convention != foundation.AccessConvention.Move }
-            forwarded_span: overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)
-            if !runs_inside {
-                check.diagnostics.push(call_forwarded_writer_escapes(forwarded.changed, forwarded_span))
-                complete = false
-                skip
+        ^handled_forwarded_writer: false
+        if !default_in_owner && !run_default && check.state.closure_captures.len() > 0 && (arg_expr_kind == .Ident || arg_expr_kind == .Paren) {
+            if ownership_forwarded_writer(program.registration_graph.interner.names, tables, ^check, args[index].expr) == .Val(forwarded) {
+                handled_forwarded_writer = true
+                runs_inside: if apply_lambda_escape_override { lambda_escapes == (Val(false)) } else { local_callee && params[slot].convention != foundation.AccessConvention.Move }
+                forwarded_span: overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)
+                if !runs_inside {
+                    check.diagnostics.push(call_forwarded_writer_escapes(forwarded.changed, forwarded_span))
+                    complete = false
+                    skip
+                }
+                ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr)
+                ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr, forwarded.lambda, forwarded_span)
             }
-            ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr)
-            ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr, forwarded.lambda, forwarded_span)
-        } else if !default_in_owner && !run_default && checked_value.kind == .Lambda(checked_lambda) && checked_lambda.capture_facts.mutable.len() > 0 {
-            ownership_check_closure_write_part(^check, checked_lambda.capture_facts.mutable, "this lambda", checked_value.span)
+        }
+        if !handled_forwarded_writer && !default_in_owner && !run_default {
+            if checked_value.kind == .Lambda(checked_lambda) && checked_lambda.capture_facts.mutable.len() > 0 {
+                ownership_check_closure_write_part(^check, checked_lambda.capture_facts.mutable, "this lambda", checked_value.span)
+            }
         }
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
             if !ownership_check_managed_foreign_callback_go(^type_delta, tables, checked_value, program, environment, ^check) {
@@ -2223,9 +2298,9 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 skip
             }
             ^is_direct_callable: false
-            if foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda {
+            if arg_expr_kind == .Lambda {
                 is_direct_callable = true
-            } else if foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident {
+            } else if arg_expr_kind == .Ident {
                 ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, args[index].expr)
                 fn_name: ident_view.name
                 is_direct_callable = if name_shared(check.context, fn_name) {
@@ -2240,7 +2315,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 skip
             }
         }
-        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && (callable_abi.callback_transport == Val("sendable:http") || callable_abi.callback_transport == Val("sendable")) && parameter.convention == foundation.AccessConvention.Move && required_kind == .Fn {
+        if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && (callable_abi.callback_transport == Val("sendable:http") || callable_abi.callback_transport == Val("sendable")) && params[slot].convention == foundation.AccessConvention.Move && required_kind == .Fn {
             crossing: if callable_abi.callback_transport == Val("sendable:http") { SendCrossing.HTTPHandler } else { SendCrossing.ParallelWorker }
             label: if callable_abi.callback_transport == Val("sendable:http") { "HTTP handler" } else { "worker callback" }
             if !ownership_check_sendable_callback_go(^type_delta, tables, checked_value, crossing, label, program, environment, ^check) {
@@ -2250,7 +2325,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         }
         // A write parameter edits its argument's storage and a marked take
         // gives it away; a computed field has none, so it is never lent.
-        if parameter.convention == foundation.AccessConvention.Write && expression_refuse_computed_place(^type_delta, checked_value, "lent for writing", program, environment, ^check) {
+        if params[slot].convention == foundation.AccessConvention.Write && expression_refuse_computed_place(^type_delta, checked_value, "lent for writing", program, environment, ^check) {
             complete = false
             skip
         }
@@ -2261,17 +2336,21 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // E0205: a write `SharedGuard` parameter edits through the guard, so
         // only a `guard_edit()` lease or the caller's own write binding may
         // enter it.
-        if parameter.convention == foundation.AccessConvention.Write && call_read_shared_guard_argument(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, required, checked_value.ty, args[index].expr) {
+        if params[slot].convention == foundation.AccessConvention.Write && required_kind == .Apply && call_read_shared_guard_argument(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, required, checked_value.ty, args[index].expr) {
             check.diagnostics.push(error2("E0205", overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr), "a read `SharedGuard` cannot enter a write helper", "the helper can edit through this parameter, so its caller must hold an exclusive Shared guard", "create the guard with `guard_edit()` before passing it to the helper"))
             complete = false
             skip
         }
-        ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, checked_value.ty)
-        ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, required)
+        if !call_type_is_primitive_leaf(required_kind) {
+            ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, required)
+        }
+        if checked_value.ty.id != required.id && !call_type_is_primitive_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, checked_value.ty)) {
+            ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, checked_value.ty)
+        }
         // A module place lent for writing is written by the callee, so the
         // caller's row reaches `State.Replace`; a `^` parameter does not
         // record its own writes.
-        if parameter.convention == foundation.AccessConvention.Write {
+        if params[slot].convention == foundation.AccessConvention.Write {
             scope_record_lent_write(^type_delta, tables, args[index].expr, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
             // A write-borrowed field or indexed element can be overwritten with
             // any value by the callee, so enclosing `#Check` invariants must
@@ -2280,21 +2359,25 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         }
         // A collection a loop is reading, lent for writing, can be changed by
         // the callee (cleared, refilled) while the loop still reads it.
-        if parameter.convention == foundation.AccessConvention.Write && check.context.iter_borrowed.len() > 0 && expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr) == .Val(root) && check.context.iter_borrowed.contains(root) && !stmt_for_in_walk_paused(check, root) {
-            fix: stmt_for_in_walk_fix_for(program.registration_graph.interner.names, tables, check.tables_own, check.state, root, stmt_for_in_type_supports_copy(program.registration_graph.interner, type_delta, checked_value.ty))
-            check.diagnostics.push(collection_changed_in_loop_fix(root, "lending `{root}` for writing to {ownership_callee_text(callee)}", overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr), fix))
+        if params[slot].convention == foundation.AccessConvention.Write && check.context.iter_borrowed.len() > 0 {
+            if expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr) == .Val(root) {
+                if check.context.iter_borrowed.contains(root) && !stmt_for_in_walk_paused(check, root) {
+                    fix: stmt_for_in_walk_fix_for(program.registration_graph.interner.names, tables, check.tables_own, check.state, root, stmt_for_in_type_supports_copy(program.registration_graph.interner, type_delta, checked_value.ty))
+                    check.diagnostics.push(collection_changed_in_loop_fix(root, "lending `{root}` for writing to {ownership_callee_text(callee)}", overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr), fix))
+                }
+            }
         }
         // A bare name a take parameter receives is that parameter's take, as
         // `name.move()` was. A resource has one cleanup owner, so a take that
         // would copy it out of a place read in place (E0211) or out of a
         // borrowed parameter (E0201 naming `^^`) is refused for that, never
         // with a `.copy()` fix.
-        written_take_field: if args[index].mark == .Val(mark) { mark.access == foundation.PlaceAccess.Take && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) != .Ident } else { false }
+        written_take_field: if args[index].mark == .Val(mark) { mark.access == foundation.PlaceAccess.Take && arg_expr_kind != .Ident } else { false }
         taken_name: args[index].convention == foundation.AccessConvention.Move || decision == CallConventionDecision.NeedsImplicitClone
-        if !written_take_field && parameter.convention == foundation.AccessConvention.Move && decision == CallConventionDecision.NeedsImplicitClone && args[index].convention != foundation.AccessConvention.Move && (!copy_site_refuse_resource_copy_go(^type_delta, checked_value, program, environment, ^check) || !copy_site_refuse_borrowed_copy_go(^type_delta, tables, args[index].expr, ownership_callee_text(callee), program, environment, ^check)) {
+        if !written_take_field && params[slot].convention == foundation.AccessConvention.Move && decision == CallConventionDecision.NeedsImplicitClone && args[index].convention != foundation.AccessConvention.Move && (!copy_site_refuse_resource_copy_go(^type_delta, checked_value, program, environment, ^check) || !copy_site_refuse_borrowed_copy_go(^type_delta, tables, args[index].expr, ownership_callee_text(callee), program, environment, ^check)) {
             return None
         }
-        if parameter.convention == foundation.AccessConvention.Move && !copy_site_check_guard_owned_go(^type_delta, tables, checked_value, program, environment, ^check, taken_name) {
+        if params[slot].convention == foundation.AccessConvention.Move && !copy_site_check_guard_owned_go(^type_delta, tables, checked_value, program, environment, ^check, taken_name) {
             return None
         }
         // A self-typed read that does not fit reports the generic E0108 at the
@@ -2314,12 +2397,12 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // A write parameter edits its argument's own storage, so a trait or
         // union parameter takes exactly its type: a member or a smaller
         // union would be widened into a temporary the callee's writes miss.
-        exact_write: parameter.convention == foundation.AccessConvention.Write && (trait_parameter || required_kind == .Union)
+        exact_write: params[slot].convention == foundation.AccessConvention.Write && (trait_parameter || required_kind == .Union)
         // A window form the parameter meets (sema_call_window_form): a read
         // parameter takes it as it is, and a take `[T]` parameter refuses a
         // `View<T>` for the `.copy()` it needs (E0120).
-        window_fits: call_window_fits(^type_delta, window_form, value.ty, environment, program)
-        if window_fits && parameter.convention == foundation.AccessConvention.Move {
+        window_fits: if window_matched && !self_typed { true } else if window_form == None || (!self_typed && (if window_form == .Val(wf) { wf.on_own } else { false })) { false } else { call_window_fits(^type_delta, window_form, value.ty, environment, program) }
+        if window_fits && params[slot].convention == foundation.AccessConvention.Move {
             copy_site_refuse_window_take(value, ownership_callee_text(callee), ^check.diagnostics)
             complete = false
             skip
@@ -2330,6 +2413,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 res_val_1134: call_resolved_type(^type_delta, value.ty, environment, program)
                 call_identity_equal(program.registration_graph.interner, type_delta, required, res_val_1134)
             }
+            required.id == value.ty.id -> true
             type_same_named(program.registration_graph.interner, type_delta, required, value.ty) -> true
             else -> call_type_assignable(^type_delta, required, value.ty, program, environment, check) ?? return None
         }
@@ -2338,20 +2422,21 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // form. A non-failing place can't take the failing function the
         // callee may store there, and a failing one can't be read as a
         // function that cannot fail.
-        if compatible && parameter.convention == foundation.AccessConvention.Write {
-            written_slot: call_resolved_type(^type_delta, required, environment, program)
+        if compatible && params[slot].convention == foundation.AccessConvention.Write && required.id != value.ty.id && !call_type_is_primitive_leaf(required_kind) {
             written_ty: call_resolved_type(^type_delta, value.ty, environment, program)
-            if written_fn_failure_mismatch(program.registration_graph.interner, type_delta, written_slot, written_ty, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)) == .Val(written_fn) {
-                check.diagnostics.push(written_fn)
-                complete = false
-                skip
+            if required.id != written_ty.id {
+                if written_fn_failure_mismatch(program.registration_graph.interner, type_delta, required, written_ty, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)) == .Val(written_fn) {
+                    check.diagnostics.push(written_fn)
+                    complete = false
+                    skip
+                }
             }
         }
         // A parameter whose written type names nothing reported E0119 at its
         // declaration; it takes any argument, so the call's own checks (the
         // moves, E0201) still run without a cascade E0112 (#6294).
         if !compatible && call_parameter_type_undeclared(^type_delta, required, program, environment, check) { compatible = true }
-        if !compatible && expr_unit_implicit_applies(type_delta, required, value.ty, program, environment, check) {
+        if !compatible && program.registration_graph.unit_facts.len() > 0 && expr_unit_implicit_applies(type_delta, required, value.ty, program, environment, check) {
             converted: expr_unit_implicit_conversion(^type_delta, value, required, program, environment, ^check) ?? {
                 complete = false
                 skip
@@ -2359,7 +2444,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             value = converted
             compatible = true
         }
-        if !compatible {
+        if !compatible && program.registration_graph.unit_facts.len() > 0 {
             if expr_unit_coherent_value(^type_delta, value, required, environment, program) == .Val(coherent) {
                 value = coherent
                 compatible = true
@@ -2371,7 +2456,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             compatible = probe.compatible
             value = ^^probe.value
         }
-        if !compatible {
+        if !compatible && required_kind == .Apply {
             fp_req: field_path_resolve(^type_delta, required, program, environment, check)
             if !foundation.type_is_none(fp_req) {
                 value_span: value.span
@@ -2393,8 +2478,8 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             // bound is accepted. A builtin trait stays a named bound after
             // resolution.
             ^bounds: [String]{}
-            if parameter.variadic && !args[index].spread {
-                if foundation.types_kind(program.registration_graph.interner, type_delta, required) == .TraitObject {
+            if params[slot].variadic && !args[index].spread {
+                if required_kind == .TraitObject {
                     bound_count: foundation.types_child_count(program.registration_graph.interner, type_delta, required)
                     bounds = [loop bi in 0..<bound_count { type_i_ds.types_name_text(program.registration_graph.interner, type_delta, names_mod.Name{id: type_i_ds.types_child(program.registration_graph.interner, type_delta, required, bi)}) }]
                 } else if call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) == .Val(trait_name) {
@@ -2403,10 +2488,10 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             }
             if bounds.len() > 0 {
                 ^unmet: false
-                loop bound in bounds {
-                    if call_variadic_bound_met(^type_delta, bound, value.ty, program, environment, check) == (Val(true)) { skip }
+                loop bi in 0..<bounds.len() {
+                    if call_variadic_bound_met(^type_delta, bounds[bi], value.ty, program, environment, check) == (Val(true)) { skip }
                     arg_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
-                    check.diagnostics.push(call_variadic_bound_unmet(arg_name, parameter.name, bound, callee, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
+                    check.diagnostics.push(call_variadic_bound_unmet(arg_name, params[slot].name, bounds[bi], callee, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)))
                     unmet = true
                 }
                 if unmet { return None }
@@ -2443,7 +2528,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // its owner here, so a later use reports the move into this call.
         ^value_is_copy_known: false
         ^value_is_copy: false
-        if !noted_take && decision == CallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !parameter.variadic {
+        if !noted_take && decision == CallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !params[slot].variadic {
             value_is_copy = is_copy2(^type_delta, value.ty, environment, program, check.context.generic_params)
             value_is_copy_known = true
             if !value_is_copy && !is_copy2(^type_delta, required, environment, program, check.context.generic_params) && !ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, args[index], check.scopes) {
@@ -2465,12 +2550,12 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // E0201, never a silent copy. A write parameter or its field keeps the
         // explicit move for gap tracking.
         taken_convention: args[index].convention == foundation.AccessConvention.Move || noted_take
-        consuming_mark: !default_in_owner && parameter.convention == foundation.AccessConvention.Move && !parameter.variadic && taken_convention && !(if value_is_copy_known { value_is_copy } else { is_copy2(^type_delta, value.ty, environment, program, check.context.generic_params) })
+        consuming_mark: !default_in_owner && params[slot].convention == foundation.AccessConvention.Move && !params[slot].variadic && taken_convention && !(if value_is_copy_known { value_is_copy } else { is_copy2(^type_delta, value.ty, environment, program, check.context.generic_params) })
         marked_place: consuming_mark && call_marked_move_place(^type_delta, tables, check.tables_own, args[index].expr, value, program, environment)
         // A bare `name.move()` of a read parameter is reported at the name by the
         // ownership check below, which names the consumer; a field place reports
         // at the mark.
-        bare_name: foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident
+        bare_name: arg_expr_kind == .Ident
         if marked_place && !bare_name && ownership_reject_read_param_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
             return None
         }
@@ -2478,21 +2563,23 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             return None
         }
         ^taken_place: marked_place
-        if taken_place && ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, args[index].expr, check.scopes) == .Val(root) {
-            taken_place = root.symbol.kind != types.SymbolKind.Parameter || root.access != foundation.AccessConvention.Read
+        if taken_place {
+            if ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, args[index].expr, check.scopes) == .Val(root) {
+                taken_place = root.symbol.kind != types.SymbolKind.Parameter || root.access != foundation.AccessConvention.Read
+            }
         }
-        if taken_place && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Field {
+        if taken_place && arg_expr_kind == .Field {
             check.state.exact_field_takes.push(overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr))
         }
         stored: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, args[index].expr, ^^value) ?? return None
         // Record candidates now. Ownership must accept the entire call before
         // forwarding any of them, in the original checking order.
-        if collect_once && parameter.convention == foundation.AccessConvention.Read && type_id_is_once_fn(program.registration_graph.interner, type_delta, required) && type_id_is_once_fn(program.registration_graph.interner, type_delta, stored.ty) {
+        if collect_once && required_kind == .Fn && params[slot].convention == foundation.AccessConvention.Read && type_id_is_once_fn(program.registration_graph.interner, type_delta, required) && type_id_is_once_fn(program.registration_graph.interner, type_delta, stored.ty) {
             forward_once.push(index)
         }
         // A crossed-name cycle needs two written bare names. Count them
         // while the source is in hand, without resolving either to text.
-        if bare_count < 2 && arg_count >= 2 && params.len() >= 2 && !is_default && call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[index]) != None {
+        if bare_count < 2 && arg_count >= 2 && params.len() >= 2 && !is_default && (arg_expr_kind == .Ident || arg_expr_kind == .Copy || arg_expr_kind == .Place || arg_expr_kind == .MethodCall) && call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[index]) != None {
             bare_count += 1
         }
         rows.push(call_argument_row(^^stored))
@@ -2500,7 +2587,9 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         required_types.push(required)
     }
     if !complete { return None }
-    call_crypto_misuse(program.registration_graph.interner, type_delta, tables, callee, params, args, rows, slots, ^check)
+    if callee.starts_with("core.crypto.") {
+        call_crypto_misuse(program.registration_graph.interner, type_delta, tables, callee, params, args, rows, slots, ^check)
+    }
     if bare_count >= 2 {
         call_check_crossed_arguments(^type_delta, tables, callee, params, binding, args, slots, required_types, program, environment, ^check)
     }
@@ -2534,8 +2623,7 @@ call_variadic_bound_met: fn(type_delta: ^[foundation.InternerDelta], bound: Stri
     if call_type_assignable(^type_delta, trait_object_id, ty, program, environment, check) == (Val(true)) {
         return Val(true)
     }
-    graph: program.registration_graph
-    type_bound_satisfied_with_generics(^type_delta, graph, ty, bound, environment.module_identity, environment.generic_params)
+    type_bound_satisfied_with_generics(^type_delta, program.registration_graph, ty, bound, environment.module_identity, environment.generic_params)
 }
 
 // E1313: an argument of a trait-bounded variadic `parameter` misses `bound`.
@@ -2550,9 +2638,9 @@ call_variadic_bound_unmet: fn(arg_name: String, parameter: String, bound: String
 crypto_misused_call: fn(tables: foundation.ASTTables, own: foundation.ASTTables, source: foundation.ExprNode?, diagnostics: [foundation.Diagnostic]) -> Bool {
     call: source.copy() ?? return false
     span: overlay.ast_over_expr_span(tables, own, call)
-    loop diagnostic in diagnostics {
-        if diagnostic.code != "E2702" { skip }
-        if diagnostic.span == .Val(at) {
+    loop di in 0..<diagnostics.len() {
+        if diagnostics[di].code != "E2702" { skip }
+        if diagnostics[di].span == .Val(at) {
             if at.start >= span.start && at.end <= span.end { return true }
         }
     }
@@ -2564,8 +2652,8 @@ crypto_misused_call: fn(tables: foundation.ASTTables, own: foundation.ASTTables,
 crypto_misuse_precedence: fn(diagnostics: ^[foundation.Diagnostic]) {
     ^misused: false
     ^other: false
-    loop diagnostic in diagnostics {
-        if diagnostic.code == "E2702" { misused = true } else if diagnostic.severity == diagnostic_mod.ERROR {
+    loop di in 0..<diagnostics.len() {
+        if diagnostics[di].code == "E2702" { misused = true } else if diagnostics[di].severity == diagnostic_mod.ERROR {
             other = true
         }
     }
@@ -2598,8 +2686,8 @@ call_binder_ref_key: fn(key: String, name: String) -> Bool {
 call_pin_order: fn(args: [foundation.CallArg]) -> [Int] {
     count: args.len()
     ^next: [loop _ in 0..<(count + 1) { 0 }]
-    loop arg in args {
-        source: arg.flags.source_index ?? -1
+    loop ai in 0..<args.len() {
+        source: args[ai].flags.source_index ?? -1
         if source < count { next[if source < 0 { count } else { source }] += 1 }
     }
     ^total: 0
@@ -2609,8 +2697,8 @@ call_pin_order: fn(args: [foundation.CallArg]) -> [Int] {
         total += size
     }
     ^order: [loop _ in 0..<total { 0 }]
-    loop (index, arg) in args {
-        source: arg.flags.source_index ?? -1
+    loop index in 0..<args.len() {
+        source: args[index].flags.source_index ?? -1
         if source >= count { skip }
         bucket: if source < 0 { count } else { source }
         order[next[bucket]] = index
@@ -2735,37 +2823,50 @@ call_widen_union: fn(type_table: foundation.Interner, type_delta: [foundation.In
 
 call_lower_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, typed: ^CallTypedArguments, params: [CallParam], args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> [TCallArg]? {
     ^lowered: replace(^typed.rows, [TCallArg]{})
+    ^last_writer: 0
+    if !typed.pin_arguments && lowered.len() > 1 {
+        ^scan: lowered.len() - 1
+        loop scan > 0 {
+            if ownership_part_may_write(tables, check.tables_own, args[scan].expr) {
+                last_writer = scan
+                break
+            }
+            scan -= 1
+        }
+    }
     loop index in 0..<lowered.len() {
         offered: lowered[index].value.ty
-        arg: args[index]
-        param: params[typed.slots[index]]
+        offered_kind: foundation.types_kind(program.registration_graph.interner, type_delta, offered)
+        slot: typed.slots[index]
         required: typed.required_types[index]
-        widen_to_vec: foundation.types_kind(program.registration_graph.interner, type_delta, required) == foundation.TypeKind.List && foundation.types_kind(program.registration_graph.interner, type_delta, offered) == foundation.TypeKind.FixedList
-        widen_to_union: call_widen_union(program.registration_graph.interner, type_delta, required, offered)
-        borrow: param.convention == foundation.AccessConvention.Read && !call_is_scalar(program.registration_graph.interner, type_delta, offered)
-        box_as_trait: call_box_as_resolved_trait(^type_delta, required, offered, program, environment, check)
+        required_kind: foundation.types_kind(program.registration_graph.interner, type_delta, required)
+        widen_to_vec: required_kind == foundation.TypeKind.List && offered_kind == foundation.TypeKind.FixedList
+        widen_to_union: if required_kind == foundation.TypeKind.Union { call_widen_union(program.registration_graph.interner, type_delta, required, offered) } else { foundation.type_none() }
+        borrow: params[slot].convention == foundation.AccessConvention.Read && !call_is_scalar(program.registration_graph.interner, type_delta, offered)
+        box_as_trait: if required_kind == foundation.TypeKind.TraitObject { call_box_as_resolved_trait(^type_delta, required, offered, program, environment, check) } else { foundation.type_none() }
         // A plain spread remains a list borrow. Normalize owned rest elements
         // before putting them in the buffer, while we still own the value.
-        prepare: param.variadic && (widen_to_vec || arg.convention == foundation.AccessConvention.Move || !arg.spread)
+        prepare: params[slot].variadic && (widen_to_vec || args[index].convention == foundation.AccessConvention.Move || !args[index].spread)
         // A plain read passed by address still points at the caller's place.
-        // Settle it before a later write unless binder pins already did so.
-        settle: borrow && !typed.pin_arguments && index + 1 < lowered.len() && !prepare
+        // Settle it before a later write unless binder pins already did so,
+        // no later argument can write, or the type always owns heap storage.
+        settle: borrow && !typed.pin_arguments && index < last_writer && !prepare && offered_kind != .String && offered_kind != .List && offered_kind != .Map
         if prepare || settle {
             empty: TExpr{ty: offered, kind: TExprKind.Flat{index: 0}, span: lowered[index].value.span}
             value: replace(^lowered[index].value, ^^empty)
             lowered[index].value = if prepare {
-                call_prepare_variadic_element(^type_delta, tables, arg, ^^value, widen_to_vec, required, program, environment, ^check) ?? return None
+                call_prepare_variadic_element(^type_delta, tables, args[index], ^^value, widen_to_vec, required, program, environment, ^check) ?? return None
             } else {
-                ownership_settle_before(^type_delta, tables, arg.expr, ^^value, args, index + 1, program, environment, ^check)
+                ownership_settle_before(^type_delta, tables, args[index].expr, ^^value, args, index + 1, program, environment, ^check)
             }
         }
         lowered[index].borrow = !prepare && borrow
-        lowered[index].mut_borrow = !prepare && param.convention == foundation.AccessConvention.Write
+        lowered[index].mut_borrow = !prepare && params[slot].convention == foundation.AccessConvention.Write
         lowered[index].widen_to_vec = !prepare && widen_to_vec
         lowered[index].widen_to_union = widen_to_union
         lowered[index].box_as_trait = box_as_trait
-        if arg.label == .Val(label) { lowered[index].label = Val(name_text2(program, check.context, label.name)) }
-        lowered[index].spread = arg.spread
+        if args[index].label == .Val(label) { lowered[index].label = Val(name_text2(program, check.context, label.name)) }
+        lowered[index].spread = args[index].spread
     }
     Val(^^lowered)
 }
@@ -2775,7 +2876,7 @@ call_pack_variadic_arguments: fn(type_delta: ^[foundation.InternerDelta], bindin
     // Pins already establish evaluation order. Pop into reversed slot runs
     // so a second pop emits each run in stable order, without copying trees.
     ^pending: ^^lowered
-    ^runs: [loop _ in params { [TCallArg]{} }]
+    ^runs: [loop _ in 0..<params.len() { [TCallArg]{} }]
     loop pending.len() > 0 {
         slot: typed.slots[pending.len() - 1]
         argument: pending.pop() ?? return None
@@ -2809,11 +2910,13 @@ call_pack_variadic_arguments: fn(type_delta: ^[foundation.InternerDelta], bindin
             packed.push(^^argument)
             skip
         }
-        has_spread: loop argument in tail {
-            if argument.spread {
-                break true
+        ^has_spread: false
+        loop ti in 0..<tail.len() {
+            if tail[ti].spread {
+                has_spread = true
+                break
             }
-        } ?? false
+        }
         ^kind: TExprKind.List{values: [TExpr]{}, trait_coercion: foundation.type_none()}
         if has_spread {
             if !expression_list_check_clone(^type_delta, element, span, program, environment, ^check) { return None }
@@ -2869,14 +2972,14 @@ call_check_bound_arguments_owned: fn(type_delta: ^[foundation.InternerDelta], ta
             ^accesses: [foundation.Diagnostic]{}
             ^_: ownership_check_call_arguments_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^accesses)
             loop position in 0..args.len() {
-                loop access in accesses {
-                    if call_diagnostic_argument(tables, check.tables_own, access, args) == position {
-                        check.diagnostics.push(access)
+                loop ai in 0..<accesses.len() {
+                    if call_diagnostic_argument(tables, check.tables_own, accesses[ai], args) == position {
+                        check.diagnostics.push(accesses[ai].copy())
                     }
                 }
-                loop mismatch in mismatches {
-                    if call_diagnostic_argument(tables, check.tables_own, mismatch, args) == position {
-                        check.diagnostics.push(mismatch)
+                loop mi in 0..<mismatches.len() {
+                    if call_diagnostic_argument(tables, check.tables_own, mismatches[mi], args) == position {
+                        check.diagnostics.push(mismatches[mi].copy())
                     }
                 }
             }
@@ -2925,7 +3028,7 @@ call_note_possible_bound_writes: fn(ast_names: names_mod.NameTable, tables: foun
 // could not be resolved or bound, so E0514 never strips `^` while the call
 // remains unresolved.
 call_note_possible_arg_writes: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, args: [foundation.CallArg], check: ^BodyCheck) {
-    loop arg in args { ownership_note_possible_write(ast_names, tables, check.tables_own, ^check.state, arg.expr, check.scopes) }
+    loop ai in 0..<args.len() { ownership_note_possible_write(ast_names, tables, check.tables_own, ^check.state, args[ai].expr, check.scopes) }
 }
 
 // The Core modules whose markers the call checks key on: `app` declares the
@@ -2958,8 +3061,8 @@ marker_is: fn(marker: foundation.Marker, graph: RegistrationGraph, module_identi
 // The index in `marker.args` of the written argument labeled `label`, else
 // of the unlabeled one at `position`.
 marker_arg_at: fn(ast_names: names_mod.NameTable, marker: foundation.Marker, label: String, position: Int) -> Int? {
-    loop (index, argument) in marker.args {
-        if !(argument == .Expr(_)) { skip }
+    loop index in 0..<marker.args.len() {
+        if !(marker.args[index] == .Expr(_)) { skip }
         ^chosen: index == position
         if index < marker.arg_labels.len() {
             if marker.arg_labels[index] == .Val(named) { chosen = names_mod.ast_name_text(ast_names, named.name) == label }
@@ -2972,11 +3075,9 @@ marker_arg_at: fn(ast_names: names_mod.NameTable, marker: foundation.Marker, lab
 // The struct declaration of `ty`, resolved from module `module_identity`;
 // None when `ty` is no declared struct.
 find_struct: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, ty: foundation.TypeID, module_identity: names_mod.ModuleID) -> foundation.StructDef? {
-    graph: program.registration_graph
-    nominal_row: type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
-    nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    if nominal.kind != RegistrationNominalKind.Struct { return None }
-    item: registration_nominal_source_item(nominal.source) ?? return None
+    nominal_row: type_resolve_nominal_row(^type_delta, program.registration_graph, ty, module_identity) ?? return None
+    if program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].kind != RegistrationNominalKind.Struct { return None }
+    item: registration_nominal_source_item(program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].source) ?? return None
     if item == .Struct(definition) { return Val(definition) }
     None
 }
@@ -2986,8 +3087,8 @@ core_module_row: fn(environment: ScopeEnvironment, graph: RegistrationGraph) -> 
     if environment.module_row >= 0 && environment.module_row < graph.modules.len() && graph.modules[environment.module_row].module_identity == environment.module_identity {
         return environment.module_row
     }
-    loop (index, entry) in graph.modules {
-        if entry.module_identity == environment.module_identity { return index }
+    loop index in 0..<graph.modules.len() {
+        if graph.modules[index].module_identity == environment.module_identity { return index }
     }
     -1
 }

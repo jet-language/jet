@@ -35,20 +35,69 @@ priv literal_types_equal: fn(table: foundation.Interner, type_delta: [foundation
     type_i_ds.delta_type_id_identity_equal(table, type_delta[0], left, right)
 }
 
+priv literal_text_is_slots: fn(name: String) -> Bool {
+    name == "Slots" || name == "core.collections.lineage.Slots" || name.ends_with(".core.collections.lineage.Slots") || name.ends_with("/core.collections.lineage.Slots") || name.ends_with(":core.collections.lineage.Slots")
+}
+
+priv literal_is_slots_head: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    head: type_i_ds.types_a_name(table, type_delta, ty)
+    local: type_i_ds.types_name_local(type_delta, head)
+    if local == 0 { return literal_text_is_slots(table.names.texts[Int{head.id}]) }
+    literal_text_is_slots(type_delta[0].names.texts[local])
+}
+
+priv literal_name_starts_nul: fn(ast_names: names.NameTable, own: foundation.ASTTables, name: names.Name) -> Bool {
+    row: Int{name.id}
+    if own.delta_names.len() > 0 && row >= own.delta_name_base {
+        idx: row - own.delta_name_base + 1
+        return idx < own.delta_names[0].texts.len() && own.delta_names[0].texts[idx].starts_with("\u{0}")
+    }
+    row < ast_names.texts.len() && ast_names.texts[row].starts_with("\u{0}")
+}
+
+priv literal_nominal_auto_display: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, target_module: names.ModuleID, nominal: shared3.RegistrationNominal) -> Bool {
+    if nominal.source == .SourceAST(item) {
+        selected: type_metadata.auto_derives2(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
+        return shared3.type_item_auto_display(^type_delta, graph, target_module, item, selected)
+    }
+    false
+}
+
+priv literal_nominal_displayable_args: fn(type_delta: ^[foundation.InternerDelta], table: foundation.Interner, graph: shared3.RegistrationGraph, ty: foundation.TypeID, arg_count: Int, nominal: shared3.RegistrationNominal, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Int {
+    if nominal.source == .SourceAST(item) && (item == .Struct(_) || item == .Enum(_)) && nominal.generic_params.len() == arg_count {
+        loop (index, parameter) in nominal.generic_params {
+            if shared3.stored_parameter(graph.interner, ^type_delta, item, parameter.name) && !shared3.expression_displayable(^type_delta, type_i_ds.types_child_type(table, type_delta, ty, index), environment, program) {
+                return 0
+            }
+        }
+        return 1
+    }
+    -1
+}
+
+priv literal_span_source_text: fn(raw: [U8], span: foundation.Span) -> String {
+    if span.start >= 0 && span.end <= raw.len() && span.start < span.end {
+        text: String.from_bytes(raw[span.start..<span.end]) !! panic("sema_expression_interpolation_text: a span of UTF-8 source is UTF-8")
+        if text != "" { return text }
+    }
+    "value"
+}
+
 expression_unit_literal_time_fact: fn(suffix: String, graph: shared3.RegistrationGraph) -> shared3.RegistrationUnitFact? {
     loop module_row_index in 0..<graph.modules.len() {
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == {
                 .UnitFamily(definition) -> {
+                    if definition.family != names.NAME_TIME { skip }
                     owner: definition.resolved_owner.copy() ?? ""
-                    if definition.family != names.NAME_TIME || owner != "core.units" { skip }
+                    if owner != "core.units" { skip }
                     loop member in definition.members {
-                        if shared3.graph_name_text(graph, member.name) == suffix {
+                        if shared3.graph_name_is(graph, member.name, suffix) {
                             return Val(shared3.RegistrationUnitFact{
                                 name: "Duration",
-                                package: definition.resolved_owner.copy() ?? "core.units",
+                                package: "core.units",
                                 family: "Time",
-                                member: shared3.graph_name_text(graph, member.name),
+                                member: suffix.copy(),
                                 dimension: definition.resolved_dimension.copy(),
                                 scale: member.scale.copy(),
                                 scale_provenance: member.scale_provenance.copy(),
@@ -101,8 +150,7 @@ expression_unit_literal_fact: fn(type_delta: ^[foundation.InternerDelta], suffix
 // (sema_expression_unit_literal_time_fact) and a based family with an offset
 // member.
 expression_unit_literal_member_fact: fn(suffix: String, graph: shared3.RegistrationGraph, module_row_index: Int, definition: foundation.UnitFamilyDef) -> shared3.RegistrationUnitFact? {
-    owner: definition.resolved_owner.copy() ?? ""
-    if definition.family == names.NAME_TIME && owner == "core.units" { return None }
+    if definition.family == names.NAME_TIME && (definition.resolved_owner.copy() ?? "") == "core.units" { return None }
     has_offset_member: loop member in definition.members {
         if member.offset.numerator != 0 {
             break true
@@ -110,12 +158,12 @@ expression_unit_literal_member_fact: fn(suffix: String, graph: shared3.Registrat
     } ?? false
     if definition.base != None && has_offset_member { return None }
     loop member in definition.members {
-        if shared3.graph_name_text(graph, member.name) == suffix {
+        if shared3.graph_name_is(graph, member.name, suffix) {
             return Val(shared3.RegistrationUnitFact{
-                name: items_mod.unit_family_type_name(shared3.graph_name_text(graph, member.name)),
+                name: items_mod.unit_family_type_name(suffix),
                 package: definition.resolved_owner.copy() ?? graph.modules[module_row_index].package_identity.copy(),
                 family: shared3.graph_name_text(graph, definition.family),
-                member: shared3.graph_name_text(graph, member.name),
+                member: suffix.copy(),
                 dimension: definition.resolved_dimension.copy(),
                 scale: member.scale,
                 scale_provenance: member.scale_provenance.copy(),
@@ -158,10 +206,8 @@ expression_list_element_is_inferred_struct: fn(tables: foundation.ASTTables, own
 expression_list_element_is_record: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, element: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     if foundation.ast_over_expr_kind(tables, check.tables_own, element) == .StructLit {
         struct_lit_view: foundation.ast_over_expr_struct_lit(tables, check.tables_own, element)
-        as_trait: struct_lit_view.as_trait
-        fields: struct_lit_view.fields
-        inferred: struct_lit_view.inferred
-        return inferred && as_trait == names.name_empty() && shared3.expression_brace_record(^type_delta, tables, fields.copy(), foundation.type_none(), program, environment, check)
+        if !struct_lit_view.inferred || struct_lit_view.as_trait != names.name_empty() { return false }
+        return shared3.expression_brace_record(^type_delta, tables, struct_lit_view.fields.copy(), foundation.type_none(), program, environment, check)
     }
     false
 }
@@ -190,8 +236,7 @@ expression_list_mark_owned_value: fn(type_delta: ^[foundation.InternerDelta], ta
             name: ident_view.name
             span: ident_view.span
             binding_index: shared3.scope_resolve_index_at(check.scopes, shared3.name_text2(program, check.context, name), span) ?? return true
-            binding: check.scopes.bindings[binding_index]
-            if binding.symbol.kind != types_mod.SymbolKind.Local { return true }
+            if check.scopes.bindings[binding_index].symbol.kind != types_mod.SymbolKind.Local { return true }
             if shared3.ownership_report_invalidated_view_go(program.registration_graph.interner.names, tables, check.tables_own, check.state, value, check.scopes, span, ^check.diagnostics) {
                 return false
             }
@@ -217,7 +262,7 @@ expression_list_mark_owned_value: fn(type_delta: ^[foundation.InternerDelta], ta
                     return false
                 }
             }
-            ty_id: binding.symbol.ty
+            ty_id: check.scopes.bindings[binding_index].symbol.ty
             // An element moves by its whole name: a later use makes the
             // element an unwritten retained copy (E0209). A move-equivalent
             // element never moves, since its copy is the same work.
@@ -304,19 +349,25 @@ expression_list_item_replace_mismatch: fn(type_delta: ^[foundation.InternerDelta
 expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, elements: [foundation.ExprNode], expected_element: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> ExpressionListCheckedParts? {
     table: program.registration_graph.interner
     ^checked_parts: [shared3.TListSpreadPart?]{}
+    checked_parts.try_reserve(elements.len()) !! ()
     ^element_types: [foundation.TypeID]{}
+    element_types.try_reserve(elements.len()) !! ()
     ^deferred: [Int]{}
+    has_expected: !foundation.type_is_none(expected_element)
     ^index: 0
     loop index < elements.len() {
         element: elements[index]
-        if foundation.type_is_none(expected_element) && (shared3.expression_list_element_needs_expected_type(table, ^type_delta, tables, check.tables_own, element) || expression_list_element_is_empty_list(tables, check.tables_own, element)) {
-            checked_parts.push(None)
-            element_types.push(foundation.type_none())
-            deferred.push(index)
-            index += 1
-            skip
+        elem_kind: foundation.ast_over_expr_kind(tables, check.tables_own, element)
+        if !has_expected && (elem_kind == .StructLit || elem_kind == .TypedLit || elem_kind == .Paren || elem_kind == .Unary || elem_kind == .ListLit) {
+            if shared3.expression_list_element_needs_expected_type(table, ^type_delta, tables, check.tables_own, element) || expression_list_element_is_empty_list(tables, check.tables_own, element) {
+                checked_parts.push(None)
+                element_types.push(foundation.type_none())
+                deferred.push(index)
+                index += 1
+                skip
+            }
         }
-        if foundation.ast_over_expr_kind(tables, check.tables_own, element) == {
+        if elem_kind == {
             .Spread -> {
                 spread_view: foundation.ast_over_expr_spread(tables, check.tables_own, element)
                 value: spread_view.value
@@ -331,12 +382,11 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
                     check.diagnostics.push(shared3.error2("E1311", spread_span, "spread needs a list, not `{foundation.type_name(foundation.types_syntax(table, type_delta, normalized))}`", "list spread `[...xs, y]` expands a list's elements in place", "spread a `[T]` value here"))
                     return None
                 }
-                if !foundation.type_is_none(expected_element) {
-                    required: foundation.TypeID{id: expected_element.id}
-                    compatible: shared3.expr_expected_assignable(^type_delta, required, spread_element, environment, program) ?? return None
+                if has_expected && expected_element != spread_element {
+                    compatible: shared3.expr_expected_assignable(^type_delta, expected_element, spread_element, environment, program) ?? return None
                     if !compatible {
                         expected_type2: shared3.expr_expected_type(^type_delta, spread_element, environment, program)
-                        expected_type: shared3.expr_expected_type(^type_delta, required, environment, program)
+                        expected_type: shared3.expr_expected_type(^type_delta, expected_element, environment, program)
                         check.diagnostics.push(shared3.type_mismatch(^type_delta, expected_type, expected_type2, spread_span, program))
                         return None
                     }
@@ -346,11 +396,10 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                 checked_start: check.diagnostics.len()
-                checked: if !foundation.type_is_none(expected_element) { shared3.check_expression(^type_delta, tables, element, expected_element, program, environment, ^check) } else { shared3.check_expression(^type_delta, tables, element, foundation.type_none(), program, environment, ^check) }
+                checked: if has_expected { shared3.check_expression(^type_delta, tables, element, expected_element, program, environment, ^check) } else { shared3.check_expression(^type_delta, tables, element, foundation.type_none(), program, environment, ^check) }
                 value: checked ?? {
-                    if !foundation.type_is_none(expected_element) {
-                        required: foundation.TypeID{id: expected_element.id}
-                        expression_list_item_replace_mismatch(^type_delta, tables, required, element, checked_start, program, environment, ^check)
+                    if has_expected {
+                        expression_list_item_replace_mismatch(^type_delta, tables, expected_element, element, checked_start, program, environment, ^check)
                     }
                     return None
                 }
@@ -359,12 +408,13 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
                     return None
                 }
                 moved_before: check.state.moved.len()
-                if !expression_list_mark_owned_value(^type_delta, tables, element, program, environment, ^check) { return None }
-                if !foundation.type_is_none(expected_element) {
-                    required: foundation.TypeID{id: expected_element.id}
-                    compatible: shared3.expr_expected_assignable(^type_delta, required, value.ty, environment, program) ?? return None
+                if elem_kind == .Ident || elem_kind == .Paren || elem_kind == .Present || elem_kind == .Ok || elem_kind == .Err || elem_kind == .Tainted {
+                    if !expression_list_mark_owned_value(^type_delta, tables, element, program, environment, ^check) { return None }
+                }
+                if has_expected && expected_element != value.ty {
+                    compatible: shared3.expr_expected_assignable(^type_delta, expected_element, value.ty, environment, program) ?? return None
                     if !compatible {
-                        check.diagnostics.push(expression_list_item_mismatch(^type_delta, required, value.ty, overlay.ast_over_expr_span(tables, check.tables_own, element), program, environment, check))
+                        check.diagnostics.push(expression_list_item_mismatch(^type_delta, expected_element, value.ty, overlay.ast_over_expr_span(tables, check.tables_own, element), program, environment, check))
                         return None
                     }
                 }
@@ -374,7 +424,7 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         }
         index += 1
     }
-    if foundation.type_is_none(expected_element) && elements.len() > 0 {
+    if !has_expected && elements.len() > 0 {
         ^first: foundation.type_none()
         loop item_type in element_types {
             if !foundation.type_is_none(item_type) {
@@ -466,21 +516,19 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         if inference_failed { return None }
     }
     ^parts: [shared3.TListSpreadPart]{}
-    ^resolved_types: [foundation.TypeID]{}
+    parts.try_reserve(checked_parts.len()) !! ()
     loop slot in 0..<checked_parts.len() {
         part: replace(^checked_parts[slot], None) ?? {
             check.context.incomplete_reasons.push("checked list element inference left an unresolved part")
             return None
         }
-        item_type: element_types[slot]
-        if foundation.type_is_none(item_type) {
+        if foundation.type_is_none(element_types[slot]) {
             check.context.incomplete_reasons.push("checked list element inference lost its element type")
             return None
         }
         parts.push(part)
-        resolved_types.push(item_type)
     }
-    Val(ExpressionListCheckedParts{parts: parts, element_types: resolved_types})
+    Val(ExpressionListCheckedParts{parts: parts, element_types: element_types})
 }
 
 // The first name in fixed length `measure` that is a run-time local or
@@ -649,28 +697,36 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         return None
     }
     ^checked_base: shared3.check_expression(^type_delta, tables, base, foundation.type_none(), program, environment, ^check) ?? return None
-    ^base_ty: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty)
+    table: program.registration_graph.interner
+    ^base_ty: shared3.expr_unwrap_tag(table, type_delta, checked_base.ty)
+    index_kind: foundation.ast_over_expr_kind(tables, check.tables_own, index)
     // Direct `u[.address.city]` selector indexing lowers to `u.address.city`.
-    if read_only {
+    if read_only && (index_kind == .Field || index_kind == .MethodCall || index_kind == .EnumLit || (index_kind == .Ident && literal_name_starts_nul(table.names, check.tables_own, foundation.ast_over_expr_ident(tables, check.tables_own, index).name))) {
         kp_sel: shared3.key_path_index_selector_read(^type_delta, tables, base, base_ty, index, span, expected, program, environment, ^check)
         if kp_sel.handled { return kp_sel.value.copy() }
     }
-    table: program.registration_graph.interner
-    index_expected: if foundation.types_kind(table, type_delta, base_ty) == {
+    ^base_kind: foundation.types_kind(table, type_delta, base_ty)
+    base_is_view: base_kind == foundation.TypeKind.Apply && foundation.types_child_count(table, type_delta, base_ty) == 1 && (literal_a_name_is(table, type_delta, base_ty, "View") || literal_a_name_is(table, type_delta, base_ty, "ViewMut"))
+    index_expected: if base_kind == {
         .List | .FixedList -> Val(foundation.TYPE_ID_INT)
         .Map -> Val(type_i_ds.types_a_type(table, type_delta, base_ty))
-        .Apply -> if (literal_a_name_is(table, type_delta, base_ty, "View") || literal_a_name_is(table, type_delta, base_ty, "ViewMut")) && foundation.types_child_count(table, type_delta, base_ty) == 1 { Val(foundation.TYPE_ID_INT) } else if types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
-            elem_id: foundation.types_intern_syntax(table, ^type_delta, store.element)
-            shared3.sema_slots_index_type(^type_delta, program.registration_graph, environment, base_ty, elem_id)
+        .Apply -> if base_is_view {
+            Val(foundation.TYPE_ID_INT)
+        } else if (foundation.types_child_count(table, type_delta, base_ty) == 1 || foundation.types_child_count(table, type_delta, base_ty) == 2) && literal_is_slots_head(table, type_delta, base_ty) {
+            if types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
+                elem_id: foundation.types_intern_syntax(table, ^type_delta, store.element)
+                shared3.sema_slots_index_type(^type_delta, program.registration_graph, environment, base_ty, elem_id)
+            } else { None }
         } else { None }
-        .Named | .Never -> if shared3.call_math_lane_name(table, type_delta, base_ty) != None { Val(foundation.TYPE_ID_INT) } else { None }
-        .Int | .Float | .Bool | .String | .Char | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
+        .Named -> if shared3.call_math_lane_name(table, type_delta, base_ty) != None { Val(foundation.TYPE_ID_INT) } else { None }
+        .Never | .Int | .Float | .Bool | .String | .Char | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
     }
     // The positional `Int` is only a hint, so a named or written-type index
     // (`i`, `U8{1}`) keeps its own type when it is a stored `Range` (a window
     // selection, classified below) or a sized integer (every integer indexes);
     // any other such index meets `Int` as before.
-    named_position: expression_index_self_typed(program.registration_graph.interner, ^type_delta, tables, check.tables_own, index) && index_expected == (Val(foundation.TYPE_ID_INT))
+    expect_int: index_expected == (Val(foundation.TYPE_ID_INT))
+    named_position: expect_int && (index_kind == .Ident || index_kind == .StructLit || (index_kind == .TypedLit && expression_index_self_typed(table, ^type_delta, tables, check.tables_own, index)))
     borrows_map_string_key: read_only && index_expected == (Val(foundation.TYPE_ID_STRING))
     hint: if named_position { foundation.TypeID?{None} } else { index_expected.copy() }
     index_start: check.diagnostics.len()
@@ -690,21 +746,21 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         if shared3.value_mismatch_index(check.diagnostics, index_start, overlay.ast_over_expr_span(tables, check.tables_own, index)) != None {
             ^probe_diagnostics: [foundation.Diagnostic]{}
             if shared3.probe_expression(^type_delta, tables, index, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) == .Val(offered) {
-                expression_index_replace_mismatch(program.registration_graph.interner, type_delta, base_ty, offered.ty, overlay.ast_over_expr_span(tables, check.tables_own, index), index_start, ^check.diagnostics)
+                expression_index_replace_mismatch(table, type_delta, base_ty, offered.ty, overlay.ast_over_expr_span(tables, check.tables_own, index), index_start, ^check.diagnostics)
             }
         }
         return None
     }
-    if read_only && !shared3.ownership_check_ordered_parts(^type_delta, tables, [shared3.OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: index, ty: inferred_index.ty}}, program, environment, ^check) {
+    if read_only && shared3.ownership_part_may_write(tables, check.tables_own, index) && !shared3.ownership_check_ordered_parts(^type_delta, tables, [shared3.OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: index, ty: inferred_index.ty}}, program, environment, ^check) {
         return None
     }
-    if read_only {
+    if read_only && inferred_index.ty != foundation.TYPE_ID_INT && inferred_index.ty != foundation.TYPE_ID_STRING && foundation.types_kind(table, type_delta, inferred_index.ty) == foundation.TypeKind.Apply && foundation.types_child_count(table, type_delta, inferred_index.ty) == 2 {
         kp_read: shared3.key_path_index_read(^type_delta, tables, base, base_ty, index, inferred_index.ty, span, expected, program, environment, ^check)
         if kp_read.handled { return kp_read.value.copy() }
     }
     // A `distinct Int(lo..hi)` position on a `[T#N]` indexes by its raw Int,
     // and its declared range is the interval the bounds proof reads.
-    base_is_fixed: foundation.types_kind(table, type_delta, base_ty) == foundation.TypeKind.FixedList
+    base_is_fixed: base_kind == foundation.TypeKind.FixedList
     distinct_range: if base_is_fixed { shared3.contract_distinct_range(type_delta, inferred_index.ty, program, environment, check) } else { None }
     ^index_bounds: shared3.tree_expr_known_bounds(inferred_index)
     if index_bounds == None && distinct_range == .Val(range) {
@@ -714,7 +770,7 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     // its parts (`faces[roll.raw() - 1]` over a `distinct Int(1..6)`); one that
     // fits the list proves the read, and any other keeps the runtime check.
     derived_range: if index_bounds == None && base_is_fixed { shared3.contract_index_interval(type_delta, inferred_index, program, environment, check) } else { None }
-    named_mismatch: named_position && distinct_range == None && !literal_is_named(table, type_delta, inferred_index.ty, "Range") && !shared3.expr_is_integer(table, type_delta, inferred_index.ty)
+    named_mismatch: named_position && distinct_range == None && inferred_index.ty != foundation.TYPE_ID_INT && !literal_is_named(table, type_delta, inferred_index.ty, "Range") && !shared3.expr_is_integer(table, type_delta, inferred_index.ty)
     named_ty: inferred_index.ty
     ^checked_index: if named_mismatch { shared3.expr_expected_owned(^type_delta, ^^inferred_index, index_expected ?? foundation.type_none(), environment, program, ^check.diagnostics) ?? {
         expression_index_replace_mismatch(table, type_delta, base_ty, named_ty, overlay.ast_over_expr_span(tables, check.tables_own, index), index_start, ^check.diagnostics)
@@ -725,7 +781,7 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     // A fixed-width position is the Int it names; one outside the list fails
     // the bounds check like any other position.
-    if index_expected == (Val(foundation.TYPE_ID_INT)) && foundation.types_kind(table, type_delta, shared3.expr_unwrap_tag(table, type_delta, checked_index.ty)) == foundation.TypeKind.IntN {
+    if expect_int && checked_index.ty != foundation.TYPE_ID_INT && foundation.types_kind(table, type_delta, shared3.expr_unwrap_tag(table, type_delta, checked_index.ty)) == foundation.TypeKind.IntN {
         line: shared3.shared_source_line_at(environment.source_segments, checked_index.span) ?? 0
         checked_index = shared3.expr_numeric_conversion(table, type_delta, checked_index, foundation.TYPE_ID_INT, checked_index.span, line) ?? return None
     }
@@ -734,22 +790,23 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     // `tree[key]` / `tree[i]` on a `Dyn` reads an object member or array
     // position as a checked Dyn.
-    exp_base_1319: shared3.expr_expected_type(^type_delta, base_ty, environment, program)
-    if shared3.is_type(table, type_delta, exp_base_1319) {
-        site: "{shared3.site2(table.names, tables, check.tables_own, base)}[{shared3.site2(table.names, tables, check.tables_own, index)}]"
-        operation: shared3.index_operation(^type_delta, checked_index.ty, site, span, overlay.ast_over_expr_span(tables, check.tables_own, index), program, environment, ^check) ?? return None
-        _df_1318_3: shared3.type2(table, ^type_delta)
-        value: shared3.expr_handle_node(table, ^check.context, _df_1318_3, checked_base, operation, [shared3.TExpr]{checked_index}, span)
-        return shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    if base_kind == foundation.TypeKind.Named || (base_kind == foundation.TypeKind.Apply && !base_is_view) {
+        exp_base_1319: shared3.expr_expected_type(^type_delta, base_ty, environment, program)
+        if literal_is_named(table, type_delta, exp_base_1319, core_heads.CORE_DYN) {
+            site: "{shared3.site2(table.names, tables, check.tables_own, base)}[{shared3.site2(table.names, tables, check.tables_own, index)}]"
+            operation: shared3.index_operation(^type_delta, checked_index.ty, site, span, overlay.ast_over_expr_span(tables, check.tables_own, index), program, environment, ^check) ?? return None
+            _df_1318_3: shared3.type2(table, ^type_delta)
+            value: shared3.expr_handle_node(table, ^check.context, _df_1318_3, checked_base, operation, [shared3.TExpr]{checked_index}, span)
+            return shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+        }
     }
     // Fixed lists refine lists (spec: fixed-size lists), so range selection
     // erases only the length fact. Reuse Slice for read/write window typing.
-    if literal_is_named(table, type_delta, checked_index.ty, "Range") {
-        if shared3.core_storage_window_provider(^type_delta, base_ty, program, environment, check) == .Val(provider) {
+    if checked_index.ty != foundation.TYPE_ID_INT && literal_is_named(table, type_delta, checked_index.ty, "Range") {
+        if (base_kind == foundation.TypeKind.Named || (base_kind == foundation.TypeKind.Apply && !base_is_view)) && shared3.core_storage_window_provider(^type_delta, base_ty, program, environment, check) == .Val(provider) {
             window: expression_storage_window(^type_delta, tables, base, checked_base, checked_index, provider, span, program, environment, ^check) ?? return None
             return shared3.expr_expected_owned(^type_delta, window, expected, environment, program, ^check.diagnostics)
         }
-        base_kind: foundation.types_kind(table, type_delta, base_ty)
         if base_kind == foundation.TypeKind.List || base_kind == foundation.TypeKind.FixedList {
             item: type_i_ds.types_a_type(table, type_delta, base_ty)
             // L0501: a list window copies its range, so one taken on every loop
@@ -767,16 +824,16 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     // Bracket windows on a storage-window provider require a Range index;
     // a scalar index has no one-axis window result.
-    if shared3.core_storage_window_provider(^type_delta, base_ty, program, environment, check) == .Val(provider) {
+    if (base_kind == foundation.TypeKind.Named || (base_kind == foundation.TypeKind.Apply && !base_is_view)) && shared3.core_storage_window_provider(^type_delta, base_ty, program, environment, check) == .Val(provider) {
         lower_owner: provider.owner_name.to_lower()
-        check.diagnostics.push(shared3.error2("E0505", overlay.ast_over_expr_span(tables, check.tables_own, index), "{provider.owner_name} indexes must be Range, not {shared3.type_show(program.registration_graph.interner, type_delta, checked_index.ty)}", "{provider.owner_name} brackets select a first-axis window with an inclusive or exclusive Range", "use `{lower_owner}[start..end]` or `{lower_owner}[window]`"))
+        check.diagnostics.push(shared3.error2("E0505", overlay.ast_over_expr_span(tables, check.tables_own, index), "{provider.owner_name} indexes must be Range, not {shared3.type_show(table, type_delta, checked_index.ty)}", "{provider.owner_name} brackets select a first-axis window with an inclusive or exclusive Range", "use `{lower_owner}[start..end]` or `{lower_owner}[window]`"))
         return None
     }
     // `v[i]` on a Core SIMD lane type reads its `lanes` fixed array,
     // so the read is the fixed-list index; a written literal must name a lane.
-    if shared3.call_math_lane_name(program.registration_graph.interner, type_delta, base_ty) == .Val(lane) {
+    if base_kind == foundation.TypeKind.Named && shared3.call_math_lane_name(table, type_delta, base_ty) == .Val(lane) {
         lanes: shared3.call_math_arity(lane)
-        if foundation.ast_over_expr_kind(tables, check.tables_own, index) == .Int {
+        if index_kind == .Int {
             int_view: foundation.ast_over_expr_int(tables, check.tables_own, index)
             number: int_view.value
             if number < 0 || number >= lanes {
@@ -785,31 +842,31 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             }
         }
         lane_array: shared3.expression_field_checked(^type_delta, tables, check.tables_own, checked_base, "lanes", span, foundation.type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-        base_ty = lane_array.ty.copy()
+        base_ty = lane_array.ty
+        base_kind = foundation.types_kind(table, type_delta, base_ty)
         checked_base = lane_array
     }
     ^result_ty: foundation.type_none()
     ^resolved_kind: ast_kind
-    if foundation.types_kind(table, type_delta, base_ty) == {
+    if base_kind == {
         .List -> {
             element: type_i_ds.types_a_type(table, type_delta, base_ty)
-            if {
-                literal_is_named(table, type_delta, checked_index.ty, "Range") -> {
-                    resolved_kind = foundation.IndexKind.Range
-                    result_ty = foundation.types_make(table, ^type_delta, foundation.TypeView.List{element: element})
+            if checked_index.ty == foundation.TYPE_ID_INT {
+                result_ty = element
+            } else if literal_is_named(table, type_delta, checked_index.ty, "Range") {
+                resolved_kind = foundation.IndexKind.Range
+                result_ty = foundation.types_make(table, ^type_delta, foundation.TypeView.List{element: element})
+            } else {
+                if !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
+                    return None
                 }
-                else -> {
-                    if !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
-                        return None
-                    }
-                    result_ty = element
-                }
+                result_ty = element
             }
         }
         .FixedList -> {
             element: type_i_ds.types_a_type(table, type_delta, base_ty)
             len: type_views.types_measure(table, type_delta, base_ty)
-            if !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
+            if checked_index.ty != foundation.TYPE_ID_INT && !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
                 return None
             }
             // `[T#N]` with `N` a number parameter in scope (`Inline: struct<N:
@@ -853,27 +910,28 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         }
         .Apply -> {
             arg_count: foundation.types_child_count(table, type_delta, base_ty)
-            if arg_count == 1 && (literal_a_name_is(table, type_delta, base_ty, "View") || literal_a_name_is(table, type_delta, base_ty, "ViewMut")) {
+            if base_is_view {
                 // `view[a..b]` is a `Slice` typed `View<T>`, a read reborrow of
                 // the view's owner.
-                if literal_is_named(table, type_delta, checked_index.ty, "Range") {
-                    window2: expression_view_subrange_type(table, ^type_delta, base_ty)
-                    if !foundation.type_is_none(window2) {
-                        zero_start: shared3.node2(table, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
-                        zero_end: shared3.node2(table, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
-                        subrange: shared3.tree_node(table, type_delta, window2, shared3.TExprKind.Slice{base: checked_base, start: zero_start, end: zero_end, range: Val(checked_index), location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
-                        return shared3.expr_expected_owned(^type_delta, subrange, expected, environment, program, ^check.diagnostics)
+                if checked_index.ty != foundation.TYPE_ID_INT {
+                    if literal_is_named(table, type_delta, checked_index.ty, "Range") {
+                        window2: expression_view_subrange_type(table, ^type_delta, base_ty)
+                        if !foundation.type_is_none(window2) {
+                            zero_start: shared3.node2(table, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
+                            zero_end: shared3.node2(table, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
+                            subrange: shared3.tree_node(table, type_delta, window2, shared3.TExprKind.Slice{base: checked_base, start: zero_start, end: zero_end, range: Val(checked_index), location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
+                            return shared3.expr_expected_owned(^type_delta, subrange, expected, environment, program, ^check.diagnostics)
+                        }
                     }
-                }
-                if !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
-                    return None
+                    if !shared3.expression_integer_index(table, type_delta, checked_index, overlay.ast_over_expr_span(tables, check.tables_own, index), ^check.diagnostics) {
+                        return None
+                    }
                 }
                 resolved_kind = foundation.IndexKind.List
                 result_ty = type_i_ds.types_child_type(table, type_delta, base_ty, 0)
-            }
-            // `slots[id]` reads the slot its own `ID<T>` names; a stale id
-            // panics at run time.
-            if types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
+            } else if (arg_count == 1 || arg_count == 2) && literal_is_slots_head(table, type_delta, base_ty) && types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
+                // `slots[id]` reads the slot its own `ID<T>` names; a stale id
+                // panics at run time.
                 element_id: foundation.types_intern_syntax(table, ^type_delta, store.element)
                 id_type: index_expected ?? return None
                 if checked_index.ty != id_type {
@@ -883,11 +941,10 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
                 location: shared3.expression_panic_location(environment, program, check.scopes, span)
                 slot: shared3.tree_node(table, type_delta, element_id, shared3.TExprKind.PoolSlot{pool: checked_base.copy(), id: checked_index.copy(), mutable: false, field: None, line: location.line, source_line: location.source_line.copy()}, span)
                 return shared3.expr_expected_owned(^type_delta, slot, expected, environment, program, ^check.diagnostics)
-            }
-            // `table[row]` on a Core `Rows<T>` reads (or, as an
-            // assignment place, writes) the row its own `Row<T>` names: the
-            // table's row list indexed by the handle's 4-byte slot.
-            if arg_count == 1 && shared3.expression_rows_type(^type_delta, type_i_ds.types_a_name_text(table, type_delta, base_ty), "Rows", program, environment, ^check) {
+            } else if arg_count == 1 && shared3.expression_rows_type(^type_delta, type_i_ds.types_a_name_text(table, type_delta, base_ty), "Rows", program, environment, ^check) {
+                // `table[row]` on a Core `Rows<T>` reads (or, as an
+                // assignment place, writes) the row its own `Row<T>` names: the
+                // table's row list indexed by the handle's 4-byte slot.
                 return expression_rows_index(^type_delta, tables, checked_base, checked_index, type_i_ds.types_child_type(table, type_delta, base_ty, 0), overlay.ast_over_expr_span(tables, check.tables_own, index), span, expected, program, environment, ^check)
             }
         }
@@ -938,11 +995,11 @@ expression_get_place: fn(type_delta: ^[foundation.InternerDelta], base_ty: found
             element = type_i_ds.types_b_type(table, type_delta, base_ty)
         }
         .Apply -> {
-            if foundation.types_child_count(table, type_delta, base_ty) == 1 && (literal_a_name_is(table, type_delta, base_ty, "View") || literal_a_name_is(table, type_delta, base_ty, "ViewMut")) {
+            arg_count: foundation.types_child_count(table, type_delta, base_ty)
+            if arg_count == 1 && (literal_a_name_is(table, type_delta, base_ty, "View") || literal_a_name_is(table, type_delta, base_ty, "ViewMut")) {
                 element = type_i_ds.types_child_type(table, type_delta, base_ty, 0)
                 positional = true
-            }
-            if types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
+            } else if (arg_count == 1 || arg_count == 2) && literal_is_slots_head(table, type_delta, base_ty) && types_mod.slots_parts(foundation.types_syntax(table, type_delta, base_ty)) == .Val(store) {
                 element_id: foundation.types_intern_syntax(table, ^type_delta, store.element)
                 id_type: shared3.sema_slots_index_type(^type_delta, program.registration_graph, environment, base_ty, element_id) ?? return None
                 if !literal_types_equal(table, type_delta, checked_index.ty, id_type) {
@@ -980,16 +1037,18 @@ expression_index_replace_mismatch: fn(type_table: foundation.Interner, type_delt
 }
 
 expression_index_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], base_ty: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
-    list_index: Val(shared3.error2("E0505", span, "list indexes must be {shared3.type_show(type_table, type_delta, foundation.TYPE_ID_INT)}, not {shared3.type_show(type_table, type_delta, offered)}", "count positions with a whole number starting at 0", "use an Int index, like `items[0]`"))
     if foundation.types_kind(type_table, type_delta, base_ty) == {
-        .List | .FixedList -> return list_index
+        .List | .FixedList -> return Val(shared3.error2("E0505", span, "list indexes must be {shared3.type_show(type_table, type_delta, foundation.TYPE_ID_INT)}, not {shared3.type_show(type_table, type_delta, offered)}", "count positions with a whole number starting at 0", "use an Int index, like `items[0]`"))
         .Map -> {
             key: type_i_ds.types_a_type(type_table, type_delta, base_ty)
             return Val(shared3.error2("E0505", span, "this map holds keys of type {shared3.type_show(type_table, type_delta, key)}, not {shared3.type_show(type_table, type_delta, offered)}", "the key in `map[key]` must match the map's key type", "use a {foundation.type_name(foundation.types_syntax(type_table, type_delta, key))} key here"))
         }
         .Apply -> {
-            if foundation.types_child_count(type_table, type_delta, base_ty) == 1 && (literal_a_name_is(type_table, type_delta, base_ty, "View") || literal_a_name_is(type_table, type_delta, base_ty, "ViewMut")) { return list_index }
-            if types_mod.slots_parts(foundation.types_syntax(type_table, type_delta, base_ty)) != None {
+            arg_count: foundation.types_child_count(type_table, type_delta, base_ty)
+            if arg_count == 1 && (literal_a_name_is(type_table, type_delta, base_ty, "View") || literal_a_name_is(type_table, type_delta, base_ty, "ViewMut")) {
+                return Val(shared3.error2("E0505", span, "list indexes must be {shared3.type_show(type_table, type_delta, foundation.TYPE_ID_INT)}, not {shared3.type_show(type_table, type_delta, offered)}", "count positions with a whole number starting at 0", "use an Int index, like `items[0]`"))
+            }
+            if (arg_count == 1 || arg_count == 2) && literal_is_slots_head(type_table, type_delta, base_ty) && types_mod.slots_parts(foundation.types_syntax(type_table, type_delta, base_ty)) != None {
                 return Val(shared3.error2("E0112", span, "`Slots` indexes need a matching `ID<T>`, not {shared3.type_show(type_table, type_delta, offered)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
             }
         }
@@ -1074,7 +1133,7 @@ expression_view_subrange_type: fn(type_table: foundation.Interner, type_delta: ^
     if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, unwrapped) == 1 {
         if literal_a_name_is(type_table, type_delta, unwrapped, "View") || literal_a_name_is(type_table, type_delta, unwrapped, "ViewMut") {
             arg0: type_i_ds.types_child_type(type_table, type_delta, unwrapped, 0)
-            if types_mod.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, arg0)) { return foundation.type_none() }
+            if literal_is_named(type_table, type_delta, arg0, types_mod.TYPE_STRING_VIEW_ELEMENT) { return foundation.type_none() }
             return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "View", args: [foundation.TypeID]{arg0}})
         }
     }
@@ -1102,13 +1161,7 @@ expression_interpolation_derived: fn(type_delta: ^[foundation.InternerDelta], ty
     }
     module_index: shared3.registration_module_index2(graph, resolved.target_module_identity) ?? return false
     row: shared3.type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    // Matched in place: a pattern on the indexed path copies the whole item.
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.source == .SourceAST(item) {
-        selected: type_metadata.auto_derives2(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
-        return shared3.type_item_auto_display(^type_delta, graph, resolved.target_module_identity, item, selected)
-    }
-    false
+    literal_nominal_auto_display(^type_delta, graph, module_index, resolved.target_module_identity, graph.modules[row.module_index].nominals[row.row])
 }
 
 // The markers that grant a distinct type named in this scope its forwarded
@@ -1119,10 +1172,11 @@ expression_distinct_bundles: fn(type_delta: ^[foundation.InternerDelta], name: S
     definition: shared3.scope_declaration_distinct(program, environment, check, owner.id) ?? return None
     ^granted: [String]{}
     loop derived in definition.derives {
+        derived_text: shared3.name_text2(program, check.context, derived.name)
         ^marker: ""
         if {
-            owned_traits.owned_trait_bundle(shared3.name_text2(program, check.context, derived.name)) -> marker = "#{shared3.name_text2(program, check.context, derived.name)}"
-            owned_traits.owned_trait_codec(shared3.name_text2(program, check.context, derived.name)) -> marker = "#{marker_names.MARKER_CODABLE}"
+            owned_traits.owned_trait_bundle(derived_text) -> marker = "#{derived_text}"
+            owned_traits.owned_trait_codec(derived_text) -> marker = "#{marker_names.MARKER_CODABLE}"
             else -> skip
         }
         if !granted.contains(marker) { granted.push(marker) }
@@ -1298,6 +1352,7 @@ expression_member_spread_fields: fn(base: foundation.ExprNode, members: [foundat
 
 expression_list_member_spreads: fn(tables: foundation.ASTTables, elements: [foundation.ExprNode], check: ^BodyCheck) -> [foundation.ExprNode] {
     ^expanded: [foundation.ExprNode]{}
+    expanded.try_reserve(elements.len()) !! ()
     loop element in elements {
         if foundation.ast_over_expr_kind(tables, check.tables_own, element) == {
             .MemberSpread -> {
@@ -1321,9 +1376,9 @@ expression_list_member_spreads: fn(tables: foundation.ASTTables, elements: [foun
 expression_list: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, elements: [foundation.ExprNode], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     ^has_spread: false
     loop element in elements {
-        if foundation.ast_over_expr_kind(tables, check.tables_own, element) == {
-            .Spread -> has_spread = true
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        if foundation.ast_over_expr_kind(tables, check.tables_own, element) == .Spread {
+            has_spread = true
+            break
         }
     }
     table: program.registration_graph.interner
@@ -1422,7 +1477,8 @@ expression_list: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         return expr_expected_owned(^type_delta, node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.ListSpread{parts: parts}, span), expected, environment, program, ^check.diagnostics)
     }
     ^values: [TExpr]{}
-    loop part in checked.parts {
+    values.try_reserve(checked.parts.len()) !! ()
+    loop part in ^^checked.parts {
         if part == {
             .Element(value) -> { values.push(value) }
             .Spread(_) -> {
@@ -1493,12 +1549,20 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         return expr_expected_owned(^type_delta, tree_node(table, type_delta, result_ty, TExprKind.Map{entries: [TMapEntry]{}}, span), expected, environment, program, ^check.diagnostics)
     }
     ^lowered: [TMapEntry]{}
-    ^ordered_parts: [OwnershipOrderedPart]{}
+    lowered.try_reserve(entries.len()) !! ()
+    ^any_later_may_write: false
     ^inferred_key: foundation.type_none()
     ^inferred_value: foundation.type_none()
     // Each written key's spelling by name id, and its first entry.
-    ^written: names.name_table()
-    ^first_at: [Int?]{None}
+    check_dups: entries.len() > 1
+    ^written: [names.NameTable]{}
+    ^first_at: [Int?]{}
+    if check_dups {
+        written.push(names.name_table_sized(entries.len() * 2))
+        first_at.push(None)
+    }
+    has_expected_key: !foundation.type_is_none(expected_key)
+    has_expected_value: !foundation.type_is_none(expected_value)
     ^position: 0
     loop entry in entries {
         key: check_expression(^type_delta, tables, entry.key, expected_key, program, environment, ^check)
@@ -1512,11 +1576,11 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         if !type_map_key_eligible(^type_delta, tables, check.tables_own, environment, program, checked_key.ty) {
             check.diagnostics.push(type_map_key_refusal(^type_delta, tables, check.tables_own, environment, program, checked_key.ty, "`{foundation.type_name(foundation.types_syntax(table, type_delta, checked_key.ty))}` can't be a map key", overlay.ast_over_expr_span(tables, check.tables_own, entry.key)))
         }
-        if !foundation.type_is_none(expected_key) {
+        if has_expected_key && expected_key != checked_key.ty {
             compatible_key: expr_expected_assignable(^type_delta, expected_key, checked_key.ty, environment, program) ?? return None
             if !compatible_key { return None }
         }
-        if !foundation.type_is_none(expected_value) {
+        if has_expected_value && expected_value != checked_value.ty {
             compatible_value: expr_expected_assignable(^type_delta, expected_value, checked_value.ty, environment, program) ?? return None
             if !compatible_value { return None }
         }
@@ -1534,8 +1598,8 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                 return None
             }
         }
-        if map_written_key(checked_key, check.context) == .Val(same) {
-            id: names.name_index(names.name_intern(^written, same))
+        if check_dups && map_written_key(checked_key, check.context) == .Val(same) {
+            id: names.name_index(names.name_intern(^written[0], same))
             if id == first_at.len() { first_at.push(None) }
             if first_at[id] == {
                 .Val(first) -> {
@@ -1544,12 +1608,23 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                 .None -> first_at[id] = Val(position)
             }
         }
-        ordered_parts.push(OwnershipOrderedPart{expr: entry.key, ty: checked_key.ty})
-        ordered_parts.push(OwnershipOrderedPart{expr: entry.value, ty: checked_value.ty})
+        if !any_later_may_write {
+            if (position > 0 && ownership_part_may_write(tables, check.tables_own, entry.key)) || ownership_part_may_write(tables, check.tables_own, entry.value) {
+                any_later_may_write = true
+            }
+        }
         lowered.push(TMapEntry{key: checked_key, value: checked_value})
         position += 1
     }
-    if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
+    if any_later_may_write {
+        ^ordered_parts: [OwnershipOrderedPart]{}
+        ordered_parts.try_reserve(lowered.len() * 2) !! ()
+        loop idx in 0..<lowered.len() {
+            ordered_parts.push(OwnershipOrderedPart{expr: entries[idx].key, ty: lowered[idx].key.ty})
+            ordered_parts.push(OwnershipOrderedPart{expr: entries[idx].value, ty: lowered[idx].value.ty})
+        }
+        if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
+    }
     if foundation.type_is_none(result_ty) {
         result_ty = foundation.types_make(table, ^type_delta, foundation.TypeView.Map{key: foundation.type_or(inferred_key, foundation.TYPE_ID_INT), key_span: Val(overlay.ast_over_expr_span(tables, check.tables_own, entries[0].key)), value: foundation.type_or(inferred_value, foundation.TYPE_ID_INT)})
     }
@@ -1563,15 +1638,19 @@ map_key_error: fn(what: String, span: foundation.Span) -> foundation.Diagnostic 
 }
 
 expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.TupleField], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    ^expected_fields: [foundation.TypeIDTupleField]?{None}
+    ^has_expected_fields: false
+    ^expected_rows: [foundation.TypeIDTupleField]{}
     if !foundation.type_is_none(expected) {
         expected_ty: foundation.TypeID{id: expected.id}
         normalized: expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty)
         if foundation.types_kind(program.registration_graph.interner, type_delta, normalized) == foundation.TypeKind.Tuple {
-            if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == .Tuple(items) { expected_fields = Val(items) }
+            if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == .Tuple(items) {
+                has_expected_fields = true
+                expected_rows = items
+            }
         }
     }
-    if !foundation.type_is_none(expected) && expected_fields == None {
+    if !foundation.type_is_none(expected) && !has_expected_fields {
         tuple_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{}})
         check.diagnostics.push(type_mismatch(^type_delta, expected, tuple_id, span, program))
         return None
@@ -1583,25 +1662,28 @@ expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         ownership_span_same(overlay.ast_over_expr_span(tables, check.tables_own, root), span)
     } else { false }
     ^values: [TExpr]{}
-    ^ordered_parts: [OwnershipOrderedPart]{}
+    values.try_reserve(fields.len()) !! ()
     ^types: [foundation.TypeIDTupleField]{}
+    types.try_reserve(fields.len()) !! ()
+    ^any_later_may_write: false
+    ^field_pos: 0
     loop field in fields {
+        field_name: name_text2(program, check.context, field.name)
         duplicate: loop previous in types {
-            interned_name_1032_0: intern_name(program, ^check.context, previous.name)
-            if name_text2(program, check.context, interned_name_1032_0) == name_text2(program, check.context, field.name) {
+            if previous.name == field_name {
                 break true
             }
         } ?? false
         if duplicate {
-            check.diagnostics.push(error2("E0105", span, "tuple field `{name_text2(program, check.context, field.name)}` is supplied more than once", "tuple field names must be unique", "remove the duplicate tuple field"))
+            check.diagnostics.push(error2("E0105", span, "tuple field `{field_name}` is supplied more than once", "tuple field names must be unique", "remove the duplicate tuple field"))
             return None
         }
         // Members match the expected record by name, written in any order.
         ^field_expected: foundation.type_none()
-        if expected_fields == .Val(rows) {
-            loop row in rows {
-                if row.name == name_text2(program, check.context, field.name) {
-                    field_expected = row.ty.copy()
+        if has_expected_fields {
+            loop row_idx in 0..<expected_rows.len() {
+                if expected_rows[row_idx].name == field_name {
+                    field_expected = expected_rows[row_idx].ty
                     break
                 }
             }
@@ -1613,7 +1695,7 @@ expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         value: check_expression(^type_delta, tables, field.value, field_expected, program, environment, ^check) ?? return None
         if !copy_site_check_guard_owned_go(^type_delta, tables, value, program, environment, ^check, false) { return None }
         if !copy_site_refuse_borrowed_copy_go(^type_delta, tables, field.value, "the tuple literal", program, environment, ^check) { return None }
-        if !foundation.type_is_none(field_expected) {
+        if !foundation.type_is_none(field_expected) && field_expected != value.ty {
             compatible: expr_expected_assignable(^type_delta, field_expected, value.ty, environment, program) ?? return None
             if !compatible { return None }
         }
@@ -1621,36 +1703,47 @@ expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         member: if lent { ^^value } else {
             copy_site_tuple_value(^type_delta, tables, field.value, ^^value, program, environment, ^check) ?? return None
         }
-        ordered_parts.push(OwnershipOrderedPart{expr: field.value, ty: value_ty})
+        if field_pos > 0 && !any_later_may_write && ownership_part_may_write(tables, check.tables_own, field.value) {
+            any_later_may_write = true
+        }
         values.push(member)
-        types.push(foundation.TypeIDTupleField{name: name_text2(program, check.context, field.name), ty: value_ty})
+        types.push(foundation.TypeIDTupleField{name: field_name, ty: value_ty})
+        field_pos += 1
     }
-    if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
-    if expected_fields != None && fields.len() != (expected_fields ?? [foundation.TypeIDTupleField]{}).len() {
+    if any_later_may_write {
+        ^ordered_parts: [OwnershipOrderedPart]{}
+        ordered_parts.try_reserve(fields.len()) !! ()
+        loop idx in 0..<fields.len() {
+            ordered_parts.push(OwnershipOrderedPart{expr: fields[idx].value, ty: types[idx].ty})
+        }
+        if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
+    }
+    if has_expected_fields && fields.len() != expected_rows.len() {
         check.diagnostics.push(error2("E0108", span, "tuple fields do not match the expected tuple type", "tuple arity is part of the tuple type", "provide every tuple field exactly once"))
         return None
     }
     // An expected record's member order is part of its type: the literal
     // evaluates its members in written order and arranges them in the
     // expected order, storing each by name.
-    if expected_fields == .Val(rows) {
-        reordered: loop (index, row) in rows {
-            if row.name != types[index].name {
+    if has_expected_fields {
+        reordered: loop row_idx in 0..<expected_rows.len() {
+            if expected_rows[row_idx].name != types[row_idx].name {
                 break true
             }
         } ?? false
         if reordered {
-            record: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: rows.copy()})
             ^members: [TStructFieldValue]{}
+            members.try_reserve(types.len()) !! ()
             loop (index, written) in types {
-                row_index: loop (ri, row) in rows {
-                    if row.name == written.name {
+                row_index: loop ri in 0..<expected_rows.len() {
+                    if expected_rows[ri].name == written.name {
                         break ri
                     }
                 } ?? -1
-                field_ref: if row_index >= 0 { expression_tuple_field_ref(written.name, rows[row_index].ty) } else { expression_tuple_field_ref(written.name, written.ty) }
+                field_ref: if row_index >= 0 { expression_tuple_field_ref(written.name, expected_rows[row_index].ty) } else { expression_tuple_field_ref(written.name, written.ty) }
                 members.push(TStructFieldValue{field: field_ref, value: values[index].copy(), boxed: false})
             }
+            record: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: ^^expected_rows})
             return expr_expected_owned(^type_delta, expr_struct_node(program.registration_graph.interner, ^check.context, record, members, span), expected, environment, program, ^check.diagnostics)
         }
     }
@@ -1756,27 +1849,31 @@ expression_rows_type: fn(type_delta: ^[foundation.InternerDelta], name: String, 
     }
     symbol: owner ?? return false
     declared: scope_declaration_struct(environment, program, symbol.id) ?? return false
-    fields: [loop field in declared.fields { field.name.copy() }]
-    interned_name_1594_0: intern_name(program, ^check.context, "__slot")
-    fields.contains(if kind == "Rows" { intern_name(program, ^check.context, "__rows") } else { interned_name_1594_0 })
+    target_field: if kind == "Rows" { "__rows" } else { "__slot" }
+    loop field in declared.fields {
+        if name_is(program, check.context, field.name, target_field) { return true }
+    }
+    false
 }
 
 expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, base: foundation.ExprNode, start: foundation.ExprNode, end: foundation.ExprNode, range: foundation.ExprNode?, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     table: program.registration_graph.interner
     checked_base: check_expression(^type_delta, tables, base, foundation.type_none(), program, environment, ^check) ?? return None
+    unwrapped_base: expr_unwrap_tag(table, type_delta, checked_base.ty)
+    base_kind: foundation.types_kind(table, type_delta, unwrapped_base)
     if range == .Val(window_range) {
-        if core_storage_window_provider(^type_delta, checked_base.ty, program, environment, check) == .Val(provider) {
+        if (base_kind == foundation.TypeKind.Named || base_kind == foundation.TypeKind.Apply) && core_storage_window_provider(^type_delta, checked_base.ty, program, environment, check) == .Val(provider) {
             named_id: foundation.types_make(table, ^type_delta, foundation.TypeView.Named{name: "Range"})
             range_checked: check_expression(^type_delta, tables, window_range, named_id, program, environment, ^check) ?? return None
             if !literal_is_named(table, type_delta, range_checked.ty, "Range") { return None }
-            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: window_range, ty: range_checked.ty}}, program, environment, ^check) { return None }
+            if ownership_part_may_write(tables, check.tables_own, window_range) && !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: window_range, ty: range_checked.ty}}, program, environment, ^check) { return None }
             window: expression_storage_window(^type_delta, tables, base, checked_base, range_checked, provider, span, program, environment, ^check) ?? return None
             return expr_expected_owned(^type_delta, ^^window, expected, environment, program, ^check.diagnostics)
         }
     }
     // L0501: an owned slice taken inside a loop copies on every pass; a `View`
     // subrange reborrows its owner and is not reported.
-    if check.scopes.loop_depth > 0 && foundation.type_is_none(expression_view_subrange_type(table, ^type_delta, checked_base.ty)) {
+    if check.scopes.loop_depth > 0 && (base_kind != foundation.TypeKind.Apply || foundation.type_is_none(expression_view_subrange_type(table, ^type_delta, checked_base.ty))) {
         check.diagnostics.push(lint2("L0501", span, "slicing inside a loop copies every time", "each slice makes a fresh copy of the range — that adds up in a loop", "build indices outside the loop, or collect into one list"))
     }
     ^result_ty: foundation.type_none()
@@ -1788,13 +1885,13 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
             named_id2: foundation.types_make(table, ^type_delta, foundation.TypeView.Named{name: "Range"})
             range_checked: check_expression(^type_delta, tables, range_expr, named_id2, program, environment, ^check) ?? return None
             if !literal_is_named(table, type_delta, range_checked.ty, "Range") { return None }
-            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: range_expr, ty: range_checked.ty}}, program, environment, ^check) { return None }
+            if ownership_part_may_write(tables, check.tables_own, range_expr) && !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: range_expr, ty: range_checked.ty}}, program, environment, ^check) { return None }
             range_value = Val(range_checked)
         }
         .None -> {
             start_checked: check_expression(^type_delta, tables, start, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
             end_checked: check_expression(^type_delta, tables, end, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
-            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: start, ty: start_checked.ty}, {expr: end, ty: end_checked.ty}}, program, environment, ^check) { return None }
+            if (ownership_part_may_write(tables, check.tables_own, start) || ownership_part_may_write(tables, check.tables_own, end)) && !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: start, ty: start_checked.ty}, {expr: end, ty: end_checked.ty}}, program, environment, ^check) { return None }
             if !expr_is_integer(table, type_delta, start_checked.ty) || !expr_is_integer(table, type_delta, end_checked.ty) {
                 return None
             }
@@ -1802,22 +1899,20 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
             checked_end = Val(end_checked)
         }
     }
-    unwrapped_base: expr_unwrap_tag(table, type_delta, checked_base.ty)
-    if foundation.types_kind(table, type_delta, unwrapped_base) == {
+    if base_kind == {
         .List | .FixedList -> {
             element: type_i_ds.types_a_type(table, type_delta, unwrapped_base)
             result_ty = foundation.types_make(table, ^type_delta, foundation.TypeView.List{element: element})
         }
         .String -> result_ty = foundation.TYPE_ID_STRING
-        .Int | .Float | .Bool | .Char | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {
-            result_ty = expression_view_subrange_type(table, ^type_delta, checked_base.ty)
-        }
+        .Apply -> result_ty = expression_view_subrange_type(table, ^type_delta, checked_base.ty)
+        .Int | .Float | .Bool | .Char | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
     if foundation.type_is_none(result_ty) {
         check.diagnostics.push(error2("E0505", span, "only lists and strings can be sliced, not {foundation.type_name(foundation.types_syntax(table, type_delta, checked_base.ty))}", "a Range projects a window from indexed storage", "slice a List or String value"))
         return None
     }
-    if columnar_list_element(^type_delta, program, environment, check, checked_base.ty) == .Val(element) {
+    if (base_kind == foundation.TypeKind.List || base_kind == foundation.TypeKind.FixedList) && columnar_list_element(^type_delta, program, environment, check, checked_base.ty) == .Val(element) {
         check.diagnostics.push(error2("E1108", span, "slicing isn't supported on a columnar list `{type_show(table, type_delta, unwrapped_base)}` yet", "`#Layout(columnar)` lists support the core surface in v1: indexing, field access, `len`, `is_empty`, `push`, and iteration", "drop `#Layout(columnar)` from `{element}` to slice, or index the elements you need in a loop"))
         return None
     }
@@ -1832,11 +1927,17 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
 // when it derives its display or is a unit-family member. In a snapshot
 // check the nominal facts are unknown, so a nominal type is not refused.
 expression_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
+    if ty == foundation.TYPE_ID_INT || ty == foundation.TYPE_ID_STRING || ty == foundation.TYPE_ID_BOOL || ty == foundation.TYPE_ID_FLOAT || ty == foundation.TYPE_ID_CHAR || ty == foundation.TYPE_ID_NEVER {
+        return true
+    }
     table: program.registration_graph.interner
-    if call_reflection_secret_bearing(table, type_delta, ty) || call_reflection_one_pass(table, type_delta, ty) { return false }
-    if foundation.types_kind(table, type_delta, ty) == {
-        // No Never value exists, so its hole never shows anything.
-        .Never -> return true
+    kind: foundation.types_kind(table, type_delta, ty)
+    if kind == .Int || kind == .Float || kind == .Bool || kind == .String || kind == .Char || kind == .IntN || kind == .Float32 || kind == .Quantity || kind == .Never {
+        return true
+    }
+    if (kind == .Tagged || kind == .Named) && call_reflection_secret_bearing(table, type_delta, ty) { return false }
+    if (kind == .Apply || kind == .Named) && call_reflection_one_pass(table, type_delta, ty) { return false }
+    if kind == {
         .Named -> {
             graph: program.registration_graph
             // Snapshot: a lone program's nominal facts are unknown, so the type is not refused.
@@ -1875,15 +1976,8 @@ expression_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundati
             graph: program.registration_graph
             caller: scope_caller_row(environment, graph)
             if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(nominal_row) {
-                nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-                if nominal.source == .SourceAST(item) && (item == .Struct(_) || item == .Enum(_)) && nominal.generic_params.len() == arg_count {
-                    loop (index, parameter) in nominal.generic_params {
-                        if stored_parameter(graph.interner, ^type_delta, item, parameter.name) && !expression_displayable(^type_delta, type_i_ds.types_child_type(table, type_delta, ty, index), environment, program) {
-                            return false
-                        }
-                    }
-                    return true
-                }
+                verdict: literal_nominal_displayable_args(^type_delta, table, graph, ty, arg_count, graph.modules[nominal_row.module_index].nominals[nominal_row.row], environment, program)
+                if verdict >= 0 { return verdict == 1 }
             }
             loop index in 0..<arg_count {
                 if !expression_displayable(^type_delta, type_i_ds.types_child_type(table, type_delta, ty, index), environment, program) { return false }
@@ -1909,7 +2003,7 @@ expression_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundati
             }
             return true
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared | .Fn | .IntN | .Float32 | .Quantity | .Measure -> return call_reflection_is_displayable(^type_delta, ty, environment, program)
+        .Int | .Float | .Bool | .String | .Char | .Never | .Shared | .Fn | .IntN | .Float32 | .Quantity | .Measure -> return call_reflection_is_displayable(^type_delta, ty, environment, program)
     }
 }
 
@@ -1990,11 +2084,7 @@ expression_impl_allowed: fn(type_delta: ^[foundation.InternerDelta], ty: foundat
 expression_interpolation_text: fn(span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> String {
     graph: program.registration_graph
     if scope_caller_index(environment, graph) == .Val(caller) {
-        raw: graph.modules[caller].source_bytes
-        if span.start >= 0 && span.end <= raw.len() && span.start < span.end {
-            text: String.from_bytes(raw[span.start..<span.end]) !! panic("sema_expression_interpolation_text: a span of UTF-8 source is UTF-8")
-            if text != "" { return text }
-        }
+        return literal_span_source_text(graph.modules[caller].source_bytes, span)
     }
     "value"
 }

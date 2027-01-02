@@ -119,13 +119,35 @@ strength_worth: fn(stride: Int, step: Int) -> Bool {
 }
 
 shared3: module {
-// Whether `stride` may be a constant and `index` a slot a Loop steps.
+// Whether `stride` may be a worth-reducing constant and `index` a slot a Loop steps.
 strength_scales: fn(f: Function, facts: Facts, index: Int, stride: Int) -> Bool {
     if index < 0 || stride < 0 { return false }
-    if stride >= f.param_count && (facts.defs[stride] != 1 || f.op[facts.def_at[stride]] != .Const) { return false }
+    expected_defs: if stride < f.param_count { 2 } else { 1 }
+    if facts.defs[stride] != expected_defs { return false }
+    sdef: facts.def_at[stride]
+    if sdef < 0 || f.op[sdef] != .Const { return false }
+    val: f.a[sdef]
+    if val == 0 || val == 1 || val == 2 || val == 4 || val == 8 || val < -1048576 || val > 1048576 {
+        return false
+    }
     if index < f.param_count || facts.defs[index] != 1 { return true }
     op: f.op[facts.def_at[index]]
     op == .Add || op == .Sub
+}
+
+#Inline(Always) priv strength_writes: fn(f: Function, facts: Facts, s: Int) -> Int {
+    if s < f.param_count { facts.defs[s] - 1 } else { facts.defs[s] }
+}
+
+#Inline(Always) priv strength_is_const: fn(f: Function, facts: Facts, s: Int) -> Bool {
+    strength_writes(f, facts, s) == 1 && facts.def_at[s] >= 0 && f.op[facts.def_at[s]] == .Const
+}
+
+#Inline(Always) priv strength_note_read: fn(slots: Int, at: Int, r: Int, read_count: ^[Int], first_read: ^[Int], last_read: ^[Int]) {
+    if r < 0 || r >= slots { return }
+    read_count[r] = read_count[r] + 1
+    if first_read[r] < 0 { first_read[r] = at }
+    last_read[r] = at
 }
 
 // Rewrites derived linear induction variables in `f`.
@@ -133,67 +155,109 @@ strength_scales: fn(f: Function, facts: Facts, index: Int, stride: Int) -> Bool 
 opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
     count: f.op.len()
     if count < 6 { return 0 }
-    // Only a wrapping Mul inside a Loop of something stepped by a constant
-    // can be reduced: look for one before counting every slot's writes.
-    ^has_mul: false
-    ^loop_end_at: -1
-    loop at in 0..<count {
-        op: f.op[at]
-        if op == .Loop && f.a[at] > loop_end_at { loop_end_at = f.a[at] }
-        if op == .Mul && at < loop_end_at && f.c[at] == OVERFLOW_WRAP {
-            if strength_scales(f, facts, f.a[at], f.b[at]) || strength_scales(f, facts, f.b[at], f.a[at]) {
-                has_mul = true
+    // Collect innermost loops that hold both a top-level wrapping 64-bit word
+    // Mul by a worth-reducing constant AND a top-level self-stepping 64-bit
+    // word Add/Sub induction step, before allocating any slot-sized arrays.
+    pcount: f.param_count
+    ^cand_loops: [Int]{}
+    loop loop_at in 0..<count {
+        if f.op[loop_at] != .Loop { skip }
+        loop_end: f.a[loop_at]
+        if loop_end <= loop_at + 2 || loop_end >= count { skip }
+        ^has_inner: false
+        ^has_factor: false
+        ^has_step: false
+        ^if_depth: 0
+        loop k in (loop_at + 1)..<loop_end {
+            op: f.op[k]
+            if op == .Loop {
+                has_inner = true
                 break
             }
+            if op == .End {
+                opener: f.a[k]
+                if opener > loop_at && f.op[opener] == .If { if_depth -= 1 }
+                skip
+            }
+            if op == .Else { skip }
+            if op == .If {
+                if_depth += 1
+                skip
+            }
+            if if_depth > 0 { skip }
+            if !has_factor && op == .Mul && f.c[k] == OVERFLOW_WRAP {
+                sc: f.dst[k]
+                if sc >= pcount && facts.defs[sc] == 1 && m.types[f.slot_type[sc]].kind == .Word && m.types[f.slot_type[sc]].bits == 64 && (strength_scales(f, facts, f.a[k], f.b[k]) || strength_scales(f, facts, f.b[k], f.a[k])) {
+                    has_factor = true
+                }
+            } else if !has_step && (op == .Add || op == .Sub) && f.c[k] == OVERFLOW_WRAP {
+                s: f.dst[k]
+                if s >= 0 && (f.a[k] == s || (op == .Add && f.b[k] == s)) && m.types[f.slot_type[s]].kind == .Word && m.types[f.slot_type[s]].bits == 64 {
+                    has_step = true
+                }
+            }
         }
+        if !has_inner && has_factor && has_step { cand_loops.push(loop_at) }
     }
-    if !has_mul { return 0 }
+    if cand_loops.is_empty() { return 0 }
 
     slots: f.slot_type.len()
-    ^writes: [loop _ in 0..<slots { 0 }]
-    ^write_at: [loop _ in 0..<slots { -1 }]
-    ^const_val: [loop _ in 0..<slots { 0 }]
-    ^is_const: [loop _ in 0..<slots { false }]
     ^dropped: [loop _ in 0..<slots { false }]
     ^read_count: [loop _ in 0..<slots { 0 }]
     // The first and the last instruction that reads each slot (-1: none).
     ^first_read: [loop _ in 0..<slots { -1 }]
     ^last_read: [loop _ in 0..<slots { -1 }]
-    ^reads: [Int]{}
     loop at in 0..<count {
-        w: x64_write(f, at)
-        if w >= 0 {
-            writes[w] = writes[w] + 1
-            write_at[w] = at
-        }
         op: f.op[at]
-        loop k in 0..<ended_count(f, at) {
-            s: ended_slot(f, at, k)
-            if s >= 0 && s < slots { dropped[s] = true }
-        }
-        x64_reads_into(f, at, ^reads)
-        if op == .If || op == .BrIf { reads.push(f.a[at]) }
-        loop r in reads {
-            if r < 0 || r >= slots { skip }
-            read_count[r] = read_count[r] + 1
-            if first_read[r] < 0 { first_read[r] = at }
-            last_read[r] = at
-        }
-    }
-    loop s in 0..<slots {
-        if writes[s] == 1 && write_at[s] >= 0 && f.op[write_at[s]] == .Const {
-            is_const[s] = true
-            const_val[s] = f.a[write_at[s]]
+        if op == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+            .Drop -> {
+                s: f.a[at]
+                if s >= 0 && s < slots { dropped[s] = true }
+                strength_note_read(slots, at, s, ^read_count, ^first_read, ^last_read)
+            }
+            .DropList -> {
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    s: f.args[index]
+                    if s >= 0 && s < slots { dropped[s] = true }
+                    strength_note_read(slots, at, s, ^read_count, ^first_read, ^last_read)
+                }
+            }
+            .Copy | .Move | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                strength_note_read(slots, at, f.a[at], ^read_count, ^first_read, ^last_read)
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                strength_note_read(slots, at, f.a[at], ^read_count, ^first_read, ^last_read)
+                strength_note_read(slots, at, f.b[at], ^read_count, ^first_read, ^last_read)
+            }
+            .Store | .StreamStore -> {
+                strength_note_read(slots, at, f.a[at], ^read_count, ^first_read, ^last_read)
+                strength_note_read(slots, at, f.c[at], ^read_count, ^first_read, ^last_read)
+            }
+            .Call | .CallRuntime -> {
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    strength_note_read(slots, at, f.args[index], ^read_count, ^first_read, ^last_read)
+                }
+            }
+            .CallIndirect -> {
+                strength_note_read(slots, at, f.a[at], ^read_count, ^first_read, ^last_read)
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    strength_note_read(slots, at, f.args[index], ^read_count, ^first_read, ^last_read)
+                }
+            }
         }
     }
 
-    // Plan per-instruction edits:
+    // Plan per-instruction edits (kill/replace_slot allocated lazily on first reduction):
     // - pre_ops[loop_at]: instructions to insert right before `loop_at`
     // - post_ops[step_at]: instructions to insert right after `step_at`
     // - kill[at]: drop original Mul (and fused Add)
     // - replace_slot[old]: substitute `old` reads with `new` slot
-    ^kill: [loop _ in 0..<count { false }]
-    ^replace_slot: [loop _ in 0..<slots { -1 }]
+    ^kill: [Bool]{}
+    ^replace_slot: [Int]{}
     ^pre_at: [Int]{}
     ^pre_code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^post_at: [Int]{}
@@ -206,34 +270,30 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
     ^iv_step: [loop _ in 0..<slots { 0 }]
     ^iv_at: [loop _ in 0..<slots { -1 }]
     ^written: [Int]{}
+    ^top_level: [Bool]{}
 
-    // Process innermost loops only (loops that contain no nested Loop).
-    loop loop_at in 0..<count {
-        if f.op[loop_at] != .Loop { skip }
+    // Process innermost candidate loops only.
+    loop ci in 0..<cand_loops.len() {
+        loop_at: cand_loops[ci]
         loop_end: f.a[loop_at]
-        if loop_end <= loop_at + 2 || loop_end >= count { skip }
-        ^has_inner: false
-        ^has_factor: false
-        loop k in (loop_at + 1)..<loop_end {
-            if f.op[k] == .Loop {
-                has_inner = true
-                break
-            }
-            if f.op[k] == .Mul && f.c[k] == OVERFLOW_WRAP { has_factor = true }
-        }
-        if has_inner || !has_factor { skip }
 
         // Count writes inside this loop per slot, and record top-level mask.
-        loop s in written {
+        loop wi in 0..<written.len() {
+            s: written[wi]
             loop_writes[s] = 0
             iv_at[s] = -1
         }
         written.clear()
-        ^top_level: [loop _ in 0..<(loop_end - loop_at) { false }]
+        span: loop_end - loop_at
+        if top_level.len() < span {
+            top_level.try_reserve(span - top_level.len()) !! ()
+            loop top_level.len() < span { top_level.push(false) }
+        }
+        loop ti in 0..<span { top_level[ti] = false }
         ^if_depth: 0
         loop k in (loop_at + 1)..<loop_end {
             op: f.op[k]
-            w: x64_write(f, k)
+            w: f.dst[k]
             if w >= 0 {
                 if loop_writes[w] == 0 { written.push(w) }
                 loop_writes[w] = loop_writes[w] + 1
@@ -253,7 +313,9 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
         }
 
         // Identify single-write constant-stepped 64-bit word induction variables.
-        loop s in written {
+        ^has_iv: false
+        loop wi in 0..<written.len() {
+            s: written[wi]
             if loop_writes[s] != 1 || dropped[s] { skip }
             st: loop_write_at[s]
             if st <= loop_at || !top_level[st - loop_at] { skip }
@@ -264,23 +326,25 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             if f.dst[st] != s { skip }
             ^step: 0
             if op == .Add {
-                if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] { step = const_val[f.b[st]] } else if f.b[st] == s && f.a[st] >= 0 && is_const[f.a[st]] {
-                    step = const_val[f.a[st]]
+                if f.a[st] == s && f.b[st] >= 0 && strength_is_const(f, facts, f.b[st]) { step = f.a[facts.def_at[f.b[st]]] } else if f.b[st] == s && f.a[st] >= 0 && strength_is_const(f, facts, f.a[st]) {
+                    step = f.a[facts.def_at[f.a[st]]]
                 }
-            } else if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] {
-                step = 0 - const_val[f.b[st]]
+            } else if f.a[st] == s && f.b[st] >= 0 && strength_is_const(f, facts, f.b[st]) {
+                step = 0 - f.a[facts.def_at[f.b[st]]]
             }
             if step == 0 { skip }
             iv_step[s] = step
             iv_at[s] = st
+            has_iv = true
         }
+        if !has_iv { skip }
 
         // Scan top-level Mul(idx, stride) before idx's step.
         loop mul_at in (loop_at + 1)..<loop_end {
-            if !top_level[mul_at - loop_at] || kill[mul_at] { skip }
+            if !top_level[mul_at - loop_at] || (kill.len() > 0 && kill[mul_at]) { skip }
             if f.op[mul_at] != .Mul || f.c[mul_at] != OVERFLOW_WRAP { skip }
             scaled: f.dst[mul_at]
-            if scaled < f.param_count || writes[scaled] != 1 || dropped[scaled] { skip }
+            if scaled < pcount || facts.defs[scaled] != 1 || dropped[scaled] { skip }
             scaled_row: f.slot_type[scaled]
             if m.types[scaled_row].kind != .Word || m.types[scaled_row].bits != 64 { skip }
 
@@ -289,12 +353,12 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             a: f.a[mul_at]
             b: f.b[mul_at]
             if a >= 0 && b >= 0 {
-                if iv_at[a] >= 0 && is_const[b] {
+                if iv_at[a] >= 0 && strength_is_const(f, facts, b) {
                     idx = a
-                    stride = const_val[b]
-                } else if iv_at[b] >= 0 && is_const[a] {
+                    stride = f.a[facts.def_at[b]]
+                } else if iv_at[b] >= 0 && strength_is_const(f, facts, a) {
                     idx = b
-                    stride = const_val[a]
+                    stride = f.a[facts.def_at[a]]
                 }
             }
             if idx < 0 { skip }
@@ -307,7 +371,7 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             ^add_at: -1
             ^base: -1
             k: first_read[scaled]
-            if read_count[scaled] == 1 && k > mul_at && k < step_at && top_level[k - loop_at] && !kill[k] && f.op[k] == .Add && f.c[k] == OVERFLOW_WRAP {
+            if read_count[scaled] == 1 && k > mul_at && k < step_at && top_level[k - loop_at] && !(kill.len() > 0 && kill[k]) && f.op[k] == .Add && f.c[k] == OVERFLOW_WRAP {
                 other: if f.a[k] == scaled { f.b[k] } else { f.a[k] }
                 if other >= 0 && loop_writes[other] == 0 {
                     add_at = k
@@ -321,13 +385,13 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             if add_at >= 0 {
                 addr: f.dst[add_at]
                 addr_row: f.slot_type[addr]
-                if addr >= f.param_count && writes[addr] == 1 && !dropped[addr] && m.types[addr_row].kind == .Word && m.types[addr_row].bits == 64 && replace_slot[addr] < 0 {
+                if addr >= pcount && facts.defs[addr] == 1 && !dropped[addr] && m.types[addr_row].kind == .Word && m.types[addr_row].bits == 64 && (replace_slot.len() == 0 || replace_slot[addr] < 0) {
                     target_old = addr
                     target_ty = addr_row
                     use_base = base
                 } else { add_at = -1 }
             }
-            if replace_slot[target_old] >= 0 { skip }
+            if replace_slot.len() > 0 && replace_slot[target_old] >= 0 { skip }
 
             // Verify every read of `target_old` lies inside `(mul_at..step_at)` so
             // stepping the new IV right after `step_at` never alters any read.
@@ -346,11 +410,18 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             loop back >= 0 {
                 bop: f.op[back]
                 if bop == .End || bop == .Else || bop == .If || bop == .Loop { break }
-                if x64_write(f, back) == idx {
+                if f.dst[back] == idx {
                     if bop == .Const && f.a[back] == 0 { idx_zero = true }
                     break
                 }
                 back -= 1
+            }
+
+            if kill.len() == 0 {
+                kill.try_reserve(count) !! ()
+                loop _ in 0..<count { kill.push(false) }
+                replace_slot.try_reserve(slots) !! ()
+                loop _ in 0..<slots { replace_slot.push(-1) }
             }
 
             line: f.code_line[def_pos]
@@ -404,6 +475,13 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
     // Rebuild `f` inserting preheader ops before `loop_at`, post-step ops after
     // `step_at`, dropping killed ops, and rewriting reads of replaced slots.
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    out_cap: count + pre_at.len() + post_at.len()
+    code.op.try_reserve(out_cap) !! ()
+    code.dst.try_reserve(out_cap) !! ()
+    code.a.try_reserve(out_cap) !! ()
+    code.b.try_reserve(out_cap) !! ()
+    code.c.try_reserve(out_cap) !! ()
+    code.line.try_reserve(out_cap) !! ()
     ^pre_rows: [Int:[Int]]{}
     loop pi in 0..<pre_at.len() {
         pos: pre_at[pi]
@@ -421,7 +499,8 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
 
     loop at in 0..<count {
         if pre_rows.get(at) == .Val(list) {
-            loop pi in list {
+            loop li in 0..<list.len() {
+                pi: list[li]
                 opt_code_put(^code, pre_code.op[pi], pre_code.dst[pi], pre_code.a[pi], pre_code.b[pi], pre_code.c[pi], pre_code.line[pi])
             }
         }
@@ -456,7 +535,8 @@ opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
             opt_code_put(^code, op, dst, a, b, c, f.code_line[at])
         }
         if post_rows.get(at) == .Val(list) {
-            loop pi in list {
+            loop li in 0..<list.len() {
+                pi: list[li]
                 opt_code_put(^code, post_code.op[pi], post_code.dst[pi], post_code.a[pi], post_code.b[pi], post_code.c[pi], post_code.line[pi])
             }
         }

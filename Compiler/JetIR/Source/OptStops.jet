@@ -34,15 +34,14 @@ after_calls: fn(f: ^shared3.Function, m: shared3.Module, keys: [String]) {
 plain2: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
     row: f.slot_type[slot]
-    ty: m.types[row]
-    kind: ty.kind
+    kind: m.types[row].kind
     if kind == .Int || kind == .Word || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
         return true
     }
-    if ty.drop.id == U32{0} { return true }
+    if m.types[row].drop.id == U32{0} { return true }
     if kind == .Pointer { return !shared3.close_handle(m, row) }
     if kind == .Aggregate {
-        drop_name: shared3.name2(m, ty.drop)
+        drop_name: shared3.name2(m, m.types[row].drop)
         return drop_name == "jet_rt_string_drop" || drop_name.starts_with("#drop<") || !shared3.route_can_stop(m, drop_name)
     }
     false
@@ -187,58 +186,304 @@ edge_fuse_safe: fn(f: shared3.Function, start: Int, end: Int, leave: Int, outer_
     true
 }
 
-// Per function in order, whether it starts a stop and the bodies it calls
-// (calls[ends[id - 1]..<ends[id]], from 0 for the first).
-Scan: struct {
-    starts: [Bool],
-    calls: [Int],
-    ends: [Int],
+// Sparse per-worker scan result for `opt_stop_facts`: only bodies that start
+// a stop, bodies with `!starts` that call other bodies, and bodies holding at
+// least one removable-shaped body-checked stop poll.
+priv Scan: struct {
+    started_ids: [Int],
+    edge_callers: [Int],
+    edge_start: [Int],
+    edge_callees: [Int],
+    poll_ids: [Int],
+    poll_start: [Int],
+    poll_callees: [Int],
 }
 
-scan_new: fn() -> Scan {
-    Scan{starts: [Bool]{}, calls: [Int]{}, ends: [Int]{}}
+priv scan_new: fn() -> Scan {
+    Scan{
+        started_ids: [Int]{},
+        edge_callers: [Int]{},
+        edge_start: [Int]{0},
+        edge_callees: [Int]{},
+        poll_ids: [Int]{},
+        poll_start: [Int]{0},
+        poll_callees: [Int]{},
+    }
 }
 
-// Appends function `f`, function `id`, to `scan`.
-scan2: fn(m: shared3.Module, f: shared3.Function, id: Int, keys: [String], bodies: [Bool], scan: ^Scan) {
-    body: bodies[id]
-    if body {
-        loop at in 0..<f.op.len() {
-            if f.op[at] != .Call { skip }
-            callee: f.a[at]
-            if callee >= 0 && callee < bodies.len() && bodies[callee] { scan.calls.push(callee) }
+priv StopsTagPart: struct {
+    tags: [U8],
+    poll_count: Int,
+    poll_id: Int,
+}
+
+priv stops_tag_range: fn(functions: [shared3.Function], start: Int, end: Int, poll_name: Int, turn_name: Int, trap_name: Int) -> StopsTagPart {
+    ^tags: [U8]{}
+    tags.try_reserve(end - start) !! ()
+    ^poll_count: 0
+    ^poll_id: -1
+    loop id in start..<end {
+        kid: names.name_index(functions[id].key)
+        tag: if kid == poll_name {
+            poll_count += 1
+            poll_id = if poll_count == 1 { id } else { -1 }
+            U8{1}
+        } else if kid == turn_name {
+            U8{2}
+        } else if kid == trap_name {
+            U8{3}
+        } else if !functions[id].asm {
+            U8{4}
+        } else {
+            U8{0}
+        }
+        tags.push(tag)
+    }
+    StopsTagPart{tags: ^^tags, poll_count: poll_count, poll_id: poll_id}
+}
+
+priv stops_tag_ranges: fn(functions: [shared3.Function], bounds: [Int], poll_name: Int, turn_name: Int, trap_name: Int, lo: Int, hi: Int) -> [StopsTagPart] {
+    ^done: [StopsTagPart]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(stops_tag_range(functions, bounds[lo], bounds[lo + 1], poll_name, turn_name, trap_name))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    ir_opt_stops_tag_group: #Task(.Group) {
+        head: #Task stops_tag_ranges(functions, bounds, poll_name, turn_name, trap_name, lo, mid)
+        rest: stops_tag_ranges(functions, bounds, poll_name, turn_name, trap_name, mid, hi)
+        done.try_reserve(hi - lo) !! ()
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+// Whether the poll at `at` follows a direct call of a normal body (`fn_tag == 4`).
+priv checks_body_tag: fn(f: shared3.Function, fn_tag: [U8], at: Int) -> Bool {
+    if at == 0 || f.op[at - 1] != .Call { return false }
+    callee: f.a[at - 1]
+    callee >= 0 && callee < fn_tag.len() && fn_tag[callee] == U8{4}
+}
+
+priv stops_push_unique: fn(buf: ^[Int], before: Int, val: Int, last: ^Int, seen: ^[Int], seen_gen: ^Int, total: Int) {
+    if val == last { return }
+    cur: buf.len()
+    span: cur - before
+    if span <= 16 {
+        loop j in before..<cur {
+            if buf[j] == val { return }
+        }
+        buf.push(val)
+        last = val
+        return
+    }
+    if seen.len() < total {
+        seen.try_reserve(total - seen.len()) !! ()
+        loop seen.len() < total { seen.push(0) }
+    }
+    if span == 17 {
+        seen_gen += 1
+        g: seen_gen
+        loop j in before..<cur { seen[buf[j]] = g }
+    }
+    g: seen_gen
+    if seen[val] == g { return }
+    seen[val] = g
+    buf.push(val)
+    last = val
+}
+
+priv stops_scan_one: fn(m: shared3.Module, f: shared3.Function, fn_tag: [U8], single_poll: Int, total: Int, id: Int, scan: ^Scan, seen_call: ^[Int], call_gen: ^Int, seen_poll: ^[Int], poll_gen: ^Int) {
+    op_count: f.op.len()
+    if op_count == 0 {
+        scan.started_ids.push(id)
+        return
+    }
+    before_calls: scan.edge_callees.len()
+    before_polls: scan.poll_callees.len()
+    ^starts: false
+    ^last_call: -1
+    ^last_poll: -1
+    ^at: 0
+    loop at < op_count {
+        op: f.op[at]
+        if op != .Call {
+            if !starts {
+                stops_op: if op == {
+                    .Add | .Sub | .Mul | .Neg -> {
+                        if f.c[at] == shared3.OVERFLOW_WRAP {
+                            false
+                        } else {
+                            kind: kind3(m, f, f.a[at])
+                            kind != .Int && kind != .Float && kind != .Float32
+                        }
+                    }
+                    .Div | .Rem | .FloorDiv | .Mod -> {
+                        kind: kind3(m, f, f.a[at])
+                        !(kind == .Float || kind == .Float32 || (kind == .Int && shared3.overflow_wraps(f.c[at])) || (kind == .Word && f.c[at] == shared3.OVERFLOW_GUARDED_DIV))
+                    }
+                    .Shl | .Shr -> {
+                        f.c[at] != shared3.OVERFLOW_WRAP || kind3(m, f, f.a[at]) != .Word
+                    }
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Sqrt | .IntBig | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StreamStore | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable -> false
+                }
+                if stops_op {
+                    starts = true
+                    loop scan.edge_callees.len() > before_calls { ^_: scan.edge_callees.pop() }
+                }
+            }
+            at += 1
+            skip
+        }
+        callee: f.a[at]
+        if starts {
+            is_poll: if single_poll >= 0 { callee == single_poll } else { callee >= 0 && callee < total && fn_tag[callee] == U8{1} }
+            if is_poll && f.c[at] == 0 && f.dst[at] >= 0 && at + 1 < op_count && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0 && checks_body_tag(f, fn_tag, at) {
+                stops_push_unique(^scan.poll_callees, before_polls, f.a[at - 1], ^last_poll, ^seen_poll, ^poll_gen, total)
+            }
+            at += 1
+            skip
+        }
+        if callee < 0 || callee >= total {
+            starts = true
+            loop scan.edge_callees.len() > before_calls { ^_: scan.edge_callees.pop() }
+            at += 1
+            skip
+        }
+        tag: fn_tag[callee]
+        if tag == U8{1} {
+            poll_ok: f.c[at] == 0 && f.dst[at] >= 0 && at + 1 < op_count && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0
+            checked: poll_ok && checks_body_tag(f, fn_tag, at)
+            if checked {
+                stops_push_unique(^scan.poll_callees, before_polls, f.a[at - 1], ^last_poll, ^seen_poll, ^poll_gen, total)
+            }
+            if !checked || tail2(f, f.c[at + 1] + 1) {
+                starts = true
+                loop scan.edge_callees.len() > before_calls { ^_: scan.edge_callees.pop() }
+            }
+        } else if tag == U8{2} {
+            starts = true
+            loop scan.edge_callees.len() > before_calls { ^_: scan.edge_callees.pop() }
+        } else if tag == U8{4} {
+            stops_push_unique(^scan.edge_callees, before_calls, callee, ^last_call, ^seen_call, ^call_gen, total)
+        }
+        at += 1
+    }
+    if starts {
+        scan.started_ids.push(id)
+    } else if scan.edge_callees.len() > before_calls {
+        scan.edge_callers.push(id)
+        scan.edge_start.push(scan.edge_callees.len())
+    }
+    if scan.poll_callees.len() > before_polls {
+        scan.poll_ids.push(id)
+        scan.poll_start.push(scan.poll_callees.len())
+    }
+}
+
+priv STOPS_SCAN_CHUNK: 256
+
+priv stops_scan_worker: fn(m: shared3.Module, functions: [shared3.Function], fn_tag: [U8], single_poll: Int, cursor: Atomic<Int>) -> Scan {
+    ^scan: scan_new()
+    ^seen_call: [Int]{}
+    ^call_gen: 0
+    ^seen_poll: [Int]{}
+    ^poll_gen: 0
+    total: fn_tag.len()
+    loop {
+        start: cursor.add(STOPS_SCAN_CHUNK)
+        if start >= total { break }
+        end: if start + STOPS_SCAN_CHUNK < total { start + STOPS_SCAN_CHUNK } else { total }
+        loop id in start..<end {
+            if fn_tag[id] == U8{4} {
+                stops_scan_one(m, functions[id], fn_tag, single_poll, total, id, ^scan, ^seen_call, ^call_gen, ^seen_poll, ^poll_gen)
+            }
         }
     }
-    scan.starts.push(body && starts2(m, f, keys, bodies))
-    scan.ends.push(scan.calls.len())
+    scan
+}
+
+priv stops_scan_threads: fn(m: shared3.Module, functions: [shared3.Function], fn_tag: [U8], single_poll: Int, cursor: Atomic<Int>, workers: Int) -> [Scan] {
+    ^done: [Scan]{}
+    if workers <= 1 {
+        done.push(stops_scan_worker(m, functions, fn_tag, single_poll, cursor))
+        return done
+    }
+    left: workers /% 2
+    right: workers - left
+    ir_opt_stops_scan_group: #Task(.Group) {
+        head: #Task stops_scan_threads(m, functions, fn_tag, single_poll, cursor, left)
+        rest: stops_scan_threads(m, functions, fn_tag, single_poll, cursor, right)
+        done.try_reserve(workers) !! ()
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv stops_scan_all: fn(m: shared3.Module, functions: [shared3.Function], fn_tag: [U8], single_poll: Int) -> Scan {
+    count: fn_tag.len()
+    ^scan: scan_new()
+    ^seen_call: [Int]{}
+    ^call_gen: 0
+    ^seen_poll: [Int]{}
+    ^poll_gen: 0
+    loop id in 0..<count {
+        if fn_tag[id] == U8{4} {
+            stops_scan_one(m, functions[id], fn_tag, single_poll, count, id, ^scan, ^seen_call, ^call_gen, ^seen_poll, ^poll_gen)
+        }
+    }
+    scan
 }
 
 // Per function whether it reports a stop: it starts one, or it calls a
-// body that reports one.
-reports2: fn(scan: Scan) -> [Bool] {
-    count: scan.starts.len()
-    // Per body the bodies that call it.
-    ^callers: [[Int]]{}
+// body that reports one. Builds flat CSR caller edges directly from sparse
+// per-worker scans (zero scans over non-reporting leaf bodies).
+priv reports_from_scans: fn(count: Int, scans: [Scan]) -> [Bool] {
     ^reports: [Bool]{}
+    ^caller_start: [Int]{}
+    reports.try_reserve(count) !! ()
+    caller_start.try_reserve(count + 1) !! ()
     loop _ in 0..<count {
-        callers.push([Int]{})
         reports.push(false)
+        caller_start.push(0)
     }
+    caller_start.push(0)
     ^work: [Int]{}
-    ^from: 0
-    loop id in 0..<count {
-        loop k in from..<scan.ends[id] { callers[scan.calls[k]].push(id) }
-        from = scan.ends[id]
-        if scan.starts[id] {
+    loop b in 0..<scans.len() {
+        loop id in scans[b].started_ids {
             reports[id] = true
             work.push(id)
         }
+        loop callee in scans[b].edge_callees {
+            caller_start[callee] = caller_start[callee] + 1
+        }
+    }
+    loop id in 1..<(count + 1) { caller_start[id] = caller_start[id] + caller_start[id - 1] }
+    edge_total: caller_start[count]
+    ^callers: [Int]{}
+    callers.try_reserve(edge_total) !! ()
+    loop _ in 0..<edge_total { callers.push(0) }
+    loop b in 0..<scans.len() {
+        n_callers: scans[b].edge_callers.len()
+        loop pos in 0..<n_callers {
+            id: scans[b].edge_callers[pos]
+            from: scans[b].edge_start[pos]
+            to: scans[b].edge_start[pos + 1]
+            loop k in from..<to {
+                callee: scans[b].edge_callees[k]
+                dst: caller_start[callee] - 1
+                caller_start[callee] = dst
+                callers[dst] = id
+            }
+        }
     }
     loop work.len() > 0 {
-        callee: work.pop() ?? {
-            break
-        }
-        loop caller in callers[callee] {
+        callee: work.pop() ?? break
+        loop pos in caller_start[callee]..<caller_start[callee + 1] {
+            caller: callers[pos]
             if reports[caller] { skip }
             reports[caller] = true
             work.push(caller)
@@ -247,98 +492,231 @@ reports2: fn(scan: Scan) -> [Bool] {
     reports
 }
 
-// The functions of one thread of ir_opt_stop_facts, in order, from
-// function `start`, and their scan.
-Part3: struct {
-    functions: [shared3.Function],
-    start: Int,
-    scan: Scan,
+priv stops_has_own_meta: fn(f: shared3.Function) -> Bool {
+    f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
+        || f.call_move_masks.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0
+        || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
 }
 
-// Walks `parts` (ir_opt_stops_part), in part order: the last part on its
-// own thread, the ones before it the same way, and the first on this one.
-walks2: fn(m: shared3.Module, keys: [String], bodies: [Bool], reports: [Bool], parts: ^^[Part3]) -> [Part3] {
-    ^rest: ^^parts
-    last: rest.pop() ?? return rest
-    if rest.len() == 0 {
-        rest.push(part2(m, keys, bodies, reports, ^^last))
-        return rest
+priv stops_remap_indices_inplace: fn(indices: ^[Int], old_to_new: [Int], start_at: Int, old_n: Int) {
+    ^write: 0
+    loop i in 0..<indices.len() {
+        idx: indices[i]
+        if idx < 0 || idx >= old_n { skip }
+        if idx < start_at {
+            indices[write] = idx
+            write += 1
+            skip
+        }
+        off: idx - start_at
+        n0: old_to_new[off]
+        if n0 < old_to_new[off + 1] {
+            indices[write] = n0
+            write += 1
+        }
     }
-    ^done: [Part3]{}
-    ir_opt_stops_threads: #Task(.Group) {
-        head: #Task part2(m, keys, bodies, reports, ^^last)
-        done = walks2(m, keys, bodies, reports, ^^rest)
-        done.push(threads_mod.compiler_threads_joined(head))
+    loop indices.len() > write { ^_: indices.pop() }
+}
+
+// Single-pass in-place removal + compaction + link patching + in-place
+// ownership metadata remap: zero instruction-column allocations, zero frees,
+// and zero writes for the prefix before the first Nop or removed stop point.
+priv stops_remove_one_inplace: fn(f: ^shared3.Function, fn_tag: [U8], single_poll: Int, reports: [Bool], old_to_new: ^[Int], open: ^[I64]) {
+    old_n: f.op.len()
+    total: fn_tag.len()
+    ^first_nop: -1
+    ^first_rm: -1
+    loop at in 0..<old_n {
+        op: f.op[at]
+        if op == .Nop {
+            if first_nop < 0 { first_nop = at }
+            skip
+        }
+        if at >= 1 && op == .Call && f.c[at] == 0 && f.dst[at] >= 0 {
+            callee: f.a[at]
+            is_poll: if single_poll >= 0 { callee == single_poll } else { callee >= 0 && callee < total && fn_tag[callee] == U8{1} }
+            if is_poll && at + 1 < old_n && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0 && checks_body_tag(f, fn_tag, at) && !reports[f.a[at - 1]] {
+                first_rm = at
+                break
+            }
+        }
+    }
+    if first_rm < 0 { return }
+    start_at: if first_nop >= 0 && first_nop < first_rm { first_nop } else { first_rm }
+    has_meta: stops_has_own_meta(f)
+    open.clear()
+    loop k in 0..<start_at {
+        op: f.op[k]
+        if op == .Block || op == .Loop || op == .If {
+            open.push(I64{k})
+        } else if op == .End {
+            ^_: shared3.construct_closed(^open)
+        }
+    }
+    old_to_new.clear()
+    if has_meta { old_to_new.try_reserve(old_n - start_at + 1) !! () }
+    ^kept: start_at
+    ^at: start_at
+    loop at < old_n {
+        op: f.op[at]
+        if op == .Nop {
+            if has_meta { old_to_new.push(kept) }
+            at += 1
+            skip
+        }
+        if at >= 1 && op == .Call && f.c[at] == 0 && f.dst[at] >= 0 {
+            callee: f.a[at]
+            is_poll: if single_poll >= 0 { callee == single_poll } else { callee >= 0 && callee < total && fn_tag[callee] == U8{1} }
+            if is_poll && at + 1 < old_n && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0 && checks_body_tag(f, fn_tag, at) && !reports[f.a[at - 1]] {
+                end: f.c[at + 1]
+                if has_meta {
+                    loop _ in at..<(end + 1) { old_to_new.push(kept) }
+                }
+                at = end + 1
+                skip
+            }
+        }
+        if has_meta { old_to_new.push(kept) }
+        if kept != at {
+            f.op[kept] = op.copy()
+            f.dst[kept] = f.dst[at]
+            f.a[kept] = f.a[at]
+            f.b[kept] = f.b[at]
+            f.c[kept] = f.c[at]
+            f.code_line[kept] = f.code_line[at]
+        }
+        if op == {
+            .Block | .Loop -> open.push(I64{kept})
+            .If -> {
+                f.b[kept] = -1
+                open.push(I64{kept})
+            }
+            .Else -> { f.b[Int{open[open.len() - 1]}] = kept }
+            .End -> {
+                opener: Int{shared3.construct_closed(^open)}
+                f.a[kept] = opener
+                if f.op[opener] == .If {
+                    f.c[opener] = kept
+                    if f.b[opener] >= 0 { f.a[f.b[opener]] = kept }
+                } else {
+                    f.a[opener] = kept
+                }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+        }
+        kept += 1
+        at += 1
+    }
+    if has_meta {
+        old_to_new.push(kept)
+        if f.unsafe_ranges.len() > 0 {
+            ^write: 0
+            ^i: 0
+            loop i + 1 < f.unsafe_ranges.len() {
+                s: f.unsafe_ranges[i]
+                e: f.unsafe_ranges[i + 1]
+                ns: if s <= 0 { 0 } else if s < start_at { s } else if s >= old_n { kept } else { old_to_new[s - start_at] }
+                ne: if e <= 0 { 0 } else if e < start_at { e } else if e >= old_n { kept } else { old_to_new[e - start_at] }
+                if ns < ne {
+                    f.unsafe_ranges[write] = ns
+                    f.unsafe_ranges[write + 1] = ne
+                    write += 2
+                }
+                i += 2
+            }
+            loop f.unsafe_ranges.len() > write { ^_: f.unsafe_ranges.pop() }
+        }
+        if f.borrow_moves.len() > 0 { stops_remap_indices_inplace(^f.borrow_moves, old_to_new, start_at, old_n) }
+        if f.owned_loads.len() > 0 { stops_remap_indices_inplace(^f.owned_loads, old_to_new, start_at, old_n) }
+        if f.transfer_copies.len() > 0 { stops_remap_indices_inplace(^f.transfer_copies, old_to_new, start_at, old_n) }
+        if f.prefill_copies.len() > 0 { stops_remap_indices_inplace(^f.prefill_copies, old_to_new, start_at, old_n) }
+        if f.borrow_copies.len() > 0 { stops_remap_indices_inplace(^f.borrow_copies, old_to_new, start_at, old_n) }
+        if f.retire_stores.len() > 0 { stops_remap_indices_inplace(^f.retire_stores, old_to_new, start_at, old_n) }
+        if f.call_move_masks.len() > 0 {
+            ^write: 0
+            ^i: 0
+            loop i + 1 < f.call_move_masks.len() {
+                idx: f.call_move_masks[i]
+                mask: f.call_move_masks[i + 1]
+                if idx >= 0 && idx < old_n {
+                    if idx < start_at {
+                        f.call_move_masks[write] = idx
+                        f.call_move_masks[write + 1] = mask
+                        write += 2
+                    } else {
+                        off: idx - start_at
+                        n0: old_to_new[off]
+                        if n0 < old_to_new[off + 1] {
+                            f.call_move_masks[write] = n0
+                            f.call_move_masks[write + 1] = mask
+                            write += 2
+                        }
+                    }
+                }
+                i += 2
+            }
+            loop f.call_move_masks.len() > write { ^_: f.call_move_masks.pop() }
+        }
+    }
+    loop f.op.len() > kept {
+        ^_: f.op.pop()
+        ^_: f.dst.pop()
+        ^_: f.a.pop()
+        ^_: f.b.pop()
+        ^_: f.c.pop()
+        ^_: f.code_line.pop()
+    }
+}
+
+priv stops_remove_bucket: fn(rows_in: ^^[shared3.Function], fn_tag: [U8], single_poll: Int, reports: [Bool]) -> [shared3.Function] {
+    ^rows: ^^rows_in
+    ^old_to_new: [Int]{}
+    ^open: [I64]{}
+    loop i in 0..<rows.len() {
+        stops_remove_one_inplace(^rows[i], fn_tag, single_poll, reports, ^old_to_new, ^open)
+    }
+    rows
+}
+
+priv stops_remove_buckets: fn(buckets: ^[[shared3.Function]], fn_tag: [U8], single_poll: Int, reports: [Bool], lo: Int, hi: Int) -> [[shared3.Function]] {
+    ^done: [[shared3.Function]]{}
+    if lo >= hi { return done }
+    if lo + 1 == hi {
+        done.push(stops_remove_bucket(foundation.compiler_take_rows<shared3.Function>(^buckets[lo]), fn_tag, single_poll, reports))
+        return done
+    }
+    mid: lo + (hi - lo) /% 2
+    ^left_rows: [[shared3.Function]]{}
+    left_rows.try_reserve(mid - lo) !! ()
+    loop b in lo..<mid { left_rows.push(foundation.compiler_take_rows<shared3.Function>(^buckets[b])) }
+    ir_opt_stops_remove_group: #Task(.Group) {
+        head: #Task ^^left_rows {
+            ^owned: ^^left_rows
+            stops_remove_buckets(^owned, fn_tag, single_poll, reports, 0, owned.len())
+        }
+        rest: stops_remove_buckets(^buckets, fn_tag, single_poll, reports, mid, hi)
+        done.try_reserve(hi - lo) !! ()
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
     }
     done
 }
 
-// One part's walk: its functions' scan while there are no reports, else
-// their removals.
-part2: fn(m: shared3.Module, keys: [String], bodies: [Bool], reports: [Bool], part: ^^Part3) -> Part3 {
-    ^walked: ^^part
-    start: walked.start
-    scanning: reports.len() == 0
-    loop row in 0..<walked.functions.len() {
-        if {
-            scanning -> {
-                scan2(m, walked.functions[row], start + row, keys, bodies, ^walked.scan)
-            }
-            bodies[start + row] -> {
-                unreported(^walked.functions[row], keys, bodies, reports)
-            }
-            else -> {}
-        }
+priv stops_release_scans: fn(scans: ^^[Scan]) {
+    ^rows: ^^scans
+    if rows.len() <= 1 { return }
+    mid: rows.len() /% 2
+    ^right: [Scan]{}
+    right.try_reserve(rows.len() - mid) !! ()
+    loop rows.len() > mid {
+        item: rows.pop() ?? break
+        right.push(^^item)
     }
-    walked
-}
-
-// The reports of every function, from the parts' scans in function order.
-reported2: fn(parts: ^[Part3]) -> [Bool] {
-    ^scan: scan_new()
-    loop at in 0..<parts.len() { scan_take(^scan, ^parts[at].scan) }
-    reports2(scan)
-}
-
-// Appends `part`'s scan to `scan`, its call ends shifted past the calls
-// already there.
-scan_take: fn(scan: ^Scan, part: ^Scan) {
-    base: scan.calls.len()
-    foundation.compiler_transfer_rows<Bool>(^scan.starts, ^part.starts)
-    foundation.compiler_transfer_rows<Int>(^scan.calls, ^part.calls)
-    loop end in part.ends { scan.ends.push(base + end) }
-}
-
-// Whether body `f` can start a stop: an instruction whose selection can
-// publish one (ir_opt_stops_quiet), a turn poll (a passed deadline), or a
-// poll that checks no direct call of a body (a stop another task asked
-// for, or one a runtime routine published), counting a poll a tail call may
-// move before its jump (TailCalls.jet). A trap's stop point takes only the
-// stops of the slow paths before it, judged at their instructions. A body
-// with no instructions is not known.
-starts2: fn(m: shared3.Module, f: shared3.Function, keys: [String], bodies: [Bool]) -> Bool {
-    if f.op.len() == 0 { return true }
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Call {
-            if !shared3.quiet3(m, f, at) { return true }
-            skip
-        }
-        callee: f.a[at]
-        if callee < 0 || callee >= keys.len() || keys[callee] == shared3.STOP_TURN_KEY { return true }
-        if keys[callee] != shared3.STOP_POLL_KEY { skip }
-        if !shared3.poll2(f, keys, at) || !checks_body(f, bodies, at) {
-            return true
-        }
-        if tail2(f, f.c[at + 1] + 1) { return true }
+    ir_opt_stops_release_scans: #Task(.Group) {
+        head: #Task ^^right { stops_release_scans(^^right) }
+        stops_release_scans(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
     }
-    false
-}
-
-// Whether the poll at `at` follows a direct call of a body.
-checks_body: fn(f: shared3.Function, bodies: [Bool], at: Int) -> Bool {
-    if at == 0 || f.op[at - 1] != .Call { return false }
-    callee: f.a[at - 1]
-    callee >= 0 && callee < bodies.len() && bodies[callee]
 }
 
 // Whether only Drops, Moves and Copies lie between `start` and a Return or
@@ -354,20 +732,6 @@ tail2: fn(f: shared3.Function, start: Int) -> Bool {
 kind3: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> shared3.TypeKind2 {
     if slot < 0 || slot >= f.slot_type.len() { return shared3.TypeKind2.Unit }
     m.types[f.slot_type[slot]].kind
-}
-
-// Removes from body `f` each stop point right after a call of a body that
-// reports no stop.
-unreported: fn(f: ^shared3.Function, keys: [String], bodies: [Bool], reports: [Bool]) {
-    ^removed: false
-    loop at in 1..<f.op.len() {
-        if !shared3.poll2(f, keys, at) || !checks_body(f, bodies, at) || reports[f.a[at - 1]] {
-            skip
-        }
-        loop k in at..<(f.c[at + 1] + 1) { shared3.kill2(^f, k) }
-        removed = true
-    }
-    if removed { shared3.compact(^f) }
 }
 
 opt_fold_polls: fn(f: ^shared3.Function, m: shared3.Module) {
@@ -424,6 +788,7 @@ opt_route_quiet: fn(m: shared3.Module, id: Int) -> Bool {
 // checks that call. A path that returns, branches away or ends unreachable
 // leaves the construct and carries nothing to its End.
 opt_polls_falls_unchecked: fn(m: shared3.Module, f: shared3.Function, poll: Int, trap: Int, turn: Int, start: Int, end: Int) -> Bool {
+    if start >= end { return false }
     // Per open construct: what the path that skips or already left its
     // first arm carries to its End (an If with no Else skips its arm).
     ^carried: [Bool]{}
@@ -1557,6 +1922,12 @@ after_calls_with: fn(f: ^Function, m: Module, keys: [String], poll: Int, turn: I
         return
     }
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(count) !! ()
+    code.dst.try_reserve(count) !! ()
+    code.a.try_reserve(count) !! ()
+    code.b.try_reserve(count) !! ()
+    code.c.try_reserve(count) !! ()
+    code.line.try_reserve(count) !! ()
     ^at: 0
     loop at < count {
         opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
@@ -1614,8 +1985,8 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
         return
     }
     count: f.op.len()
-    enter: interned_name(m, "jet_rt_cleanup_enter") ?? -2
-    leave: interned_name(m, "jet_rt_cleanup_leave") ?? -2
+    ^enter: -3
+    ^leave: -3
     // The poll whose drops and edge replace each handing Br (-1: none).
     ^into: [Int]{}
     // When fusing inner cleanup_leave(tok1) + outer tok2 := cleanup_enter():
@@ -1630,6 +2001,10 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
         if !any_poll(f, poll, turn, at) || opt_dead_end(f, at + 1) < 0 { skip }
         end: before_drops(f, at)
         if end < 0 || f.op[end] != .End { skip }
+        if enter == -3 {
+            enter = interned_name(m, "jet_rt_cleanup_enter") ?? -2
+            leave = interned_name(m, "jet_rt_cleanup_leave") ?? -2
+        }
         outer_start: at + 2
         outer_end: f.c[at + 1]
         ^outer_enter: outer_start
@@ -1719,6 +2094,12 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
         return
     }
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(count) !! ()
+    code.dst.try_reserve(count) !! ()
+    code.a.try_reserve(count) !! ()
+    code.b.try_reserve(count) !! ()
+    code.c.try_reserve(count) !! ()
+    code.line.try_reserve(count) !! ()
     loop at in 0..<count {
         if skip_leave[at] { skip }
         target: into[at]
@@ -1758,48 +2139,177 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
 // calling thread, over the scans in function order.
 opt_stop_facts: fn(m: Module, functions: ^[Function], threads: threads_mod.CompilerThreads) {
     count: functions.len()
-    ^keys: [String]{}
-    ^bodies: [Bool]{}
-    ^weights: [Int]{}
-    ^total: 0
-    loop f in functions {
-        key: name2(m, f.key)
-        bodies.push(!f.asm && !stop_key(key))
-        keys.push(key)
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
+    if count == 0 { return }
+    poll_name: interned_name(m, STOP_POLL_KEY) ?? -2
+    if poll_name < 0 { return }
+    turn_name: interned_name(m, STOP_TURN_KEY) ?? -2
+    trap_name: interned_name(m, STOP_TRAP_KEY) ?? -2
+    // Avoid a serial header/weight census on large modules: admit workers
+    // from function count and classify `fn_tag` (0=asm, 1=poll, 2=turn,
+    // 3=trap, 4=normal body) in parallel contiguous ranges.
+    workers: if count >= 1024 {
+        chunks: (count + STOPS_SCAN_CHUNK - 1) /% STOPS_SCAN_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, count * 16, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^small_total: 0
+        loop id in 0..<count { small_total += 1 + functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, count, small_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     }
-    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    ^fn_tag: [U8]{}
+    fn_tag.try_reserve(count) !! ()
+    ^poll_fn_count: 0
+    ^single_poll: -1
     if workers <= 1 {
-        ^scan: scan_new()
-        loop id in 0..<count { scan2(m, functions[id], id, keys, bodies, ^scan) }
-        reports: reports2(scan)
         loop id in 0..<count {
-            if bodies[id] { unreported(^functions[id], keys, bodies, reports) }
+            kid: names.name_index(functions[id].key)
+            tag: if kid == poll_name {
+                poll_fn_count += 1
+                single_poll = if poll_fn_count == 1 { id } else { -1 }
+                U8{1}
+            } else if kid == turn_name {
+                U8{2}
+            } else if kid == trap_name {
+                U8{3}
+            } else if !functions[id].asm {
+                U8{4}
+            } else {
+                U8{0}
+            }
+            fn_tag.push(tag)
+        }
+    } else {
+        bounds: [loop i in 0..<(workers + 1) { (count * i) /% workers }]
+        ^tparts: stops_tag_ranges(functions, bounds, poll_name, turn_name, trap_name, 0, workers)
+        loop p in 0..<tparts.len() {
+            pc: tparts[p].poll_count
+            if pc > 0 {
+                poll_fn_count += pc
+                single_poll = if poll_fn_count == 1 && pc == 1 { tparts[p].poll_id } else { -1 }
+            }
+            fn_tag.extend(foundation.compiler_take_rows<U8>(^tparts[p].tags))
+        }
+    }
+    if poll_fn_count == 0 { return }
+    scans: if workers <= 1 {
+        [Scan]{stops_scan_all(m, functions, fn_tag, single_poll)}
+    } else {
+        cursor: Atomic<Int>.new(0)
+        stops_scan_threads(m, functions, fn_tag, single_poll, cursor, workers)
+    }
+    ^any_poll_callee: false
+    loop b in 0..<scans.len() {
+        if !scans[b].poll_callees.is_empty() {
+            any_poll_callee = true
+            break
+        }
+    }
+    if !any_poll_callee {
+        stops_release_scans(^^scans)
+        return
+    }
+    reports: reports_from_scans(count, scans)
+    ^any_quiet: false
+    loop id in 0..<count {
+        if fn_tag[id] == U8{4} && !reports[id] {
+            any_quiet = true
+            break
+        }
+    }
+    if !any_quiet {
+        stops_release_scans(^^scans)
+        return
+    }
+    ^dirty_ids: [Int]{}
+    loop b in 0..<scans.len() {
+        n_polls: scans[b].poll_ids.len()
+        loop pos in 0..<n_polls {
+            pfrom: scans[b].poll_start[pos]
+            pto: scans[b].poll_start[pos + 1]
+            ^hit: false
+            loop k in pfrom..<pto {
+                if !reports[scans[b].poll_callees[k]] {
+                    hit = true
+                    break
+                }
+            }
+            if hit { dirty_ids.push(scans[b].poll_ids[pos]) }
+        }
+    }
+    stops_release_scans(^^scans)
+    if dirty_ids.is_empty() { return }
+    dirty_n: dirty_ids.len()
+    ^heavy_ids: [Int]{}
+    ^heavy_weights: [Int]{}
+    ^normal_ids: [Int]{}
+    ^dirty_total: 0
+    loop pos in 0..<dirty_n {
+        id: dirty_ids[pos]
+        w: 1 + functions[id].op.len()
+        dirty_total += w
+        if w >= 512 {
+            heavy_ids.push(id)
+            heavy_weights.push(w)
+        } else {
+            normal_ids.push(id)
+        }
+    }
+    dirty_workers: threads_mod.compiler_threads_admit(threads, dirty_n, dirty_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if dirty_workers <= 1 {
+        ^old_to_new: [Int]{}
+        ^open: [I64]{}
+        loop pos in 0..<dirty_n {
+            stops_remove_one_inplace(^functions[dirty_ids[pos]], fn_tag, single_poll, reports, ^old_to_new, ^open)
         }
         return
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
-    // Parts leave the list last-first: part `workers - 1` pops first.
-    ^parts: [Part3]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^rows: [Function]{}
-        loop functions.len() > bounds[part] {
-            row: functions.pop() ?? break
-            rows.push(row)
-        }
-        rows.reverse()
-        parts.push(Part3{functions: ^^rows, start: bounds[part], scan: scan_new()})
-        part -= 1
+    ^bucket_weights: ([loop _ in 0..<dirty_workers { 0 }])
+    ^bucket_ids: [[Int]]{}
+    ^buckets: [[Function]]{}
+    bucket_ids.try_reserve(dirty_workers) !! ()
+    buckets.try_reserve(dirty_workers) !! ()
+    est_bucket: dirty_n /% dirty_workers + 16
+    loop _ in 0..<dirty_workers {
+        ^b_ids: [Int]{}
+        ^b_fns: [Function]{}
+        b_ids.try_reserve(est_bucket) !! ()
+        b_fns.try_reserve(est_bucket) !! ()
+        bucket_ids.push(^^b_ids)
+        buckets.push(^^b_fns)
     }
-    parts.reverse()
-    // The scans, then the removals.
-    parts = walks2(m, keys, bodies, [Bool]{}, ^^parts)
-    reports: reported2(^parts)
-    parts = walks2(m, keys, bodies, reports, ^^parts)
-    loop at in 0..<parts.len() {
-        functions.extend(foundation.compiler_take_rows<Function>(^parts[at].functions))
+    empty_name: names.name_empty()
+    heavy_order: threads_mod.compiler_threads_heaviest_first(heavy_weights)
+    loop pos in heavy_order {
+        ^best: 0
+        ^best_w: bucket_weights[0]
+        loop b in 1..<dirty_workers {
+            if bucket_weights[b] < best_w {
+                best = b
+                best_w = bucket_weights[b]
+            }
+        }
+        id: heavy_ids[pos]
+        bucket_weights[best] = best_w + heavy_weights[pos]
+        bucket_ids[best].push(id)
+        buckets[best].push(replace(^functions[id], function_named(empty_name, empty_name, empty_name, empty_name, 0)))
+    }
+    target_w: (dirty_total + dirty_workers - 1) /% dirty_workers
+    ^cur_b: 0
+    loop ni in 0..<normal_ids.len() {
+        loop cur_b + 1 < dirty_workers && bucket_weights[cur_b] >= target_w { cur_b += 1 }
+        id: normal_ids[ni]
+        bucket_weights[cur_b] = bucket_weights[cur_b] + 1 + functions[id].op.len()
+        bucket_ids[cur_b].push(id)
+        buckets[cur_b].push(replace(^functions[id], function_named(empty_name, empty_name, empty_name, empty_name, 0)))
+    }
+    ^done: stops_remove_buckets(^buckets, fn_tag, single_poll, reports, 0, dirty_workers)
+    loop b in 0..<done.len() {
+        ^rows: foundation.compiler_take_rows<Function>(^done[b])
+        ^pos: bucket_ids[b].len()
+        loop rows.len() > 0 {
+            row: rows.pop() ?? break
+            pos -= 1
+            functions[bucket_ids[b][pos]] = ^^row
+        }
     }
 }
 
@@ -1811,8 +2321,9 @@ quiet3: fn(m: Module, f: Function, at: Int) -> Bool {
     op: f.op[at]
     if op == {
         .Add | .Sub | .Mul | .Neg -> {
+            if f.c[at] == OVERFLOW_WRAP { return true }
             kind: kind3(m, f, f.a[at])
-            kind == .Int || kind == .Float || kind == .Float32 || f.c[at] == OVERFLOW_WRAP
+            kind == .Int || kind == .Float || kind == .Float32
         }
         .Div | .Rem | .FloorDiv | .Mod -> {
             kind: kind3(m, f, f.a[at])
@@ -1820,8 +2331,8 @@ quiet3: fn(m: Module, f: Function, at: Int) -> Bool {
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Sqrt | .IntBig | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StreamStore | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable -> true
         .Shl | .Shr -> {
-            kind: kind3(m, f, f.a[at])
-            kind == .Word && f.c[at] == OVERFLOW_WRAP
+            if f.c[at] != OVERFLOW_WRAP { return false }
+            kind3(m, f, f.a[at]) == .Word
         }
     }
 }
@@ -1997,6 +2508,13 @@ opt_strip_mine_with: fn(m: Module, f: ^Function, poll: Int, trap: Int, turn: Int
     }
     if plans.len() == 0 { return 0 }
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    cap: f.op.len() + plans.len() * 32
+    code.op.try_reserve(cap) !! ()
+    code.dst.try_reserve(cap) !! ()
+    code.a.try_reserve(cap) !! ()
+    code.b.try_reserve(cap) !! ()
+    code.c.try_reserve(cap) !! ()
+    code.line.try_reserve(cap) !! ()
     ^p: 0
     ^at: 0
     loop at < f.op.len() {

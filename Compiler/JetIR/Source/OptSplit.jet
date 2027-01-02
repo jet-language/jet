@@ -22,75 +22,419 @@ use foundation: jet_foundation.common
 // a general register, and no constant or frame address (one write by a
 // Const, a StackAddress or an Offset of a temp).
 opt_splittable: fn(m: shared3.Module, f: shared3.Function, slot: Int, writes: Int, last: Int) -> Bool {
-    type_row: f.slot_type[slot]
-    kind: m.types[type_row].kind
+    kind: m.types[f.slot_type[slot]].kind
     if kind != .Bool && kind != .Int && kind != .Word && kind != .Pointer { return false }
-    if shared3.x64_class(shared3.x64_shape(m.types[type_row])) != .General { return false }
     if writes != 1 || f.slot_kind[slot] != .Temp { return true }
     op: f.op[last]
     op != .Const && op != .StackAddress && op != .Offset
 }
 
-// Counts a reference to `slot` (-1: none) in the Loop at `head`.
-note2: fn(mark: ^[Int], inside: ^[Int], changed: ^[Bool], touched: ^[Int], slot: Int, head: Int, write: Bool) {
-    if slot < 0 || slot >= mark.len() {
-        return
-    }
-    if mark[slot] != head {
-        mark[slot] = head
-        inside[slot] = 0
-        changed[slot] = false
+// Counts a reference to splittable `slot` (-1: none) in the Loop at generation `gen`.
+#Inline(Always) priv split_note: fn(mark: ^[Int], inside: ^[Int], changed: ^[Bool], touched: ^[Int], splittable: [Bool], slots: Int, slot: Int, gen: Int, write: Bool) {
+    if slot < 0 || slot >= slots || !splittable[slot] { return }
+    if mark[slot] != gen {
+        mark[slot] = gen
+        inside[slot] = 1
+        changed[slot] = write
         touched.push(slot)
+    } else {
+        inside[slot] = inside[slot] + 1
+        if write { changed[slot] = true }
     }
-    inside[slot] = inside[slot] + 1
-    if write { changed[slot] = true }
 }
 
-// Whether every way out of the Loop `head`..=`tail` but a Br or a Return
-// goes through the End of a Block around just it: the Block opens right
-// before the Loop and ends right after it, and no BrIf inside leaves
-// further.
-exits2: fn(f: shared3.Function, head: Int, tail: Int) -> Bool {
-    if head == 0 || f.op[head - 1] != .Block || f.a[head - 1] != tail + 1 { return false }
-    ^nest: 0
-    loop at in (head + 1)..<tail {
-        op: f.op[at]
-        if op == .Block || op == .Loop || op == .If { nest += 1 }
-        if op == .End { nest -= 1 }
-        if op == .BrIf && f.b[at] > nest + 1 { return false }
+#Inline(Always) priv split_note_add: fn(mark: ^[Int], inside: ^[Int], changed: ^[Bool], touched: ^[Int], slot: Int, gen: Int, count_add: Int, write: Bool) {
+    if mark[slot] != gen {
+        mark[slot] = gen
+        inside[slot] = count_add
+        changed[slot] = write
+        touched.push(slot)
+    } else {
+        inside[slot] = inside[slot] + count_add
+        if write { changed[slot] = true }
     }
-    true
 }
 
 // Puts instruction `at` with each slot it reads or writes under its
-// `current` name; renamed call arguments get a list of their own.
-put2: fn(code: ^shared3.OptCode, f: ^shared3.Function, current: [Int], at: Int) {
+// `current` name; renamed call arguments append to `extra_args` past `args_orig_len`.
+put2_patch: fn(code: ^shared3.OptCode, f: shared3.Function, args_orig_len: Int, extra_args: ^[Int], current: [Int], at: Int) {
     op: f.op[at]
-    form: shared3.x64_read_form(op)
     ^a: f.a[at]
     ^b: f.b[at]
     ^c: f.c[at]
     ^dst: f.dst[at]
-    if form != shared3.X64_READS_NONE && form != shared3.X64_READS_ARGS && a >= 0 { a = current[a] }
-    if form == shared3.X64_READS_AB && b >= 0 { b = current[b] }
-    if form == shared3.X64_READS_AC && c >= 0 { c = current[c] }
-    if form == shared3.X64_READS_ARGS || form == shared3.X64_READS_A_ARGS {
-        ^renamed: false
-        loop index in b..<(b + c) {
-            value: f.args[index]
-            if value >= 0 && current[value] != value { renamed = true }
+    if op == {
+        .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+            if a >= 0 { a = current[a] }
         }
-        if renamed {
-            start: f.args.len()
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+            if a >= 0 { a = current[a] }
+            if b >= 0 { b = current[b] }
+        }
+        .Store | .StreamStore -> {
+            if a >= 0 { a = current[a] }
+            if c >= 0 { c = current[c] }
+        }
+        .Call | .CallRuntime | .DropList -> {
+            ^renamed: false
             loop index in b..<(b + c) {
                 value: f.args[index]
-                f.args.push(if value >= 0 { current[value] } else { value })
+                if value >= 0 && current[value] != value {
+                    renamed = true
+                    break
+                }
             }
-            b = start
+            if renamed {
+                start: args_orig_len + extra_args.len()
+                loop index in b..<(b + c) {
+                    value: f.args[index]
+                    extra_args.push(if value >= 0 { current[value] } else { value })
+                }
+                b = start
+            }
+        }
+        .CallIndirect -> {
+            if a >= 0 { a = current[a] }
+            ^renamed: false
+            loop index in b..<(b + c) {
+                value: f.args[index]
+                if value >= 0 && current[value] != value {
+                    renamed = true
+                    break
+                }
+            }
+            if renamed {
+                start: args_orig_len + extra_args.len()
+                loop index in b..<(b + c) {
+                    value: f.args[index]
+                    extra_args.push(if value >= 0 { current[value] } else { value })
+                }
+                b = start
+            }
         }
     }
-    if shared3.x64_write(f, at) >= 0 && dst >= 0 { dst = current[dst] }
+    if dst >= 0 { dst = current[dst] }
     shared3.opt_code_put(^code, op, dst, a, b, c, f.code_line[at])
+}
+
+priv split_reset_ints: fn(buf: ^[Int], n: Int, val: Int) {
+    prev: buf.len()
+    over: if prev < n { prev } else { n }
+    loop i in 0..<over { buf[i] = val }
+    if over < n {
+        buf.try_reserve(n - over) !! ()
+        loop _ in over..<n { buf.push(val) }
+    }
+}
+
+priv split_reset_bools: fn(buf: ^[Bool], n: Int, val: Bool) {
+    prev: buf.len()
+    over: if prev < n { prev } else { n }
+    loop i in 0..<over { buf[i] = val }
+    if over < n {
+        buf.try_reserve(n - over) !! ()
+        loop _ in over..<n { buf.push(val) }
+    }
+}
+
+priv split_grow_ints: fn(buf: ^[Int], n: Int, val: Int) {
+    prev: buf.len()
+    if prev < n {
+        buf.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { buf.push(val) }
+    }
+}
+
+priv split_grow_bools: fn(buf: ^[Bool], n: Int, val: Bool) {
+    prev: buf.len()
+    if prev < n {
+        buf.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { buf.push(val) }
+    }
+}
+
+// Plans all loop splits of `f` into `scratch` without mutating `f`.
+// Visits every instruction at most once in Pass 2 by summarizing nested loops
+// bottom-up (preserving exact first-reference and outermost-first split order).
+// Returns true iff at least one slot will be split.
+priv split_plan: fn(m: shared3.Module, f: shared3.Function, scratch: ^shared3.SplitScratch) -> Bool {
+    count: f.op.len()
+    slots: f.slot_type.len()
+    if count < 4 || slots == 0 { return false }
+    split_reset_ints(^scratch.uses, slots, 0)
+    split_reset_ints(^scratch.writes, slots, 0)
+    split_reset_ints(^scratch.last_write, slots, -1)
+    scratch.loop_heads.clear()
+    scratch.had_nop = false
+    loop at in 0..<count {
+        op: f.op[at]
+        if op == {
+            .Nop -> { scratch.had_nop = true }
+            .Loop -> { scratch.loop_heads.push(at) }
+            .Block | .Else | .End | .Br | .Unreachable -> {}
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    scratch.uses[written] = scratch.uses[written] + 1
+                    scratch.writes[written] = scratch.writes[written] + 1
+                    scratch.last_write[written] = at
+                }
+            }
+            .If | .BrIf | .Drop | .Close | .Return -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+            }
+            .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    scratch.uses[written] = scratch.uses[written] + 1
+                    scratch.writes[written] = scratch.writes[written] + 1
+                    scratch.last_write[written] = at
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < slots { scratch.uses[b] = scratch.uses[b] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    scratch.uses[written] = scratch.uses[written] + 1
+                    scratch.writes[written] = scratch.writes[written] + 1
+                    scratch.last_write[written] = at
+                }
+            }
+            .CopyBytes -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < slots { scratch.uses[b] = scratch.uses[b] + 1 }
+            }
+            .Store | .StreamStore -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+                c: f.c[at]
+                if c >= 0 && c < slots { scratch.uses[c] = scratch.uses[c] + 1 }
+            }
+            .DropList -> {
+                first_arg: f.b[at]
+                loop idx in first_arg..<(first_arg + f.c[at]) {
+                    s: f.args[idx]
+                    if s >= 0 && s < slots { scratch.uses[s] = scratch.uses[s] + 1 }
+                }
+            }
+            .Call | .CallRuntime -> {
+                first_arg: f.b[at]
+                loop idx in first_arg..<(first_arg + f.c[at]) {
+                    s: f.args[idx]
+                    if s >= 0 && s < slots { scratch.uses[s] = scratch.uses[s] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    scratch.uses[written] = scratch.uses[written] + 1
+                    scratch.writes[written] = scratch.writes[written] + 1
+                    scratch.last_write[written] = at
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[at]
+                if a >= 0 && a < slots { scratch.uses[a] = scratch.uses[a] + 1 }
+                first_arg: f.b[at]
+                loop idx in first_arg..<(first_arg + f.c[at]) {
+                    s: f.args[idx]
+                    if s >= 0 && s < slots { scratch.uses[s] = scratch.uses[s] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    scratch.uses[written] = scratch.uses[written] + 1
+                    scratch.writes[written] = scratch.writes[written] + 1
+                    scratch.last_write[written] = at
+                }
+            }
+        }
+    }
+    num_loops: scratch.loop_heads.len()
+    if num_loops == 0 { return false }
+    split_reset_bools(^scratch.splittable, slots, false)
+    ^any_splittable: false
+    loop slot in 0..<slots {
+        // A slot with <= 1 total reference cannot be referenced both inside and outside a loop.
+        if scratch.uses[slot] <= 1 { skip }
+        if opt_splittable(m, f, slot, scratch.writes[slot], scratch.last_write[slot]) {
+            scratch.splittable[slot] = true
+            any_splittable = true
+        }
+    }
+    if !any_splittable { return false }
+    if scratch.mark_gen >= (1 << 50) {
+        split_reset_ints(^scratch.mark, slots, 0)
+        scratch.mark_gen = 0
+    } else {
+        split_grow_ints(^scratch.mark, slots, 0)
+    }
+    split_grow_ints(^scratch.inside, slots, 0)
+    split_grow_bools(^scratch.changed, slots, false)
+    split_reset_ints(^scratch.child_start, num_loops, 0)
+    split_reset_ints(^scratch.child_len, num_loops, 0)
+    split_reset_bools(^scratch.child_exits, num_loops, false)
+    split_reset_ints(^scratch.child_max_brif, num_loops, -1)
+    scratch.child_slot.clear()
+    scratch.child_inside.clear()
+    scratch.child_changed.clear()
+    // Bottom-up (innermost-first) summary: each instruction is scanned once,
+    // and enclosing loops merge child summaries in exact first-reference order.
+    ^li: num_loops
+    loop li > 0 {
+        li -= 1
+        head: scratch.loop_heads[li]
+        tail: f.a[head]
+        if tail <= head || tail >= count { skip }
+        scratch.mark_gen += 1
+        gen: scratch.mark_gen
+        scratch.touched.clear()
+        ^nest: 0
+        ^max_brif: -1
+        ^child_li: li + 1
+        ^at: head + 1
+        loop at < tail {
+            op: f.op[at]
+            if op == .Loop {
+                loop child_li < num_loops && scratch.loop_heads[child_li] < at { child_li += 1 }
+                if child_li < num_loops && scratch.loop_heads[child_li] == at {
+                    cs: scratch.child_start[child_li]
+                    ce: cs + scratch.child_len[child_li]
+                    loop k in cs..<ce {
+                        split_note_add(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.child_slot[k], gen, scratch.child_inside[k], scratch.child_changed[k])
+                    }
+                    cb: scratch.child_max_brif[child_li]
+                    if cb >= 0 {
+                        esc: cb - (nest + 1)
+                        if esc > max_brif { max_brif = esc }
+                    }
+                    inner_tail: f.a[at]
+                    if inner_tail > at && inner_tail < tail {
+                        at = inner_tail + 1
+                        child_li += 1
+                        loop child_li < num_loops && scratch.loop_heads[child_li] <= inner_tail { child_li += 1 }
+                        skip
+                    }
+                }
+                nest += 1
+                at += 1
+                skip
+            }
+            if op == {
+                .Block -> { nest += 1 }
+                .If -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    nest += 1
+                }
+                .End -> { nest -= 1 }
+                .BrIf -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    esc: f.b[at] - nest
+                    if esc > max_brif { max_brif = esc }
+                }
+                .Nop | .Else | .Br | .Unreachable | .Loop -> {}
+                .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.dst[at], gen, true)
+                }
+                .Drop | .Close | .Return -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                }
+                .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.dst[at], gen, true)
+                }
+                .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.b[at], gen, false)
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.dst[at], gen, true)
+                }
+                .CopyBytes -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.b[at], gen, false)
+                }
+                .Store | .StreamStore -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.c[at], gen, false)
+                }
+                .DropList -> {
+                    first_arg: f.b[at]
+                    loop idx in first_arg..<(first_arg + f.c[at]) {
+                        split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.args[idx], gen, false)
+                    }
+                }
+                .Call | .CallRuntime -> {
+                    first_arg: f.b[at]
+                    loop idx in first_arg..<(first_arg + f.c[at]) {
+                        split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.args[idx], gen, false)
+                    }
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.dst[at], gen, true)
+                }
+                .CallIndirect -> {
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.a[at], gen, false)
+                    first_arg: f.b[at]
+                    loop idx in first_arg..<(first_arg + f.c[at]) {
+                        split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.args[idx], gen, false)
+                    }
+                    split_note(^scratch.mark, ^scratch.inside, ^scratch.changed, ^scratch.touched, scratch.splittable, slots, f.dst[at], gen, true)
+                }
+            }
+            at += 1
+        }
+        cstart: scratch.child_slot.len()
+        scratch.child_start[li] = cstart
+        scratch.child_len[li] = scratch.touched.len()
+        scratch.child_max_brif[li] = max_brif
+        scratch.child_exits[li] = head > 0 && f.op[head - 1] == .Block && f.a[head - 1] == tail + 1 && max_brif <= 1
+        loop ti in 0..<scratch.touched.len() {
+            slot: scratch.touched[ti]
+            scratch.child_slot.push(slot)
+            scratch.child_inside.push(scratch.inside[slot])
+            scratch.child_changed.push(scratch.changed[slot])
+        }
+    }
+    scratch.first.clear()
+    scratch.counts.clear()
+    scratch.heads.clear()
+    scratch.tails.clear()
+    scratch.has_back.clear()
+    scratch.split_slot.clear()
+    scratch.split_new.clear()
+    scratch.split_old.clear()
+    scratch.split_written.clear()
+    ^next_slot: slots
+    // Emit splits in forward (outermost-first) loop order.
+    loop fwd in 0..<num_loops {
+        head: scratch.loop_heads[fwd]
+        tail: f.a[head]
+        if tail <= head || tail >= count { skip }
+        exits: scratch.child_exits[fwd]
+        cstart: scratch.child_start[fwd]
+        cend: cstart + scratch.child_len[fwd]
+        start: scratch.split_slot.len()
+        loop k in cstart..<cend {
+            slot: scratch.child_slot[k]
+            chg: scratch.child_changed[k]
+            if scratch.child_inside[k] == scratch.uses[slot] || (chg && !exits) { skip }
+            scratch.split_slot.push(slot)
+            scratch.split_new.push(next_slot)
+            next_slot += 1
+            scratch.split_old.push(-1)
+            scratch.split_written.push(chg)
+        }
+        if scratch.split_slot.len() == start { skip }
+        scratch.first.push(start)
+        scratch.counts.push(scratch.split_slot.len() - start)
+        scratch.heads.push(head)
+        scratch.tails.push(tail)
+        scratch.has_back.push(exits)
+    }
+    scratch.split_slot.len() > 0
 }
 
 // count(n): total and i live before, in and after the Loop, which writes
@@ -155,149 +499,280 @@ put2: fn(code: ^shared3.OptCode, f: ^shared3.Function, current: [Int], at: Int) 
 }
 
 shared3: module {
-// Splits `f`'s Loops (the header comment); returns how many slots it split.
-loops3: fn(m: Module, f: ^Function) -> Int {
+SplitScratch: struct {
+    uses: [Int],
+    writes: [Int],
+    last_write: [Int],
+    splittable: [Bool],
+    loop_heads: [Int],
+    first: [Int],
+    counts: [Int],
+    heads: [Int],
+    tails: [Int],
+    has_back: [Bool],
+    split_slot: [Int],
+    split_new: [Int],
+    split_old: [Int],
+    split_written: [Bool],
+    mark: [Int],
+    mark_gen: Int,
+    inside: [Int],
+    changed: [Bool],
+    touched: [Int],
+    child_start: [Int],
+    child_len: [Int],
+    child_exits: [Bool],
+    child_max_brif: [Int],
+    child_slot: [Int],
+    child_inside: [Int],
+    child_changed: [Bool],
+    had_nop: Bool,
+    current: [Int],
+    open_rows: [Int],
+    opens: [Int],
+    link_open: [I64],
+}
+
+split_scratch: fn() -> SplitScratch {
+    SplitScratch{
+        uses: [Int]{},
+        writes: [Int]{},
+        last_write: [Int]{},
+        splittable: [Bool]{},
+        loop_heads: [Int]{},
+        first: [Int]{},
+        counts: [Int]{},
+        heads: [Int]{},
+        tails: [Int]{},
+        has_back: [Bool]{},
+        split_slot: [Int]{},
+        split_new: [Int]{},
+        split_old: [Int]{},
+        split_written: [Bool]{},
+        mark: [Int]{},
+        mark_gen: 0,
+        inside: [Int]{},
+        changed: [Bool]{},
+        touched: [Int]{},
+        child_start: [Int]{},
+        child_len: [Int]{},
+        child_exits: [Bool]{},
+        child_max_brif: [Int]{},
+        child_slot: [Int]{},
+        child_inside: [Int]{},
+        child_changed: [Bool]{},
+        had_nop: false,
+        current: [Int]{},
+        open_rows: [Int]{},
+        opens: [Int]{},
+        link_open: [I64]{},
+    }
+}
+
+SplitPatch: struct {
+    id: Int,
+    pos: Int,
+    op: [Op2],
+    dst: [Int],
+    a: [Int],
+    b: [Int],
+    c: [Int],
+    code_line: [Int],
+    new_slots: [Int],
+    extra_args: [Int],
+    had_nop: Bool,
+}
+
+// Read-only parallel worker entry: returns a compact patch iff `f` has at
+// least one split loop, else None (zero Function moves/copies).
+loops3_patch: fn(m: Module, f: Function, id: Int, pos: Int, scratch: ^SplitScratch) -> SplitPatch? {
+    if !split_plan(m, f, ^scratch) { return None }
     count: f.op.len()
-    slots: f.slot_type.len()
-    ^reads: [Int]{}
-    // Per slot: its references, its writes and its last write.
-    ^uses: [Int]{}
-    ^writes: [Int]{}
-    ^last_write: [Int]{}
-    loop _ in 0..<slots {
-        uses.push(0)
-        writes.push(0)
-        last_write.push(-1)
+    total_slots: f.slot_type.len() + scratch.split_slot.len()
+    cur_len: scratch.current.len()
+    if cur_len < total_slots {
+        scratch.current.try_reserve(total_slots - cur_len) !! ()
+        loop slot in cur_len..<total_slots { scratch.current.push(slot) }
     }
-    loop at in 0..<count {
-        x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot >= 0 && slot < slots { uses[slot] = uses[slot] + 1 }
-        }
-        written: x64_write(f, at)
-        if written >= 0 && written < slots {
-            uses[written] = uses[written] + 1
-            writes[written] = writes[written] + 1
-            last_write[written] = at
-        }
-    }
-    splittable: [loop slot in 0..<slots { opt_splittable(m, f, slot, writes[slot], last_write[slot]) }]
-    // Per Loop with splits, in order: its rows of the split columns, from
-    // first[row] for counts[row], and the Loop's instruction.
-    ^first: [Int]{}
-    ^counts: [Int]{}
-    ^heads: [Int]{}
-    ^split_slot: [Int]{}
-    ^split_new: [Int]{}
-    ^split_old: [Int]{}
-    ^split_written: [Bool]{}
-    // Per instruction: the row whose splits move in before it (a Loop),
-    // end at it (the Loop's End) and move back after it (the End of the
-    // Block around the Loop); -1 for none.
-    ^enter_of: [loop _ in 0..<count { -1 }]
-    ^close_of: [loop _ in 0..<count { -1 }]
-    ^back_of: [loop _ in 0..<count { -1 }]
-    // Per slot: the last Loop that counted it, its references in that Loop
-    // and whether that Loop writes it.
-    ^mark: [loop _ in 0..<slots { -1 }]
-    ^inside: [loop _ in 0..<slots { 0 }]
-    ^changed: [loop _ in 0..<slots { false }]
-    ^touched: [Int]{}
-    loop head in 0..<count {
-        if f.op[head] != .Loop { skip }
-        tail: f.a[head]
-        if tail <= head || tail >= count { skip }
-        exits: exits2(f, head, tail)
-        touched.clear()
-        loop at in head..<(tail + 1) {
-            x64_reads_into(f, at, ^reads)
-            loop slot in reads {
-                note2(^mark, ^inside, ^changed, ^touched, slot, head, false)
-            }
-            note2(^mark, ^inside, ^changed, ^touched, x64_write(f, at), head, true)
-        }
-        start: split_slot.len()
-        loop slot in touched {
-            if !splittable[slot] || inside[slot] == uses[slot] || (changed[slot] && !exits) { skip }
-            split_slot.push(slot)
-            split: slot2(^f, f.slot_type[slot], .Temp, -1, f.slot_line[slot])
-            f.slot_fixed[split] = f.slot_fixed[slot]
-            f.splits.push(split)
-            f.splits.push(slot)
-            split_new.push(split)
-            split_old.push(-1)
-            split_written.push(changed[slot])
-        }
-        if split_slot.len() == start { skip }
-        row: first.len()
-        first.push(start)
-        counts.push(split_slot.len() - start)
-        heads.push(head)
-        enter_of[head] = row
-        close_of[tail] = row
-        if exits { back_of[tail + 1] = row }
-    }
-    if split_slot.len() == 0 { return 0 }
-    // The name each slot has at the current instruction, the open Loops
-    // with splits (innermost last) and the open Blocks, Loops and Ifs.
-    ^current: [loop slot in 0..<f.slot_type.len() { slot }]
-    ^open_rows: [Int]{}
-    ^opens: [Int]{}
+    scratch.open_rows.clear()
+    scratch.opens.clear()
+    scratch.link_open.clear()
+    cap: count + scratch.split_slot.len() * 3
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(cap) !! ()
+    code.dst.try_reserve(cap) !! ()
+    code.a.try_reserve(cap) !! ()
+    code.b.try_reserve(cap) !! ()
+    code.c.try_reserve(cap) !! ()
+    code.line.try_reserve(cap) !! ()
+    ^extra_args: [Int]{}
+    args_orig_len: f.args.len()
+    has_own_meta: f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
+        || f.call_move_masks.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0
+        || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
+    // When there is no ownership metadata to remap, drop Nops and relink
+    // directly on the worker so `split_install` never runs `compact` on main.
+    drop_nops: scratch.had_nop && !has_own_meta
+    had_nop: scratch.had_nop && has_own_meta
+    head_count: scratch.heads.len()
+    ^next_head_row: 0
+    ^next_enter_at: scratch.heads[0]
+    ^cur_close_at: -1
+    ^pending_back_row: -1
+    ^pending_back_at: -1
     loop at in 0..<count {
-        line: f.code_line[at]
         op: f.op[at]
-        enter: enter_of[at]
-        if enter >= 0 {
-            loop k in first[enter]..<(first[enter] + counts[enter]) {
-                slot: split_slot[k]
-                opt_code_put(^code, .Move, split_new[k], current[slot], -1, -1, line)
-                split_old[k] = current[slot]
-                current[slot] = split_new[k]
+        if drop_nops && op == .Nop { skip }
+        line: f.code_line[at]
+        if at == next_enter_at {
+            enter: next_head_row
+            next_head_row += 1
+            next_enter_at = if next_head_row < head_count { scratch.heads[next_head_row] } else { -1 }
+            loop k in scratch.first[enter]..<(scratch.first[enter] + scratch.counts[enter]) {
+                slot: scratch.split_slot[k]
+                opt_code_put(^code, .Move, scratch.split_new[k], scratch.current[slot], -1, -1, line)
+                scratch.split_old[k] = scratch.current[slot]
+                scratch.current[slot] = scratch.split_new[k]
             }
-            open_rows.push(enter)
+            scratch.open_rows.push(enter)
+            cur_close_at = scratch.tails[enter]
         }
+        in_split: !scratch.open_rows.is_empty()
         // A Br past the Block around a Loop hands its written splits back
         // first, innermost Loop first.
-        if op == .Br && f.a[at] >= 0 && f.a[at] < opens.len() {
-            target: opens[opens.len() - 1 - f.a[at]]
-            ^row_at: open_rows.len() - 1
-            loop row_at >= 0 && target < heads[open_rows[row_at]] - 1 {
-                row: open_rows[row_at]
-                loop k in first[row]..<(first[row] + counts[row]) {
-                    if split_written[k] {
-                        opt_code_put(^code, .Move, split_old[k], split_new[k], -1, -1, line)
+        if in_split && op == .Br && f.a[at] >= 0 && f.a[at] < scratch.opens.len() {
+            target: scratch.opens[scratch.opens.len() - 1 - f.a[at]]
+            ^row_at: scratch.open_rows.len() - 1
+            loop row_at >= 0 && target < scratch.heads[scratch.open_rows[row_at]] - 1 {
+                row: scratch.open_rows[row_at]
+                loop k in scratch.first[row]..<(scratch.first[row] + scratch.counts[row]) {
+                    if scratch.split_written[k] {
+                        opt_code_put(^code, .Move, scratch.split_old[k], scratch.split_new[k], -1, -1, line)
                     }
                 }
                 row_at -= 1
             }
         }
-        put2(^code, ^f, current, at)
-        if op == .Block || op == .Loop || op == .If { opens.push(at) }
-        if op == .End { ^_: opens.pop() }
-        closing: close_of[at]
-        if closing >= 0 {
-            loop k in first[closing]..<(first[closing] + counts[closing]) {
-                current[split_slot[k]] = split_old[k]
-            }
-            ^_: open_rows.pop()
+        emitted: code.op.len()
+        if in_split {
+            put2_patch(^code, f, args_orig_len, ^extra_args, scratch.current, at)
+        } else {
+            opt_code_put(^code, op, f.dst[at], f.a[at], f.b[at], f.c[at], line)
         }
-        back: back_of[at]
-        if back >= 0 {
-            loop k in first[back]..<(first[back] + counts[back]) {
-                if split_written[k] {
-                    opt_code_put(^code, .Move, split_old[k], split_new[k], -1, -1, line)
+        if !had_nop {
+            if op == {
+                .Block | .Loop -> {
+                    scratch.opens.push(at)
+                    scratch.link_open.push(I64{emitted})
+                }
+                .If -> {
+                    scratch.opens.push(at)
+                    code.b[emitted] = -1
+                    scratch.link_open.push(I64{emitted})
+                }
+                .Else -> { code.b[Int{scratch.link_open[scratch.link_open.len() - 1]}] = emitted }
+                .End -> {
+                    ^_: scratch.opens.pop()
+                    opener: Int{construct_closed(^scratch.link_open)}
+                    code.a[emitted] = opener
+                    if code.op[opener] == .If {
+                        code.c[opener] = emitted
+                        if code.b[opener] >= 0 { code.a[code.b[opener]] = emitted }
+                    } else {
+                        code.a[opener] = emitted
+                    }
+                }
+                .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+            }
+        } else {
+            if op == .Block || op == .Loop || op == .If { scratch.opens.push(at) }
+            if op == .End { ^_: scratch.opens.pop() }
+        }
+        if at == cur_close_at {
+            closing: scratch.open_rows.pop() ?? -1
+            loop k in scratch.first[closing]..<(scratch.first[closing] + scratch.counts[closing]) {
+                scratch.current[scratch.split_slot[k]] = scratch.split_old[k]
+            }
+            cur_close_at = if scratch.open_rows.is_empty() { -1 } else { scratch.tails[scratch.open_rows[scratch.open_rows.len() - 1]] }
+            if scratch.has_back[closing] {
+                pending_back_row = closing
+                pending_back_at = at + 1
+            }
+        }
+        if at == pending_back_at {
+            back: pending_back_row
+            pending_back_row = -1
+            pending_back_at = -1
+            loop k in scratch.first[back]..<(scratch.first[back] + scratch.counts[back]) {
+                if scratch.split_written[k] {
+                    opt_code_put(^code, .Move, scratch.split_old[k], scratch.split_new[k], -1, -1, line)
                 }
             }
         }
     }
-    f.op = ^^code.op
-    f.dst = ^^code.dst
-    f.a = ^^code.a
-    f.b = ^^code.b
-    f.c = ^^code.c
-    f.code_line = ^^code.line
-    compact(^f)
-    split_slot.len()
+    loop !scratch.open_rows.is_empty() {
+        closing: scratch.open_rows.pop() ?? break
+        loop k in scratch.first[closing]..<(scratch.first[closing] + scratch.counts[closing]) {
+            scratch.current[scratch.split_slot[k]] = scratch.split_old[k]
+        }
+    }
+    Val(SplitPatch{
+        id: id,
+        pos: pos,
+        op: ^^code.op,
+        dst: ^^code.dst,
+        a: ^^code.a,
+        b: ^^code.b,
+        c: ^^code.c,
+        code_line: ^^code.line,
+        new_slots: scratch.split_slot.copy(),
+        extra_args: ^^extra_args,
+        had_nop: had_nop,
+    })
+}
+
+split_install: fn(f: ^Function, patch: ^SplitPatch) {
+    added: patch.new_slots.len()
+    f.slot_type.try_reserve(added) !! ()
+    f.slot_kind.try_reserve(added) !! ()
+    f.slot_name.try_reserve(added) !! ()
+    f.slot_line.try_reserve(added) !! ()
+    f.slot_fixed.try_reserve(added) !! ()
+    f.slot_site.try_reserve(added) !! ()
+    f.slot_formal.try_reserve(added) !! ()
+    f.splits.try_reserve(added * 2) !! ()
+    loop ni in 0..<added {
+        slot: patch.new_slots[ni]
+        split: slot2(^f, f.slot_type[slot], .Temp, -1, f.slot_line[slot])
+        f.slot_fixed[split] = f.slot_fixed[slot]
+        f.splits.push(split)
+        f.splits.push(slot)
+    }
+    ea_len: patch.extra_args.len()
+    if ea_len > 0 {
+        f.args.try_reserve(ea_len) !! ()
+        loop ei in 0..<ea_len { f.args.push(patch.extra_args[ei]) }
+        patch.extra_args.clear()
+    }
+    swap(^f.op, ^patch.op)
+    swap(^f.dst, ^patch.dst)
+    swap(^f.a, ^patch.a)
+    swap(^f.b, ^patch.b)
+    swap(^f.c, ^patch.c)
+    swap(^f.code_line, ^patch.code_line)
+    if patch.had_nop { compact(^f) }
+}
+
+loops3_with: fn(m: Module, f: ^Function, scratch: ^SplitScratch) -> Int {
+    ^patch: loops3_patch(m, f, 0, 0, ^scratch) ?? return 0
+    n: patch.new_slots.len()
+    split_install(^f, ^patch)
+    n
+}
+
+// Splits `f`'s Loops (the header comment); returns how many slots it split.
+loops3: fn(m: Module, f: ^Function) -> Int {
+    ^scratch: split_scratch()
+    loops3_with(m, ^f, ^scratch)
 }
 }

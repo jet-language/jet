@@ -47,15 +47,15 @@ priv body_flat_func_flags: fn(graph: shared3.RegistrationGraph, module_identity:
 }
 
 priv body_flat_items_func_flags: fn(graph: shared3.RegistrationGraph, items: [foundation.Item], has_entry_args: Bool, entry_args_id: names.Name, has_entry_dispatch: Bool, entry_dispatch_id: names.Name, name: String, span: foundation.Span) -> {is_cold: Bool, toolchain_entry: Bool}? {
-    loop item in items {
-        if item == {
+    loop ii in 0..<items.len() {
+        if items[ii] == {
             .Impl(definition) -> {
                 if !((has_entry_args && definition.trait_name == entry_args_id) || (has_entry_dispatch && definition.trait_name == entry_dispatch_id)) {
                     skip
                 }
-                loop method in definition.methods {
-                    if method.span.start == span.start && method.span.end == span.end && shared3.graph_name_text(graph, method.name) == name {
-                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                loop mi in 0..<definition.methods.len() {
+                    if definition.methods[mi].span.start == span.start && definition.methods[mi].span.end == span.end && shared3.graph_name_text(graph, definition.methods[mi].name) == name {
+                        return Val({is_cold: definition.methods[mi].is_cold, toolchain_entry: definition.methods[mi].toolchain_entry})
                     }
                 }
             }
@@ -77,18 +77,24 @@ body_tree_sort_order: fn(nodes: [foundation.TExprType], order: ^[Int]) {
     count: order.len()
     ^gap: 1
     loop gap * 3 + 1 < count { gap = gap * 3 + 1 }
-    loop gap >= 1 {
-        loop i in gap..<count {
-            key: order[i]
-            key_id: nodes[key].id
-            ^j: i
-            loop j >= gap && nodes[order[j - gap]].id > key_id {
-                order[j] = order[j - gap]
-                j -= gap
+    #Raw("0 <= j - gap < j <= i < count == order.len() throughout the shellsort loop") {
+        #Unchecked(bounds) {
+            loop gap >= 1 {
+                loop i in gap..<count {
+                    key: order[i]
+                    key_id: nodes[key].id
+                    ^j: i
+                    loop j >= gap {
+                        prev: order[j - gap]
+                        if nodes[prev].id <= key_id { break }
+                        order[j] = prev
+                        j -= gap
+                    }
+                    order[j] = key
+                }
+                gap = gap /% 3
             }
-            order[j] = key
         }
-        gap = gap /% 3
     }
 }
 
@@ -97,20 +103,29 @@ body_tree_sort_order: fn(nodes: [foundation.TExprType], order: ^[Int]) {
 body_tree_order: fn(expr_types: [foundation.TExprType], order: ^[Int]) -> Int {
     count: expr_types.len()
     order.clear()
+    if count == 0 { return 0 }
     order.try_reserve(count) !! ()
     ^sorted: true
-    loop i in 0..<count {
-        order.push(i)
-        if i > 0 && expr_types[i - 1].id >= expr_types[i].id { sorted = false }
+    #Raw("0 <= i - 1 < i < count == expr_types.len()") {
+        #Unchecked(bounds) {
+            loop i in 0..<count {
+                order.push(i)
+                if i > 0 && expr_types[i - 1].id >= expr_types[i].id { sorted = false }
+            }
+        }
     }
     if sorted { return count }
     body_tree_sort_order(expr_types, ^order)
     ^kept: 1
-    loop index in 1..<count {
-        row: order[index]
-        if expr_types[row].id == expr_types[order[kept - 1]].id { skip }
-        order[kept] = row
-        kept += 1
+    #Raw("order is a permutation of 0..<count == expr_types.len(), and 1 <= kept <= index < count") {
+        #Unchecked(bounds) {
+            loop index in 1..<count {
+                row: order[index]
+                if expr_types[row].id == expr_types[order[kept - 1]].id { skip }
+                order[kept] = row
+                kept += 1
+            }
+        }
     }
     kept
 }
@@ -657,23 +672,19 @@ body_flat_place: fn(type_table: foundation.Interner, type_delta: [foundation.Int
 }
 
 body_flat_list_parameter: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TParameter], flat: ^shared3.BodyFlat) -> [body_mod.Parameter] {
-    result: [loop value in values { body_flat_parameter(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_parameter(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_enum_arg: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TEnumArg], flat: ^shared3.BodyFlat) -> [body_mod.EnumArg] {
-    result: [loop value in values { body_flat_enum_arg(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_enum_arg(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_named_enum_arg: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TNamedEnumArg], flat: ^shared3.BodyFlat) -> [body_mod.NamedEnumArg] {
-    result: [loop value in values { body_flat_named_enum_arg(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_named_enum_arg(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_pattern_binding: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TPatternBinding], flat: ^shared3.BodyFlat) -> [foundation.PatternBinding] {
-    result: [loop value in values { body_flat_pattern_binding(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_pattern_binding(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_opt_nested_pattern: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TNestedPattern?, flat: ^shared3.BodyFlat) -> body_mod.NestedPattern? {
@@ -682,23 +693,19 @@ body_flat_opt_nested_pattern: fn(type_table: foundation.Interner, type_delta: [f
 }
 
 body_flat_list_pattern_shape: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TPatternShape], flat: ^shared3.BodyFlat) -> [foundation.PatternShape] {
-    result: [loop value in values { body_flat_pattern_shape(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_pattern_shape(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_pattern_field: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TPatternField], flat: ^shared3.BodyFlat) -> [body_mod.PatternField] {
-    result: [loop value in values { body_flat_pattern_field(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_pattern_field(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_map_pattern_entry: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TMapPatternEntry], flat: ^shared3.BodyFlat) -> [body_mod.MapPatternEntry] {
-    result: [loop value in values { body_flat_map_pattern_entry(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_map_pattern_entry(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_contract: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TContract], flat: ^shared3.BodyFlat) -> [foundation.Contract] {
-    result: [loop value in values { body_flat_contract(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_contract(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_opt_stmt: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TStmt?, flat: ^shared3.BodyFlat) -> Int? {
@@ -719,23 +726,19 @@ body_flat_opt_list_stmt: fn(type_table: foundation.Interner, type_delta: [founda
 }
 
 body_flat_list_match_arm: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TMatchArm], flat: ^shared3.BodyFlat) -> [foundation.MatchArm] {
-    result: [loop value in values { body_flat_match_arm(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_match_arm(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_range_arm: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TRangeArm], flat: ^shared3.BodyFlat) -> [foundation.RangeArm] {
-    result: [loop value in values { body_flat_range_arm(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_range_arm(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_mixed_arm: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TMixedArm], flat: ^shared3.BodyFlat) -> [foundation.MixedArm] {
-    result: [loop value in values { body_flat_mixed_arm(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_mixed_arm(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_map_entry: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.TMapEntry], flat: ^shared3.BodyFlat) -> [body_mod.MapEntry] {
-    result: [loop value in values { body_flat_map_entry(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_map_entry(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_opt_lambda: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TLambda?, flat: ^shared3.BodyFlat) -> foundation.Lambda2? {
@@ -837,14 +840,14 @@ body_publish_enter: fn(source: ^foundation.Tree, plan: ^BodyPublication, slot: I
         row: index - source.node_base
         wide_slot: if source.nodes[row].kind == .Wide(s) { s } else { -1 }
         if wide_slot >= 0 {
-            body_publish_note_conversion(^plan, source.wide_nodes[wide_slot])
+            if !plan.may_demand_conversion { body_publish_note_conversion(^plan, source.wide_nodes[wide_slot]) }
             body_edges_expr_kind(^source.wide_nodes[wide_slot], ^plan.edges)
         } else {
             if source.nodes[row].kind == {
             .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .Wide(_) -> {}
             .StrLit(parts) -> {
-                loop p in parts {
-                    if p == .Interpolation(v, _) { plan.edges.values.push(v) }
+                loop i in 0..<parts.len() {
+                    if parts[i] == .Interpolation(v, _) { plan.edges.values.push(v) }
                 }
             }
             .InlineBlock(body) -> { loop s in body { plan.edges.values.push(-1 - s) } }
@@ -859,7 +862,7 @@ body_publish_enter: fn(source: ^foundation.Tree, plan: ^BodyPublication, slot: I
                 plan.edges.values.push(rhs)
             }
             .Unary(_, v) -> { plan.edges.values.push(v) }
-            .StructLit(fields) -> { loop f in fields { plan.edges.values.push(f.value) } }
+            .StructLit(fields) -> { loop i in 0..<fields.len() { plan.edges.values.push(fields[i].value) } }
             .Range(lo, hi, _) -> {
                 plan.edges.values.push(lo)
                 plan.edges.values.push(hi)
@@ -886,8 +889,8 @@ body_publish_enter: fn(source: ^foundation.Tree, plan: ^BodyPublication, slot: I
             .JSONLit(_, arg, _) -> { if arg == .Val(v) { plan.edges.values.push(v) } }
             .ListLit(values) -> { loop v in values { plan.edges.values.push(v) } }
             .ListSpread(parts) -> {
-                loop p in parts {
-                    if p == {
+                loop i in 0..<parts.len() {
+                    if parts[i] == {
                         .Element(v) -> { plan.edges.values.push(v) }
                         .Spread(v) -> { plan.edges.values.push(v) }
                     }
@@ -997,6 +1000,126 @@ body_publish_gather_stmt: fn(source: ^foundation.Tree, use_row: BodyStmtUse, tak
     kind
 }
 
+body_edges_stmt_row: fn(value: ^body_mod.StmtRow, edges: ^BodyEdges) {
+    if value.in_place() == {
+        .ExprStmt(f_value, _) -> { body_edges_expr(^f_value, ^edges) }
+        .Return(f_value, _) -> { body_edges_opt_expr(^f_value, ^edges) }
+        .DeferClose(f_close, _, _) -> { body_edges_expr(^f_close, ^edges) }
+        .Loop(_, f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .While(_, f_condition, f_body, _) -> {
+            body_edges_expr(^f_condition, ^edges)
+            body_edges_list_stmt(^f_body, ^edges)
+        }
+        .Break(_, _) -> {}
+        .BreakValue(_, f_value, _) -> { body_edges_expr(^f_value, ^edges) }
+        .Continue(_, _) -> {}
+        .Match(f_subject, f_arms, _, _) -> {
+            body_edges_expr(^f_subject, ^edges)
+            body_edges_list_match_arm(^f_arms, ^edges)
+        }
+        .Inline(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .DebugOnly(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .DeepCheck(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .Impure(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .Region(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .Live(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .Shield(f_body, _) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .Wide(_) -> {}
+    }
+}
+
+body_edges_node_kind2: fn(value: ^body_mod.NodeKind2, edges: ^BodyEdges) {
+    if value.in_place() == {
+        .IntLit(_, _) -> {}
+        .FloatLit(_) -> {}
+        .BoolLit(_) -> {}
+        .CharLit(_) -> {}
+        .Unit -> {}
+        .Uninit -> {}
+        .ConstRef(_) -> {}
+        .NumberParam(_) -> {}
+        .CopyPhase(_, _, _, _) -> {}
+        .InvariantViolation(_, _) -> {}
+        .Absent -> {}
+        .SelectStart -> {}
+        .Never(_, _) -> {}
+        .TypeTest(_, _) -> {}
+        .TypePath(_) -> {}
+        .Wide(_) -> {}
+        .StrLit(f_parts) -> { body_edges_list_str_part(^f_parts, ^edges) }
+        .InlineBlock(f_body) -> { body_edges_list_stmt(^f_body, ^edges) }
+        .DistinctCtor(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .TraitBox(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+        .Print(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Drop(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Close(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Move(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Binary(_, _, _, f_lhs, f_rhs) -> {
+            body_edges_expr(^f_lhs, ^edges)
+            body_edges_expr(^f_rhs, ^edges)
+        }
+        .Unary(_, f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .StructLit(f_fields) -> { body_edges_list_struct_field_value(^f_fields, ^edges) }
+        .Range(f_lo, f_hi, _) -> {
+            body_edges_expr(^f_lo, ^edges)
+            body_edges_expr(^f_hi, ^edges)
+        }
+        .Tuple(f_values) -> { body_edges_list_expr(^f_values, ^edges) }
+        .List(f_values, _) -> { body_edges_list_expr(^f_values, ^edges) }
+        .Map(f_entries) -> { body_edges_list_map_entry(^f_entries, ^edges) }
+        .Borrow(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+        .Deref(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .PtrFromAddr(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+        .LayoutLiteral(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .LayoutCompare(_, f_lhs, f_rhs) -> {
+            body_edges_expr(^f_lhs, ^edges)
+            body_edges_expr(^f_rhs, ^edges)
+        }
+        .SharedGuardValue(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .SharedGuardMap(f_v, _, _) -> { body_edges_expr(^f_v, ^edges) }
+        .ConditionNotify(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+        .JSONLit(_, f_arg, _) -> { body_edges_opt_expr(^f_arg, ^edges) }
+        .ListLit(f_values) -> { body_edges_list_expr(^f_values, ^edges) }
+        .ListSpread(f_parts) -> { body_edges_list_list_spread_part(^f_parts, ^edges) }
+        .MapLit(f_entries) -> { body_edges_list_map_entry(^f_entries, ^edges) }
+        .Clone(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+        .ExplicitCopy(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .MaterializeView(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .DecodeUnder(f_segment, f_inner) -> {
+            body_edges_expr(^f_segment, ^edges)
+            body_edges_expr(^f_inner, ^edges)
+        }
+        .RawOf(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .DistinctRaw(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Present(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Ok(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .Err(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .OptField(f_v, _, _) -> { body_edges_expr(^f_v, ^edges) }
+        .OptionLift2(f_func, f_left, f_right) -> {
+            body_edges_expr(^f_func, ^edges)
+            body_edges_expr(^f_left, ^edges)
+            body_edges_expr(^f_right, ^edges)
+        }
+        .ClosureMethod(f_receiver, _, f_args) -> {
+            body_edges_expr(^f_receiver, ^edges)
+            body_edges_list_expr(^f_args, ^edges)
+        }
+        .TaskGroupAll(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .TaskGroupRace(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .TaskGroupAny(f_v) -> { body_edges_expr(^f_v, ^edges) }
+        .SelectRecv(f_builder, f_channel_value) -> {
+            body_edges_expr(^f_builder, ^edges)
+            body_edges_expr(^f_channel_value, ^edges)
+        }
+        .SelectAfter(f_builder, f_duration, f_value) -> {
+            body_edges_expr(^f_builder, ^edges)
+            body_edges_expr(^f_duration, ^edges)
+            body_edges_opt_expr(^f_value, ^edges)
+        }
+        .SelectWait(f_v, _) -> { body_edges_expr(^f_v, ^edges) }
+    }
+}
+
 // No source ID is read after the walk. Use that column for each row's last
 // winning occurrence: only additional surviving aliases need a kind copy.
 body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^[Int]) -> foundation.Tree {
@@ -1004,6 +1127,10 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
     ^tree: body_mod.tree_new()
     tree.nodes.try_reserve(kept) !! ()
     tree.expr_types.try_reserve(kept) !! ()
+    if source.wide_nodes.len() > 0 {
+        wide_cap: if kept < source.wide_nodes.len() { kept } else { source.wide_nodes.len() }
+        tree.wide_nodes.try_reserve(wide_cap) !! ()
+    }
     loop i in 0..<kept {
         source.nodes[plan.nodes[order[i]].row].id = i
     }
@@ -1011,17 +1138,20 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
         at: order[i]
         entry: plan.nodes[at]
         take: source.nodes[entry.row].id == i
-        if entry.start < 0 {
-            ^row_kind: if take { replace(^source.nodes[entry.row].kind, body_mod.NodeKind2.Unit) } else { source.nodes[entry.row].kind.copy() }
-            if row_kind.in_place() == .Wide(slot) {
-                wide_val: if take { replace(^source.wide_nodes[slot], foundation.NodeKind.Unit) } else { source.wide_nodes[slot].copy() }
-                slot = tree.wide_nodes.len()
-                tree.wide_nodes.push(wide_val)
+        ^row_kind: if take { replace(^source.nodes[entry.row].kind, body_mod.NodeKind2.Unit) } else { source.nodes[entry.row].kind.copy() }
+        if row_kind.in_place() == .Wide(slot) {
+            ^wide_val: if take { replace(^source.wide_nodes[slot], foundation.NodeKind.Unit) } else { source.wide_nodes[slot].copy() }
+            if entry.start >= 0 {
+                plan.edges.cursor = entry.start
+                body_edges_expr_kind(^wide_val, ^plan.edges)
             }
-            tree.nodes.push(body_mod.NodeRow{id: plan.types[at].id, kind: ^^row_kind, span: entry.span})
-        } else {
-            body_mod.push_node(^tree, body_publish_gather_node(^source, entry, plan.types[at].id, take, ^plan.edges))
+            slot = tree.wide_nodes.len()
+            tree.wide_nodes.push(^^wide_val)
+        } else if entry.start >= 0 {
+            plan.edges.cursor = entry.start
+            body_edges_node_kind2(^row_kind, ^plan.edges)
         }
+        tree.nodes.push(body_mod.NodeRow{id: plan.types[at].id, kind: ^^row_kind, span: entry.span})
         tree.expr_types.push(plan.types[at])
     }
     shared3.function_scratch_reset<Int>(^order)
@@ -1034,21 +1164,28 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
     loop _ in 0..<source.stmts.len() { order.push(-1) }
     loop i in 0..<plan.stmts.len() { order[plan.stmts[i].row] = i }
     tree.stmts.try_reserve(plan.stmts.len()) !! ()
+    if source.wide_stmts.len() > 0 {
+        wide_stmt_cap: if plan.stmts.len() < source.wide_stmts.len() { plan.stmts.len() } else { source.wide_stmts.len() }
+        tree.wide_stmts.try_reserve(wide_stmt_cap) !! ()
+    }
+    zero_span: foundation.Span{start: 0, end: 0}
     loop i in 0..<plan.stmts.len() {
         entry: plan.stmts[i]
         take: order[entry.row] == i
-        if entry.start < 0 {
-            zero_span: foundation.Span{start: 0, end: 0}
-            ^row_stmt: if take { replace(^source.stmts[entry.row], body_mod.StmtRow.Break{label: None, span: zero_span}) } else { source.stmts[entry.row].copy() }
-            if row_stmt.in_place() == .Wide(slot) {
-                wide_val: if take { replace(^source.wide_stmts[slot], foundation.StmtKind.Break{label: None, span: zero_span}) } else { source.wide_stmts[slot].copy() }
-                slot = tree.wide_stmts.len()
-                tree.wide_stmts.push(wide_val)
+        ^row_stmt: if take { replace(^source.stmts[entry.row], body_mod.StmtRow.Break{label: None, span: zero_span}) } else { source.stmts[entry.row].copy() }
+        if row_stmt.in_place() == .Wide(slot) {
+            ^wide_val: if take { replace(^source.wide_stmts[slot], foundation.StmtKind.Break{label: None, span: zero_span}) } else { source.wide_stmts[slot].copy() }
+            if entry.start >= 0 {
+                plan.edges.cursor = entry.start
+                body_edges_stmt_kind(^wide_val, ^plan.edges)
             }
-            tree.stmts.push(^^row_stmt)
-        } else {
-            body_mod.push_stmt(^tree, body_publish_gather_stmt(^source, entry, take, ^plan.edges))
+            slot = tree.wide_stmts.len()
+            tree.wide_stmts.push(^^wide_val)
+        } else if entry.start >= 0 {
+            plan.edges.cursor = entry.start
+            body_edges_stmt_row(^row_stmt, ^plan.edges)
         }
+        tree.stmts.push(^^row_stmt)
     }
     shared3.function_scratch_reset<Int>(^order)
     tree
@@ -1793,8 +1930,13 @@ body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, a
     function_scratch_reset<Int>(^context.arena.local_rows)
     function_scratch_reset<Int>(^context.arena.local_next)
     swap(^flat.plan.edges.values, ^context.arena.local_rows)
+    if flat.tree.nodes.len() > 0 {
+        flat.plan.edges.values.try_reserve(flat.tree.nodes.len() * 2 + flat.tree.stmts.len()) !! ()
+    }
     flat.plan.nodes.try_reserve(flat.tree.nodes.len()) !! ()
     flat.plan.types.try_reserve(flat.tree.nodes.len()) !! ()
+    if flat.tree.stmts.len() > 0 { flat.plan.stmts.try_reserve(flat.tree.stmts.len()) !! () }
+    flat.plan.stack.try_reserve(32) !! ()
     flat.plan.arena_stmts = flat.tree.stmts.len()
     params: body_flat_list_parameter(program.registration_graph.interner, [foundation.InternerDelta]{}, owned_value.params, ^flat)
     body: body_flat_list_stmt(program.registration_graph.interner, [foundation.InternerDelta]{}, owned_value.body, ^flat)
@@ -1952,8 +2094,7 @@ body_flat_require_kind: fn(type_table: foundation.Interner, type_delta: [foundat
 }
 
 body_flat_list_stmt: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TStmt], flat: ^BodyFlat) -> [Int] {
-    result: [loop value in values { body_flat_stmt(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_stmt(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_opt_expr: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: TExpr?, flat: ^BodyFlat) -> Int? {
@@ -1962,33 +2103,27 @@ body_flat_opt_expr: fn(type_table: foundation.Interner, type_delta: [foundation.
 }
 
 body_flat_list_context_guard: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TContextGuard], flat: ^BodyFlat) -> [foundation.ContextGuard] {
-    result: [loop value in values { body_flat_context_guard(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_context_guard(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_str_part: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TStrPart], flat: ^BodyFlat) -> [body_mod.StrPart2] {
-    result: [loop value in values { body_flat_str_part(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_str_part(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_call_arg: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TCallArg], flat: ^BodyFlat) -> [foundation.CallArg2] {
-    result: [loop value in values { body_flat_call_arg(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_call_arg(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_expr: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TExpr], flat: ^BodyFlat) -> [Int] {
-    result: [loop value in values { body_flat_expr(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_expr(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_struct_field_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TStructFieldValue], flat: ^BodyFlat) -> [body_mod.StructFieldValue] {
-    result: [loop value in values { body_flat_struct_field_value(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_struct_field_value(type_table, type_delta, values[i], ^flat) }]
 }
 
 body_flat_list_list_spread_part: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [TListSpreadPart], flat: ^BodyFlat) -> [body_mod.ListSpreadPart] {
-    result: [loop value in values { body_flat_list_spread_part(type_table, type_delta, value, ^flat) }]
-    result
+    [loop i in 0..<values.len() { body_flat_list_spread_part(type_table, type_delta, values[i], ^flat) }]
 }
 
 priv body_type_id_uses_delta: fn(ty: foundation.TypeID, base_types: Int) -> Bool {
@@ -1996,8 +2131,8 @@ priv body_type_id_uses_delta: fn(ty: foundation.TypeID, base_types: Int) -> Bool
 }
 
 priv body_type_list_uses_delta: fn(items: [foundation.TypeID], base_types: Int) -> Bool {
-    loop ty in items {
-        if Int{ty.id} >= base_types { return true }
+    loop i in 0..<items.len() {
+        if Int{items[i].id} >= base_types { return true }
     }
     false
 }
@@ -2011,9 +2146,9 @@ priv body_local_uses_delta: fn(local: foundation.TLocal, base_types: Int) -> Boo
 }
 
 priv body_call_args_uses_delta: fn(args: [foundation.CallArg2], base_types: Int) -> Bool {
-    loop arg in args {
-        if arg.fn_coerce == .Val(coerce) && Int{coerce.ty.id} >= base_types { return true }
-        if Int{arg.widen_to_union.id} >= base_types || Int{arg.box_as_trait.id} >= base_types { return true }
+    loop i in 0..<args.len() {
+        if args[i].fn_coerce == .Val(coerce) && Int{coerce.ty.id} >= base_types { return true }
+        if Int{args[i].widen_to_union.id} >= base_types || Int{args[i].box_as_trait.id} >= base_types { return true }
     }
     false
 }
@@ -2038,8 +2173,8 @@ priv body_failure_carrier_uses_delta: fn(carrier: foundation.TFailureCarrier, ba
 priv body_lambda_uses_delta: fn(lambda: foundation.Lambda2, base_types: Int) -> Bool {
     if body_failure_carrier_uses_delta(lambda.failure_carrier, base_types) { return true }
     if Int{lambda.ret.id} >= base_types || body_type_list_uses_delta(lambda.param_types, base_types) { return true }
-    loop capture in lambda.captures {
-        if Int{capture.ty.id} >= base_types || body_local_uses_delta(capture.local, base_types) { return true }
+    loop i in 0..<lambda.captures.len() {
+        if Int{lambda.captures[i].ty.id} >= base_types || body_local_uses_delta(lambda.captures[i].local, base_types) { return true }
     }
     false
 }
@@ -2047,8 +2182,8 @@ priv body_lambda_uses_delta: fn(lambda: foundation.Lambda2, base_types: Int) -> 
 priv body_pattern_shape_uses_delta: fn(shape: foundation.PatternShape, base_types: Int) -> Bool {
     if shape == {
         .Variant(_, bindings, _, _) -> {
-            loop binding in bindings {
-                if body_pattern_binding_uses_delta(binding, base_types) { return true }
+            loop i in 0..<bindings.len() {
+                if body_pattern_binding_uses_delta(bindings[i], base_types) { return true }
             }
             false
         }
@@ -2056,38 +2191,38 @@ priv body_pattern_shape_uses_delta: fn(shape: foundation.PatternShape, base_type
         .Ok(_, _, inner, _) -> if inner == .Val(nested) { body_pattern_shape_uses_delta(nested.shape, base_types) } else { false }
         .Err(_, _, inner, _) -> if inner == .Val(nested) { body_pattern_shape_uses_delta(nested.shape, base_types) } else { false }
         .Or(alternatives, _) -> {
-            loop alt in alternatives {
-                if body_pattern_shape_uses_delta(alt, base_types) { return true }
+            loop i in 0..<alternatives.len() {
+                if body_pattern_shape_uses_delta(alternatives[i], base_types) { return true }
             }
             false
         }
         .Struct(fields, _) -> {
-            loop field in fields {
-                if field == .Nested(_, nested, _) && body_pattern_shape_uses_delta(nested.shape, base_types) { return true }
+            loop i in 0..<fields.len() {
+                if fields[i] == .Nested(_, nested, _) && body_pattern_shape_uses_delta(nested.shape, base_types) { return true }
             }
             false
         }
         .List(items, _, _) -> {
-            loop binding in items {
-                if body_pattern_binding_uses_delta(binding, base_types) { return true }
+            loop i in 0..<items.len() {
+                if body_pattern_binding_uses_delta(items[i], base_types) { return true }
             }
             false
         }
         .Map(entries, _, _) -> {
-            loop entry in entries {
-                if body_pattern_binding_uses_delta(entry.slot, base_types) { return true }
+            loop i in 0..<entries.len() {
+                if body_pattern_binding_uses_delta(entries[i].slot, base_types) { return true }
             }
             false
         }
         .Text(parts, _) -> {
-            loop part in parts {
-                if part == .Hole(_, ty, _) && Int{ty.id} >= base_types { return true }
+            loop i in 0..<parts.len() {
+                if parts[i] == .Hole(_, ty, _) && Int{ty.id} >= base_types { return true }
             }
             false
         }
         .Binary(parts, _) -> {
-            loop part in parts {
-                if part == {
+            loop i in 0..<parts.len() {
+                if parts[i] == {
                     .Bits(_, _, _, ty, _) -> if Int{ty.id} >= base_types { return true }
                     .Rest(_, ty, _) -> if Int{ty.id} >= base_types { return true }
                     .Literal(_) -> {}
@@ -2106,8 +2241,8 @@ priv body_pattern_binding_uses_delta: fn(binding: foundation.PatternBinding, bas
 
 priv body_pattern_uses_delta: fn(pattern: foundation.Pattern, base_types: Int) -> Bool {
     if body_pattern_shape_uses_delta(pattern.shape, base_types) { return true }
-    loop binding in pattern.bindings {
-        if Int{binding.ty.id} >= base_types { return true }
+    loop i in 0..<pattern.bindings.len() {
+        if Int{pattern.bindings[i].ty.id} >= base_types { return true }
     }
     false
 }
@@ -2132,21 +2267,21 @@ priv body_handle_op_uses_delta: fn(op: foundation.HandleOp, base_types: Int, bas
     if op == .DynDecode(ty, _) {
         return Int{ty.id} >= base_types
     } else if op == .CursorTakePattern(parts, canonical) {
-        loop part in parts {
-            if part == {
+        loop i in 0..<parts.len() {
+            if parts[i] == {
                 .Lit(text) -> if Int{text.id} >= base_names { return true }
                 .Hole(name, _, _) -> if Int{name.id} >= base_names { return true }
             }
         }
-        loop item in canonical {
-            if Int{item.ty.id} >= base_types { return true }
+        loop i in 0..<canonical.len() {
+            if Int{canonical[i].ty.id} >= base_types { return true }
         }
     } else if op == .ReaderTakePattern(parts, canonical) {
-        loop part in parts {
-            if part == .Hole(name, _, _) && Int{name.id} >= base_names { return true }
+        loop i in 0..<parts.len() {
+            if parts[i] == .Hole(name, _, _) && Int{name.id} >= base_names { return true }
         }
-        loop item in canonical {
-            if Int{item.ty.id} >= base_types { return true }
+        loop i in 0..<canonical.len() {
+            if Int{canonical[i].ty.id} >= base_types { return true }
         }
     }
     false
@@ -2183,8 +2318,8 @@ priv body_node_kind_uses_delta: fn(kind: foundation.NodeKind, base_types: Int, b
         .TraitBox(_, target) -> Int{target.id} >= base_types
         .Field(_, field) -> Int{field.ty.id} >= base_types
         .StructLit(fields) -> {
-            loop item in fields {
-                if Int{item.field.ty.id} >= base_types { return true }
+            loop i in 0..<fields.len() {
+                if Int{fields[i].field.ty.id} >= base_types { return true }
             }
             false
         }
@@ -2195,17 +2330,17 @@ priv body_node_kind_uses_delta: fn(kind: foundation.NodeKind, base_types: Int, b
         .RawAddressOf(place) -> if place == .Local(local) { body_local_uses_delta(local, base_types) } else { false }
         .PtrFromAddr(_, element) -> Int{element.id} >= base_types
         .SharedGuardMap(_, path, _) -> {
-            loop field in path {
-                if Int{field.ty.id} >= base_types { return true }
+            loop i in 0..<path.len() {
+                if Int{path[i].ty.id} >= base_types { return true }
             }
             false
         }
         .SharedGuardSplit(_, first, second, _) -> {
-            loop field in first {
-                if Int{field.ty.id} >= base_types { return true }
+            loop i in 0..<first.len() {
+                if Int{first[i].ty.id} >= base_types { return true }
             }
-            loop field in second {
-                if Int{field.ty.id} >= base_types { return true }
+            loop i in 0..<second.len() {
+                if Int{second[i].ty.id} >= base_types { return true }
             }
             false
         }
@@ -2215,8 +2350,8 @@ priv body_node_kind_uses_delta: fn(kind: foundation.NodeKind, base_types: Int, b
         .StaticCall(owner, owner_type, _, type_args, args) -> {
             if Int{owner_type.id} >= base_types || body_type_list_uses_delta(type_args, base_types) || body_call_args_uses_delta(args, base_types) { return true }
             if owner == .Prelude(_, _, generics) {
-                loop item in generics {
-                    if item == .Jet(ty) && Int{ty.id} >= base_types { return true }
+                loop i in 0..<generics.len() {
+                    if generics[i] == .Jet(ty) && Int{ty.id} >= base_types { return true }
                 }
             }
             false
@@ -2246,22 +2381,22 @@ priv body_stmt_kind_uses_delta: fn(stmt: foundation.StmtKind, base_types: Int) -
         .RefutableBind(pattern, _, _, _) -> body_pattern_uses_delta(pattern, base_types)
         .TupleDestructure(temp, _, _, binds, _) -> {
             if body_local_uses_delta(temp, base_types) { return true }
-            loop bind in binds {
-                if body_local_uses_delta(bind.local, base_types) { return true }
+            loop i in 0..<binds.len() {
+                if body_local_uses_delta(binds[i].local, base_types) { return true }
             }
             false
         }
         .StructDestructure(temp, _, _, binds, _) -> {
             if body_local_uses_delta(temp, base_types) { return true }
-            loop bind in binds {
-                if body_local_uses_delta(bind.local, base_types) { return true }
+            loop i in 0..<binds.len() {
+                if body_local_uses_delta(binds[i].local, base_types) { return true }
             }
             false
         }
         .ListDestructure(temp, _, _, _, elements, _) -> {
             if body_local_uses_delta(temp, base_types) { return true }
-            loop element in elements {
-                if body_local_uses_delta(element, base_types) { return true }
+            loop i in 0..<elements.len() {
+                if body_local_uses_delta(elements[i], base_types) { return true }
             }
             false
         }
@@ -2271,14 +2406,14 @@ priv body_stmt_kind_uses_delta: fn(stmt: foundation.StmtKind, base_types: Int) -
         .TaskGroup(group, _, _, _) -> body_local_uses_delta(group, base_types)
         .If(condition, _, _, _, _) -> body_if_cond_uses_delta(condition, base_types)
         .Match(_, arms, _, _) -> {
-            loop arm in arms {
-                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+            loop i in 0..<arms.len() {
+                if body_pattern_uses_delta(arms[i].pattern, base_types) { return true }
             }
             false
         }
         .EnumMatch(_, arms, _, _, _) -> {
-            loop arm in arms {
-                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+            loop i in 0..<arms.len() {
+                if body_pattern_uses_delta(arms[i].pattern, base_types) { return true }
             }
             false
         }
@@ -2293,21 +2428,21 @@ priv body_stmt_kind_uses_delta: fn(stmt: foundation.StmtKind, base_types: Int) -
         .Reactive(executable, _) -> body_lambda_uses_delta(executable, base_types)
         .Layout(handle, _, _, _) -> body_local_uses_delta(handle, base_types)
         .ContextBlock(guards, _, _) -> {
-            loop guard in guards {
-                if Int{guard.concrete_type.id} >= base_types { return true }
+            loop i in 0..<guards.len() {
+                if Int{guards[i].concrete_type.id} >= base_types { return true }
             }
             false
         }
         .Transact(snapshots, stm, _, _) -> {
-            loop snapshot in snapshots {
-                if body_local_uses_delta(snapshot.local, base_types) { return true }
+            loop i in 0..<snapshots.len() {
+                if body_local_uses_delta(snapshots[i].local, base_types) { return true }
             }
             if stm == .Val(s) && body_local_uses_delta(s, base_types) { return true }
             false
         }
         .Defer(spec, _, _) -> {
-            loop handover in spec.handovers {
-                if Int{handover.ty.id} >= base_types || body_local_uses_delta(handover.local, base_types) { return true }
+            loop i in 0..<spec.handovers.len() {
+                if Int{spec.handovers[i].ty.id} >= base_types || body_local_uses_delta(spec.handovers[i].local, base_types) { return true }
             }
             false
         }
@@ -2317,23 +2452,23 @@ priv body_stmt_kind_uses_delta: fn(stmt: foundation.StmtKind, base_types: Int) -
 
 priv body_tree_uses_delta: fn(tree: foundation.Tree, base_types: Int, base_names: Int) -> Bool {
     if tree.computed.len() > 0 { return true }
-    loop et in tree.expr_types {
-        if Int{et.ty.id} >= base_types { return true }
+    loop i in 0..<tree.expr_types.len() {
+        if Int{tree.expr_types[i].ty.id} >= base_types { return true }
     }
-    loop node in tree.wide_nodes {
-        if body_node_kind_uses_delta(node, base_types, base_names) { return true }
+    loop i in 0..<tree.wide_nodes.len() {
+        if body_node_kind_uses_delta(tree.wide_nodes[i], base_types, base_names) { return true }
     }
-    loop stmt in tree.wide_stmts {
-        if body_stmt_kind_uses_delta(stmt, base_types) { return true }
+    loop i in 0..<tree.wide_stmts.len() {
+        if body_stmt_kind_uses_delta(tree.wide_stmts[i], base_types) { return true }
     }
-    loop row in tree.nodes {
-        used: if row.kind == {
+    loop i in 0..<tree.nodes.len() {
+        used: if tree.nodes[i].kind == {
             .NumberParam(param) -> Int{param.id} >= base_types
             .TraitBox(_, target) -> Int{target.id} >= base_types
             .StructLit(fields) -> {
                 ^hit: false
-                loop item in fields {
-                    if Int{item.field.ty.id} >= base_types {
+                loop fi in 0..<fields.len() {
+                    if Int{fields[fi].field.ty.id} >= base_types {
                         hit = true
                         break
                     }
@@ -2344,8 +2479,8 @@ priv body_tree_uses_delta: fn(tree: foundation.Tree, base_types: Int, base_names
             .PtrFromAddr(_, element) -> Int{element.id} >= base_types
             .SharedGuardMap(_, path, _) -> {
                 ^hit: false
-                loop field in path {
-                    if Int{field.ty.id} >= base_types {
+                loop fi in 0..<path.len() {
+                    if Int{path[fi].ty.id} >= base_types {
                         hit = true
                         break
                     }
@@ -2363,10 +2498,10 @@ priv body_tree_uses_delta: fn(tree: foundation.Tree, base_types: Int, base_names
         }
         if used { return true }
     }
-    loop row in tree.stmts {
-        if row == .Match(_, arms, _, _) {
-            loop arm in arms {
-                if body_pattern_uses_delta(arm.pattern, base_types) { return true }
+    loop i in 0..<tree.stmts.len() {
+        if tree.stmts[i] == .Match(_, arms, _, _) {
+            loop ai in 0..<arms.len() {
+                if body_pattern_uses_delta(arms[ai].pattern, base_types) { return true }
             }
         }
     }
@@ -2384,8 +2519,8 @@ fn_body_uses_delta: fn(body: foundation.FnBody, base_types: Int, base_names: Int
         .TraitMethod(_, _, owner_type, _, _) -> if Int{owner_type.id} >= base_types { return true }
         .TopLevel -> {}
     }
-    loop param in body.params {
-        if Int{param.ty.id} >= base_types || body_local_uses_delta(param.local, base_types) { return true }
+    loop i in 0..<body.params.len() {
+        if Int{body.params[i].ty.id} >= base_types || body_local_uses_delta(body.params[i].local, base_types) { return true }
     }
     body_tree_uses_delta(body.tree, base_types, base_names)
 }

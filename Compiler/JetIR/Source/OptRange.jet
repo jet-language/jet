@@ -112,43 +112,45 @@ CallBounds: struct {
     values: [Range2]{[Range2]{}},
 }
 
+// Bit flags packed per SSA value in `Ranges.flags`.
+RF_RANGED: 1
+RF_EXACT: 2
+RF_UNSIGNED: 4
+RF_NARROW: 8
+RF_TESTED: 16
+RF_BEHIND_TESTED: 32
+RF_KNOWN: 64
+RF_INLINE: 128
+RF_SEEDED: 256
+RF_SEED_INLINE: 512
+RF_LEN_MEM: 1024
+RF_LEN_UNIT: 2048
+RF_STALE: 4096
+RF_FOUND_KNOWN: 8192
+RF_FOUND_INLINE: 16384
+RF_DOMAIN_MASK: 14
+RF_BITS_SHIFT: 16
+RF_BITS_MASK: 63
+
 Ranges: struct {
-    // Per value: whether it has a range (an Int or a word), whether it is
-    // an Int, whether it is an unsigned word, whether it is a word narrower
-    // than 64 bits (its range is its type's: its arithmetic wraps or stops
-    // at its width), its type's bounds, and its range so far.
-    ranged: [Bool],
-    exact: [Bool],
-    unsigned: [Bool],
-    narrow: [Bool],
-    cap_lo: [Int],
-    cap_hi: [Int],
-    known: [Bool],
+    // Per value: bitmask of RF_* flags (ranged/exact/unsigned/narrow, narrow
+    // bit width in bits 16..21, tested/behind-tested, known/inline, seeded,
+    // length kind, and loop fixpoint stale/found bits) plus its range [lo, hi].
+    flags: [Int],
     lo: [Int],
     hi: [Int],
-    inline: [Bool],
-    // Per block: the value of the condition its entry decides (-1: none),
-    // whether the condition holds there (else it fails), and the nearest
-    // block at or above it in the dominator tree that decides one (-1:
-    // none).
-    cond: [Int],
-    holds: [Bool],
+    // Per block (populated only when block_count > 1): packed
+    // `(cond << 1) | holds` of the deciding comparison/IntBig at block entry
+    // (-1: none), and the nearest deciding block at or above it in the
+    // dominator tree (-1: none). `any_cond` is true iff any block decides one.
+    cond_holds: [Int],
     up: [Int],
-    // Per value: the block of its write, and whether a deciding condition
-    // compares it (else no branch narrows it).
-    home: [Int],
-    tested: [Bool],
-    // Per value: upper bound for a length load or String length call (0: not a
-    // length; RANGE_LENGTH_MAX for memory-backed lengths, RANGE_HIGH - 1 for
-    // zero-sized [Unit] lists).
-    length_hi: [Int],
-    // Per value: whether a type or field predicate (`TTypeDef.predicates`,
-    // `InlineRange`) seeds its range, and that seeded range.
-    seeded: [Bool],
+    any_cond: Bool,
+    any_cmp_cond: Bool,
+    // Per value (populated lazily only when at least one value is seeded).
     seed_lo: [Int],
     seed_hi: [Int],
-    seed_inline: [Bool],
-    // Int runtime adapter routes and stop polls, resolved once per function.
+    // Int runtime adapter routes and stop polls, resolved lazily per function.
     to_i64: Int,
     from_i64: Int,
     clone: Int,
@@ -159,12 +161,54 @@ Ranges: struct {
     turn: Int,
 }
 
+#Inline(Always)
+priv range_find: fn(s: shared3.Ssa, value: Int) -> Int {
+    next: s.repl[value]
+    if next == value || s.repl[next] == next { return next }
+    shared3.find2(s, next)
+}
+
+#Inline(Always)
+range_cap_lo: fn(fl: Int) -> Int {
+    if (fl & RF_NARROW) == 0 { return RANGE_LOW }
+    if (fl & RF_UNSIGNED) != 0 { return 0 }
+    bits: (fl >> RF_BITS_SHIFT) & RF_BITS_MASK
+    0 - (1 << (bits - 1))
+}
+
+#Inline(Always)
+range_cap_hi: fn(fl: Int) -> Int {
+    if (fl & RF_NARROW) == 0 { return shared3.RANGE_HIGH }
+    bits: (fl >> RF_BITS_SHIFT) & RF_BITS_MASK
+    if (fl & RF_UNSIGNED) != 0 { return (1 << bits) - 1 }
+    (1 << (bits - 1)) - 1
+}
+
+#Inline(Always)
+range_home: fn(s: shared3.Ssa, value: Int) -> Int {
+    kind: s.val_kind[value]
+    if kind == .Def { return s.block[s.val_at[value]] }
+    if kind == .Phi { return s.join_block[s.phi_join[s.val_at[value]]] }
+    0
+}
+
+range_untag_tid: fn(m: shared3.Module, tid: foundation.TypeID) -> foundation.TypeID {
+    ^cur: tid
+    loop shared3.module_tid_kind(m, cur) == .Tagged {
+        if shared3.module_type_view(m, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+#Inline(Always)
 range_top: fn() -> Range2 {
     Range2{known: true, lo: RANGE_LOW, hi: shared3.RANGE_HIGH, inline: false}
 }
 
+#Inline(Always)
 range_none: fn() -> Range2 { Range2{known: false, lo: 0, hi: 0, inline: false} }
 
+#Inline(Always)
 range_finite: fn(x: Int) -> Bool { x >= RANGE_LOW && x <= shared3.RANGE_HIGH }
 
 // Unknown is top, not the empty set: a phi must include this input.
@@ -188,10 +232,13 @@ range_bounds: fn(lo: Int, hi: Int, has_lo: Bool, has_hi: Bool) -> Range2 {
 range_make: fn(lo: Int, hi: Int) -> Range2 { range_bounds(lo, hi, true, true) }
 
 // Value `value`'s range so far.
+#Inline(Always)
 range_so_far: fn(r: Ranges, value: Int) -> Range2 {
-    Range2{known: r.known[value], lo: r.lo[value], hi: r.hi[value], inline: r.inline[value]}
+    fl: r.flags[value]
+    Range2{known: (fl & RF_KNOWN) != 0, lo: r.lo[value], hi: r.hi[value], inline: (fl & RF_INLINE) != 0}
 }
 
+#Inline(Always)
 range_inline: fn(r: Range2) -> Bool {
     r.known && r.lo <= r.hi && range_has_lo(r) && range_has_hi(r)
 }
@@ -203,19 +250,25 @@ range_within: fn(r: Range2, bits: Int) -> Bool {
     r.known && r.lo <= r.hi && r.lo >= 0 - (1 << (bits - 1)) && r.hi <= (1 << (bits - 1)) - 1
 }
 
+#Inline(Always)
 range_has_lo: fn(r: Range2) -> Bool { r.known && (r.inline || r.lo > RANGE_LOW) }
 
+#Inline(Always)
 range_has_hi: fn(r: Range2) -> Bool { r.known && (r.inline || r.hi < shared3.RANGE_HIGH) }
 
+#Inline(Always)
 range_nonnegative: fn(r: Range2) -> Bool { range_has_lo(r) && r.lo >= 0 }
 
+#Inline(Always)
 range_positive: fn(r: Range2) -> Bool { range_has_lo(r) && r.lo > 0 }
 
 // Whether value `used` (-1: none) has a range.
+#Inline(Always)
 range_has: fn(s: shared3.Ssa, r: Ranges, used: Int) -> Bool {
-    used >= 0 && r.ranged[shared3.find2(s, used)]
+    used >= 0 && (r.flags[range_find(s, used)] & RF_RANGED) != 0
 }
 
+#Inline(Always)
 range_is_compare: fn(op: shared3.Op2) -> Bool {
     op == .Lt || op == .Le || op == .Gt || op == .Ge || op == .Eq || op == .Ne
 }
@@ -228,7 +281,7 @@ range_from_bounds: fn(lo_raw: Int, hi_raw: Int, has_lo: Bool, has_hi: Bool) -> R
 }
 
 range_seed: fn(r: Ranges, value: Int) -> Range2 {
-    Range2{known: true, lo: r.seed_lo[value], hi: r.seed_hi[value], inline: r.seed_inline[value]}
+    Range2{known: true, lo: r.seed_lo[value], hi: r.seed_hi[value], inline: (r.flags[value] & RF_SEED_INLINE) != 0}
 }
 
 // Widening discards a growing end even if both inputs were finite.
@@ -268,8 +321,14 @@ range_in_type: fn(a: Range2, exact: Bool, unsigned: Bool, narrow: Bool, low: Int
 }
 
 range_for_value: fn(r: Ranges, value: Int, a: Range2, source: Int{-1}) -> Range2 {
-    same: source < 0 || (r.exact[source] == r.exact[value] && r.unsigned[source] == r.unsigned[value] && r.narrow[source] == r.narrow[value])
-    range_in_type(a, r.exact[value], r.unsigned[value], r.narrow[value], r.cap_lo[value], r.cap_hi[value], same)
+    if !a.known { return a }
+    fl: r.flags[value]
+    exact: (fl & RF_EXACT) != 0
+    unsigned: (fl & RF_UNSIGNED) != 0
+    narrow: (fl & RF_NARROW) != 0
+    same: source < 0 || ((r.flags[source] & RF_DOMAIN_MASK) == (fl & RF_DOMAIN_MASK))
+    if a.lo <= a.hi && same && (exact || (!unsigned && !narrow)) { return a }
+    range_in_type(a, exact, unsigned, narrow, range_cap_lo(fl), range_cap_hi(fl), same)
 }
 
 // Every update, including widening and counted-loop refinement, goes
@@ -277,11 +336,15 @@ range_for_value: fn(r: Ranges, value: Int, a: Range2, source: Int{-1}) -> Range2
 range_store: fn(r: ^Ranges, value: Int, candidate: Range2) -> Bool {
     got: range_for_value(r, value, candidate)
     if !got.known { return false }
-    if r.known[value] && got.lo == r.lo[value] && got.hi == r.hi[value] && got.inline == r.inline[value] { return false }
-    r.known[value] = true
+    fl: r.flags[value]
+    if (fl & RF_KNOWN) != 0 && got.lo == r.lo[value] && got.hi == r.hi[value] && got.inline == ((fl & RF_INLINE) != 0) {
+        return false
+    }
+    ^nfl: fl | RF_KNOWN
+    if got.inline { nfl = nfl | RF_INLINE } else if (nfl & RF_INLINE) != 0 { nfl = nfl - RF_INLINE }
+    r.flags[value] = nfl
     r.lo[value] = got.lo
     r.hi[value] = got.hi
-    r.inline[value] = got.inline
     true
 }
 
@@ -309,7 +372,11 @@ range_open_predicate_bounds: fn(rules: [foundation.TPredicateRule], name: String
 
 // The range of a slot whose IRType retains `TypeView.InlineRange(_, lo, hi)`.
 range_slot_inline_range: fn(m: shared3.Module, type_row: Int) -> Range2? {
-    if shared3.module_type_view(m, shared3.module_untag(m, shared3.module_row_ty(m, type_row))) == .InlineRange(_, lo, hi) {
+    tid: m.types[type_row].ty
+    if Int{tid.id} <= 17 { return None }
+    cur: range_untag_tid(m, tid)
+    if shared3.module_tid_kind(m, cur) != .InlineRange { return None }
+    if shared3.module_type_view(m, cur) == .InlineRange(_, lo, hi) {
         return range_from_bounds(lo, hi, true, true)
     }
     None
@@ -318,8 +385,7 @@ range_slot_inline_range: fn(m: shared3.Module, type_row: Int) -> Range2? {
 // Validators and decoders inspect values before their `#Check` invariants are
 // established, so OptRange never seeds predicate bounds inside them.
 range_can_seed_function: fn(m: shared3.Module, f: shared3.Function) -> Bool {
-    name: shared3.name2(m, f.name)
-    name != "validate" && name != "decode" && name != "decode_stored" && name != "__read" && name != "__read_append"
+    !shared3.name_is(m, f.name, "validate") && !shared3.name_is(m, f.name, "decode") && !shared3.name_is(m, f.name, "decode_stored") && !shared3.name_is(m, f.name, "__read") && !shared3.name_is(m, f.name, "__read_append")
 }
 
 // Per SSA value, whether any `Store` or `Offset` targets it in `f` (so a
@@ -331,109 +397,187 @@ range_stored_bases: fn(f: shared3.Function, s: shared3.Ssa, count: Int) -> [Bool
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if (op == .Store || op == .Offset) && s.use_a[at] >= 0 {
-            stored[shared3.find2(s, s.use_a[at])] = true
+            stored[range_find(s, s.use_a[at])] = true
         }
     }
     stored
 }
 
 range_find_field_range: fn(field_ranges: [shared3.PredicateFieldRange], row: Int, offset: Int) -> Range2? {
-    loop entry in field_ranges {
-        if entry.row == row && entry.offset == offset {
-            return Val(Range2{known: true, lo: entry.lo, hi: entry.hi, inline: entry.inline})
+    loop i in 0..<field_ranges.len() {
+        if field_ranges[i].row == row && field_ranges[i].offset == offset {
+            return Val(Range2{known: true, lo: field_ranges[i].lo, hi: field_ranges[i].hi, inline: field_ranges[i].inline})
         }
     }
     None
 }
 
+priv range_grow_int: fn(list: ^[Int], n: Int) {
+    prev: list.len()
+    if prev < n {
+        list.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { list.push(0) }
+    }
+}
+
+priv range_grow_neg1: fn(list: ^[Int], n: Int) {
+    prev: list.len()
+    if prev < n {
+        list.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { list.push(-1) }
+    }
+}
+
+priv range_grow_bool: fn(list: ^[Bool], n: Int) {
+    prev: list.len()
+    if prev < n {
+        list.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { list.push(false) }
+    }
+}
+
+priv range_restore_scratch: fn(s: ^shared3.Ssa, r: ^Ranges) {
+    s.rng_flags = foundation.compiler_take_rows<Int>(^r.flags)
+    s.rng_lo = foundation.compiler_take_rows<Int>(^r.lo)
+    s.rng_hi = foundation.compiler_take_rows<Int>(^r.hi)
+    s.rng_cond_holds = foundation.compiler_take_rows<Int>(^r.cond_holds)
+    s.rng_up = foundation.compiler_take_rows<Int>(^r.up)
+    s.rng_seed_lo = foundation.compiler_take_rows<Int>(^r.seed_lo)
+    s.rng_seed_hi = foundation.compiler_take_rows<Int>(^r.seed_hi)
+}
+
 opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, field_ranges: [shared3.PredicateFieldRange], chain: Bool{false}, calls: CallBounds{CallBounds{}}, function_id: Int{-1}) -> Int {
     count: s.val_slot.len()
     if count == 0 || count > RANGE_VALUES { return 0 }
-    ^r: Ranges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, length_hi: [Int]{}, seeded: [Bool]{}, seed_lo: [Int]{}, seed_hi: [Int]{}, seed_inline: [Bool]{}, to_i64: shared3.interned_name(m, "jet_int_owned_to_i64") ?? -2, from_i64: shared3.interned_name(m, "jet_int_owned_from_i64") ?? -2, clone: shared3.interned_name(m, "jet_rt_int_clone") ?? -2, fixed: shared3.interned_name(m, "jet_int_checked_fixed") ?? -2, native: shared3.interned_name(m, "jet_int_native_i64_at") ?? -2, poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2, trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2, turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2}
-    r.ranged.try_reserve(count) !! ()
-    r.exact.try_reserve(count) !! ()
-    r.unsigned.try_reserve(count) !! ()
-    r.narrow.try_reserve(count) !! ()
-    r.cap_lo.try_reserve(count) !! ()
-    r.cap_hi.try_reserve(count) !! ()
-    r.known.try_reserve(count) !! ()
-    r.lo.try_reserve(count) !! ()
-    r.hi.try_reserve(count) !! ()
-    r.inline.try_reserve(count) !! ()
-    r.home.try_reserve(count) !! ()
-    r.tested.try_reserve(count) !! ()
-    r.length_hi.try_reserve(count) !! ()
-    r.seeded.try_reserve(count) !! ()
-    r.seed_lo.try_reserve(count) !! ()
-    r.seed_hi.try_reserve(count) !! ()
-    r.seed_inline.try_reserve(count) !! ()
-    char_len_id: shared3.interned_name(m, "jet_char_len") ?? -2
-    string_bytes_id: shared3.interned_name(m, "jet_string_bytes") ?? -2
-    can_seed: range_can_seed_function(m, f)
-    stored_bases: if can_seed && field_ranges.len() > 0 { range_stored_bases(f, s, count) } else { [Bool]{} }
+    names_len: m.names.texts.len()
+    frows_len: m.function_rows.len()
+    if s.rng_names_len != names_len || s.rng_frows_len != frows_len || (s.rng_to_i64 >= 0 && !shared3.name_is(m, names.Name{id: U32{s.rng_to_i64}}, "jet_int_owned_to_i64")) {
+        s.rng_names_len = names_len
+        s.rng_frows_len = frows_len
+        s.rng_rt_resolved = false
+        s.rng_stops_resolved = false
+        s.rng_char_len = -2
+        s.rng_string_bytes = -2
+        s.rng_to_i64 = -2
+        s.rng_from_i64 = -2
+        s.rng_clone = -2
+        s.rng_fixed = -2
+        s.rng_native = -2
+        s.rng_poll = -2
+        s.rng_trap = -2
+        s.rng_turn = -2
+    }
+    ^r: Ranges{
+        flags: foundation.compiler_take_rows<Int>(^s.rng_flags),
+        lo: foundation.compiler_take_rows<Int>(^s.rng_lo),
+        hi: foundation.compiler_take_rows<Int>(^s.rng_hi),
+        cond_holds: foundation.compiler_take_rows<Int>(^s.rng_cond_holds),
+        up: foundation.compiler_take_rows<Int>(^s.rng_up),
+        any_cond: false,
+        any_cmp_cond: false,
+        seed_lo: foundation.compiler_take_rows<Int>(^s.rng_seed_lo),
+        seed_hi: foundation.compiler_take_rows<Int>(^s.rng_seed_hi),
+        to_i64: s.rng_to_i64,
+        from_i64: s.rng_from_i64,
+        clone: s.rng_clone,
+        fixed: s.rng_fixed,
+        native: s.rng_native,
+        poll: s.rng_poll,
+        trap: s.rng_trap,
+        turn: s.rng_turn,
+    }
+    range_grow_int(^r.flags, count)
+    range_grow_int(^r.lo, count)
+    range_grow_int(^r.hi, count)
+    ^rt_resolved: s.rng_rt_resolved
+    ^char_len_id: s.rng_char_len
+    ^string_bytes_id: s.rng_string_bytes
+    ^saw_bool_call: false
+    ^can_seed_state: -1
+    has_fr_list: field_ranges.len() > 0
+    ^stored_bases: [Bool]{}
+    ^stored_built: false
     ^any: false
     loop value in 0..<count {
         type_row: f.slot_type[s.val_slot[value]]
         type_kind: m.types[type_row].kind
-        type_bits: m.types[type_row].bits
-        type_signed: m.types[type_row].signed
         exact: type_kind == .Int
         word: type_kind == .Word
-        narrow: word && type_bits > 0 && type_bits < 64
-        if exact || word { any = true }
-        r.ranged.push(exact || word)
-        r.exact.push(exact)
-        r.unsigned.push(word && !type_signed)
-        r.narrow.push(narrow)
-        cap_lo: if {
-            !narrow -> RANGE_LOW
-            type_signed -> 0 - (1 << (type_bits - 1))
-            else -> 0
-        }
-        cap_hi: if {
-            !narrow -> shared3.RANGE_HIGH
-            type_signed -> (1 << (type_bits - 1)) - 1
-            else -> (1 << type_bits) - 1
-        }
-        r.cap_lo.push(cap_lo)
-        r.cap_hi.push(cap_hi)
-        r.known.push(false)
-        r.lo.push(0)
-        r.hi.push(0)
-        r.inline.push(false)
         kind: s.val_kind[value]
-        home: if kind == .Def { s.block[s.val_at[value]] } else if kind == .Phi { s.join_block[s.phi_join[s.val_at[value]]] } else { 0 }
-        r.home.push(home)
-        r.tested.push(false)
-        ^len_hi: 0
-        if (exact || word) && !narrow && kind == .Def {
+        if !exact && !word {
+            if type_kind == .Bool && kind == .Def && f.op[s.val_at[value]] == .Call {
+                saw_bool_call = true
+            }
+            r.flags[value] = 0
+            skip
+        }
+        any = true
+        type_bits: m.types[type_row].bits
+        type_signed: m.types[type_row].signed
+        narrow: word && type_bits > 0 && type_bits < 64
+        ^fl: RF_RANGED
+        if exact { fl = fl | RF_EXACT }
+        if word && !type_signed { fl = fl | RF_UNSIGNED }
+        if narrow { fl = fl | RF_NARROW | (type_bits << RF_BITS_SHIFT) }
+        if kind == .Def {
             at: s.val_at[value]
             op: f.op[at]
-            if op == .Load && shared3.range_length_load(m, f, at) {
+            if op == .CallRuntime {
+                if !rt_resolved {
+                    rt_resolved = true
+                    char_len_id = shared3.interned_name(m, "jet_char_len") ?? -2
+                    string_bytes_id = shared3.interned_name(m, "jet_string_bytes") ?? -2
+                    r.to_i64 = shared3.interned_name(m, "jet_int_owned_to_i64") ?? -2
+                    r.from_i64 = shared3.interned_name(m, "jet_int_owned_from_i64") ?? -2
+                    r.clone = shared3.interned_name(m, "jet_rt_int_clone") ?? -2
+                    r.fixed = shared3.interned_name(m, "jet_int_checked_fixed") ?? -2
+                    r.native = shared3.interned_name(m, "jet_int_native_i64_at") ?? -2
+                    s.rng_rt_resolved = true
+                    s.rng_char_len = char_len_id
+                    s.rng_string_bytes = string_bytes_id
+                    s.rng_to_i64 = r.to_i64
+                    s.rng_from_i64 = r.from_i64
+                    s.rng_clone = r.clone
+                    s.rng_fixed = r.fixed
+                    s.rng_native = r.native
+                }
+                if !narrow {
+                    id: f.a[at]
+                    if id == char_len_id || id == string_bytes_id { fl = fl | RF_LEN_MEM }
+                }
+            } else if !narrow && op == .Load && shared3.range_length_load(m, f, at) {
                 ^unit_elem: false
                 if f.c[at] != shared3.LOAD_LENGTH && f.b[at] == 0 && f.a[at] >= 0 && f.a[at] < f.slot_type.len() {
                     base_row: f.slot_type[f.a[at]]
                     if m.types[base_row].kind == .Aggregate {
-                        if shared3.module_type_view(m, shared3.module_untag(m, shared3.module_row_ty(m, base_row))) == .List(elem_ty) {
-                            unit_elem = shared3.module_untag(m, elem_ty) == foundation.TYPE_ID_UNIT
+                        base_tid: range_untag_tid(m, shared3.module_row_ty(m, base_row))
+                        if shared3.module_tid_kind(m, base_tid) == .List && shared3.module_type_view(m, base_tid) == .List(elem_ty) {
+                            unit_elem = range_untag_tid(m, elem_ty) == foundation.TYPE_ID_UNIT
                         }
                     }
                 }
-                len_hi = if unit_elem { shared3.RANGE_HIGH - 1 } else { RANGE_LENGTH_MAX }
-            } else if op == .CallRuntime {
-                id: f.a[at]
-                if id == char_len_id || id == string_bytes_id { len_hi = RANGE_LENGTH_MAX }
+                fl = fl | (if unit_elem { RF_LEN_UNIT } else { RF_LEN_MEM })
             }
         }
-        r.length_hi.push(len_hi)
+        r.flags[value] = fl
         ^seed: range_none()
-        if can_seed && (exact || word) {
-            if range_slot_inline_range(m, type_row) == .Val(slot_seed) { seed = slot_seed }
-            if field_ranges.len() > 0 && kind == .Def {
-                at: s.val_at[value]
-                if f.op[at] == .Load && f.a[at] >= 0 && f.a[at] < f.slot_type.len() && s.use_a[at] >= 0 && !stored_bases[shared3.find2(s, s.use_a[at])] {
-                    if range_find_field_range(field_ranges, f.slot_type[f.a[at]], f.b[at]) == .Val(field_seed) {
-                        seed = if seed.known { range_intersect(seed, field_seed) } else { field_seed }
+        if Int{m.types[type_row].ty.id} > 17 {
+            if can_seed_state < 0 { can_seed_state = if range_can_seed_function(m, f) { 1 } else { 0 } }
+            if can_seed_state == 1 && range_slot_inline_range(m, type_row) == .Val(slot_seed) { seed = slot_seed }
+        }
+        if has_fr_list && can_seed_state != 0 && kind == .Def {
+            at: s.val_at[value]
+            if f.op[at] == .Load && f.a[at] >= 0 && f.a[at] < f.slot_type.len() && s.use_a[at] >= 0 {
+                if range_find_field_range(field_ranges, f.slot_type[f.a[at]], f.b[at]) == .Val(field_seed) {
+                    if can_seed_state < 0 { can_seed_state = if range_can_seed_function(m, f) { 1 } else { 0 } }
+                    if can_seed_state == 1 {
+                        if !stored_built {
+                            stored_bases = range_stored_bases(f, s, count)
+                            stored_built = true
+                        }
+                        if !stored_bases[range_find(s, s.use_a[at])] {
+                            seed = if seed.known { range_intersect(seed, field_seed) } else { field_seed }
+                        }
                     }
                 }
             }
@@ -451,84 +595,320 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
                 seed = if seed.known { range_intersect(seed, calls.values[node]) } else { calls.values[node].copy() }
             }
         }
-        seed = range_for_value(r, value, seed)
-        r.seeded.push(range_has_lo(seed) || range_has_hi(seed))
-        r.seed_lo.push(seed.lo)
-        r.seed_hi.push(seed.hi)
-        r.seed_inline.push(seed.inline)
+        if seed.known {
+            seed = range_for_value(r, value, seed)
+            if range_has_lo(seed) || range_has_hi(seed) {
+                if r.seed_lo.len() < count {
+                    range_grow_int(^r.seed_lo, count)
+                    range_grow_int(^r.seed_hi, count)
+                }
+                r.flags[value] = r.flags[value] | RF_SEEDED | (if seed.inline { RF_SEED_INLINE } else { 0 })
+                r.seed_lo[value] = seed.lo
+                r.seed_hi[value] = seed.hi
+            }
+        }
     }
-    if !any { return 0 }
+    if !any {
+        range_restore_scratch(^s, ^r)
+        return 0
+    }
+    if saw_bool_call && !s.rng_stops_resolved {
+        r.poll = shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
+        r.trap = shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2
+        r.turn = shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
+        s.rng_stops_resolved = true
+        s.rng_poll = r.poll
+        s.rng_trap = r.trap
+        s.rng_turn = r.turn
+    }
     block_count: s.preds.len()
-    r.cond.try_reserve(block_count) !! ()
-    r.holds.try_reserve(block_count) !! ()
-    r.up.try_reserve(block_count) !! ()
-    loop _ in 0..<block_count {
-        r.cond.push(-1)
-        r.holds.push(false)
-        r.up.push(-1)
+    ^has_loop: false
+    if block_count > 1 {
+        range_grow_neg1(^r.cond_holds, block_count)
+        loop bi in 0..<block_count { r.cond_holds[bi] = -1 }
+        has_loop = range_conditions(f, s, ^r)
     }
-    range_conditions(f, s, ^r)
     // ir_ssa_rebuild numbers definitions after their reads and non-loop
     // phis at End, after every incoming edge. Dominating tests are earlier
     // too. Only Loop headers can read later values, so without them one
     // forward evaluation is the fixed point; no inverse graph or worklists.
-    if !f.op.contains(shared3.Op2.Loop) {
+    if !has_loop || s.phi_val.len() == 0 {
+        ^any_bounded: false
         loop value in 0..<count {
-            if !r.ranged[value] || s.repl[value] != value { skip }
+            fl: r.flags[value]
+            if (fl & RF_RANGED) == 0 || s.repl[value] != value { skip }
+            if (fl & (RF_NARROW | RF_SEEDED)) == 0 {
+                kind: s.val_kind[value]
+                if kind == .Param || kind == .Undef {
+                    r.flags[value] = fl | RF_KNOWN
+                    r.lo[value] = RANGE_LOW
+                    r.hi[value] = shared3.RANGE_HIGH
+                    skip
+                }
+                if kind == .Def {
+                    if (fl & (RF_LEN_MEM | RF_LEN_UNIT)) != 0 {
+                        r.flags[value] = fl | RF_KNOWN | RF_INLINE
+                        r.lo[value] = 0
+                        r.hi[value] = if (fl & RF_LEN_UNIT) != 0 { shared3.RANGE_HIGH - 1 } else { RANGE_LENGTH_MAX }
+                        any_bounded = true
+                        skip
+                    }
+                    at: s.val_at[value]
+                    op: f.op[at]
+                    if op == .Const {
+                        v: f.a[at]
+                        if v >= RANGE_LOW && v <= shared3.RANGE_HIGH && ((fl & RF_UNSIGNED) == 0 || v >= 0) {
+                            r.flags[value] = fl | RF_KNOWN | RF_INLINE
+                            r.lo[value] = v
+                            r.hi[value] = v
+                            any_bounded = true
+                        } else {
+                            r.flags[value] = fl | RF_KNOWN
+                            r.lo[value] = RANGE_LOW
+                            r.hi[value] = shared3.RANGE_HIGH
+                        }
+                        skip
+                    }
+                    if op == .Load || op == .Call || op == .CallIndirect || op == .Convert || op == .ConstBigInt || op == .StackAddress || op == .DataAddress || op == .FunctionAddress || op == .Offset {
+                        r.flags[value] = fl | RF_KNOWN
+                        r.lo[value] = RANGE_LOW
+                        r.hi[value] = shared3.RANGE_HIGH
+                        skip
+                    }
+                }
+            }
             got: range_eval(m, f, s, r, value)
-            _: range_store(^r, value, got)
+            if range_store(^r, value, got) {
+                nfl: r.flags[value]
+                if (nfl & RF_INLINE) != 0 || r.lo[value] > RANGE_LOW || r.hi[value] < shared3.RANGE_HIGH {
+                    any_bounded = true
+                }
+            }
         }
-        return range_rewrite(m, ^f, ^s, r, chain)
+        rewritten: if any_bounded || r.any_cond { range_rewrite(m, ^f, ^s, r, chain) } else { 0 }
+        range_restore_scratch(^s, ^r)
+        return rewritten
     }
     // Ascending rounds, widening late phi growth. A value is evaluated again
-    // only once a range it reads changed (`stale`, ir_range_readers) or its
+    // only once a range it reads changed (`RF_STALE`, ir_range_readers) or its
     // last union would still change its mark: any other evaluation finds
     // what it found before (`found`) and changes nothing, so the rounds, and
     // every range they reach, are those of evaluating every value each
     // round.
-    readers: range_readers(f, s, r, count)
-    ^stale: [Bool]{}
-    stale.try_reserve(count) !! ()
-    ^found: RangeFound{known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}}
-    found.known.try_reserve(count) !! ()
-    found.lo.try_reserve(count) !! ()
-    found.hi.try_reserve(count) !! ()
-    found.inline.try_reserve(count) !! ()
-    loop _ in 0..<count {
-        stale.push(true)
-        found.known.push(false)
-        found.lo.push(0)
-        found.hi.push(0)
-        found.inline.push(false)
+    ^from: foundation.compiler_take_rows<Int>(^s.rng_from)
+    ^to: foundation.compiler_take_rows<Int>(^s.rng_to)
+    ^put: foundation.compiler_take_rows<Int>(^s.rng_put)
+    ^cmp_start: foundation.compiler_take_rows<Int>(^s.rng_cmp_start)
+    ^cmp_rows: foundation.compiler_take_rows<Int>(^s.rng_cmp_rows)
+    ^rd_start: foundation.compiler_take_rows<Int>(^s.rng_rd_start)
+    ^rd_rows: foundation.compiler_take_rows<Int>(^s.rng_rd_rows)
+    range_readers_into(f, s, r, count, ^from, ^to, ^put, ^cmp_start, ^cmp_rows, ^rd_start, ^rd_rows)
+    s.rng_from = ^^from
+    s.rng_to = ^^to
+    s.rng_put = ^^put
+    s.rng_cmp_start = ^^cmp_start
+    s.rng_cmp_rows = ^^cmp_rows
+    ^readers: RangeReaders{start: ^^rd_start, rows: ^^rd_rows}
+    ^found_lo: foundation.compiler_take_rows<Int>(^s.rng_found_lo)
+    ^found_hi: foundation.compiler_take_rows<Int>(^s.rng_found_hi)
+    range_grow_int(^found_lo, count)
+    range_grow_int(^found_hi, count)
+    // Round 0 evaluates every ranged canonical value once in ascending order,
+    // handling simple leaf values inline without `range_eval` call overhead and
+    // recording the exact active stale window [next_lo..next_hi] for round 1.
+    ^next_lo: count
+    ^next_hi: -1
+    ^desc_lo: count
+    ^desc_hi: -1
+    ^changed: false
+    loop value in 0..<count {
+        fl: r.flags[value]
+        if (fl & RF_RANGED) == 0 || s.repl[value] != value { skip }
+        if (fl & (RF_NARROW | RF_SEEDED)) == 0 {
+            kind: s.val_kind[value]
+            if kind == .Param || kind == .Undef {
+                r.flags[value] = fl | RF_KNOWN | RF_FOUND_KNOWN
+                r.lo[value] = RANGE_LOW
+                r.hi[value] = shared3.RANGE_HIGH
+                found_lo[value] = RANGE_LOW
+                found_hi[value] = shared3.RANGE_HIGH
+                changed = true
+                loop k in readers.start[value]..<readers.start[value + 1] {
+                    row: readers.rows[k]
+                    if row <= value {
+                        r.flags[row] = r.flags[row] | RF_STALE
+                        if row < next_lo { next_lo = row }
+                        if row > next_hi { next_hi = row }
+                    }
+                }
+                skip
+            }
+            if kind == .Def {
+                if (fl & (RF_LEN_MEM | RF_LEN_UNIT)) != 0 {
+                    hi_v: if (fl & RF_LEN_UNIT) != 0 { shared3.RANGE_HIGH - 1 } else { RANGE_LENGTH_MAX }
+                    r.flags[value] = fl | RF_KNOWN | RF_INLINE | RF_FOUND_KNOWN | RF_FOUND_INLINE
+                    r.lo[value] = 0
+                    r.hi[value] = hi_v
+                    found_lo[value] = 0
+                    found_hi[value] = hi_v
+                    changed = true
+                    loop k in readers.start[value]..<readers.start[value + 1] {
+                        row: readers.rows[k]
+                        if row <= value {
+                            r.flags[row] = r.flags[row] | RF_STALE
+                            if row < next_lo { next_lo = row }
+                            if row > next_hi { next_hi = row }
+                        }
+                    }
+                    skip
+                }
+                at: s.val_at[value]
+                op: f.op[at]
+                if op == .Const {
+                    v: f.a[at]
+                    if v >= RANGE_LOW && v <= shared3.RANGE_HIGH && ((fl & RF_UNSIGNED) == 0 || v >= 0) {
+                        r.flags[value] = fl | RF_KNOWN | RF_INLINE | RF_FOUND_KNOWN | RF_FOUND_INLINE
+                        r.lo[value] = v
+                        r.hi[value] = v
+                        found_lo[value] = v
+                        found_hi[value] = v
+                    } else {
+                        r.flags[value] = fl | RF_KNOWN | RF_FOUND_KNOWN
+                        r.lo[value] = RANGE_LOW
+                        r.hi[value] = shared3.RANGE_HIGH
+                        found_lo[value] = RANGE_LOW
+                        found_hi[value] = shared3.RANGE_HIGH
+                    }
+                    changed = true
+                    loop k in readers.start[value]..<readers.start[value + 1] {
+                        row: readers.rows[k]
+                        if row <= value {
+                            r.flags[row] = r.flags[row] | RF_STALE
+                            if row < next_lo { next_lo = row }
+                            if row > next_hi { next_hi = row }
+                        }
+                    }
+                    skip
+                }
+                if op == .Load || op == .Call || op == .CallIndirect || op == .Convert || op == .ConstBigInt || op == .StackAddress || op == .DataAddress || op == .FunctionAddress || op == .Offset {
+                    r.flags[value] = fl | RF_KNOWN | RF_FOUND_KNOWN
+                    r.lo[value] = RANGE_LOW
+                    r.hi[value] = shared3.RANGE_HIGH
+                    found_lo[value] = RANGE_LOW
+                    found_hi[value] = shared3.RANGE_HIGH
+                    changed = true
+                    loop k in readers.start[value]..<readers.start[value + 1] {
+                        row: readers.rows[k]
+                        if row <= value {
+                            r.flags[row] = r.flags[row] | RF_STALE
+                            if row < next_lo { next_lo = row }
+                            if row > next_hi { next_hi = row }
+                        }
+                    }
+                    skip
+                }
+            }
+        }
+        got: range_eval(m, f, s, r, value)
+        range_found_set(^r, ^found_lo, ^found_hi, value, got)
+        if !got.known { skip }
+        if !range_store(^r, value, got) { skip }
+        changed = true
+        nfl: r.flags[value]
+        if found_lo[value] != r.lo[value] || found_hi[value] != r.hi[value] || ((nfl & RF_FOUND_INLINE) != 0) != ((nfl & RF_INLINE) != 0) {
+            if value < desc_lo { desc_lo = value }
+            if value > desc_hi { desc_hi = value }
+        }
+        loop k in readers.start[value]..<readers.start[value + 1] {
+            row: readers.rows[k]
+            if row <= value {
+                r.flags[row] = r.flags[row] | RF_STALE
+                if row < next_lo { next_lo = row }
+                if row > next_hi { next_hi = row }
+            }
+        }
+        if (range_inline(range_so_far(r, value)) && range_inline(got)) != ((r.flags[value] & RF_INLINE) != 0) {
+            r.flags[value] = r.flags[value] | RF_STALE
+            if value < next_lo { next_lo = value }
+            if value > next_hi { next_hi = value }
+        }
     }
-    ^round: 0
-    ^changed: true
+    ^round: 1
     loop changed && round < RANGE_ROUNDS {
         changed = false
-        loop value in 0..<count {
-            if !stale[value] || !r.ranged[value] || s.repl[value] != value { skip }
-            stale[value] = false
+        if next_hi < next_lo { break }
+        ^cur_hi: next_hi
+        ^value: next_lo
+        next_lo = count
+        next_hi = -1
+        loop value <= cur_hi {
+            fl: r.flags[value]
+            if (fl & RF_STALE) == 0 {
+                value += 1
+                skip
+            }
+            r.flags[value] = fl - RF_STALE
             got: range_eval(m, f, s, r, value)
-            range_found_set(^found, value, got)
-            if !got.known { skip }
+            range_found_set(^r, ^found_lo, ^found_hi, value, got)
+            if !got.known {
+                value += 1
+                skip
+            }
             old: range_so_far(r, value)
             joined: range_union(old, got, s.val_kind[value] == .Phi && round >= RANGE_WIDEN)
-            if !range_store(^r, value, joined) { skip }
-            changed = true
-            range_changed(r, readers, ^stale, value, got)
+            if range_store(^r, value, joined) {
+                changed = true
+                loop k in readers.start[value]..<readers.start[value + 1] {
+                    row: readers.rows[k]
+                    r.flags[row] = r.flags[row] | RF_STALE
+                    if row <= value {
+                        if row < next_lo { next_lo = row }
+                        if row > next_hi { next_hi = row }
+                    } else if row > cur_hi {
+                        cur_hi = row
+                    }
+                }
+                if (range_inline(range_so_far(r, value)) && range_inline(got)) != ((r.flags[value] & RF_INLINE) != 0) {
+                    r.flags[value] = r.flags[value] | RF_STALE
+                    if value < next_lo { next_lo = value }
+                    if value > next_hi { next_hi = value }
+                }
+            }
+            nfl: r.flags[value]
+            if found_lo[value] != r.lo[value] || found_hi[value] != r.hi[value] || ((nfl & RF_FOUND_INLINE) != 0) != ((nfl & RF_INLINE) != 0) {
+                if value < desc_lo { desc_lo = value }
+                if value > desc_hi { desc_hi = value }
+            }
+            value += 1
         }
         round += 1
     }
-    if changed { return 0 }
+    if changed {
+        s.rng_found_lo = ^^found_lo
+        s.rng_found_hi = ^^found_hi
+        s.rng_rd_start = foundation.compiler_take_rows<Int>(^readers.start)
+        s.rng_rd_rows = foundation.compiler_take_rows<Int>(^readers.rows)
+        range_restore_scratch(^s, ^r)
+        return 0
+    }
     // Descending rounds from the post-fixpoint, and again from the bounds
     // of the counted loops' accumulators. No value is stale now: each one's
     // `found` is what evaluating it again would give.
-    range_descend(m, f, s, ^r, count, readers, ^found, ^stale)
-    if range_counted(f, s, ^r) {
-        loop value in 0..<count { stale[value] = true }
-        range_descend(m, f, s, ^r, count, readers, ^found, ^stale)
+    if desc_hi >= desc_lo {
+        range_descend(m, f, s, ^r, count, readers, ^found_lo, ^found_hi, desc_lo, desc_hi)
     }
-    range_rewrite(m, ^f, ^s, r, chain)
+    ^counted_lo: count
+    ^counted_hi: -1
+    if range_counted(f, s, ^r, readers, ^counted_lo, ^counted_hi) {
+        range_descend(m, f, s, ^r, count, readers, ^found_lo, ^found_hi, counted_lo, counted_hi)
+    }
+    s.rng_found_lo = ^^found_lo
+    s.rng_found_hi = ^^found_hi
+    s.rng_rd_start = foundation.compiler_take_rows<Int>(^readers.start)
+    s.rng_rd_rows = foundation.compiler_take_rows<Int>(^readers.rows)
+    rewritten: range_rewrite(m, ^f, ^s, r, chain)
+    range_restore_scratch(^s, ^r)
+    rewritten
 }
 
 // Per value, the values whose evaluation (ir_range_eval) reads its range:
@@ -540,50 +920,76 @@ RangeReaders: struct {
 
 // The readers of every value, a superset of what ir_range_eval reads: a
 // value reads its operands (a Def's two, a phi's arguments) and, for an
-// operand a deciding condition compares (`tested`), every value a
+// operand a deciding condition compares (`tested`), every value a deciding
 // comparison of the function sets against it, whose range narrows the read
 // (ir_range_at, ir_range_narrow). Only the ranges change during the
 // rounds; the form and the conditions stay as they are.
-range_readers: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, count: Int) -> RangeReaders {
-    ^from: [Int]{}
-    ^to: [Int]{}
-    loop value in 0..<count {
-        if s.val_kind[value] != .Def { skip }
-        at: s.val_at[value]
-        if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { skip }
-        left: shared3.find2(s, s.use_a[at])
-        right: shared3.find2(s, s.use_b[at])
-        if left == right { skip }
-        range_compared(f, s, r, left, right, ^from, ^to)
-        range_compared(f, s, r, right, left, ^from, ^to)
-    }
-    compared: range_rows(from, to, count)
+priv range_readers_into: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, count: Int, from: ^[Int], to: ^[Int], put: ^[Int], cmp_start: ^[Int], cmp_rows: ^[Int], rd_start: ^[Int], rd_rows: ^[Int]) {
     from.clear()
     to.clear()
+    ^has_compared: false
+    if r.any_cmp_cond {
+        loop block in 1..<s.preds.len() {
+            packed: r.cond_holds[block]
+            if packed < 0 { skip }
+            cond: packed >> 1
+            at: s.val_at[cond]
+            if !range_is_compare(f.op[at]) { skip }
+            left: range_find(s, s.use_a[at])
+            right: range_find(s, s.use_b[at])
+            if (r.flags[right] & RF_RANGED) != 0 { range_compared(f, s, r, left, right, ^from, ^to) }
+            if (r.flags[left] & RF_RANGED) != 0 { range_compared(f, s, r, right, left, ^from, ^to) }
+        }
+        if from.len() > 0 {
+            range_rows_into(from, to, count, ^put, ^cmp_start, ^cmp_rows)
+            has_compared = true
+        }
+        from.clear()
+        to.clear()
+    }
     loop value in 0..<count {
-        if !r.ranged[value] || shared3.find2(s, value) != value { skip }
+        fl: r.flags[value]
+        if (fl & RF_RANGED) == 0 || s.repl[value] != value { skip }
         if s.val_kind[value] == {
             .Phi -> {
                 phi: s.val_at[value]
                 loop k in 0..<s.join_edges[s.phi_join[phi]].len() {
-                    range_reads(s, r, compared, shared3.phi_arg(s, phi, k), value, ^from, ^to)
+                    range_reads_into(s, r, cmp_start, cmp_rows, has_compared, shared3.phi_arg(s, phi, k), value, ^from, ^to)
                 }
             }
             .Def -> {
+                if (fl & (RF_LEN_MEM | RF_LEN_UNIT)) != 0 { skip }
                 at: s.val_at[value]
-                range_reads(s, r, compared, s.use_a[at], value, ^from, ^to)
-                range_reads(s, r, compared, s.use_b[at], value, ^from, ^to)
-                if f.op[at] == .CallRuntime && f.c[at] >= 1 && f.b[at] >= 0 && f.b[at] < s.use_args.len() {
-                    callee: f.a[at]
-                    if callee == r.from_i64 || callee == r.to_i64 || callee == r.clone || callee == r.native || callee == r.fixed {
-                        range_reads(s, r, compared, s.use_args[f.b[at]], value, ^from, ^to)
+                op: f.op[at]
+                if (fl & RF_NARROW) != 0 {
+                    if op == .Copy || op == .Move {
+                        range_reads_into(s, r, cmp_start, cmp_rows, has_compared, s.use_a[at], value, ^from, ^to)
                     }
+                    skip
+                }
+                if op == {
+                    .Copy | .Move | .Neg -> {
+                        range_reads_into(s, r, cmp_start, cmp_rows, has_compared, s.use_a[at], value, ^from, ^to)
+                    }
+                    .Add | .Sub | .Mul | .FloorDiv | .Div | .Mod | .Rem | .BitAnd | .BitOr | .BitXor | .Shl | .Shr -> {
+                        range_reads_into(s, r, cmp_start, cmp_rows, has_compared, s.use_a[at], value, ^from, ^to)
+                        range_reads_into(s, r, cmp_start, cmp_rows, has_compared, s.use_b[at], value, ^from, ^to)
+                    }
+                    .CallRuntime -> {
+                        if f.c[at] >= 1 && f.b[at] >= 0 && f.b[at] < s.use_args.len() {
+                            callee: f.a[at]
+                            if callee == r.from_i64 || callee == r.to_i64 || callee == r.clone || callee == r.native || callee == r.fixed {
+                                range_reads_into(s, r, cmp_start, cmp_rows, has_compared, s.use_args[f.b[at]], value, ^from, ^to)
+                            }
+                        }
+                    }
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
                 }
             }
             .Param | .Undef -> {}
         }
     }
-    range_rows(from, to, count)
+    range_rows_into(from, to, count, ^put, ^rd_start, ^rd_rows)
 }
 
 // `value` is compared with `other`, and so is every value whose number it
@@ -601,88 +1007,117 @@ range_compared: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, o
 
 // The reads of operand `used` (-1: none) by `reader`: the operand's range
 // and, when a condition compares it, the ranges compared with it.
-range_reads: fn(s: shared3.Ssa, r: Ranges, compared: RangeReaders, used: Int, reader: Int, from: ^[Int], to: ^[Int]) {
+priv range_reads_into: fn(s: shared3.Ssa, r: Ranges, cmp_start: [Int], cmp_rows: [Int], has_compared: Bool, used: Int, reader: Int, from: ^[Int], to: ^[Int]) {
     if used < 0 {
         return
     }
-    value: shared3.find2(s, used)
-    from.push(value)
-    to.push(reader)
-    if !r.tested[value] {
+    value: range_find(s, used)
+    fl: r.flags[value]
+    if (fl & RF_RANGED) != 0 {
+        from.push(value)
+        to.push(reader)
+    }
+    if !has_compared || (fl & RF_TESTED) == 0 {
         return
     }
-    loop k in compared.start[value]..<compared.start[value + 1] {
-        from.push(compared.rows[k])
+    loop k in cmp_start[value]..<cmp_start[value + 1] {
+        from.push(cmp_rows[k])
         to.push(reader)
     }
 }
 
 // The pairs `from[k]` -> `to[k]` grouped by `from` (values below `count`).
-range_rows: fn(from: [Int], to: [Int], count: Int) -> RangeReaders {
-    ^start: [Int]{}
-    start.try_reserve(count + 1) !! ()
-    loop _ in 0..<count + 1 { start.push(0) }
-    loop value in from { start[value + 1] = start[value + 1] + 1 }
-    loop at in 0..<count { start[at + 1] = start[at + 1] + start[at] }
-    ^put: [Int]{}
-    put.try_reserve(count) !! ()
-    loop at in 0..<count { put.push(start[at]) }
-    ^rows: [Int]{}
-    rows.try_reserve(to.len()) !! ()
-    loop _ in to { rows.push(-1) }
-    loop k in 0..<from.len() {
-        rows[put[from[k]]] = to[k]
-        put[from[k]] = put[from[k]] + 1
+priv range_rows_into: fn(from: [Int], to: [Int], count: Int, put: ^[Int], start: ^[Int], rows: ^[Int]) {
+    range_grow_int(^start, count + 1)
+    loop at in 0..<(count + 1) { start[at] = 0 }
+    flen: from.len()
+    loop k in 0..<flen {
+        v: from[k]
+        start[v + 1] = start[v + 1] + 1
     }
-    RangeReaders{start: ^^start, rows: ^^rows}
+    loop at in 0..<count { start[at + 1] = start[at + 1] + start[at] }
+    range_grow_int(^put, count)
+    loop at in 0..<count { put[at] = start[at] }
+    range_grow_neg1(^rows, flen)
+    loop k in 0..<flen {
+        fv: from[k]
+        rows[put[fv]] = to[k]
+        put[fv] = put[fv] + 1
+    }
 }
 
 // After `value`'s range changed to cover `got`: its readers are stale, and
 // so is `value` itself while evaluating it again (to the same `got`) would
 // still change its inline mark.
-range_changed: fn(r: Ranges, readers: RangeReaders, stale: ^[Bool], value: Int, got: Range2) {
-    loop k in readers.start[value]..<readers.start[value + 1] { stale[readers.rows[k]] = true }
-    if (range_inline(range_so_far(r, value)) && range_inline(got)) != r.inline[value] {
-        stale[value] = true
+range_changed: fn(r: ^Ranges, readers: RangeReaders, value: Int, got: Range2) {
+    loop k in readers.start[value]..<readers.start[value + 1] {
+        row: readers.rows[k]
+        r.flags[row] = r.flags[row] | RF_STALE
+    }
+    if (range_inline(range_so_far(r, value)) && range_inline(got)) != ((r.flags[value] & RF_INLINE) != 0) {
+        r.flags[value] = r.flags[value] | RF_STALE
     }
 }
 
-// What each value's last evaluation found (ir_range_eval).
-RangeFound: struct {
-    known: [Bool],
-    lo: [Int],
-    hi: [Int],
-    inline: [Bool],
-}
-
-range_found_set: fn(found: ^RangeFound, value: Int, got: Range2) {
-    found.known[value] = got.known
-    found.lo[value] = got.lo
-    found.hi[value] = got.hi
-    found.inline[value] = got.inline
+range_found_set: fn(r: ^Ranges, found_lo: ^[Int], found_hi: ^[Int], value: Int, got: Range2) {
+    ^fl: r.flags[value]
+    if got.known { fl = fl | RF_FOUND_KNOWN } else if (fl & RF_FOUND_KNOWN) != 0 { fl = fl - RF_FOUND_KNOWN }
+    if got.inline { fl = fl | RF_FOUND_INLINE } else if (fl & RF_FOUND_INLINE) != 0 { fl = fl - RF_FOUND_INLINE }
+    r.flags[value] = fl
+    found_lo[value] = got.lo
+    found_hi[value] = got.hi
 }
 
 // Descending rounds: each value's range narrowed to what it evaluates to.
-// Only a `stale` value (one a range it reads changed since its last
+// Only a `RF_STALE` value (one a range it reads changed since its last
 // evaluation) is evaluated again; any other gives what it `found`.
-range_descend: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: ^Ranges, count: Int, readers: RangeReaders, found: ^RangeFound, stale: ^[Bool]) {
+range_descend: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: ^Ranges, count: Int, readers: RangeReaders, found_lo: ^[Int], found_hi: ^[Int], start_lo: Int{0}, start_hi: Int{-2}) {
+    ^next_lo: start_lo
+    ^next_hi: if start_hi == -2 { count - 1 } else { start_hi }
     loop _ in 0..<RANGE_NARROW {
+        if next_hi < next_lo { break }
+        ^cur_hi: next_hi
+        ^value: next_lo
+        next_lo = count
+        next_hi = -1
         ^changed: false
-        loop value in 0..<count {
-            if !r.ranged[value] || !r.known[value] || shared3.find2(s, value) != value { skip }
-            if stale[value] {
-                stale[value] = false
-                range_found_set(^found, value, range_eval(m, f, s, r, value))
+        loop value <= cur_hi {
+            fl: r.flags[value]
+            if (fl & (RF_RANGED | RF_KNOWN)) != (RF_RANGED | RF_KNOWN) || s.repl[value] != value {
+                value += 1
+                skip
             }
-            if !found.known[value] || found.lo[value] > found.hi[value] { skip }
-            got: Range2{known: true, lo: found.lo[value], hi: found.hi[value], inline: found.inline[value]}
+            if (fl & RF_STALE) != 0 {
+                r.flags[value] = fl - RF_STALE
+                range_found_set(^r, ^found_lo, ^found_hi, value, range_eval(m, f, s, r, value))
+            }
+            nfl: r.flags[value]
+            if (nfl & RF_FOUND_KNOWN) == 0 || found_lo[value] > found_hi[value] {
+                value += 1
+                skip
+            }
+            f_inline: (nfl & RF_FOUND_INLINE) != 0
+            if found_lo[value] == r.lo[value] && found_hi[value] == r.hi[value] && f_inline == ((nfl & RF_INLINE) != 0) {
+                value += 1
+                skip
+            }
+            got: Range2{known: true, lo: found_lo[value], hi: found_hi[value], inline: f_inline}
             old: range_so_far(r, value)
             narrowed: range_intersect(old, got)
-            if !range_store(^r, value, narrowed) { skip }
-            changed = true
-            loop k in readers.start[value]..<readers.start[value + 1] {
-                stale[readers.rows[k]] = true
+            if range_store(^r, value, narrowed) {
+                changed = true
+                loop k in readers.start[value]..<readers.start[value + 1] {
+                    row: readers.rows[k]
+                    r.flags[row] = r.flags[row] | RF_STALE
+                    if row <= value {
+                        if row < next_lo { next_lo = row }
+                        if row > next_hi { next_hi = row }
+                    } else if row > cur_hi {
+                        cur_hi = row
+                    }
+                }
             }
+            value += 1
         }
         if !changed { break }
     }
@@ -697,9 +1132,10 @@ range_descend: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: ^Ra
 // accumulator within d's range, so after k passes the accumulator lies
 // within its entry value plus k times d's range. Returns whether any
 // accumulator was bounded.
-range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
+range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, readers: RangeReaders, out_lo: ^Int, out_hi: ^Int) -> Bool {
     ^found: false
-    loop value in s.phi_val {
+    loop pvi in 0..<s.phi_val.len() {
+        value: s.phi_val[pvi]
         if !range_counted_phi(s, r, value) || range_inline(range_so_far(r, value)) { skip }
         phi: s.val_at[value]
         join: s.phi_join[phi]
@@ -716,7 +1152,18 @@ range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
             bounds: range_binary(.Add, start, span)
             if !range_inline(bounds) { skip }
             narrowed: range_intersect(range_so_far(r, value), bounds)
-            if range_store(^r, value, narrowed) { found = true }
+            if range_store(^r, value, narrowed) {
+                found = true
+                r.flags[value] = r.flags[value] | RF_STALE
+                if value < out_lo { out_lo = value }
+                if value > out_hi { out_hi = value }
+                loop k in readers.start[value]..<readers.start[value + 1] {
+                    row: readers.rows[k]
+                    r.flags[row] = r.flags[row] | RF_STALE
+                    if row < out_lo { out_lo = row }
+                    if row > out_hi { out_hi = row }
+                }
+            }
         }
     }
     found
@@ -724,7 +1171,7 @@ range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
 
 // Whether value `value` is a known phi of a signed 64-bit word or an Int.
 range_counted_phi: fn(s: shared3.Ssa, r: Ranges, value: Int) -> Bool {
-    r.ranged[value] && !r.narrow[value] && !r.unsigned[value] && r.known[value] && s.val_kind[value] == .Phi && shared3.find2(s, value) == value
+    (r.flags[value] & (RF_RANGED | RF_NARROW | RF_UNSIGNED | RF_KNOWN)) == (RF_RANGED | RF_KNOWN) && s.val_kind[value] == .Phi && s.repl[value] == value
 }
 
 // The most passes the back edge `back` of `join` can make in a row: over
@@ -734,7 +1181,9 @@ range_passes: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int, back
     entry: 1 - back
     // SSA already indexes the counters in value order. Avoid a whole
     // function scan per candidate accumulator.
-    loop value in s.join_phis[join] {
+    jphi_n: s.join_phis[join].len()
+    loop jpi in 0..<jphi_n {
+        value: s.join_phis[join][jpi]
         if !range_counted_phi(s, r, value) || !range_inline(range_so_far(r, value)) {
             skip
         }
@@ -763,21 +1212,21 @@ range_passes: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int, back
 // `value + d` (Add) or `value - d` (Sub, negated); unknown otherwise.
 range_counter_step: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, used: Int) -> Range2 {
     if used < 0 { return range_none() }
-    held: range_held(f, s, r, shared3.find2(s, used))
+    held: range_held(f, s, r, range_find(s, used))
     if s.val_kind[held] != .Def { return range_none() }
     at: s.val_at[held]
     op: f.op[at]
     if (op != .Add && op != .Sub) || s.use_a[at] < 0 || s.use_b[at] < 0 { return range_none() }
     if op == .Add {
-        if range_held(f, s, r, shared3.find2(s, s.use_a[at])) == value {
+        if range_held(f, s, r, range_find(s, s.use_a[at])) == value {
             return if range_has(s, r, s.use_b[at]) { range_at(f, s, r, s.use_b[at], s.block[at]) } else { range_none() }
         }
-        if range_held(f, s, r, shared3.find2(s, s.use_b[at])) == value {
+        if range_held(f, s, r, range_find(s, s.use_b[at])) == value {
             return if range_has(s, r, s.use_a[at]) { range_at(f, s, r, s.use_a[at], s.block[at]) } else { range_none() }
         }
         return range_none()
     }
-    if range_held(f, s, r, shared3.find2(s, s.use_a[at])) != value || !range_has(s, r, s.use_b[at]) {
+    if range_held(f, s, r, range_find(s, s.use_a[at])) != value || !range_has(s, r, s.use_b[at]) {
         return range_none()
     }
     b: range_at(f, s, r, s.use_b[at], s.block[at])
@@ -790,7 +1239,7 @@ range_counter_step: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: In
 // chained updates, and inner-Phi joins from conditional updates (`if c { acc += 1 }`).
 range_accum_delta: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int, value: Int, used: Int, depth: Int) -> Range2 {
     if used < 0 || depth > 4 { return range_none() }
-    held: range_held(f, s, r, shared3.find2(s, used))
+    held: range_held(f, s, r, range_find(s, used))
     if held == value { return Range2{known: true, lo: 0, hi: 0, inline: true} }
     if s.val_kind[held] == .Phi {
         inner_phi: s.val_at[held]
@@ -809,10 +1258,10 @@ range_accum_delta: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int,
     op: f.op[at]
     if (op != .Add && op != .Sub) || s.use_a[at] < 0 || s.use_b[at] < 0 { return range_none() }
     if op == .Add {
-        if range_held(f, s, r, shared3.find2(s, s.use_a[at])) == value {
+        if range_held(f, s, r, range_find(s, s.use_a[at])) == value {
             return if range_has(s, r, s.use_b[at]) { range_at(f, s, r, s.use_b[at], s.block[at]) } else { range_none() }
         }
-        if range_held(f, s, r, shared3.find2(s, s.use_b[at])) == value {
+        if range_held(f, s, r, range_find(s, s.use_b[at])) == value {
             return if range_has(s, r, s.use_a[at]) { range_at(f, s, r, s.use_a[at], s.block[at]) } else { range_none() }
         }
         if range_has(s, r, s.use_b[at]) {
@@ -835,7 +1284,7 @@ range_accum_delta: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int,
     b: range_at(f, s, r, s.use_b[at], s.block[at])
     if !range_inline(b) { return range_none() }
     neg_b: range_make(0 - b.hi, 0 - b.lo)
-    if range_held(f, s, r, shared3.find2(s, s.use_a[at])) == value { return neg_b }
+    if range_held(f, s, r, range_find(s, s.use_a[at])) == value { return neg_b }
     prev: range_accum_delta(f, s, r, join, value, s.use_a[at], depth + 1)
     if prev.known && range_inline(prev) { return range_binary(.Add, prev, neg_b) }
     range_none()
@@ -849,8 +1298,10 @@ range_held: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value_in: Int) ->
     loop steps < RANGE_DEPTH && s.val_kind[value] == .Def {
         at: s.val_at[value]
         if !(f.op[at] == .Copy || f.op[at] == .Move) || s.use_a[at] < 0 { return value }
-        from: shared3.find2(s, s.use_a[at])
-        if !r.ranged[from] || r.narrow[from] || r.narrow[value] || r.unsigned[from] || r.unsigned[value] || r.exact[from] != r.exact[value] {
+        from: range_find(s, s.use_a[at])
+        vfl: r.flags[value]
+        ffl: r.flags[from]
+        if (ffl & (RF_RANGED | RF_NARROW | RF_UNSIGNED)) != RF_RANGED || (vfl & (RF_NARROW | RF_UNSIGNED)) != 0 || ((ffl & RF_EXACT) != (vfl & RF_EXACT)) {
             return value
         }
         value = from
@@ -869,21 +1320,26 @@ range_held: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value_in: Int) ->
 // inside the inline Ints carries over: there signed bits, unsigned bits and
 // the exact Int are one number.
 range_behind: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, block: Int) -> Int {
-    if s.val_kind[value] != .Def || r.narrow[value] { return -1 }
+    vfl: r.flags[value]
+    if s.val_kind[value] != .Def || (vfl & RF_NARROW) != 0 { return -1 }
     at: s.val_at[value]
-    if f.op[at] == .Copy || f.op[at] == .Move {
+    op: f.op[at]
+    if op == .Copy || op == .Move {
         if s.use_a[at] < 0 { return -1 }
-        from: shared3.find2(s, s.use_a[at])
-        return if r.ranged[from] && !r.narrow[from] && r.exact[from] == r.exact[value] { from } else { -1 }
+        from: range_find(s, s.use_a[at])
+        ffl: r.flags[from]
+        return if (ffl & (RF_RANGED | RF_NARROW)) == RF_RANGED && ((ffl & RF_EXACT) == (vfl & RF_EXACT)) { from } else { -1 }
     }
-    if f.op[at] == .CallRuntime && f.a[at] == r.from_i64 && f.c[at] == 1 && f.b[at] >= 0 && f.b[at] < s.use_args.len() && s.use_args[f.b[at]] >= 0 {
-        from: shared3.find2(s, s.use_args[f.b[at]])
-        if r.ranged[from] && !r.exact[from] && !r.narrow[from] && !r.unsigned[from] { return from }
+    if op != .CallRuntime || f.c[at] != 1 { return -1 }
+    if f.a[at] == r.from_i64 {
+        if f.b[at] < 0 || f.b[at] >= s.use_args.len() || s.use_args[f.b[at]] < 0 { return -1 }
+        from: range_find(s, s.use_args[f.b[at]])
+        if (r.flags[from] & (RF_RANGED | RF_EXACT | RF_NARROW | RF_UNSIGNED)) == RF_RANGED { return from }
         return -1
     }
-    if f.op[at] != .CallRuntime || f.a[at] != r.to_i64 || f.c[at] != 1 || s.use_args[f.b[at]] < 0 { return -1 }
-    from: shared3.find2(s, s.use_args[f.b[at]])
-    if !r.exact[from] { return -1 }
+    if f.a[at] != r.to_i64 || s.use_args[f.b[at]] < 0 { return -1 }
+    from: range_find(s, s.use_args[f.b[at]])
+    if (r.flags[from] & RF_EXACT) == 0 { return -1 }
     if block < 0 { return from }
     test: at + 2
     if test >= f.op.len() || f.op[at + 1] != .Call || (f.a[at + 1] != r.poll && f.a[at + 1] != r.turn) { return -1 }
@@ -895,82 +1351,128 @@ range_behind: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, blo
 
 // Each block entered through a decided branch: an If's arms, a BrIf's
 // fall-through; then each block's nearest deciding dominator (blocks are
-// numbered after their immediate dominators).
-range_conditions: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) {
-    loop at in 0..<f.op.len() {
-        if s.block[at] < 0 || at + 1 >= f.op.len() { skip }
+// numbered after their immediate dominators). Returns whether any live Loop
+// instruction exists in `f`.
+range_conditions: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
+    n: f.op.len()
+    ^has_loop: false
+    loop at in 0..<n {
+        if s.block[at] < 0 { skip }
         op: f.op[at]
+        if op == .Loop {
+            has_loop = true
+            skip
+        }
+        if at + 1 >= n { skip }
         if op == .If && s.use_a[at] >= 0 {
             range_decide(f, s, ^r, at + 1, s.use_a[at], true)
-            if f.b[at] >= 0 && f.b[at] + 1 < f.op.len() {
+            if f.b[at] >= 0 && f.b[at] + 1 < n {
                 range_decide(f, s, ^r, f.b[at] + 1, s.use_a[at], false)
             }
             // An If without an Else whose body never falls through (a stop
             // point): the code after its End runs only when the condition
             // failed (ir_range_decide's one-predecessor test).
-            if f.b[at] < 0 && f.c[at] + 1 < f.op.len() {
+            if f.b[at] < 0 && f.c[at] + 1 < n {
                 range_decide(f, s, ^r, f.c[at] + 1, s.use_a[at], false)
             }
-        }
-        if op == .BrIf && s.use_a[at] >= 0 { range_decide(f, s, ^r, at + 1, s.use_a[at], false) }
-    }
-    loop block in 1..<s.preds.len() {
-        if r.cond[block] >= 0 { r.up[block] = block } else if s.idom[block] >= 0 && s.idom[block] < block {
-            r.up[block] = r.up[s.idom[block]]
+        } else if op == .BrIf && s.use_a[at] >= 0 {
+            range_decide(f, s, ^r, at + 1, s.use_a[at], false)
         }
     }
+    if r.any_cond {
+        bcount: s.preds.len()
+        range_grow_neg1(^r.up, bcount)
+        r.up[0] = -1
+        loop block in 1..<bcount {
+            if r.cond_holds[block] >= 0 {
+                r.up[block] = block
+            } else if s.idom[block] >= 0 && s.idom[block] < block {
+                r.up[block] = r.up[s.idom[block]]
+            } else {
+                r.up[block] = -1
+            }
+        }
+    }
+    has_loop
 }
 
-// Block `at`'s entry decides `cond`; the values the comparison under its
-// Nots compares are tested (ir_range_narrow reads through the same Nots).
-range_decide: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, at: Int, cond: Int, holds: Bool) {
+// Block `at`'s entry decides `cond_in`; unwrap Not chains once and record only
+// integer comparisons or IntBig fast-path guards (skipping stop-poll/Bool
+// branches so domtree walks visit only relevant conditions).
+range_decide: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, at: Int, cond_in: Int, holds_in: Bool) {
     block: s.block[at]
     if block <= 0 || shared3.pred_count(s, block) != 1 {
         return
     }
-    r.cond[block] = shared3.find2(s, cond)
-    r.holds[block] = holds
-    ^test: r.cond[block]
+    ^test: range_find(s, cond_in)
+    ^holds: holds_in
     loop s.val_kind[test] == .Def {
         def: s.val_at[test]
         op: f.op[def]
         if op == .Not && s.use_a[def] >= 0 {
-            test = shared3.find2(s, s.use_a[def])
+            test = range_find(s, s.use_a[def])
+            holds = !holds
             skip
         }
-        if op == .IntBig && s.use_a[def] >= 0 { r.tested[shared3.find2(s, s.use_a[def])] = true }
+        if op == .IntBig {
+            if !holds && s.use_a[def] >= 0 {
+                arg: range_find(s, s.use_a[def])
+                if (r.flags[arg] & RF_EXACT) != 0 {
+                    r.cond_holds[block] = test << 1
+                    r.any_cond = true
+                    r.flags[arg] = r.flags[arg] | RF_TESTED
+                }
+            }
+            return
+        }
         if range_is_compare(op) && s.use_a[def] >= 0 && s.use_b[def] >= 0 {
-            loop side in 0..<2 {
-                used: if side == 0 { s.use_a[def] } else { s.use_b[def] }
-                ^held: shared3.find2(s, used)
-                ^steps: 0
-                loop held >= 0 && steps < RANGE_BEHIND {
-                    r.tested[held] = true
+            left: range_find(s, s.use_a[def])
+            right: range_find(s, s.use_b[def])
+            if left != right && ((r.flags[left] & RF_RANGED) != 0 || (r.flags[right] & RF_RANGED) != 0) {
+                r.cond_holds[block] = (test << 1) | (if holds { 1 } else { 0 })
+                r.any_cond = true
+                r.any_cmp_cond = true
+                loop side in 0..<2 {
+                    ^held: if side == 0 { left } else { right }
+                    r.flags[held] = r.flags[held] | RF_TESTED
+                    ^steps: 1
                     held = range_behind(f, s, r, held, block)
-                    steps += 1
+                    loop held >= 0 && steps < RANGE_BEHIND {
+                        r.flags[held] = r.flags[held] | RF_TESTED | RF_BEHIND_TESTED
+                        held = range_behind(f, s, r, held, block)
+                        steps += 1
+                    }
                 }
             }
         }
-        break
+        return
     }
 }
 
 // The range of value `used` read in `block`, narrowed by the decided
 // branches dominating it below the value's write: up to IR_RANGE_DEPTH of
 // them, nearest first.
+#Inline(Always)
 range_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, used: Int, block: Int) -> Range2 {
     if used < 0 { return range_top() }
-    value: shared3.find2(s, used)
-    if !r.ranged[value] || s.val_kind[value] == .Undef { return range_top() }
-    if !r.known[value] { return range_none() }
-    ^out: range_so_far(r, value)
-    if !r.tested[value] || block <= 0 { return out }
-    home: r.home[value]
+    value: range_find(s, used)
+    fl: r.flags[value]
+    if (fl & RF_RANGED) == 0 || s.val_kind[value] == .Undef { return range_top() }
+    if (fl & RF_KNOWN) == 0 { return range_none() }
+    out: Range2{known: true, lo: r.lo[value], hi: r.hi[value], inline: (fl & RF_INLINE) != 0}
+    if (fl & RF_TESTED) == 0 || block <= 0 || !r.any_cond { return out }
+    range_at_narrow(f, s, r, value, out, block)
+}
+
+priv range_at_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, initial: Range2, block: Int) -> Range2 {
+    ^out: initial
+    home: range_home(s, value)
     ^at: r.up[block]
     ^steps: 0
     loop out.known && at > 0 && steps < RANGE_DEPTH {
         if home >= 0 && shared3.dominates(s, at, home) { break }
-        out = range_narrow(f, s, r, out.lo, out.hi, out.inline, value, r.cond[at], r.holds[at], at)
+        packed: r.cond_holds[at]
+        out = range_narrow(f, s, r, out.lo, out.hi, out.inline, value, packed >> 1, (packed & 1) != 0, at)
         at = if s.idom[at] >= 0 && s.idom[at] < at { r.up[s.idom[at]] } else { -1 }
         steps += 1
     }
@@ -978,20 +1480,17 @@ range_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, used: Int, block: I
 }
 
 // [lo_in, hi_in] (the range of `value`, inline as `inline_in` says)
-// narrowed by condition `cond`, which block `block`'s entry decides, holding
-// or not; unknown when nothing is left.
+// narrowed by condition `cond` (already Not-unwrapped by `range_decide`),
+// which block `block`'s entry decides, holding or not; unknown when nothing
+// is left.
 range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_in: Int, inline_in: Bool, value: Int, cond: Int, holds: Bool, block: Int) -> Range2 {
     same: Range2{known: true, lo: lo_in, hi: hi_in, inline: inline_in}
-    if s.val_kind[cond] != .Def { return same }
     at: s.val_at[cond]
     op: f.op[at]
-    if op == .Not && s.use_a[at] >= 0 {
-        return range_narrow(f, s, r, lo_in, hi_in, inline_in, value, shared3.find2(s, s.use_a[at]), !holds, block)
-    }
     // Below a failed IntBig guard of `value`, it is inline: its bounds hold
     // as written, within the guard's width.
     if op == .IntBig {
-        if holds || s.use_a[at] < 0 || shared3.find2(s, s.use_a[at]) != value || !r.exact[value] {
+        if holds || range_find(s, s.use_a[at]) != value || (r.flags[value] & RF_EXACT) == 0 {
             return same
         }
         ^lo: lo_in
@@ -1005,11 +1504,11 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
         if lo > hi { return range_none() }
         return Range2{known: true, lo: lo, hi: hi, inline: true}
     }
-    if !range_is_compare(op) || s.use_a[at] < 0 || s.use_b[at] < 0 { return same }
-    left: shared3.find2(s, s.use_a[at])
-    right: shared3.find2(s, s.use_b[at])
-    if left == right { return same }
+    if !range_is_compare(op) { return same }
+    left: range_find(s, s.use_a[at])
+    right: range_find(s, s.use_b[at])
     if left != value && right != value {
+        if (r.flags[value] & RF_BEHIND_TESTED) == 0 { return same }
         // A compared value that holds `value`'s number (a list index checked
         // as a word): bounds that keep it an inline Int are `value`'s too.
         loop side in 0..<2 {
@@ -1030,15 +1529,16 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
         return same
     }
     other: if left == value { right } else { left }
-    if !r.ranged[other] || !r.known[other] || s.val_kind[other] == .Undef { return same }
+    ofl: r.flags[other]
+    if (ofl & (RF_RANGED | RF_KNOWN)) != (RF_RANGED | RF_KNOWN) || s.val_kind[other] == .Undef { return same }
     // value `rel` other.
     ^rel: if left == value { op.copy() } else { range_swap(op) }
     if !holds { rel = range_negate(rel) }
     // An unsigned order is the signed one on nonnegative operands only; but
     // a word at or below a nonnegative one in it is nonnegative itself.
-    unsigned: r.unsigned[value] || r.unsigned[other]
-    ^peer: range_so_far(r, other)
-    if r.tested[other] && (!range_has_lo(peer) || !range_has_hi(peer)) && block > 0 && s.idom[block] > 0 {
+    unsigned: ((r.flags[value] | ofl) & RF_UNSIGNED) != 0
+    ^peer: Range2{known: true, lo: r.lo[other], hi: r.hi[other], inline: (ofl & RF_INLINE) != 0}
+    if (ofl & RF_TESTED) != 0 && (!range_has_lo(peer) || !range_has_hi(peer)) && block > 0 && s.idom[block] > 0 {
         peer = range_peer_at(f, s, r, other, peer, s.idom[block])
         if !peer.known { return same }
     }
@@ -1104,21 +1604,19 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
 // length loads, whose ranges never change after round 0).
 range_peer_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, other: Int, base: Range2, start_block: Int) -> Range2 {
     ^out: base
-    home: r.home[other]
+    home: range_home(s, other)
+    ofl: r.flags[other]
     ^at: r.up[start_block]
     ^steps: 0
     loop out.known && at > 0 && steps < RANGE_DEPTH {
         if home >= 0 && shared3.dominates(s, at, home) { break }
-        ^cond: r.cond[at]
-        ^holds: r.holds[at]
-        loop cond >= 0 && s.val_kind[cond] == .Def && f.op[s.val_at[cond]] == .Not && s.use_a[s.val_at[cond]] >= 0 {
-            cond = shared3.find2(s, s.use_a[s.val_at[cond]])
-            holds = !holds
-        }
-        if cond >= 0 && s.val_kind[cond] == .Def {
-            cat: s.val_at[cond]
-            cop: f.op[cat]
-            if cop == .IntBig && !holds && r.exact[other] && s.use_a[cat] >= 0 && shared3.find2(s, s.use_a[cat]) == other {
+        packed: r.cond_holds[at]
+        cond: packed >> 1
+        holds: (packed & 1) != 0
+        cat: s.val_at[cond]
+        cop: f.op[cat]
+        if cop == .IntBig {
+            if !holds && (ofl & RF_EXACT) != 0 && range_find(s, s.use_a[cat]) == other {
                 ^lo: out.lo
                 ^hi: out.hi
                 if f.b[cat] < shared3.INT_INLINE_BITS {
@@ -1128,72 +1626,73 @@ range_peer_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, other: Int, ba
                     if hi > whi { hi = whi }
                 }
                 out = if lo > hi { range_none() } else { Range2{known: true, lo: lo, hi: hi, inline: true} }
-            } else if range_is_compare(cop) && s.use_a[cat] >= 0 && s.use_b[cat] >= 0 {
-                l: shared3.find2(s, s.use_a[cat])
-                rr: shared3.find2(s, s.use_b[cat])
-                if l == other || rr == other {
-                    rhs: if l == other { rr } else { l }
-                    fixed: rhs != other && s.val_kind[rhs] == .Def && (f.op[s.val_at[rhs]] == .Const || r.length_hi[rhs] > 0)
-                    if fixed && r.ranged[rhs] && r.known[rhs] {
-                        ^rel: if l == other { cop.copy() } else { range_swap(cop) }
-                        if !holds { rel = range_negate(rel) }
-                        uns: r.unsigned[other] || r.unsigned[rhs]
-                        if !uns || r.lo[rhs] >= 0 {
-                            below: uns && out.lo < 0
-                            if !below || rel == .Lt || rel == .Le || rel == .Eq {
-                                rhs_r: range_so_far(r, rhs)
-                                r_lo: range_has_lo(rhs_r)
-                                r_hi: range_has_hi(rhs_r)
-                                ^lo: if below { 0 } else { out.lo }
-                                ^hi: out.hi
-                                ^has_lo: below || range_has_lo(out)
-                                ^has_hi: range_has_hi(out)
-                                if rel == {
-                                    .Lt -> {
-                                        if r_hi && range_finite(rhs_r.hi - 1) && rhs_r.hi - 1 <= hi {
-                                            hi = rhs_r.hi - 1
-                                            has_hi = true
-                                        }
+            }
+        } else if range_is_compare(cop) {
+            l: range_find(s, s.use_a[cat])
+            rr: range_find(s, s.use_b[cat])
+            if l == other || rr == other {
+                rhs: if l == other { rr } else { l }
+                rfl: r.flags[rhs]
+                fixed: rhs != other && s.val_kind[rhs] == .Def && (f.op[s.val_at[rhs]] == .Const || (rfl & (RF_LEN_MEM | RF_LEN_UNIT)) != 0)
+                if fixed && (rfl & (RF_RANGED | RF_KNOWN)) == (RF_RANGED | RF_KNOWN) {
+                    ^rel: if l == other { cop.copy() } else { range_swap(cop) }
+                    if !holds { rel = range_negate(rel) }
+                    uns: ((ofl | rfl) & RF_UNSIGNED) != 0
+                    if !uns || r.lo[rhs] >= 0 {
+                        below: uns && out.lo < 0
+                        if !below || rel == .Lt || rel == .Le || rel == .Eq {
+                            rhs_r: Range2{known: true, lo: r.lo[rhs], hi: r.hi[rhs], inline: (rfl & RF_INLINE) != 0}
+                            r_lo: range_has_lo(rhs_r)
+                            r_hi: range_has_hi(rhs_r)
+                            ^lo: if below { 0 } else { out.lo }
+                            ^hi: out.hi
+                            ^has_lo: below || range_has_lo(out)
+                            ^has_hi: range_has_hi(out)
+                            if rel == {
+                                .Lt -> {
+                                    if r_hi && range_finite(rhs_r.hi - 1) && rhs_r.hi - 1 <= hi {
+                                        hi = rhs_r.hi - 1
+                                        has_hi = true
                                     }
-                                    .Le -> {
-                                        if r_hi && rhs_r.hi <= hi {
-                                            hi = rhs_r.hi
-                                            has_hi = true
-                                        }
-                                    }
-                                    .Gt -> {
-                                        if r_lo && range_finite(rhs_r.lo + 1) && rhs_r.lo + 1 >= lo {
-                                            lo = rhs_r.lo + 1
-                                            has_lo = true
-                                        }
-                                    }
-                                    .Ge -> {
-                                        if r_lo && rhs_r.lo >= lo {
-                                            lo = rhs_r.lo
-                                            has_lo = true
-                                        }
-                                    }
-                                    .Eq -> {
-                                        if r_hi && rhs_r.hi <= hi {
-                                            hi = rhs_r.hi
-                                            has_hi = true
-                                        }
-                                        if r_lo && rhs_r.lo >= lo {
-                                            lo = rhs_r.lo
-                                            has_lo = true
-                                        }
-                                    }
-                                    .Ne -> {
-                                        if r_lo && r_hi && rhs_r.lo == rhs_r.hi {
-                                            c: rhs_r.lo
-                                            if has_lo && lo == c && range_finite(c + 1) { lo = c + 1 }
-                                            if has_hi && hi == c && range_finite(c - 1) { hi = c - 1 }
-                                        }
-                                    }
-                                    .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
                                 }
-                                out = if lo > hi { range_none() } else { range_bounds(lo, hi, has_lo, has_hi) }
+                                .Le -> {
+                                    if r_hi && rhs_r.hi <= hi {
+                                        hi = rhs_r.hi
+                                        has_hi = true
+                                    }
+                                }
+                                .Gt -> {
+                                    if r_lo && range_finite(rhs_r.lo + 1) && rhs_r.lo + 1 >= lo {
+                                        lo = rhs_r.lo + 1
+                                        has_lo = true
+                                    }
+                                }
+                                .Ge -> {
+                                    if r_lo && rhs_r.lo >= lo {
+                                        lo = rhs_r.lo
+                                        has_lo = true
+                                    }
+                                }
+                                .Eq -> {
+                                    if r_hi && rhs_r.hi <= hi {
+                                        hi = rhs_r.hi
+                                        has_hi = true
+                                    }
+                                    if r_lo && rhs_r.lo >= lo {
+                                        lo = rhs_r.lo
+                                        has_lo = true
+                                    }
+                                }
+                                .Ne -> {
+                                    if r_lo && r_hi && rhs_r.lo == rhs_r.hi {
+                                        c: rhs_r.lo
+                                        if has_lo && lo == c && range_finite(c + 1) { lo = c + 1 }
+                                        if has_hi && hi == c && range_finite(c - 1) { hi = c - 1 }
+                                    }
+                                }
+                                .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
                             }
+                            out = if lo > hi { range_none() } else { range_bounds(lo, hi, has_lo, has_hi) }
                         }
                     }
                 }
@@ -1232,10 +1731,11 @@ range_negate: fn(op: shared3.Op2) -> shared3.Op2 {
 // stops at its width, and a copy into it from a wider value truncates).
 range_eval: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> Range2 {
     kind: s.val_kind[value]
+    fl: r.flags[value]
     // Arithmetic on a narrow word may wrap at its own width. Range only
     // writes for which the destination check can preserve the value.
     ^written: range_top()
-    if !r.narrow[value] || kind == .Phi {
+    if (fl & RF_NARROW) == 0 || kind == .Phi {
         written = range_write(m, f, s, r, value)
     } else if kind == .Def {
         op: f.op[s.val_at[value]]
@@ -1244,7 +1744,7 @@ range_eval: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Ranges
         }
     }
     got: range_for_value(r, value, written)
-    if r.seeded[value] { return range_intersect(got, range_seed(r, value)) }
+    if (fl & RF_SEEDED) != 0 { return range_intersect(got, range_seed(r, value)) }
     got
 }
 
@@ -1252,7 +1752,10 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
     kind: s.val_kind[value]
     if kind == .Phi { return range_phi(f, s, r, s.val_at[value]) }
     if kind != .Def { return range_top() }
-    if r.length_hi[value] > 0 { return range_make(0, r.length_hi[value]) }
+    fl: r.flags[value]
+    if (fl & (RF_LEN_MEM | RF_LEN_UNIT)) != 0 {
+        return range_make(0, if (fl & RF_LEN_UNIT) != 0 { shared3.RANGE_HIGH - 1 } else { RANGE_LENGTH_MAX })
+    }
     at: s.val_at[value]
     block: s.block[at]
     op: f.op[at]
@@ -1267,7 +1770,7 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
                 }
                 return range_top()
             }
-            source: shared3.find2(s, s.use_a[at])
+            source: range_find(s, s.use_a[at])
             a: range_for_value(r, source, range_at(f, s, r, source, block))
             range_for_value(r, value, a, source)
         }
@@ -1287,8 +1790,8 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
             if !a.known || !b.known { return range_none() }
             if op == .BitAnd { return range_mask(a, b) }
             division: op == .FloorDiv || op == .Div || op == .Mod || op == .Rem
-            if division && r.unsigned[value] && !range_nonnegative(a) { return range_top() }
-            range_binary(op, a, b, r.exact[value])
+            if division && (fl & RF_UNSIGNED) != 0 && !range_nonnegative(a) { return range_top() }
+            range_binary(op, a, b, (fl & RF_EXACT) != 0)
         }
         .BitOr | .BitXor | .Shl | .Shr -> {
             if !range_has(s, r, s.use_a[at]) || !range_has(s, r, s.use_b[at]) {
@@ -1298,7 +1801,7 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
             b: range_at(f, s, r, s.use_b[at], block)
             if !a.known || !b.known { return range_none() }
             if op == .BitOr || op == .BitXor { return range_bits(op, a, b) }
-            range_shift(op, a, b, r.unsigned[value])
+            range_shift(op, a, b, (fl & RF_UNSIGNED) != 0)
         }
         .CallRuntime -> {
             callee: f.a[at]
@@ -1306,17 +1809,18 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
                 used: s.use_args[f.b[at]]
                 if callee == r.from_i64 && f.c[at] == 1 {
                     if !range_has(s, r, used) { return range_top() }
-                    arg: shared3.find2(s, used)
-                    if r.exact[arg] { return range_top() }
+                    arg: range_find(s, used)
+                    afl: r.flags[arg]
+                    if (afl & RF_EXACT) != 0 { return range_top() }
                     a: range_for_value(r, arg, range_at(f, s, r, arg, block))
                     if !a.known { return a }
-                    if range_inline(a) && (!r.unsigned[arg] || a.lo >= 0) { return range_make(a.lo, a.hi) }
+                    if range_inline(a) && ((afl & RF_UNSIGNED) == 0 || a.lo >= 0) { return range_make(a.lo, a.hi) }
                     return range_top()
                 }
                 if (callee == r.clone && f.c[at] == 1) || (callee == r.to_i64 && f.c[at] == 1) || (callee == r.native && f.c[at] == 4) {
                     if !range_has(s, r, used) { return range_top() }
-                    arg: shared3.find2(s, used)
-                    if !r.exact[arg] { return range_top() }
+                    arg: range_find(s, used)
+                    if (r.flags[arg] & RF_EXACT) == 0 { return range_top() }
                     a: range_at(f, s, r, arg, block)
                     if !a.known { return a }
                     if callee == r.clone { return a }
@@ -1325,8 +1829,8 @@ range_write: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, r: Range
                 }
                 if callee == r.fixed && f.c[at] == 5 && f.b[at] + 1 < s.use_args.len() {
                     if !range_has(s, r, used) { return range_top() }
-                    arg: shared3.find2(s, used)
-                    if !r.exact[arg] { return range_top() }
+                    arg: range_find(s, used)
+                    if (r.flags[arg] & RF_EXACT) == 0 { return range_top() }
                     a: range_at(f, s, r, arg, block)
                     if !a.known { return a }
                     bounds: range_fixed_kind(f, s, s.use_args[f.b[at] + 1])
@@ -1700,200 +2204,227 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
     turn: r.turn
     ^rewritten: 0
     // Per value, the first load of the same read-only parameter word (-1:
-    // none), built at the first comparison the ranges leave open.
-    ^loads: [Int]{}
+    // none), built lazily only at the first open comparison dominated by a
+    // deciding condition.
+    ^loads: foundation.compiler_take_rows<Int>(^s.rng_loads)
+    ^loads_built: false
     loop at in 0..<f.op.len() {
         block: s.block[at]
         if block < 0 { skip }
         op: f.op[at]
-        if op == .Drop && range_has(s, r, s.use_a[at]) && r.exact[shared3.find2(s, s.use_a[at])] && range_inline(range_at(f, s, r, s.use_a[at], block)) {
-            f.op[at] = .Nop
-            f.a[at] = -1
-            s.use_a[at] = -1
-            rewritten += 1
-            skip
-        }
-        if op == .IntBig && f.dst[at] >= 0 && range_has(s, r, s.use_a[at]) && r.exact[shared3.find2(s, s.use_a[at])] && range_within(range_at(f, s, r, s.use_a[at], block), f.b[at]) {
-            f.op[at] = .Const
-            f.a[at] = 0
-            f.b[at] = -1
-            s.use_a[at] = -1
-            rewritten += 1
-            skip
-        }
-        if op == .Copy && range_has(s, r, s.use_a[at]) && r.exact[shared3.find2(s, s.use_a[at])] && f.dst[at] >= 0 && f.slot_type[f.dst[at]] == f.slot_type[f.a[at]] && range_inline(range_at(f, s, r, s.use_a[at], block)) {
-            f.op[at] = .Move
-            rewritten += 1
-            skip
-        }
-        if (op == .Add || op == .Sub || op == .Mul) && f.c[at] != shared3.OVERFLOW_WRAP && f.c[at] >= shared3.OVERFLOW_TRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
-            left: shared3.find2(s, s.use_a[at])
-            right: shared3.find2(s, s.use_b[at])
-            if r.exact[left] != r.exact[right] { skip }
-            a: range_at(f, s, r, left, block)
-            b: range_at(f, s, r, right, block)
-            if !r.exact[left] && range_steps_inside(f, s, r, op, left, right, a, b, block) {
-                f.c[at] = shared3.OVERFLOW_WRAP
-                rewritten += 1
-                range_drop_point(^f, trap, at + 1)
-                skip
-            }
-            result: range_binary(op, a, b)
-            if !range_inline(a) || !range_inline(b) {
-                // One exact operand proven inline: its test goes.
-                if r.exact[left] && f.c[at] == shared3.OVERFLOW_TRAP && (range_inline(a) || range_inline(b)) {
-                    f.c[at] = if range_inline(a) { shared3.OVERFLOW_LEFT } else { shared3.OVERFLOW_RIGHT }
+        if op == {
+            .Drop -> {
+                if range_has(s, r, s.use_a[at]) && (r.flags[range_find(s, s.use_a[at])] & RF_EXACT) != 0 && range_inline(range_at(f, s, r, s.use_a[at], block)) {
+                    f.op[at] = .Nop
+                    f.a[at] = -1
+                    s.use_a[at] = -1
                     rewritten += 1
                 }
-                skip
             }
-            if !range_inline(result) {
-                if r.exact[left] && f.c[at] != shared3.OVERFLOW_OPERANDS {
-                    f.c[at] = shared3.OVERFLOW_OPERANDS
+            .IntBig -> {
+                if f.dst[at] >= 0 && range_has(s, r, s.use_a[at]) && (r.flags[range_find(s, s.use_a[at])] & RF_EXACT) != 0 && range_within(range_at(f, s, r, s.use_a[at], block), f.b[at]) {
+                    f.op[at] = .Const
+                    f.a[at] = 0
+                    f.b[at] = -1
+                    s.use_a[at] = -1
                     rewritten += 1
                 }
-                skip
             }
-            if !r.exact[left] && !range_word_fits(r, left, a, b, result) { skip }
-            f.c[at] = shared3.OVERFLOW_WRAP
-            rewritten += 1
-            range_drop_point(^f, trap, at + 1)
-            skip
-        }
-        if (op == .Div || op == .Rem || op == .FloorDiv || op == .Mod) && f.c[at] == shared3.OVERFLOW_TRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
-            left: shared3.find2(s, s.use_a[at])
-            right: shared3.find2(s, s.use_b[at])
-            if r.exact[left] != r.exact[right] { skip }
-            a: range_at(f, s, r, left, block)
-            b: range_at(f, s, r, right, block)
-            // A nonnegative dividend's floored quotient and remainder by a
-            // positive divisor are its truncated ones, big or not, word or
-            // not. By a constant 2^k the floored ones stay: a shift and a
-            // mask, where the truncated ones of a signed word adjust for a
-            // negative dividend (X64Select ir_x64_power_division).
-            truncates: range_nonnegative(a) && range_positive(b) && !(range_inline(b) && b.lo == b.hi && b.lo & b.lo - 1 == 0)
-            if truncates && op == .FloorDiv { f.op[at] = .Div }
-            if truncates && op == .Mod { f.op[at] = .Rem }
-            if f.op[at] != op { rewritten += 1 }
-            // An Int by a positive divisor: nothing stops, and the result is
-            // no larger than the dividend. (A word division keeps its
-            // divisor checks: X64Select skips them for an Int only.)
-            if !r.exact[left] || !range_inline(a) || !range_inline(b) || b.lo <= 0 { skip }
-            nonneg: a.known && a.lo >= 0 && (f.op[at] == .Div || f.op[at] == .Rem)
-            f.c[at] = if nonneg { shared3.OVERFLOW_NONNEG } else { shared3.OVERFLOW_WRAP }
-            rewritten += 1
-            range_drop_point(^f, trap, at + 1)
-            skip
-        }
-        if (op == .BitAnd || op == .BitOr || op == .BitXor) && f.c[at] != shared3.OVERFLOW_WRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
-            left: shared3.find2(s, s.use_a[at])
-            right: shared3.find2(s, s.use_b[at])
-            if !r.exact[left] || !r.exact[right] { skip }
-            if !range_inline(range_at(f, s, r, left, block)) || !range_inline(range_at(f, s, r, right, block)) {
-                skip
+            .Copy -> {
+                if range_has(s, r, s.use_a[at]) && (r.flags[range_find(s, s.use_a[at])] & RF_EXACT) != 0 && f.dst[at] >= 0 && f.slot_type[f.dst[at]] == f.slot_type[f.a[at]] && range_inline(range_at(f, s, r, s.use_a[at], block)) {
+                    f.op[at] = .Move
+                    rewritten += 1
+                }
             }
-            f.c[at] = shared3.OVERFLOW_WRAP
-            rewritten += 1
-            skip
-        }
-        if (op == .Shl || op == .Shr) && f.c[at] == shared3.OVERFLOW_TRAP && range_has(s, r, s.use_b[at]) {
-            shifted_row: f.slot_type[f.a[at]]
-            if m.types[shifted_row].kind != .Word { skip }
-            shifted_bits: m.types[shifted_row].bits
-            width: if shifted_bits > 0 && shifted_bits < 64 { shifted_bits } else { 64 }
-            count: range_at(f, s, r, shared3.find2(s, s.use_b[at]), block)
-            if !range_inline(count) || count.lo < 0 || count.hi >= width { skip }
-            f.c[at] = shared3.OVERFLOW_WRAP
-            rewritten += 1
-            range_drop_point(^f, trap, at + 1)
-            skip
-        }
-        if range_is_compare(op) && f.dst[at] >= 0 && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
-            left: shared3.find2(s, s.use_a[at])
-            right: shared3.find2(s, s.use_b[at])
-            a: range_at(f, s, r, left, block)
-            b: range_at(f, s, r, right, block)
-            unsigned: r.unsigned[left] || r.unsigned[right]
-            ranged: range_inline(a) && range_inline(b) && !(unsigned && (a.lo < 0 || b.lo < 0))
-            ^decided: range_settled(op, a, b, r.exact[left] && r.exact[right], unsigned)
-            if decided < 0 {
-                if loads.len() == 0 { loads = range_loads(m, f, s) }
-                decided = range_implied(f, s, r, loads, to_i64, op, left, right, block, chain)
+            .Add | .Sub | .Mul -> {
+                if f.c[at] != shared3.OVERFLOW_WRAP && f.c[at] >= shared3.OVERFLOW_TRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
+                    left: range_find(s, s.use_a[at])
+                    right: range_find(s, s.use_b[at])
+                    left_exact: (r.flags[left] & RF_EXACT) != 0
+                    if left_exact != ((r.flags[right] & RF_EXACT) != 0) { skip }
+                    a: range_at(f, s, r, left, block)
+                    b: range_at(f, s, r, right, block)
+                    if !left_exact && range_steps_inside(f, s, r, op, left, right, a, b, block) {
+                        f.c[at] = shared3.OVERFLOW_WRAP
+                        rewritten += 1
+                        range_drop_point(^f, trap, at + 1)
+                        skip
+                    }
+                    result: range_binary(op, a, b)
+                    if !range_inline(a) || !range_inline(b) {
+                        // One exact operand proven inline: its test goes.
+                        if left_exact && f.c[at] == shared3.OVERFLOW_TRAP && (range_inline(a) || range_inline(b)) {
+                            f.c[at] = if range_inline(a) { shared3.OVERFLOW_LEFT } else { shared3.OVERFLOW_RIGHT }
+                            rewritten += 1
+                        }
+                        skip
+                    }
+                    if !range_inline(result) {
+                        if left_exact && f.c[at] != shared3.OVERFLOW_OPERANDS {
+                            f.c[at] = shared3.OVERFLOW_OPERANDS
+                            rewritten += 1
+                        }
+                        skip
+                    }
+                    if !left_exact && !range_word_fits(r, left, a, b, result) { skip }
+                    f.c[at] = shared3.OVERFLOW_WRAP
+                    rewritten += 1
+                    range_drop_point(^f, trap, at + 1)
+                }
             }
-            if decided >= 0 {
-                f.op[at] = .Const
-                f.a[at] = decided
-                f.b[at] = -1
-                f.c[at] = -1
-                s.use_a[at] = -1
-                s.use_b[at] = -1
-                rewritten += 1
-                skip
+            .Div | .Rem | .FloorDiv | .Mod -> {
+                if f.c[at] == shared3.OVERFLOW_TRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
+                    left: range_find(s, s.use_a[at])
+                    right: range_find(s, s.use_b[at])
+                    left_exact: (r.flags[left] & RF_EXACT) != 0
+                    if left_exact != ((r.flags[right] & RF_EXACT) != 0) { skip }
+                    a: range_at(f, s, r, left, block)
+                    b: range_at(f, s, r, right, block)
+                    // A nonnegative dividend's floored quotient and remainder by a
+                    // positive divisor are its truncated ones, big or not, word or
+                    // not. By a constant 2^k the floored ones stay: a shift and a
+                    // mask, where the truncated ones of a signed word adjust for a
+                    // negative dividend (X64Select ir_x64_power_division).
+                    truncates: range_nonnegative(a) && range_positive(b) && !(range_inline(b) && b.lo == b.hi && b.lo & b.lo - 1 == 0)
+                    if truncates && op == .FloorDiv { f.op[at] = .Div }
+                    if truncates && op == .Mod { f.op[at] = .Rem }
+                    if f.op[at] != op { rewritten += 1 }
+                    // An Int by a positive divisor: nothing stops, and the result is
+                    // no larger than the dividend. (A word division keeps its
+                    // divisor checks: X64Select skips them for an Int only.)
+                    if !left_exact || !range_inline(a) || !range_inline(b) || b.lo <= 0 { skip }
+                    nonneg: a.known && a.lo >= 0 && (f.op[at] == .Div || f.op[at] == .Rem)
+                    f.c[at] = if nonneg { shared3.OVERFLOW_NONNEG } else { shared3.OVERFLOW_WRAP }
+                    rewritten += 1
+                    range_drop_point(^f, trap, at + 1)
+                }
             }
-            if ranged && r.exact[left] && r.exact[right] && f.c[at] != shared3.OVERFLOW_WRAP {
-                f.c[at] = shared3.OVERFLOW_WRAP
-                rewritten += 1
+            .BitAnd | .BitOr | .BitXor -> {
+                if f.c[at] != shared3.OVERFLOW_WRAP && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
+                    left: range_find(s, s.use_a[at])
+                    right: range_find(s, s.use_b[at])
+                    if (r.flags[left] & RF_EXACT) == 0 || (r.flags[right] & RF_EXACT) == 0 { skip }
+                    if !range_inline(range_at(f, s, r, left, block)) || !range_inline(range_at(f, s, r, right, block)) {
+                        skip
+                    }
+                    f.c[at] = shared3.OVERFLOW_WRAP
+                    rewritten += 1
+                }
             }
-            skip
-        }
-        if op == .CallRuntime && f.dst[at] >= 0 && ((f.c[at] == 1 && (f.a[at] == to_i64 || f.a[at] == clone)) || (f.c[at] == 4 && f.a[at] == native)) {
-            used: s.use_args[f.b[at]]
-            native_call: f.a[at] == native
-            if !range_has(s, r, used) || !r.exact[shared3.find2(s, used)] || !range_inline(range_at(f, s, r, used, block)) {
-                skip
+            .Shl | .Shr -> {
+                if f.c[at] == shared3.OVERFLOW_TRAP && range_has(s, r, s.use_b[at]) {
+                    shifted_row: f.slot_type[f.a[at]]
+                    if m.types[shifted_row].kind != .Word { skip }
+                    shifted_bits: m.types[shifted_row].bits
+                    width: if shifted_bits > 0 && shifted_bits < 64 { shifted_bits } else { 64 }
+                    count: range_at(f, s, r, range_find(s, s.use_b[at]), block)
+                    if !range_inline(count) || count.lo < 0 || count.hi >= width { skip }
+                    f.c[at] = shared3.OVERFLOW_WRAP
+                    rewritten += 1
+                    range_drop_point(^f, trap, at + 1)
+                }
             }
-            f.op[at] = .Move
-            f.a[at] = f.args[f.b[at]]
-            f.b[at] = -1
-            f.c[at] = -1
-            s.use_a[at] = used
-            rewritten += 1
-            // A native index call that is gone delivers no stop either; nor
-            // does a conversion or a clone, whose poll goes when it checks no
-            // call before them. No range is wider for those points (their
-            // edges join nothing), so they ask for no second round
-            // (Opt.jet ir_opt_ssa_facts_with).
-            if native_call { range_drop_point(^f, poll, at + 1) } else if at + 1 < f.op.len() && f.op[at + 1] == .Call && f.a[at + 1] == poll && !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at + 1) {
-                range_drop_point(^f, poll, at + 1)
-                if f.op[at + 1] == .Nop { s.points_gone += 1 }
+            .Lt | .Le | .Gt | .Ge | .Eq | .Ne -> {
+                if f.dst[at] >= 0 && range_has(s, r, s.use_a[at]) && range_has(s, r, s.use_b[at]) {
+                    left: range_find(s, s.use_a[at])
+                    right: range_find(s, s.use_b[at])
+                    a: range_at(f, s, r, left, block)
+                    b: range_at(f, s, r, right, block)
+                    lfl: r.flags[left]
+                    rfl: r.flags[right]
+                    unsigned: ((lfl | rfl) & RF_UNSIGNED) != 0
+                    both_exact: ((lfl & rfl) & RF_EXACT) != 0
+                    ranged: range_inline(a) && range_inline(b) && !(unsigned && (a.lo < 0 || b.lo < 0))
+                    ^decided: range_settled(op, a, b, both_exact, unsigned)
+                    if decided < 0 && block > 0 && r.any_cmp_cond && r.up[block] > 0 {
+                        if !loads_built {
+                            range_loads_into(m, f, ^s, ^loads)
+                            loads_built = true
+                        }
+                        decided = range_implied(f, s, r, loads, to_i64, op, left, right, block, chain)
+                    }
+                    if decided >= 0 {
+                        f.op[at] = .Const
+                        f.a[at] = decided
+                        f.b[at] = -1
+                        f.c[at] = -1
+                        s.use_a[at] = -1
+                        s.use_b[at] = -1
+                        rewritten += 1
+                        skip
+                    }
+                    if ranged && both_exact && f.c[at] != shared3.OVERFLOW_WRAP {
+                        f.c[at] = shared3.OVERFLOW_WRAP
+                        rewritten += 1
+                    }
+                }
             }
-            skip
-        }
-        if op == .CallRuntime && f.dst[at] >= 0 && f.c[at] == 1 && f.a[at] == from_i64 && m.types[f.slot_type[f.dst[at]]].kind == .Int {
-            used: s.use_args[f.b[at]]
-            if !range_has(s, r, used) { skip }
-            arg: shared3.find2(s, used)
-            if r.exact[arg] { skip }
-            a: range_for_value(r, arg, range_at(f, s, r, arg, block))
-            if !range_inline(a) || (r.unsigned[arg] && a.lo < 0) { skip }
-            f.op[at] = .Move
-            f.a[at] = f.args[f.b[at]]
-            f.b[at] = -1
-            f.c[at] = -1
-            s.use_a[at] = used
-            rewritten += 1
-            if at + 1 < f.op.len() && f.op[at + 1] == .Call && f.a[at + 1] == poll && !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at + 1) {
-                range_drop_point(^f, poll, at + 1)
-                if f.op[at + 1] == .Nop { s.points_gone += 1 }
+            .CallRuntime -> {
+                if f.dst[at] < 0 { skip }
+                callee: f.a[at]
+                if (f.c[at] == 1 && (callee == to_i64 || callee == clone)) || (f.c[at] == 4 && callee == native) {
+                    used: s.use_args[f.b[at]]
+                    native_call: callee == native
+                    if !range_has(s, r, used) || (r.flags[range_find(s, used)] & RF_EXACT) == 0 || !range_inline(range_at(f, s, r, used, block)) {
+                        skip
+                    }
+                    f.op[at] = .Move
+                    f.a[at] = f.args[f.b[at]]
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    s.use_a[at] = used
+                    rewritten += 1
+                    // A native index call that is gone delivers no stop either; nor
+                    // does a conversion or a clone, whose poll goes when it checks no
+                    // call before them. No range is wider for those points (their
+                    // edges join nothing), so they ask for no second round
+                    // (Opt.jet ir_opt_ssa_facts_with).
+                    if native_call { range_drop_point(^f, poll, at + 1) } else if at + 1 < f.op.len() && f.op[at + 1] == .Call && f.a[at + 1] == poll && !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at + 1) {
+                        range_drop_point(^f, poll, at + 1)
+                        if f.op[at + 1] == .Nop { s.points_gone += 1 }
+                    }
+                    skip
+                }
+                if f.c[at] == 1 && callee == from_i64 && m.types[f.slot_type[f.dst[at]]].kind == .Int {
+                    used: s.use_args[f.b[at]]
+                    if !range_has(s, r, used) { skip }
+                    arg: range_find(s, used)
+                    afl: r.flags[arg]
+                    if (afl & RF_EXACT) != 0 { skip }
+                    a: range_for_value(r, arg, range_at(f, s, r, arg, block))
+                    if !range_inline(a) || ((afl & RF_UNSIGNED) != 0 && a.lo < 0) { skip }
+                    f.op[at] = .Move
+                    f.a[at] = f.args[f.b[at]]
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    s.use_a[at] = used
+                    rewritten += 1
+                    if at + 1 < f.op.len() && f.op[at + 1] == .Call && f.a[at + 1] == poll && !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at + 1) {
+                        range_drop_point(^f, poll, at + 1)
+                        if f.op[at + 1] == .Nop { s.points_gone += 1 }
+                    }
+                    skip
+                }
+                if callee == fixed && f.c[at] == 5 {
+                    used: s.use_args[f.b[at]]
+                    if !range_has(s, r, used) || (r.flags[range_find(s, used)] & RF_EXACT) == 0 { skip }
+                    a: range_at(f, s, r, used, block)
+                    bounds: range_fixed_kind(f, s, s.use_args[f.b[at] + 1])
+                    if !range_inline(a) || !bounds.known || a.lo < bounds.lo || a.hi > bounds.hi { skip }
+                    f.op[at] = .Move
+                    f.a[at] = f.args[f.b[at]]
+                    f.b[at] = -1
+                    f.c[at] = -1
+                    s.use_a[at] = used
+                    rewritten += 1
+                    // The call is gone, and with it the stop it could deliver.
+                    range_drop_point(^f, poll, at + 1)
+                }
             }
-            skip
-        }
-        if op == .CallRuntime && f.a[at] == fixed && f.c[at] == 5 && f.dst[at] >= 0 {
-            used: s.use_args[f.b[at]]
-            if !range_has(s, r, used) || !r.exact[shared3.find2(s, used)] { skip }
-            a: range_at(f, s, r, used, block)
-            bounds: range_fixed_kind(f, s, s.use_args[f.b[at] + 1])
-            if !range_inline(a) || !bounds.known || a.lo < bounds.lo || a.hi > bounds.hi { skip }
-            f.op[at] = .Move
-            f.a[at] = f.args[f.b[at]]
-            f.b[at] = -1
-            f.c[at] = -1
-            s.use_a[at] = used
-            rewritten += 1
-            // The call is gone, and with it the stop it could deliver.
-            range_drop_point(^f, poll, at + 1)
+            .Nop | .Const | .ConstText | .ConstBigInt | .Move | .DropList | .Close | .Neg | .Not | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .StreamStore -> {}
         }
     }
+    s.rng_loads = ^^loads
     rewritten
 }
 
@@ -1902,8 +2433,9 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
 // the 64-bit overflow nor a narrow word's range check can fire. An
 // unsigned word is read through its ranges only when nothing is negative.
 range_word_fits: fn(r: Ranges, left: Int, a: Range2, b: Range2, result: Range2) -> Bool {
-    if result.lo < r.cap_lo[left] || result.hi > r.cap_hi[left] { return false }
-    !r.unsigned[left] || (a.lo >= 0 && b.lo >= 0 && result.lo >= 0)
+    fl: r.flags[left]
+    if result.lo < range_cap_lo(fl) || result.hi > range_cap_hi(fl) { return false }
+    (fl & RF_UNSIGNED) == 0 || (a.lo >= 0 && b.lo >= 0 && result.lo >= 0)
 }
 
 // Whether word Add or Sub `left op right` (ranges `a` and `b` in `block`)
@@ -1925,35 +2457,28 @@ range_steps_inside: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, op: share
 // Whether a decided branch dominating `block` (ir_range_implied's walk)
 // gives `value rel y` (`rel` Lt or Gt) for some y of `value`'s type.
 range_strictly: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, rel: shared3.Op2, block: Int) -> Bool {
-    if block <= 0 { return false }
+    if block <= 0 || !r.any_cmp_cond || (r.flags[value] & RF_TESTED) == 0 { return false }
     ^at: r.up[block]
     ^steps: 0
     loop at > 0 && steps < RANGE_DEPTH {
-        if range_strictly_by(f, s, value, rel, r.cond[at], r.holds[at]) { return true }
+        packed: r.cond_holds[at]
+        if range_strictly_by(f, s, value, rel, packed >> 1, (packed & 1) != 0) { return true }
         at = if s.idom[at] >= 0 && s.idom[at] < at { r.up[s.idom[at]] } else { -1 }
         steps += 1
     }
     false
 }
 
-// Whether condition `cond` holding or not (through its Nots) is a
+// Whether condition `cond` (already Not-unwrapped) holding or not is a
 // comparison of `value` and a value of the same type giving `value rel`
 // the other.
-range_strictly_by: fn(f: shared3.Function, s: shared3.Ssa, value: Int, rel: shared3.Op2, cond_in: Int, holds_in: Bool) -> Bool {
-    if cond_in < 0 { return false }
-    ^cond: cond_in
-    ^holds: holds_in
-    loop s.val_kind[cond] == .Def && f.op[s.val_at[cond]] == .Not && s.use_a[s.val_at[cond]] >= 0 {
-        cond = shared3.find2(s, s.use_a[s.val_at[cond]])
-        holds = !holds
-    }
-    if s.val_kind[cond] != .Def { return false }
+range_strictly_by: fn(f: shared3.Function, s: shared3.Ssa, value: Int, rel: shared3.Op2, cond: Int, holds: Bool) -> Bool {
     at: s.val_at[cond]
-    if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { return false }
+    if !range_is_compare(f.op[at]) { return false }
     if f.a[at] < 0 || f.b[at] < 0 || f.slot_type[f.a[at]] != f.slot_type[f.b[at]] { return false }
     given: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
-    if shared3.find2(s, s.use_a[at]) == value { return given == rel }
-    shared3.find2(s, s.use_b[at]) == value && range_swap(given) == rel
+    if range_find(s, s.use_a[at]) == value { return given == rel }
+    range_find(s, s.use_b[at]) == value && range_swap(given) == rel
 }
 
 // Per value, the first load of the same word of a parameter aggregate whose
@@ -1963,42 +2488,88 @@ range_strictly_by: fn(f: shared3.Function, s: shared3.Ssa, value: Int, rel: shar
 // one offset read one value (a list's length tested by a loop and again by
 // an index check). A load of any other word is the value a Store put there
 // just before it (ir_range_stored).
-range_loads: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa) -> [Int] {
+priv range_loads_into: fn(m: shared3.Module, f: shared3.Function, s: ^shared3.Ssa, loads: ^[Int]) {
     count: s.val_slot.len()
-    ^loads: [Int]{}
-    ^open: [Bool]{}
-    loads.try_reserve(count) !! ()
-    open.try_reserve(count) !! ()
-    loop value in 0..<count {
-        loads.push(-1)
-        open.push(s.val_kind[value] == .Param && m.types[f.slot_type[s.val_slot[value]]].kind == .Aggregate)
+    pcount: if f.param_count < count { f.param_count } else { count }
+    ^open: foundation.compiler_take_rows<Bool>(^s.rng_load_open)
+    ^any_open: false
+    loop value in 0..<pcount {
+        if s.val_kind[value] == .Param && m.types[f.slot_type[s.val_slot[value]]].kind == .Aggregate {
+            if !any_open {
+                range_grow_bool(^open, pcount)
+                loop oi in 0..<pcount { open[oi] = false }
+                any_open = true
+            }
+            open[value] = true
+        }
     }
     // The words Stores write, as (base, offset) pairs.
-    ^stored_bases: [Int]{}
-    ^stored_offsets: [Int]{}
-    loop at in 0..<f.op.len() {
-        if f.op[at] == .Store && s.use_a[at] >= 0 {
-            stored_bases.push(shared3.find2(s, s.use_a[at]))
-            stored_offsets.push(f.b[at])
-        } else if f.op[at] != .Load && s.use_a[at] >= 0 {
-            open[shared3.find2(s, s.use_a[at])] = false
+    ^stored_bases: foundation.compiler_take_rows<Int>(^s.rng_stored_bases)
+    ^stored_offsets: foundation.compiler_take_rows<Int>(^s.rng_stored_offsets)
+    stored_bases.clear()
+    stored_offsets.clear()
+    ^has_load8: false
+    op_n: f.op.len()
+    loop at in 0..<op_n {
+        if s.block[at] < 0 { skip }
+        op: f.op[at]
+        if op == .Load {
+            if !has_load8 && s.def[at] >= 0 && s.use_a[at] >= 0 && f.dst[at] >= 0 && m.types[f.slot_type[f.dst[at]]].size == 8 {
+                has_load8 = true
+                if !any_open { break }
+            }
+        } else if any_open {
+            if op == .Store && s.use_a[at] >= 0 {
+                stored_bases.push(range_find(s, s.use_a[at]))
+                stored_offsets.push(f.b[at])
+            } else if s.use_a[at] >= 0 {
+                va: range_find(s, s.use_a[at])
+                if va < pcount { open[va] = false }
+            }
         }
-        if s.use_b[at] >= 0 { open[shared3.find2(s, s.use_b[at])] = false }
-        if s.use_c[at] >= 0 { open[shared3.find2(s, s.use_c[at])] = false }
+        if any_open {
+            if s.use_b[at] >= 0 {
+                vb: range_find(s, s.use_b[at])
+                if vb < pcount { open[vb] = false }
+            }
+            if s.use_c[at] >= 0 {
+                vc: range_find(s, s.use_c[at])
+                if vc < pcount { open[vc] = false }
+            }
+            if op == .Call || op == .CallRuntime || op == .CallIndirect || op == .DropList {
+                first: f.b[at]
+                loop idx in first..<(first + f.c[at]) {
+                    used: s.use_args[idx]
+                    if used >= 0 {
+                        vu: range_find(s, used)
+                        if vu < pcount { open[vu] = false }
+                    }
+                }
+            }
+        }
     }
-    loop used in s.use_args {
-        if used >= 0 { open[shared3.find2(s, used)] = false }
+    if !has_load8 {
+        loads.clear()
+        s.rng_load_open = ^^open
+        s.rng_stored_bases = ^^stored_bases
+        s.rng_stored_offsets = ^^stored_offsets
+        return
     }
-    ^bases: [Int]{}
-    ^offsets: [Int]{}
-    ^firsts: [Int]{}
-    loop at in 0..<f.op.len() {
+    range_grow_neg1(^loads, count)
+    loop li in 0..<count { loads[li] = -1 }
+    ^bases: foundation.compiler_take_rows<Int>(^s.rng_load_bases)
+    ^offsets: foundation.compiler_take_rows<Int>(^s.rng_load_offsets)
+    ^firsts: foundation.compiler_take_rows<Int>(^s.rng_load_firsts)
+    bases.clear()
+    offsets.clear()
+    firsts.clear()
+    loop at in 0..<op_n {
         if f.op[at] != .Load || s.block[at] < 0 || s.def[at] < 0 || s.use_a[at] < 0 || f.dst[at] < 0 {
             skip
         }
-        base: shared3.find2(s, s.use_a[at])
         if m.types[f.slot_type[f.dst[at]]].size != 8 { skip }
-        if !open[base] {
+        base: range_find(s, s.use_a[at])
+        if !any_open || base >= pcount || !open[base] {
             loads[s.def[at]] = range_stored(m, f, s, at)
             skip
         }
@@ -2006,13 +2577,17 @@ range_loads: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa) -> [Int]
         loop k in 0..<stored_bases.len() {
             if stored_bases[k] == base && stored_offsets[k] > f.b[at] - 8 && stored_offsets[k] < f.b[at] + 8 {
                 written = true
+                break
             }
         }
         if written { skip }
         value: s.def[at]
         ^first: value
         loop k in 0..<bases.len() {
-            if bases[k] == base && offsets[k] == f.b[at] { first = firsts[k] }
+            if bases[k] == base && offsets[k] == f.b[at] {
+                first = firsts[k]
+                break
+            }
         }
         if first == value {
             bases.push(base)
@@ -2021,7 +2596,12 @@ range_loads: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa) -> [Int]
         }
         loads[value] = first
     }
-    loads
+    s.rng_load_open = ^^open
+    s.rng_stored_bases = ^^stored_bases
+    s.rng_stored_offsets = ^^stored_offsets
+    s.rng_load_bases = ^^bases
+    s.rng_load_offsets = ^^offsets
+    s.rng_load_firsts = ^^firsts
 }
 
 // The value the Store of the same word of the same base before Load `at`
@@ -2032,18 +2612,18 @@ range_loads: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa) -> [Int]
 // its length). Only an 8-byte Store of the load's type counts. -1 when
 // there is none.
 range_stored: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, at: Int) -> Int {
-    base: shared3.find2(s, s.use_a[at])
+    base: range_find(s, s.use_a[at])
     offset: f.b[at]
     block: s.block[at]
     ^k: at - 1
     loop k >= 0 && s.block[k] == block {
         op: f.op[k]
-        if op == .Store && s.use_a[k] >= 0 && shared3.find2(s, s.use_a[k]) == base {
+        if op == .Store && s.use_a[k] >= 0 && range_find(s, s.use_a[k]) == base {
             if f.b[k] == offset {
                 if s.use_c[k] < 0 || f.c[k] < 0 || f.slot_type[f.c[k]] != f.slot_type[f.dst[at]] {
                     return -1
                 }
-                return shared3.find2(s, s.use_c[k])
+                return range_find(s, s.use_c[k])
             }
             if f.b[k] > offset - 8 && f.b[k] < offset + 8 { return -1 }
         } else if op == .Call {
@@ -2057,7 +2637,7 @@ range_stored: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, at: Int
 // Whether Call `at` calls the `#unique<..>` helper of the type of its one
 // argument, value `base`, found by its key.
 range_unique_call: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, at: Int, base: Int) -> Bool {
-    if f.c[at] != 1 || f.dst[at] >= 0 || s.use_args[f.b[at]] < 0 || shared3.find2(s, s.use_args[f.b[at]]) != base {
+    if f.c[at] != 1 || f.dst[at] >= 0 || s.use_args[f.b[at]] < 0 || range_find(s, s.use_args[f.b[at]]) != base {
         return false
     }
     row: f.slot_type[f.args[f.b[at]]]
@@ -2074,30 +2654,33 @@ range_unique_call: fn(m: shared3.Module, f: shared3.Function, s: shared3.Ssa, at
 // (ir_range_loads). A step lands only on a signed value, so the root's
 // number is the value's (an unsigned value's when the root is nonnegative).
 range_root: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, used: Int) -> Int {
-    ^value: shared3.find2(s, used)
+    ^value: range_find(s, used)
     ^steps: 0
-    loop steps < RANGE_DEPTH && s.val_kind[value] == .Def && !r.narrow[value] {
+    loop steps < RANGE_DEPTH && s.val_kind[value] == .Def && (r.flags[value] & RF_NARROW) == 0 {
         at: s.val_at[value]
         op: f.op[at]
         ^from: -1
         if op == .Load {
+            if loads.len() == 0 { return value }
             first: loads[value]
-            if first < 0 || first == value || !r.ranged[first] || r.unsigned[first] { return value }
+            if first < 0 || first == value || (r.flags[first] & (RF_RANGED | RF_UNSIGNED)) != RF_RANGED { return value }
             value = first
             steps += 1
             skip
         }
         if (op == .Copy || op == .Move) && s.use_a[at] >= 0 {
-            from = shared3.find2(s, s.use_a[at])
-            if r.exact[from] && !r.exact[value] && !range_inline(range_at(f, s, r, from, s.block[at])) {
+            from = range_find(s, s.use_a[at])
+            f_exact: (r.flags[from] & RF_EXACT) != 0
+            v_exact: (r.flags[value] & RF_EXACT) != 0
+            if f_exact && !v_exact && !range_inline(range_at(f, s, r, from, s.block[at])) {
                 return value
             }
-            if !r.exact[from] && r.exact[value] { return value }
+            if !f_exact && v_exact { return value }
         }
         if op == .CallRuntime && f.c[at] == 1 && s.use_args[f.b[at]] >= 0 && (f.a[at] == to_i64 || f.a[at] == r.from_i64) {
-            from = shared3.find2(s, s.use_args[f.b[at]])
+            from = range_find(s, s.use_args[f.b[at]])
         }
-        if from < 0 || !r.ranged[from] || r.narrow[from] || r.unsigned[from] { return value }
+        if from < 0 || (r.flags[from] & (RF_RANGED | RF_NARROW | RF_UNSIGNED)) != RF_RANGED { return value }
         value = from
         steps += 1
     }
@@ -2108,15 +2691,16 @@ range_root: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_
 // settle `left op right`: a deciding comparison of the same roots
 // (ir_range_root) and the relation it gives. 1 or 0; -1 when none does.
 range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, left: Int, right: Int, block: Int, chain: Bool) -> Int {
-    if block <= 0 { return -1 }
+    if block <= 0 || !r.any_cmp_cond { return -1 }
     l: range_root(f, s, r, loads, to_i64, left)
     rr: range_root(f, s, r, loads, to_i64, right)
     if l == rr { return -1 }
-    unsigned: r.unsigned[left] || r.unsigned[right]
+    unsigned: ((r.flags[left] | r.flags[right]) & RF_UNSIGNED) != 0
     ^at: r.up[block]
     ^steps: 0
     loop at > 0 && steps < RANGE_DEPTH {
-        decided: range_implied_by(f, s, r, loads, to_i64, op, l, rr, unsigned, r.cond[at], r.holds[at], if chain && steps < 4 { at } else { -1 })
+        packed: r.cond_holds[at]
+        decided: range_implied_by(f, s, r, loads, to_i64, op, l, rr, unsigned, packed >> 1, (packed & 1) != 0, if chain && steps < 4 { at } else { -1 })
         if decided >= 0 { return decided }
         at = if s.idom[at] >= 0 && s.idom[at] < at { r.up[s.idom[at]] } else { -1 }
         steps += 1
@@ -2125,25 +2709,18 @@ range_implied: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], 
 }
 
 // `l op rr` (roots; `unsigned`: the comparison reads unsigned words) under
-// condition `cond` holding or not: a signed comparison of the same roots,
-// or of one of them and a root y that the other's number is at least
-// (ir_range_covers): `l < y` (or `<=`, `==`) and `rr >= y` give `l < rr`
-// (`l <= rr`). Its relation carries to unsigned words when the operands are
-// nonnegative, or for `<` / `<=` when the smaller is (a negative larger one
-// is above every nonnegative word).
-range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, l: Int, rr: Int, unsigned: Bool, cond_in: Int, holds_in: Bool, guard_block: Int) -> Int {
-    ^cond: cond_in
-    ^holds: holds_in
-    loop s.val_kind[cond] == .Def && f.op[s.val_at[cond]] == .Not && s.use_a[s.val_at[cond]] >= 0 {
-        cond = shared3.find2(s, s.use_a[s.val_at[cond]])
-        holds = !holds
-    }
-    if s.val_kind[cond] != .Def { return -1 }
+// condition `cond` (already Not-unwrapped) holding or not: a signed comparison
+// of the same roots, or of one of them and a root y that the other's number is
+// at least (ir_range_covers): `l < y` (or `<=`, `==`) and `rr >= y` give
+// `l < rr` (`l <= rr`). Its relation carries to unsigned words when the
+// operands are nonnegative, or for `<` / `<=` when the smaller is (a negative
+// larger one is above every nonnegative word).
+range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], to_i64: Int, op: shared3.Op2, l: Int, rr: Int, unsigned: Bool, cond: Int, holds: Bool, guard_block: Int) -> Int {
     at: s.val_at[cond]
-    if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { return -1 }
-    x: shared3.find2(s, s.use_a[at])
-    y: shared3.find2(s, s.use_b[at])
-    if !r.ranged[x] || !r.ranged[y] || r.unsigned[x] || r.unsigned[y] { return -1 }
+    if !range_is_compare(f.op[at]) { return -1 }
+    x: range_find(s, s.use_a[at])
+    y: range_find(s, s.use_b[at])
+    if (r.flags[x] & (RF_RANGED | RF_UNSIGNED)) != RF_RANGED || (r.flags[y] & (RF_RANGED | RF_UNSIGNED)) != RF_RANGED { return -1 }
     rx: range_root(f, s, r, loads, to_i64, x)
     ry: range_root(f, s, r, loads, to_i64, y)
     ^rel: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
@@ -2176,20 +2753,20 @@ range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int
 // Match the actual signed SSA numbers, never two loads by field offset.
 // Only walk strict dominators of the inner guard, without chaining again.
 priv range_outer_bound: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, guard_block: Int, n: Int, length: Int) -> Bool {
-    if r.unsigned[n] || r.unsigned[length] { return false }
+    if ((r.flags[n] | r.flags[length]) & RF_UNSIGNED) != 0 { return false }
     ^block: guard_block
     loop _ in 0..<8 {
         parent: s.idom[block]
         if parent <= 0 || parent >= block { return false }
         block = r.up[parent]
         if block <= 0 { return false }
-        cond: r.cond[block]
-        if s.val_kind[cond] != .Def { skip }
+        packed: r.cond_holds[block]
+        cond: packed >> 1
         at: s.val_at[cond]
-        if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { skip }
-        x: shared3.find2(s, s.use_a[at])
-        y: shared3.find2(s, s.use_b[at])
-        rel: if r.holds[block] { f.op[at].copy() } else { range_negate(f.op[at]) }
+        if !range_is_compare(f.op[at]) { skip }
+        x: range_find(s, s.use_a[at])
+        y: range_find(s, s.use_b[at])
+        rel: if (packed & 1) != 0 { f.op[at].copy() } else { range_negate(f.op[at]) }
         if x == n && y == length && range_implies(rel, shared3.Op2.Le) { return true }
         if x == length && y == n && range_implies(rel, shared3.Op2.Ge) { return true }
     }
@@ -2229,15 +2806,16 @@ range_edge_top: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int],
     ^top: shared3.RANGE_HIGH + 1
     at: s.edge_at[edge]
     if s.edge_kind[edge] == .IfFalse && f.a[at] >= 0 && f.op[f.a[at]] == .If && s.use_a[f.a[at]] >= 0 {
-        top = range_top_by(f, s, r, loads, to_i64, y, shared3.find2(s, s.use_a[f.a[at]]), false, block)
+        top = range_top_by(f, s, r, loads, to_i64, y, range_find(s, s.use_a[f.a[at]]), false, block)
     }
     if s.edge_kind[edge] == .BrIf && f.op[at] == .BrIf && s.use_a[at] >= 0 {
-        top = range_top_by(f, s, r, loads, to_i64, y, shared3.find2(s, s.use_a[at]), true, block)
+        top = range_top_by(f, s, r, loads, to_i64, y, range_find(s, s.use_a[at]), true, block)
     }
-    ^up: if block > 0 { r.up[block] } else { -1 }
+    ^up: if block > 0 && r.any_cond { r.up[block] } else { -1 }
     ^steps: 0
     loop up > 0 && steps < RANGE_DEPTH {
-        got: range_top_by(f, s, r, loads, to_i64, y, r.cond[up], r.holds[up], block)
+        packed: r.cond_holds[up]
+        got: range_top_by(f, s, r, loads, to_i64, y, packed >> 1, (packed & 1) != 0, block)
         if got < top { top = got }
         up = if s.idom[up] >= 0 && s.idom[up] < up { r.up[s.idom[up]] } else { -1 }
         steps += 1
@@ -2254,15 +2832,15 @@ range_top_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], t
     ^cond: cond_in
     ^holds: holds_in
     loop s.val_kind[cond] == .Def && f.op[s.val_at[cond]] == .Not && s.use_a[s.val_at[cond]] >= 0 {
-        cond = shared3.find2(s, s.use_a[s.val_at[cond]])
+        cond = range_find(s, s.use_a[s.val_at[cond]])
         holds = !holds
     }
     if s.val_kind[cond] != .Def { return none }
     at: s.val_at[cond]
     if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { return none }
-    x: shared3.find2(s, s.use_a[at])
-    z: shared3.find2(s, s.use_b[at])
-    if !r.ranged[x] || !r.ranged[z] || r.unsigned[x] || r.unsigned[z] { return none }
+    x: range_find(s, s.use_a[at])
+    z: range_find(s, s.use_b[at])
+    if (r.flags[x] & (RF_RANGED | RF_UNSIGNED)) != RF_RANGED || (r.flags[z] & (RF_RANGED | RF_UNSIGNED)) != RF_RANGED { return none }
     // `y rel other`.
     ^rel: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
     ^other: z
@@ -2309,7 +2887,7 @@ range_drop_point: fn(f: ^shared3.Function, key: Int, at: Int) {
 // `used`): 0..3 the signed 8..64-bit integers, 4..7 the unsigned ones.
 range_fixed_kind: fn(f: shared3.Function, s: shared3.Ssa, used: Int) -> Range2 {
     if used < 0 { return range_none() }
-    value: shared3.find2(s, used)
+    value: range_find(s, used)
     if s.val_kind[value] != .Def || f.op[s.val_at[value]] != .Const { return range_none() }
     kind: f.a[s.val_at[value]]
     if kind == {
@@ -2614,61 +3192,71 @@ PredicateFieldRange: struct {
 // Whether function `f` has an Int or word slot (a value with a range).
 range_wanted: fn(m: Module, f: Function) -> Bool {
     ^has_numeric: false
-    loop row in f.slot_type {
-        kind: m.types[row].kind
+    loop ri in 0..<f.slot_type.len() {
+        kind: m.types[f.slot_type[ri]].kind
         if kind == .Int || kind == .Word {
             has_numeric = true
             break
         }
     }
     if !has_numeric { return false }
-    to_i64: interned_name(m, "jet_int_owned_to_i64") ?? -2
-    from_i64: interned_name(m, "jet_int_owned_from_i64") ?? -2
-    clone: interned_name(m, "jet_rt_int_clone") ?? -2
-    fixed: interned_name(m, "jet_int_checked_fixed") ?? -2
-    native: interned_name(m, "jet_int_native_i64_at") ?? -2
+    ^rt_resolved: false
+    ^to_i64: -2
+    ^from_i64: -2
+    ^clone: -2
+    ^fixed: -2
+    ^native: -2
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == .IntBig { return true }
-        if op == .Drop || op == .Copy {
-            a: f.a[at]
-            if a >= 0 && m.types[f.slot_type[a]].kind == .Int { return true }
-            skip
-        }
-        if op == .Add || op == .Sub || op == .Mul {
-            if f.c[at] != OVERFLOW_WRAP && f.c[at] >= OVERFLOW_TRAP && f.a[at] >= 0 {
-                kind: m.types[f.slot_type[f.a[at]]].kind
-                if kind == .Int || kind == .Word { return true }
+        if op == {
+            .IntBig -> { return true }
+            .Drop | .Copy -> {
+                a: f.a[at]
+                if a >= 0 && m.types[f.slot_type[a]].kind == .Int { return true }
             }
-            skip
-        }
-        if op == .Div || op == .Rem || op == .FloorDiv || op == .Mod {
-            if f.c[at] == OVERFLOW_TRAP && f.a[at] >= 0 {
-                kind: m.types[f.slot_type[f.a[at]]].kind
-                if kind == .Int || kind == .Word { return true }
+            .Add | .Sub | .Mul -> {
+                if f.c[at] != OVERFLOW_WRAP && f.c[at] >= OVERFLOW_TRAP && f.a[at] >= 0 {
+                    kind: m.types[f.slot_type[f.a[at]]].kind
+                    if kind == .Int || kind == .Word { return true }
+                }
             }
-            skip
-        }
-        if op == .BitAnd || op == .BitOr || op == .BitXor {
-            if f.c[at] != OVERFLOW_WRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Int {
-                return true
+            .Div | .Rem | .FloorDiv | .Mod -> {
+                if f.c[at] == OVERFLOW_TRAP && f.a[at] >= 0 {
+                    kind: m.types[f.slot_type[f.a[at]]].kind
+                    if kind == .Int || kind == .Word { return true }
+                }
             }
-            skip
-        }
-        if op == .Shl || op == .Shr {
-            if f.c[at] == OVERFLOW_TRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Word {
-                return true
+            .BitAnd | .BitOr | .BitXor -> {
+                if f.c[at] != OVERFLOW_WRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Int {
+                    return true
+                }
             }
-            skip
-        }
-        if range_is_compare(op) && f.dst[at] >= 0 && f.a[at] >= 0 {
-            kind: m.types[f.slot_type[f.a[at]]].kind
-            if kind == .Int || kind == .Word { return true }
-            skip
-        }
-        if op == .CallRuntime && f.dst[at] >= 0 {
-            id: f.a[at]
-            if id == to_i64 || id == from_i64 || id == clone || id == native || id == fixed { return true }
+            .Shl | .Shr -> {
+                if f.c[at] == OVERFLOW_TRAP && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Word {
+                    return true
+                }
+            }
+            .Lt | .Le | .Gt | .Ge | .Eq | .Ne -> {
+                if f.dst[at] >= 0 && f.a[at] >= 0 {
+                    kind: m.types[f.slot_type[f.a[at]]].kind
+                    if kind == .Int || kind == .Word { return true }
+                }
+            }
+            .CallRuntime -> {
+                if f.dst[at] >= 0 {
+                    if !rt_resolved {
+                        rt_resolved = true
+                        to_i64 = interned_name(m, "jet_int_owned_to_i64") ?? -2
+                        from_i64 = interned_name(m, "jet_int_owned_from_i64") ?? -2
+                        clone = interned_name(m, "jet_rt_int_clone") ?? -2
+                        fixed = interned_name(m, "jet_int_checked_fixed") ?? -2
+                        native = interned_name(m, "jet_int_native_i64_at") ?? -2
+                    }
+                    id: f.a[at]
+                    if id == to_i64 || id == from_i64 || id == clone || id == native || id == fixed { return true }
+                }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Move | .DropList | .Close | .Neg | .Not | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .StreamStore -> {}
         }
     }
     false
@@ -2687,7 +3275,11 @@ range_length_load: fn(m: Module, f: Function, at: Int) -> Bool {
     if f.b[at] != 0 || f.a[at] < 0 || f.a[at] >= f.slot_type.len() { return false }
     row: f.slot_type[f.a[at]]
     if m.types[row].kind != .Aggregate { return false }
-    module_type_view(m, module_untag(m, module_row_ty(m, row))) == .List(_)
+    ^cur: module_row_ty(m, row)
+    loop module_tid_kind(m, cur) == .Tagged {
+        if module_type_view(m, cur) == .Tagged(_, inner) { cur = inner } else { return false }
+    }
+    module_tid_kind(m, cur) == .List
 }
 
 // Collects `IRPredicateFieldRange` entries for every non-boxed Int/Word member

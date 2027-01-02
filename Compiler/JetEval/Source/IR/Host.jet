@@ -187,6 +187,7 @@ ir_code_pasted: fn(s: ^shared.IRState, args: [foundation.TComptimeValue]) -> fou
             if field.name == "source" && field.value == .String(text) { source = "{text}" }
             if field.name == "site" && field.value == .String(text) { site = "{text}" }
             if field.name == "splices" && field.value == .List(existing) {
+                splices.try_reserve(existing.len() + (args.len() - 1) /% 3) !! ()
                 loop item in existing {
                     if item == .Struct(_, ifields) {
                         ^e_idx: splices.len()
@@ -220,11 +221,13 @@ ir_code_pasted: fn(s: ^shared.IRState, args: [foundation.TComptimeValue]) -> fou
         quoted: "\"{marker}\""
         val: args[at + 2]
         if val == .String(text) {
-            if source.contains(quoted) {
-                source = source.replace(quoted, ir_code_quote_string(text))
-            }
             if source.contains(bare) {
-                source = source.replace(bare, text)
+                if source.contains(quoted) {
+                    source = source.replace(quoted, ir_code_quote_string(text))
+                }
+                if source.contains(bare) {
+                    source = source.replace(bare, text)
+                }
             }
         } else if val == .Int(number) {
             source = source.replace(bare, "{number}")
@@ -635,23 +638,26 @@ ir_host_method_route: fn(s: ^IRState, types: ^shared3.Module, layouts: shared3.P
     // (s.effect_call) when sema found one, else by what it reads:
     // Comptime.refuse:<what> as a Tier-2 effect,
     // Comptime.nondeterministic:<what> as non-deterministic.
-    if member == "Impure.enter" || member == "Impure.leave" {
-        s.impure_sites += if member == "Impure.enter" { 1 } else { -1 }
-        if admit(^s) { return Val(0) }
-        ended(^s)
-        return None
-    }
-    if member.starts_with("Impure.refuse:") {
-        ir_effect_refused(^s, member.removeprefix("Impure.refuse:"), false)
-        return None
-    }
-    if member.starts_with("Comptime.refuse:") {
-        ir_effect_refused(^s, s.effect_call ?? member.removeprefix("Comptime.refuse:"), false)
-        return None
-    }
-    if member.starts_with("Comptime.nondeterministic:") {
-        ir_effect_refused(^s, s.effect_call ?? member.removeprefix("Comptime.nondeterministic:"), true)
-        return None
+    if member.starts_with("Impure.") {
+        if member == "Impure.enter" || member == "Impure.leave" {
+            s.impure_sites += if member == "Impure.enter" { 1 } else { -1 }
+            if admit(^s) { return Val(0) }
+            ended(^s)
+            return None
+        }
+        if member.starts_with("Impure.refuse:") {
+            ir_effect_refused(^s, member.removeprefix("Impure.refuse:"), false)
+            return None
+        }
+    } else if member.starts_with("Comptime.") {
+        if member.starts_with("Comptime.refuse:") {
+            ir_effect_refused(^s, s.effect_call ?? member.removeprefix("Comptime.refuse:"), false)
+            return None
+        }
+        if member.starts_with("Comptime.nondeterministic:") {
+            ir_effect_refused(^s, s.effect_call ?? member.removeprefix("Comptime.nondeterministic:"), true)
+            return None
+        }
     }
     if member == "Type.type_info" && args.len() == 7 {
         row: ir_host_row(types, ^s, args[5]) ?? return None
@@ -666,14 +672,16 @@ ir_host_method_route: fn(s: ^IRState, types: ^shared3.Module, layouts: shared3.P
     }
     parts: compiler_value_methods.compiler_value_method_owner(member) ?? return ir_primitive_shape(^s, "jet_comptime_host_method")
     ^values: [foundation.TComptimeValue]{}
+    values.try_reserve((args.len() - 5) /% 2) !! ()
     ^at: 5
     loop at < args.len() {
         row: ir_host_row(types, ^s, args[at]) ?? return None
         values.push(ir_data(^types, layouts, ^s, args[at + 1], row) ?? return None)
         at += 2
     }
-    fallible: dst_row >= 0 && shared3.type_view2(types, layouts, shared3.untag2(types, layouts, shared3.row_ty2(types, layouts, dst_row))) == .Result(_, _)
-    file: ir_text(^s, args[4]) ?? return None
+    has_build_host: config.build_host_adapter != None
+    fallible: has_build_host && dst_row >= 0 && shared3.type_view2(types, layouts, shared3.untag2(types, layouts, shared3.row_ty2(types, layouts, dst_row))) == .Result(_, _)
+    file: if has_build_host { ir_text(^s, args[4]) ?? return None } else { "" }
     // A call is impure when it is written inside `#Impure` or runs under one:
     // a core.build method's import runs in the Core body the user's
     // `#Impure` block called.

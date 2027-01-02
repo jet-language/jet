@@ -45,69 +45,169 @@ use {
 // aggregate wrapper target (-1 none). Address is a borrowed frame pointer.
 OptSlotPlan: struct {
     size: [Int],
-    allocs: [[Int]],
+    alloc_start: [Int],
+    alloc_end: [Int],
+    alloc_ops: [Int],
     redirect: [Int],
     address: Int,
 }
 
-OptSlotScan: struct {
-    size: [Int],
-    allocs: [[Int]],
-    marks: [Int],
+priv OptSlotClassPart: struct {
+    results: [Int],
+    agg_cand: [Bool],
+    agg_cand_ids: [Int],
+    local_ret_cands: [Int],
 }
 
-opt_slot_scan_range: fn(m: shared3.Module, start: Int, end: Int, calls: [Int], results: [Int]) -> OptSlotScan {
-    ^size: [Int]{}
-    ^allocs_list: [[Int]]{}
-    size.try_reserve(end - start) !! ()
-    allocs_list.try_reserve(end - start) !! ()
-    ^marks: [Int]{}
+priv opt_slot_classify_range: fn(m: shared3.Module, type_tag: [U8], start: Int, end: Int) -> OptSlotClassPart {
+    n: end - start
+    ^results: [Int]{}
+    ^agg_cand: [Bool]{}
+    ^agg_cand_ids: [Int]{}
+    ^local_ret_cands: [Int]{}
+    results.try_reserve(n) !! ()
+    agg_cand.try_reserve(n) !! ()
+    empty: names.name_empty()
     loop id in start..<end {
-        ^allocs: [Int]{}
-        size.push(opt_slot_scan(m, m.functions[id], calls, results, ^allocs, ^marks))
-        allocs_list.push(allocs)
+        op_n: m.functions[id].op.len()
+        res: m.functions[id].result
+        if m.functions[id].asm || op_n == 0 || res < 0 {
+            results.push(-1)
+            agg_cand.push(false)
+            skip
+        }
+        tt: type_tag[res]
+        cand: tt == U8{1} && !m.functions[id].toolchain_entry && m.functions[id].host_symbol == empty
+        results.push(if cand { res } else { -1 })
+        is_agg: op_n == 2 && (tt == U8{2} || tt == U8{3}) && m.functions[id].op[0] == .Call && m.functions[id].op[1] == .Return
+        agg_cand.push(is_agg)
+        if is_agg { agg_cand_ids.push(id) }
+        if tt == U8{3} && op_n >= 4 && m.functions[id].op[op_n - 1] == .Return && m.functions[id].op[op_n - 2] == .CopyBytes {
+            local_ret_cands.push(id)
+        }
     }
-    OptSlotScan{size: ^^size, allocs: ^^allocs_list, marks: ^^marks}
+    OptSlotClassPart{results: ^^results, agg_cand: ^^agg_cand, agg_cand_ids: ^^agg_cand_ids, local_ret_cands: ^^local_ret_cands}
 }
 
-opt_slot_scan_ranges: fn(m: shared3.Module, bounds: [Int], calls: [Int], results: [Int], at: Int) -> [OptSlotScan] {
+priv opt_slot_classify_ranges: fn(m: shared3.Module, type_tag: [U8], bounds: [Int], at: Int) -> [OptSlotClassPart] {
+    ^done: [OptSlotClassPart]{}
     last: bounds.len() - 2
-    if at > last { return [OptSlotScan]{} }
+    if at > last { return done }
     if at == last {
-        return [OptSlotScan]{opt_slot_scan_range(m, bounds[at], bounds[at + 1], calls, results)}
+        done.push(opt_slot_classify_range(m, type_tag, bounds[at], bounds[at + 1]))
+        return done
     }
-    ^done: [OptSlotScan]{}
-    ir_opt_slot_scan_group: #Task(.Group) {
-        head: #Task opt_slot_scan_range(m, bounds[at], bounds[at + 1], calls, results)
-        rest: opt_slot_scan_ranges(m, bounds, calls, results, at + 1)
+    ir_opt_slot_classify_group: #Task(.Group) {
+        head: #Task opt_slot_classify_range(m, type_tag, bounds[at], bounds[at + 1])
+        rest: opt_slot_classify_ranges(m, type_tag, bounds, at + 1)
+        done.try_reserve(last - at + 1) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-opt_slot_touched_range: fn(m: shared3.Module, start: Int, end: Int, plan: OptSlotPlan) -> [Int] {
-    ^touched: [Int]{}
-    loop id in start..<end {
-        if !m.functions[id].asm && m.functions[id].op.len() > 0 && opt_slot_touches(m.functions[id], plan, id) {
-            touched.push(id)
-        }
-    }
-    touched
+OptSlotScan: struct {
+    sized_ids: [Int],
+    sized_vals: [Int],
+    alloc_ids: [Int],
+    alloc_start: [Int],
+    alloc_ops: [Int],
+    marks: [Int],
+    maybe_touched: [Int],
 }
 
-opt_slot_touched_ranges: fn(m: shared3.Module, bounds: [Int], plan: OptSlotPlan, at: Int) -> [Int] {
-    last: bounds.len() - 2
-    if at > last { return [Int]{} }
-    if at == last { return opt_slot_touched_range(m, bounds[at], bounds[at + 1], plan) }
-    ^done: [Int]{}
-    ir_opt_slot_touch_group: #Task(.Group) {
-        head: #Task opt_slot_touched_range(m, bounds[at], bounds[at + 1], plan)
-        rest: opt_slot_touched_ranges(m, bounds, plan, at + 1)
-        done.extend(threads_mod.compiler_threads_joined(head))
-        done.extend(^^rest)
+priv OptSlotScratch: struct {
+    facts: shared3.Facts,
+    defs: [Int],
+    def_dirty: [Int],
+    ptr_calls: [Int],
+    need_loose: [Int],
+    watch_mark: [U8],
+    loose: [Bool],
+    fields: [Int],
+    field_slots: [Int],
+}
+
+priv opt_slot_scratch_new: fn() -> OptSlotScratch {
+    OptSlotScratch{
+        facts: shared3.empty_facts(),
+        defs: [Int]{},
+        def_dirty: [Int]{},
+        ptr_calls: [Int]{},
+        need_loose: [Int]{},
+        watch_mark: [U8]{},
+        loose: [Bool]{},
+        fields: [Int]{},
+        field_slots: [Int]{},
     }
-    done
+}
+
+priv opt_slot_has_alloc: fn(plan: OptSlotPlan, id: Int, k: Int) -> Bool {
+    loop pos in plan.alloc_start[id]..<plan.alloc_end[id] {
+        if plan.alloc_ops[pos] == k { return true }
+    }
+    false
+}
+
+priv OPT_SLOT_SCAN_CHUNK: 64
+priv OPT_SLOT_RW_CHUNK: 32
+
+priv opt_slot_scan_worker: fn(m: shared3.Module, calls: [Int], results: [Int], agg_cand: [Bool], cursor: Atomic<Int>) -> OptSlotScan {
+    total: m.functions.len()
+    ^sized_ids: [Int]{}
+    ^sized_vals: [Int]{}
+    ^alloc_ids: [Int]{}
+    ^alloc_start: [Int]{0}
+    ^alloc_ops: [Int]{}
+    ^allocs: [Int]{}
+    ^raw_marks: [Int]{}
+    ^marks: [Int]{}
+    ^marks_seen: [Bool]{}
+    marks_seen.try_reserve(total) !! ()
+    loop _ in 0..<total { marks_seen.push(false) }
+    ^maybe_touched: [Int]{}
+    ^scratch: opt_slot_scratch_new()
+    loop {
+        start: cursor.add(OPT_SLOT_SCAN_CHUNK)
+        if start >= total { break }
+        end: if start + OPT_SLOT_SCAN_CHUNK < total { start + OPT_SLOT_SCAN_CHUNK } else { total }
+        loop id in start..<end {
+            allocs.clear()
+            raw_marks.clear()
+            ^touches_cand: false
+            sz: opt_slot_scan_with(m, m.functions[id], calls, results, agg_cand, results[id] >= 0, ^allocs, ^raw_marks, ^touches_cand, ^scratch)
+            if sz >= 0 {
+                sized_ids.push(id)
+                sized_vals.push(sz)
+            }
+            if sz >= 0 || touches_cand { maybe_touched.push(id) }
+            if allocs.len() > 0 {
+                alloc_ids.push(id)
+                loop k in 0..<allocs.len() { alloc_ops.push(allocs[k]) }
+                alloc_start.push(alloc_ops.len())
+            }
+            loop mk in raw_marks {
+                if mk >= 0 && mk < total && !marks_seen[mk] {
+                    marks_seen[mk] = true
+                    marks.push(mk)
+                }
+            }
+        }
+    }
+    OptSlotScan{sized_ids: ^^sized_ids, sized_vals: ^^sized_vals, alloc_ids: ^^alloc_ids, alloc_start: ^^alloc_start, alloc_ops: ^^alloc_ops, marks: ^^marks, maybe_touched: ^^maybe_touched}
+}
+
+priv opt_slot_scan_threads: fn(m: shared3.Module, calls: [Int], results: [Int], agg_cand: [Bool], cursor: Atomic<Int>, workers: Int, out: ^[OptSlotScan]) {
+    if workers <= 1 {
+        out.push(opt_slot_scan_worker(m, calls, results, agg_cand, cursor))
+        return
+    }
+    ir_opt_slot_scan_group: #Task(.Group) {
+        head: #Task opt_slot_scan_worker(m, calls, results, agg_cand, cursor)
+        opt_slot_scan_threads(m, calls, results, agg_cand, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
 }
 
 // A touched function's rewrite and the function id it replaces.
@@ -116,88 +216,264 @@ OptSlotRebuilt: struct {
     function: shared3.Function,
 }
 
-opt_slot_rebuild_range: fn(m: shared3.Module, touched: [Int], start: Int, end: Int, plan: OptSlotPlan, calls: [Int]) -> [OptSlotRebuilt] {
+priv OptSlotRewritePart: struct {
+    redirects: [Int],
+    rebuilt: [OptSlotRebuilt],
+}
+
+priv opt_slot_rw_worker: fn(m: shared3.Module, maybe_touched: [Int], plan: OptSlotPlan, calls: [Int], cursor: Atomic<Int>) -> OptSlotRewritePart {
+    ^redirects: [Int]{}
+    ^rebuilt: [OptSlotRebuilt]{}
+    n: maybe_touched.len()
+    pr_len: plan.redirect.len()
+    loop {
+        start: cursor.add(OPT_SLOT_RW_CHUNK)
+        if start >= n { break }
+        end: if start + OPT_SLOT_RW_CHUNK < n { start + OPT_SLOT_RW_CHUNK } else { n }
+        loop pos in start..<end {
+            id: maybe_touched[pos]
+            if m.functions[id].asm || m.functions[id].op.len() == 0 { skip }
+            kind: opt_slot_touch_kind(m.functions[id], plan, id)
+            if kind == 1 {
+                op_n: m.functions[id].op.len()
+                loop at in 0..<op_n {
+                    if m.functions[id].op[at] != .Call { skip }
+                    callee: m.functions[id].a[at]
+                    if callee >= 0 && callee < pr_len && plan.redirect[callee] >= 0 {
+                        redirects.push(id)
+                        redirects.push(at)
+                        redirects.push(plan.redirect[callee])
+                    }
+                }
+            } else if kind == 2 {
+                rebuilt.push(OptSlotRebuilt{id: id, function: opt_slot_rebuild(m.functions[id], plan, id, calls[2], calls[3])})
+            }
+        }
+    }
+    OptSlotRewritePart{redirects: ^^redirects, rebuilt: ^^rebuilt}
+}
+
+priv opt_slot_rw_threads: fn(m: shared3.Module, maybe_touched: [Int], plan: OptSlotPlan, calls: [Int], cursor: Atomic<Int>, workers: Int, out: ^[OptSlotRewritePart]) {
+    if workers <= 1 {
+        out.push(opt_slot_rw_worker(m, maybe_touched, plan, calls, cursor))
+        return
+    }
+    ir_opt_slot_rebuild_group: #Task(.Group) {
+        head: #Task opt_slot_rw_worker(m, maybe_touched, plan, calls, cursor)
+        opt_slot_rw_threads(m, maybe_touched, plan, calls, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv opt_slot_local_worker: fn(m: shared3.Module, active_local: [Int], cursor: Atomic<Int>) -> [OptSlotRebuilt] {
     ^out: [OptSlotRebuilt]{}
-    out.try_reserve(end - start) !! ()
-    loop at in start..<end {
-        id: touched[at]
-        out.push(OptSlotRebuilt{id: id, function: opt_slot_rebuild(m.functions[id], plan, id, calls[2], calls[3])})
+    n: active_local.len()
+    loop {
+        start: cursor.add(16)
+        if start >= n { break }
+        end: if start + 16 < n { start + 16 } else { n }
+        loop pos in start..<end {
+            id: active_local[pos]
+            ret: m.functions[id].op.len() - 1
+            copy_at: ret - 1
+            dst: m.functions[id].a[copy_at]
+            src: m.functions[id].b[copy_at]
+            size: m.functions[id].c[copy_at]
+            row: m.functions[id].result
+            bytes: m.types[row].size
+            if dst < m.functions[id].param_count || src < m.functions[id].param_count || dst == src || size <= 0 || size != bytes { skip }
+            if m.functions[id].a[ret] != dst || m.functions[id].slot_type[src] != m.functions[id].slot_type[dst] || m.functions[id].slot_type[dst] != row { skip }
+            if m.functions[id].slot_kind[src] != .Temp || m.functions[id].slot_kind[dst] != .Temp || m.functions[id].slot_fixed[src] != m.functions[id].slot_fixed[dst] { skip }
+            ^tmp: m.functions[id].copy()
+            if shared3.ir_opt_local_return_copy(^tmp, -1, bytes) {
+                shared3.compact(^tmp)
+                out.push(OptSlotRebuilt{id: id, function: ^^tmp})
+            }
+        }
     }
     out
 }
 
-opt_slot_rebuild_touched: fn(m: shared3.Module, touched: [Int], plan: OptSlotPlan, calls: [Int], workers: Int) -> [OptSlotRebuilt] {
-    total: touched.len()
-    parts: if workers > total { total } else { workers }
-    if parts <= 1 { return opt_slot_rebuild_range(m, touched, 0, total, plan, calls) }
-    ^bounds: [Int]{}
-    loop p in 0..<parts { bounds.push((total * p) /% parts) }
-    bounds.push(total)
-    opt_slot_rebuild_parts(m, touched, bounds, plan, calls, 0)
+priv opt_slot_local_threads: fn(m: shared3.Module, active_local: [Int], cursor: Atomic<Int>, workers: Int, out: ^[[OptSlotRebuilt]]) {
+    if workers <= 1 {
+        out.push(opt_slot_local_worker(m, active_local, cursor))
+        return
+    }
+    ir_opt_slot_local_group: #Task(.Group) {
+        head: #Task opt_slot_local_worker(m, active_local, cursor)
+        opt_slot_local_threads(m, active_local, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
 }
 
-opt_slot_rebuild_parts: fn(m: shared3.Module, touched: [Int], bounds: [Int], plan: OptSlotPlan, calls: [Int], at: Int) -> [OptSlotRebuilt] {
-    last: bounds.len() - 2
-    if at > last { return [OptSlotRebuilt]{} }
-    if at == last {
-        return opt_slot_rebuild_range(m, touched, bounds[at], bounds[at + 1], plan, calls)
+priv opt_slot_release_rw: fn(parts: ^^[OptSlotRewritePart]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head_part: rows.pop() ?? return
+    ir_opt_slot_release_rw: #Task(.Group) {
+        head: #Task ^^head_part { head_part.rebuilt.len() }
+        opt_slot_release_rw(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
     }
-    ^done: [OptSlotRebuilt]{}
-    ir_opt_slot_rebuild_group: #Task(.Group) {
-        head: #Task opt_slot_rebuild_range(m, touched, bounds[at], bounds[at + 1], plan, calls)
-        rest: opt_slot_rebuild_parts(m, touched, bounds, plan, calls, at + 1)
-        done.extend(threads_mod.compiler_threads_joined(head))
-        done.extend(^^rest)
+}
+
+priv opt_slot_release_rebuilt: fn(parts: ^^[[OptSlotRebuilt]]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head_part: rows.pop() ?? return
+    ir_opt_slot_release_local: #Task(.Group) {
+        head: #Task ^^head_part { head_part.len() }
+        opt_slot_release_rebuilt(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
     }
-    done
+}
+
+priv opt_slot_release_scans: fn(scans: ^^[OptSlotScan]) {
+    ^rows: ^^scans
+    if rows.len() <= 1 { return }
+    head_scan: rows.pop() ?? return
+    ir_opt_slot_release_scans: #Task(.Group) {
+        head: #Task ^^head_scan { head_scan.maybe_touched.len() }
+        opt_slot_release_scans(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
+    }
 }
 
 // Function `f`'s box size (ir_opt_slot_size, its allocations into
 // `allocs`), with the functions it rules out into `marks`: each one it
 // reaches other than by a direct call (a FunctionAddress, a runtime call of
-// its symbol), and each direct callee returning a pointer (`results`, by
-// function) whose result it uses other than as a box a return slot can
-// stand for. `calls` holds the name rows of `jet_rt_alloc`,
-// `jet_rt_alloc_value`, `jet_rt_block_unique` and `jet_rt_free`.
-opt_slot_scan: fn(m: shared3.Module, f: shared3.Function, calls: [Int], results: [Int], allocs: ^[Int], marks: ^[Int]) -> Int {
-    ^has_ptr_call: false
-    loop at in 0..<f.op.len() {
+// its symbol), and each direct callee returning a candidate box pointer
+// (`results`, by function, -1 for non-candidates) whose result it uses other
+// than as a box a return slot can stand for. `calls` holds the name rows of
+// `jet_rt_alloc`, `jet_rt_alloc_value`, `jet_rt_block_unique` and `jet_rt_free`.
+// Sets `touches_cand` when `f` calls any box or aggregate-wrapper candidate.
+priv opt_slot_scan_with: fn(m: shared3.Module, f: shared3.Function, calls: [Int], results: [Int], agg_cand: [Bool], candidate: Bool, allocs: ^[Int], marks: ^[Int], touches_cand: ^Bool, scratch: ^OptSlotScratch) -> Int {
+    op_n: f.op.len()
+    if op_n == 0 { return -1 }
+    scratch.ptr_calls.clear()
+    ^has_offset: false
+    res_len: results.len()
+    loop at in 0..<op_n {
         op: f.op[at]
-        if op == .FunctionAddress && f.a[at] >= 0 { marks.push(f.a[at]) }
-        if op == .CallRuntime && f.a[at] >= 0 {
-            if shared3.named_function(m, names.Name{id: U32{f.a[at]}}) == .Val(id) { marks.push(id) }
-        }
         if op == .Call {
             callee: f.a[at]
-            if callee >= 0 && callee < results.len() && results[callee] >= 0 && m.types[results[callee]].kind == .Pointer {
-                has_ptr_call = true
+            if callee >= 0 && callee < res_len {
+                if results[callee] >= 0 {
+                    scratch.ptr_calls.push(at)
+                    touches_cand = true
+                } else if agg_cand[callee] {
+                    touches_cand = true
+                }
             }
+        } else if op == .FunctionAddress {
+            if f.a[at] >= 0 { marks.push(f.a[at]) }
+        } else if op == .CallRuntime {
+            if f.a[at] >= 0 {
+                if shared3.named_function(m, names.Name{id: U32{f.a[at]}}) == .Val(id) { marks.push(id) }
+            }
+        } else if op == .Offset {
+            has_offset = true
         }
     }
-    // Only a counted box can retire its glue. A custom destructor may
-    // have effects even when every field written here is a scalar.
-    candidate: f.result >= 0 && m.types[f.result].kind == .Pointer && !f.toolchain_entry && f.host_symbol == names.name_empty() && (m.types[f.result].drop == names.name_empty() || shared3.box_row2(m, f.result))
-    if (!has_ptr_call && !candidate) || f.op.len() == 0 { return -1 }
+    if scratch.ptr_calls.is_empty() && !candidate { return -1 }
     if f.asm {
-        loop at in 0..<f.op.len() {
+        touches_cand = false
+        loop at in 0..<op_n {
             if f.op[at] == .Call && f.a[at] >= 0 { marks.push(f.a[at]) }
         }
         return -1
     }
-    facts: shared3.facts3(f)
-    size: if candidate { opt_slot_size(m, f, facts, calls[0], calls[1], ^allocs) } else { -1 }
-    if !has_ptr_call { return size }
-    loose: opt_slot_loose(f, facts, calls[2], calls[3])
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Call { skip }
-        callee: f.a[at]
-        if callee < 0 || callee >= results.len() || results[callee] < 0 || m.types[results[callee]].kind != .Pointer {
-            skip
+    slot_count: f.slot_type.len()
+    ^size: -1
+    ^p_end: 0
+    if candidate {
+        shared3.facts_refill(f, ^scratch.facts)
+        size = opt_slot_size(m, f, scratch.facts, calls[0], calls[1], ^allocs)
+        if scratch.ptr_calls.is_empty() { return size }
+    } else {
+        // Early-out before scanning all ops for defs if no ptr_call has a
+        // result slot with matching type.
+        ^any_type_ok: false
+        pc_check: scratch.ptr_calls.len()
+        loop i in 0..<pc_check {
+            at: scratch.ptr_calls[i]
+            res: f.dst[at]
+            if res < 0 { skip }
+            if f.slot_type[res] == results[f.a[at]] {
+                any_type_ok = true
+                break
+            }
         }
-        result: f.dst[at]
+        if !any_type_ok {
+            loop i in 0..<pc_check {
+                at: scratch.ptr_calls[i]
+                if f.dst[at] >= 0 { marks.push(f.a[at]) }
+            }
+            return -1
+        }
+        if scratch.defs.len() < slot_count {
+            need: slot_count - scratch.defs.len()
+            scratch.defs.try_reserve(need) !! ()
+            loop scratch.defs.len() < slot_count { scratch.defs.push(0) }
+        }
+        p_end = if f.param_count < slot_count { f.param_count } else { slot_count }
+        loop s in 0..<p_end { scratch.defs[s] = 1 }
+        loop at in 0..<op_n {
+            w: f.dst[at]
+            if w >= 0 && w < slot_count {
+                if scratch.defs[w] == 0 { scratch.def_dirty.push(w) }
+                scratch.defs[w] = scratch.defs[w] + 1
+            }
+        }
+    }
+    if scratch.watch_mark.len() < slot_count {
+        need: slot_count - scratch.watch_mark.len()
+        scratch.watch_mark.try_reserve(need) !! ()
+        loop scratch.watch_mark.len() < slot_count { scratch.watch_mark.push(U8{0}) }
+    }
+    scratch.need_loose.clear()
+    pc_len: scratch.ptr_calls.len()
+    loop i in 0..<pc_len {
+        at: scratch.ptr_calls[i]
+        callee: f.a[at]
+        res: f.dst[at]
         // Only a proven forwarding edge can consume a result by returning it.
         if size >= 0 && allocs.contains(at) { skip }
-        if result >= 0 && (facts.defs[result] != 1 || f.slot_type[result] != results[callee] || loose[result]) { marks.push(callee) }
+        if res < 0 { skip }
+        dcount: if candidate { scratch.facts.defs[res] } else { scratch.defs[res] }
+        if dcount != 1 || f.slot_type[res] != results[callee] {
+            marks.push(callee)
+            skip
+        }
+        scratch.watch_mark[res] = U8{1}
+        scratch.need_loose.push(at)
+    }
+    if !scratch.need_loose.is_empty() {
+        opt_slot_loose_watched(f, calls[2], calls[3], candidate, has_offset, ^scratch)
+        nl_len: scratch.need_loose.len()
+        loop i in 0..<nl_len {
+            at: scratch.need_loose[i]
+            res: f.dst[at]
+            if scratch.loose[res] { marks.push(f.a[at]) }
+        }
+        loop i in 0..<nl_len {
+            res: f.dst[scratch.need_loose[i]]
+            scratch.watch_mark[res] = U8{0}
+            scratch.loose[res] = false
+        }
+        fs_len: scratch.field_slots.len()
+        loop i in 0..<fs_len {
+            fslot: scratch.field_slots[i]
+            scratch.watch_mark[fslot] = U8{0}
+            scratch.fields[fslot] = -1
+            scratch.loose[fslot] = false
+        }
+    }
+    if !candidate {
+        loop s in 0..<p_end { scratch.defs[s] = 0 }
+        dd_len: scratch.def_dirty.len()
+        loop i in 0..<dd_len { scratch.defs[scratch.def_dirty[i]] = 0 }
+        scratch.def_dirty.clear()
     }
     size
 }
@@ -211,7 +487,10 @@ priv opt_slot_aggregate: fn(m: shared3.Module, f: shared3.Function) -> Int {
     if f.asm || f.inline_always || f.toolchain_entry || f.host_symbol != names.name_empty() || f.stack_check || f.max_depth != 0 || f.unsafe_fn || f.unsafe_ranges.len() != 0 { return -1 }
     target: f.a[0]
     if target < 0 || target >= m.functions.len() || f.dst[0] < f.param_count || f.a[1] != f.dst[0] || f.slot_type[f.dst[0]] != f.result { return -1 }
-    g: m.functions[target]
+    opt_slot_aggregate_pair(m, f, m.functions[target], target)
+}
+
+priv opt_slot_aggregate_pair: fn(m: shared3.Module, f: shared3.Function, g: shared3.Function, target: Int) -> Int {
     if g.asm || g.op.len() == 0 || g.host_symbol != names.name_empty() || g.toolchain_entry || g.inline_always || g.result != f.result || g.param_count != f.param_count || f.c[0] != f.param_count { return -1 }
     loop p in 0..<f.param_count {
         row: f.slot_type[p]
@@ -223,54 +502,78 @@ priv opt_slot_aggregate: fn(m: shared3.Module, f: shared3.Function) -> Int {
     target
 }
 
-// Resolve forwarding edges bottom up. Only publish a wrapper once *all*
-// returned paths agree. A cycle cannot prove its own storage.
-opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int]) -> Int {
+// Resolve forwarding edges bottom up over only the sparse candidate sets
+// (`agg_cand_ids`, `sized_ids`, `all_alloc_ids`). Collects unblocked
+// `local_ret_cands` into `active_local` for separate (parallelizable) folding.
+opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int], agg_cand_ids: [Int], sized_ids: [Int], all_alloc_ids: [Int], local_ret_cands: [Int], active_local: ^[Int]) -> Int {
     count: plan.size.len()
     ^blocked: [Bool]{}
+    blocked.try_reserve(count) !! ()
     loop _ in 0..<count { blocked.push(false) }
     loop id in marks {
         if id >= 0 && id < count { blocked[id] = true }
     }
     if m.entry < count { blocked[m.entry] = true }
     loop hook in m.hooks { blocked[hook.function] = true }
+    empty: names.name_empty()
     loop ty in m.types {
-        if ty.drop != names.name_empty() {
+        if ty.drop != empty {
             if shared3.named_function(m, ty.drop) == .Val(id) { blocked[id] = true }
         }
-        if ty.clone != names.name_empty() {
+        if ty.clone != empty {
             if shared3.named_function(m, ty.clone) == .Val(id) { blocked[id] = true }
         }
     }
-    ^users: [[Int]]{}
+    ^user_head: [Int]{}
+    ^user_next: [Int]{}
+    ^user_caller: [Int]{}
     ^pending: [Int]{}
     ^ready: [Int]{}
     ^reject: [Int]{}
-    loop _ in 0..<count { users.push([Int]{}) }
-    loop id in 0..<count {
+    ^touched_targets: [Int]{}
+    user_head.try_reserve(count) !! ()
+    pending.try_reserve(count) !! ()
+    plan.redirect.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        user_head.push(-1)
         pending.push(0)
-        target: if blocked[id] { -1 } else { opt_slot_aggregate(m, m.functions[id]) }
-        plan.redirect.push(target)
+        plan.redirect.push(-1)
+    }
+    loop id in agg_cand_ids {
+        if blocked[id] { skip }
+        target: opt_slot_aggregate(m, m.functions[id])
         if target >= 0 {
-            users[target].push(id)
+            plan.redirect[id] = target
+            if user_head[target] < 0 { touched_targets.push(target) }
+            user_next.push(user_head[target])
+            user_caller.push(id)
+            user_head[target] = user_caller.len() - 1
             pending[id] = 1
-        } else if plan.size[id] >= 0 {
-            loop at in plan.allocs[id] {
-                if m.functions[id].op[at] != .Call { skip }
-                users[m.functions[id].a[at]].push(id)
-                pending[id] += 1
-            }
-            if blocked[id] { plan.size[id] = -1 }
         }
     }
-    loop id in 0..<count {
-        if pending[id] != 0 || users[id].len() == 0 { skip }
+    loop id in sized_ids {
+        loop pos in plan.alloc_start[id]..<plan.alloc_end[id] {
+            at: plan.alloc_ops[pos]
+            if m.functions[id].op[at] != .Call { skip }
+            callee: m.functions[id].a[at]
+            if user_head[callee] < 0 { touched_targets.push(callee) }
+            user_next.push(user_head[callee])
+            user_caller.push(id)
+            user_head[callee] = user_caller.len() - 1
+            pending[id] += 1
+        }
+        if blocked[id] { plan.size[id] = -1 }
+    }
+    loop id in touched_targets {
+        if pending[id] != 0 { skip }
         row: m.functions[id].result
         if plan.size[id] > 0 || (!blocked[id] && row >= 0 && m.types[row].kind == .Aggregate) { ready.push(id) }
     }
     loop {
         id: ready.pop() ?? break
-        loop caller in users[id] {
+        ^u: user_head[id]
+        loop u >= 0 {
+            caller: user_caller[u]
             if plan.redirect[caller] >= 0 {
                 if plan.redirect[id] >= 0 { plan.redirect[caller] = plan.redirect[id] }
             } else {
@@ -279,20 +582,24 @@ opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int]) -> Int {
             }
             pending[caller] -= 1
             if pending[caller] == 0 && (plan.size[caller] > 0 || plan.redirect[caller] >= 0) { ready.push(caller) }
+            u = user_next[u]
         }
     }
     // A rejected wrapper still returns its callee's pointer. That producer
     // cannot switch convention, nor can any other wrapper depending on it.
-    loop id in 0..<count {
-        if pending[id] > 0 {
-            plan.redirect[id] = -1
-            plan.size[id] = -1
-        }
-        if plan.size[id] < 0 && plan.allocs[id].len() > 0 { reject.push(id) }
+    loop id in agg_cand_ids {
+        if pending[id] > 0 { plan.redirect[id] = -1 }
+    }
+    loop id in sized_ids {
+        if pending[id] > 0 { plan.size[id] = -1 }
+    }
+    loop id in all_alloc_ids {
+        if plan.size[id] < 0 && plan.alloc_end[id] > plan.alloc_start[id] { reject.push(id) }
     }
     loop {
         id: reject.pop() ?? break
-        loop at in plan.allocs[id] {
+        loop pos in plan.alloc_start[id]..<plan.alloc_end[id] {
+            at: plan.alloc_ops[pos]
             if m.functions[id].op[at] != .Call { skip }
             target: m.functions[id].a[at]
             if plan.size[target] >= 0 {
@@ -300,36 +607,38 @@ opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int]) -> Int {
                 reject.push(target)
             }
         }
-        loop caller in users[id] {
+        ^u: user_head[id]
+        loop u >= 0 {
+            caller: user_caller[u]
             if plan.size[caller] >= 0 {
                 plan.size[caller] = -1
                 reject.push(caller)
             }
+            u = user_next[u]
         }
     }
-    ^made: 0
-    loop id in 0..<count {
-        if plan.size[id] > 0 { made += 1 }
+    ^box_made: 0
+    loop id in sized_ids {
+        if plan.size[id] > 0 { box_made += 1 }
     }
-    if made > 0 { plan.address = shared3.pointer_row2(^m) }
-    loop id in 0..<count {
-        if plan.redirect[id] >= 0 { made += 1 }
-        // No signature or call edges change for a local aggregate copy.
-        // Its instruction indices are not used by the box plan.
-        row: m.functions[id].result
-        if blocked[id] || row < 0 || m.types[row].kind != .Aggregate || m.types[row].drop != names.name_empty() || m.functions[id].asm { skip }
-        bytes: m.types[row].size
-        if shared3.ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
-            shared3.compact(^m.functions[id])
-            made += 1
-        }
+    if box_made > 0 { plan.address = shared3.pointer_row2(^m) }
+    ^redirect_made: 0
+    loop id in agg_cand_ids {
+        if plan.redirect[id] >= 0 { redirect_made += 1 }
     }
-    made
+    loop id in local_ret_cands {
+        if !blocked[id] { active_local.push(id) }
+    }
+    box_made + redirect_made
 }
 
-// Function `f` (function `id`) rebuilt when it changes (ir_opt_slot_touches).
+// Function `f` (function `id`) rebuilt when it changes.
 opt_slot_rewrite: fn(f: ^shared3.Function, plan: OptSlotPlan, id: Int, calls: [Int]) {
-    if f.asm || f.op.len() == 0 || !opt_slot_touches(f, plan, id) {
+    if f.asm || f.op.len() == 0 { return }
+    kind: opt_slot_touch_kind(f, plan, id)
+    if kind == 0 { return }
+    if kind == 1 {
+        opt_slot_patch_redirects(^f, plan)
         return
     }
     out: opt_slot_rebuild(f, plan, id, calls[2], calls[3])
@@ -390,25 +699,37 @@ opt_slot_size: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, 
     if boxes.len() == 0 { return 0 }
     // Each box only written, at its own offsets (Stores, and Stores and
     // CopyBytes through a field's address: an Offset in it), and returned.
+    // `shifts`: -2 = box slot, >= 0 = field offset, -1 = unrelated.
+    slot_n: f.slot_type.len()
     ^shifts: [Int]{}
-    loop _ in 0..<f.slot_type.len() { shifts.push(-1) }
+    shifts.try_reserve(slot_n) !! ()
+    loop _ in 0..<slot_n { shifts.push(-1) }
+    loop bslot in boxes {
+        if bslot >= 0 && bslot < slot_n { shifts[bslot] = -2 }
+    }
     loop at in 0..<f.op.len() {
         field: f.dst[at]
-        if f.op[at] == .Offset && field >= 0 && facts.defs[field] == 1 && boxes.contains(f.a[at]) && f.b[at] >= 0 && f.b[at] < size {
+        if f.op[at] == .Offset && field >= 0 && facts.defs[field] == 1 && f.a[at] >= 0 && f.a[at] < slot_n && shifts[f.a[at]] == -2 && f.b[at] >= 0 && f.b[at] < size {
             shifts[field] = f.b[at]
         }
     }
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .StackAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
+            skip
+        }
         shared3.x64_reads_into(f, at, ^reads)
         loop (index, slot) in reads {
-            if slot < 0 || slot >= shifts.len() { skip }
-            if boxes.contains(slot) {
-                if f.op[at] == .Return || (f.op[at] == .Move && allocs.contains(at)) || (f.op[at] == .Offset && f.dst[at] >= 0 && shifts[f.dst[at]] >= 0) {
+            if slot < 0 || slot >= slot_n { skip }
+            sh: shifts[slot]
+            if sh == -1 { skip }
+            if sh == -2 {
+                if op == .Return || (op == .Move && allocs.contains(at)) || (op == .Offset && f.dst[at] >= 0 && shifts[f.dst[at]] >= 0) {
                     skip
                 }
                 if !opt_slot_written(m, f, at, index, slot, 0, size) { return -1 }
-            } else if shifts[slot] >= 0 && !opt_slot_written(m, f, at, index, slot, shifts[slot], size) {
+            } else if !opt_slot_written(m, f, at, index, slot, sh, size) {
                 return -1
             }
         }
@@ -424,47 +745,106 @@ opt_slot_written: fn(m: shared3.Module, f: shared3.Function, at: Int, index: Int
     if index != 0 || f.a[at] != slot { return false }
     if f.op[at] == .Store {
         if f.c[at] == slot || f.c[at] < 0 || f.b[at] < 0 { return false }
-        source: m.types[f.slot_type[f.c[at]]]
-        return source.drop == names.name_empty() && source.size >= 1 && source.size <= 8 && f.b[at] <= size - shift - source.size
+        srow: f.slot_type[f.c[at]]
+        ssize: m.types[srow].size
+        return m.types[srow].drop == names.name_empty() && ssize >= 1 && ssize <= 8 && f.b[at] <= size - shift - ssize
     }
     if f.op[at] == .CopyBytes {
-        source: m.types[f.slot_type[f.b[at]]]
-        return f.b[at] != slot && f.c[at] >= 0 && f.c[at] <= size - shift && source.kind == .Aggregate && source.size == f.c[at] && source.drop == names.name_empty()
+        srow: f.slot_type[f.b[at]]
+        return f.b[at] != slot && f.c[at] >= 0 && f.c[at] <= size - shift && m.types[srow].kind == .Aggregate && m.types[srow].size == f.c[at] && m.types[srow].drop == names.name_empty()
     }
     false
 }
 
-// Per slot of `f`: whether some instruction reads it other than as a box a
-// return slot can stand for (a Load at an offset of at least 0, a field's
-// address at such an offset, a Drop, the unique test, the first argument
-// of a free). A field's address (an Offset with one def, `facts`) may be
-// read only by a Load at such an offset or as a CopyBytes source; else its
-// box is loose too.
-opt_slot_loose: fn(f: shared3.Function, facts: shared3.Facts, unique: Int, free: Int) -> [Bool] {
-    ^loose: [Bool]{}
-    ^fields: [Int]{}
-    loop _ in 0..<f.slot_type.len() {
-        loose.push(false)
-        fields.push(-1)
+// Targeted loose check for only the `scratch.watch_mark` slots of `f` and their
+// single-def Offset fields: populates `scratch.loose` and `scratch.fields`
+// in place without touching unrelated slots or allocating `reads`.
+priv opt_slot_loose_watched: fn(f: shared3.Function, unique: Int, free: Int, use_facts: Bool, has_offset: Bool, scratch: ^OptSlotScratch) {
+    slot_count: f.slot_type.len()
+    op_n: f.op.len()
+    if scratch.loose.len() < slot_count {
+        need: slot_count - scratch.loose.len()
+        scratch.loose.try_reserve(need) !! ()
+        loop scratch.loose.len() < slot_count { scratch.loose.push(false) }
     }
-    loop at in 0..<f.op.len() {
-        field: f.dst[at]
-        if f.op[at] == .Offset && field >= 0 && facts.defs[field] == 1 && f.a[at] >= 0 && f.b[at] >= 0 {
-            fields[field] = f.a[at]
+    if scratch.fields.len() < slot_count {
+        need: slot_count - scratch.fields.len()
+        scratch.fields.try_reserve(need) !! ()
+        loop scratch.fields.len() < slot_count { scratch.fields.push(-1) }
+    }
+    scratch.field_slots.clear()
+    if has_offset {
+        loop at in 0..<op_n {
+            if f.op[at] != .Offset { skip }
+            field: f.dst[at]
+            base: f.a[at]
+            if field >= 0 && field < slot_count && base >= 0 && base < slot_count && f.b[at] >= 0 && scratch.watch_mark[base] == U8{1} {
+                dcount: if use_facts { scratch.facts.defs[field] } else { scratch.defs[field] }
+                if dcount == 1 {
+                    scratch.fields[field] = base
+                    scratch.watch_mark[field] = U8{2}
+                    scratch.field_slots.push(field)
+                }
+            }
         }
     }
-    ^reads: [Int]{}
-    loop at in 0..<f.op.len() {
-        shared3.x64_reads_into(f, at, ^reads)
-        loop (index, slot) in reads {
-            if slot < 0 || slot >= loose.len() { skip }
-            if !opt_slot_read(f, fields, at, index, slot, unique, free) { loose[slot] = true }
+    loop at in 0..<op_n {
+        if f.op[at] == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+            .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                a: f.a[at]
+                if a >= 0 && a < slot_count && scratch.watch_mark[a] != U8{0} {
+                    if !opt_slot_read(f, scratch.fields, at, 0, a, unique, free) { scratch.loose[a] = true }
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                a: f.a[at]
+                if a >= 0 && a < slot_count && scratch.watch_mark[a] != U8{0} {
+                    if !opt_slot_read(f, scratch.fields, at, 0, a, unique, free) { scratch.loose[a] = true }
+                }
+                b: f.b[at]
+                if b >= 0 && b < slot_count && scratch.watch_mark[b] != U8{0} {
+                    if !opt_slot_read(f, scratch.fields, at, 1, b, unique, free) { scratch.loose[b] = true }
+                }
+            }
+            .Store | .StreamStore -> {
+                a: f.a[at]
+                if a >= 0 && a < slot_count && scratch.watch_mark[a] != U8{0} { scratch.loose[a] = true }
+                c: f.c[at]
+                if c >= 0 && c < slot_count && scratch.watch_mark[c] != U8{0} { scratch.loose[c] = true }
+            }
+            .Call | .DropList -> {
+                first: f.b[at]
+                loop pos in first..<(first + f.c[at]) {
+                    slot: f.args[pos]
+                    if slot >= 0 && slot < slot_count && scratch.watch_mark[slot] != U8{0} { scratch.loose[slot] = true }
+                }
+            }
+            .CallRuntime -> {
+                first: f.b[at]
+                argc: f.c[at]
+                loop k in 0..<argc {
+                    slot: f.args[first + k]
+                    if slot >= 0 && slot < slot_count && scratch.watch_mark[slot] != U8{0} {
+                        if !opt_slot_read(f, scratch.fields, at, k, slot, unique, free) { scratch.loose[slot] = true }
+                    }
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[at]
+                if a >= 0 && a < slot_count && scratch.watch_mark[a] != U8{0} { scratch.loose[a] = true }
+                first: f.b[at]
+                loop pos in first..<(first + f.c[at]) {
+                    slot: f.args[pos]
+                    if slot >= 0 && slot < slot_count && scratch.watch_mark[slot] != U8{0} { scratch.loose[slot] = true }
+                }
+            }
         }
     }
-    loop slot in 0..<fields.len() {
-        if fields[slot] >= 0 && loose[slot] { loose[fields[slot]] = true }
+    loop i in 0..<scratch.field_slots.len() {
+        fslot: scratch.field_slots[i]
+        if scratch.loose[fslot] { scratch.loose[scratch.fields[fslot]] = true }
     }
-    loose
 }
 
 // Whether read `index` of instruction `at` (ir_x64_reads_into order), of
@@ -488,15 +868,30 @@ opt_slot_read: fn(f: shared3.Function, fields: [Int], at: Int, index: Int, slot:
     false
 }
 
-// Whether function `id` changes: it uses a return slot or calls one that does.
-opt_slot_touches: fn(f: shared3.Function, plan: OptSlotPlan, id: Int) -> Bool {
-    if plan.size[id] >= 0 { return true }
+// 0 = untouched, 1 = redirect-only (patch Call.a in place), 2 = full rebuild.
+priv opt_slot_touch_kind: fn(f: shared3.Function, plan: OptSlotPlan, id: Int) -> Int {
+    if plan.size[id] >= 0 { return 2 }
+    ^kind: 0
+    ps_len: plan.size.len()
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Call && f.a[at] >= 0 && f.a[at] < plan.size.len() && (plan.size[f.a[at]] >= 0 || plan.redirect[f.a[at]] >= 0) {
-            return true
+        if f.op[at] != .Call { skip }
+        callee: f.a[at]
+        if callee < 0 || callee >= ps_len { skip }
+        if plan.size[callee] >= 0 { return 2 }
+        if plan.redirect[callee] >= 0 { kind = 1 }
+    }
+    kind
+}
+
+priv opt_slot_patch_redirects: fn(f: ^shared3.Function, plan: OptSlotPlan) {
+    pr_len: plan.redirect.len()
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .Call { skip }
+        callee: f.a[at]
+        if callee >= 0 && callee < pr_len && plan.redirect[callee] >= 0 {
+            f.a[at] = plan.redirect[callee]
         }
     }
-    false
 }
 
 // `f` (function `id`) with its return slot parameter, when it has one, and
@@ -526,15 +921,97 @@ opt_slot_rebuild: fn(f: shared3.Function, plan: OptSlotPlan, id: Int, unique: In
     v.inline_sites = f.inline_sites.copy()
     // The rows are shared, not copied: no pass writes them.
     v.call_sites = f.call_sites.copy()
+    op_n: f.op.len()
+    slot_n: f.slot_type.len()
+    v.op.try_reserve(op_n) !! ()
+    v.dst.try_reserve(op_n) !! ()
+    v.a.try_reserve(op_n) !! ()
+    v.b.try_reserve(op_n) !! ()
+    v.c.try_reserve(op_n) !! ()
+    v.code_line.try_reserve(op_n) !! ()
+    v.args.try_reserve(f.args.len()) !! ()
+    // Caller-only fast path (`!own`): slot indices are unchanged (identity map),
+    // avoiding `map` allocation, per-slot `slot2` loops, and `opt_slot_emit`.
+    if !own {
+        v.slot_type = f.slot_type.copy()
+        v.slot_kind = f.slot_kind.copy()
+        v.slot_name = f.slot_name.copy()
+        v.slot_line = f.slot_line.copy()
+        v.slot_fixed = f.slot_fixed.copy()
+        v.slot_site = f.slot_site.copy()
+        v.slot_formal = f.slot_formal.copy()
+        v.param_count = f.param_count
+        v.binds = f.binds.copy()
+        v.scattered = f.scattered.copy()
+        v.splits = f.splits.copy()
+        ^framed: [Bool]{}
+        framed.try_reserve(slot_n) !! ()
+        loop _ in 0..<slot_n { framed.push(false) }
+        ps_len: plan.size.len()
+        pr_len: plan.redirect.len()
+        loop at in 0..<op_n {
+            if f.op[at] == .Call && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < ps_len && plan.size[f.a[at]] >= 0 {
+                framed[f.dst[at]] = true
+                v.slot_type[f.dst[at]] = plan.address
+            }
+        }
+        ^positions: [Int]{}
+        remap: f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0 || f.call_move_masks.len() > 0
+        if remap { positions.try_reserve(op_n + 1) !! () }
+        loop k in 0..<op_n {
+            if remap { positions.push(v.op.len()) }
+            if k == f.entry_check { v.entry_check = v.op.len() }
+            op: f.op[k]
+            line: f.code_line[k]
+            if op == .Call && f.a[k] >= 0 && f.a[k] < ps_len && plan.size[f.a[k]] >= 0 {
+                callee: f.a[k]
+                storage: shared3.slot2(^v, plan.address, shared3.SlotKind.Temp, -1, 0)
+                ^_: shared3.emit2(^v, shared3.Op2.StackAddress, storage, plan.size[callee], 8, -1, line)
+                start: v.args.len()
+                loop position in f.b[k]..<(f.b[k] + f.c[k]) { v.args.push(f.args[position]) }
+                v.args.push(storage)
+                ^_: shared3.emit2(^v, shared3.Op2.Call, f.dst[k], callee, start, f.c[k] + 1, line)
+                skip
+            }
+            if op == .Drop && f.a[k] >= 0 && framed[f.a[k]] { skip }
+            if op == .CallRuntime && f.c[k] >= 1 && framed[f.args[f.b[k]]] {
+                if f.a[k] == free || (f.a[k] == unique && f.dst[k] < 0) { skip }
+                if f.a[k] == unique {
+                    ^_: shared3.emit2(^v, shared3.Op2.Const, f.dst[k], 1, -1, -1, line)
+                    skip
+                }
+            }
+            ^a: f.a[k]
+            ^b: f.b[k]
+            if op == .Call {
+                if a >= 0 && a < pr_len && plan.redirect[a] >= 0 { a = plan.redirect[a] }
+                start: v.args.len()
+                loop position in b..<(b + f.c[k]) { v.args.push(f.args[position]) }
+                b = start
+            } else if op == .CallRuntime || op == .CallIndirect || op == .DropList {
+                start: v.args.len()
+                loop position in b..<(b + f.c[k]) { v.args.push(f.args[position]) }
+                b = start
+            }
+            ^_: shared3.emit2(^v, op, f.dst[k], a, b, f.c[k], line)
+        }
+        if remap {
+            positions.push(v.op.len())
+            shared3.ir_opt_remap_own_meta(^v, positions, op_n, v.op.len())
+        }
+        shared3.compact(^v)
+        return v
+    }
     ^map: [Int]{}
+    map.try_reserve(slot_n) !! ()
     loop slot in 0..<f.param_count {
         map.push(shared3.slot2(^v, f.slot_type[slot], shared3.SlotKind.Param, f.slot_name[slot], f.slot_line[slot]))
     }
-    out: if own { shared3.slot2(^v, plan.address, shared3.SlotKind.Param, -1, 0) } else { -1 }
-    loop slot in f.param_count..<f.slot_type.len() {
+    out: shared3.slot2(^v, plan.address, shared3.SlotKind.Param, -1, 0)
+    loop slot in f.param_count..<slot_n {
         map.push(shared3.slot2(^v, f.slot_type[slot], f.slot_kind[slot], f.slot_name[slot], f.slot_line[slot]))
     }
-    loop slot in 0..<f.slot_type.len() {
+    loop slot in 0..<slot_n {
         v.slot_fixed[map[slot]] = f.slot_fixed[slot]
         v.slot_site[map[slot]] = f.slot_site[slot]
         v.slot_formal[map[slot]] = f.slot_formal[slot]
@@ -544,22 +1021,24 @@ opt_slot_rebuild: fn(f: shared3.Function, plan: OptSlotPlan, id: Int, unique: In
     loop slot in f.splits { v.splits.push(map[slot]) }
     // The results of the calls that now pass frame storage.
     ^framed: [Bool]{}
-    loop _ in 0..<f.slot_type.len() { framed.push(false) }
-    loop at in 0..<f.op.len() {
+    framed.try_reserve(slot_n) !! ()
+    loop _ in 0..<slot_n { framed.push(false) }
+    loop at in 0..<op_n {
         if f.op[at] == .Call && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < plan.size.len() && plan.size[f.a[at]] >= 0 {
             framed[f.dst[at]] = true
             v.slot_type[map[f.dst[at]]] = plan.address
         }
     }
-    allocs: plan.allocs[id]
+    has_allocs: plan.alloc_end[id] > plan.alloc_start[id]
     ^positions: [Int]{}
     remap: f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0 || f.call_move_masks.len() > 0
-    loop k in 0..<f.op.len() {
+    if remap { positions.try_reserve(op_n + 1) !! () }
+    loop k in 0..<op_n {
         if remap { positions.push(v.op.len()) }
         if k == f.entry_check { v.entry_check = v.op.len() }
         op: f.op[k]
         line: f.code_line[k]
-        forwarding: own && allocs.contains(k)
+        forwarding: has_allocs && opt_slot_has_alloc(plan, id, k)
         if forwarding {
             v.slot_type[map[f.dst[k]]] = plan.address
             if op == .CallRuntime {
@@ -597,9 +1076,9 @@ opt_slot_rebuild: fn(f: shared3.Function, plan: OptSlotPlan, id: Int, unique: In
     }
     if remap {
         positions.push(v.op.len())
-        shared3.ir_opt_remap_own_meta(^v, positions, f.op.len(), v.op.len())
+        shared3.ir_opt_remap_own_meta(^v, positions, op_n, v.op.len())
     }
-    if own { ^_: shared3.ir_opt_local_return_copy(^v, out, plan.size[id]) }
+    ^_: shared3.ir_opt_local_return_copy(^v, out, plan.size[id])
     shared3.compact(^v)
     v
 }
@@ -1029,57 +1508,217 @@ opt_slot_test_module: fn(forward: Bool, bytes: Int) -> Module {
 // are the same for any thread count.
 opt_return_slots: fn(m: ^Module, threads: threads_mod.CompilerThreads) -> Int {
     if m.entry < 0 { return 0 }
+    count: m.functions.len()
+    if count == 0 { return 0 }
     alloc: interned_name(m, "jet_rt_alloc") ?? -2
     value: interned_name(m, "jet_rt_alloc_value") ?? -2
     unique: interned_name(m, "jet_rt_block_unique") ?? -2
     free: interned_name(m, "jet_rt_free") ?? -2
     calls: [Int]{alloc, value, unique, free}
-    count: m.functions.len()
-    ^weights: [Int]{}
-    ^results: [Int]{}
-    weights.try_reserve(count) !! ()
-    results.try_reserve(count) !! ()
-    ^total: 0
-    loop f in m.functions {
-        weights.push(1 + f.op.len())
-        results.push(f.result)
-        total += 1 + f.op.len()
-    }
-    ^plan: OptSlotPlan{size: [Int]{}, allocs: [[Int]]{}, redirect: [Int]{}, address: -1}
-    ^marks: [Int]{}
-    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    if workers <= 1 {
-        loop id in 0..<count {
-            ^allocs: [Int]{}
-            plan.size.push(opt_slot_scan(m, m.functions[id], calls, results, ^allocs, ^marks))
-            plan.allocs.push(allocs)
+    tcount: m.types.len()
+    empty: names.name_empty()
+    ^type_tag: [U8]{}
+    type_tag.try_reserve(tcount) !! ()
+    loop row in 0..<tcount {
+        kind: m.types[row].kind
+        tag: if kind == .Pointer && (m.types[row].drop == empty || box_row2(m, row)) {
+            U8{1}
+        } else if kind == .Aggregate {
+            if m.types[row].drop == empty { U8{3} } else { U8{2} }
+        } else {
+            U8{0}
         }
-        made: opt_slot_mark(^m, ^plan, marks)
-        if made == 0 { return 0 }
-        loop id in 0..<count { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
+        type_tag.push(tag)
+    }
+    workers: if count >= 1024 {
+        chunks: (count + OPT_SLOT_SCAN_CHUNK - 1) /% OPT_SLOT_SCAN_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, count * 16, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^small_total: 0
+        loop id in 0..<count { small_total += 1 + m.functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, count, small_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    ^results: [Int]{}
+    ^agg_cand: [Bool]{}
+    ^agg_cand_ids: [Int]{}
+    ^local_ret_cands: [Int]{}
+    if workers <= 1 {
+        ^cpart: opt_slot_classify_range(m, type_tag, 0, count)
+        results = foundation.compiler_take_rows<Int>(^cpart.results)
+        agg_cand = foundation.compiler_take_rows<Bool>(^cpart.agg_cand)
+        agg_cand_ids = foundation.compiler_take_rows<Int>(^cpart.agg_cand_ids)
+        local_ret_cands = foundation.compiler_take_rows<Int>(^cpart.local_ret_cands)
+    } else {
+        bounds: [loop i in 0..<(workers + 1) { (count * i) /% workers }]
+        ^cparts: opt_slot_classify_ranges(m, type_tag, bounds, 0)
+        results.try_reserve(count) !! ()
+        agg_cand.try_reserve(count) !! ()
+        loop p in 0..<cparts.len() {
+            results.extend(foundation.compiler_take_rows<Int>(^cparts[p].results))
+            agg_cand.extend(foundation.compiler_take_rows<Bool>(^cparts[p].agg_cand))
+            agg_cand_ids.extend(foundation.compiler_take_rows<Int>(^cparts[p].agg_cand_ids))
+            local_ret_cands.extend(foundation.compiler_take_rows<Int>(^cparts[p].local_ret_cands))
+        }
+    }
+    ^size_arr: [Int]{}
+    ^alloc_start: [Int]{}
+    ^alloc_end: [Int]{}
+    size_arr.try_reserve(count) !! ()
+    alloc_start.try_reserve(count) !! ()
+    alloc_end.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        size_arr.push(-1)
+        alloc_start.push(0)
+        alloc_end.push(0)
+    }
+    ^plan: OptSlotPlan{size: ^^size_arr, alloc_start: ^^alloc_start, alloc_end: ^^alloc_end, alloc_ops: [Int]{}, redirect: [Int]{}, address: -1}
+    ^marks: [Int]{}
+    ^maybe_touched: [Int]{}
+    ^sized_ids: [Int]{}
+    ^all_alloc_ids: [Int]{}
+    ^active_local: [Int]{}
+    if workers <= 1 {
+        ^allocs: [Int]{}
+        ^scratch: opt_slot_scratch_new()
+        loop id in 0..<count {
+            allocs.clear()
+            ^touches_cand: false
+            sz: opt_slot_scan_with(m, m.functions[id], calls, results, agg_cand, results[id] >= 0, ^allocs, ^marks, ^touches_cand, ^scratch)
+            if sz >= 0 {
+                plan.size[id] = sz
+                sized_ids.push(id)
+            }
+            if sz >= 0 || touches_cand { maybe_touched.push(id) }
+            if allocs.len() > 0 {
+                all_alloc_ids.push(id)
+                plan.alloc_start[id] = plan.alloc_ops.len()
+                loop k in 0..<allocs.len() { plan.alloc_ops.push(allocs[k]) }
+                plan.alloc_end[id] = plan.alloc_ops.len()
+            }
+        }
+        plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local)
+        ^local_made: 0
+        loop id in active_local {
+            bytes: m.types[m.functions[id].result].size
+            if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
+                compact(^m.functions[id])
+                local_made += 1
+            }
+        }
+        made: plan_made + local_made
+        if plan_made == 0 { return made }
+        loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
         return made
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
-    ^scans: opt_slot_scan_ranges(m, bounds, calls, results, 0)
-    plan.size.try_reserve(count) !! ()
-    plan.allocs.try_reserve(count) !! ()
+    cursor: Atomic<Int>.new(0)
+    ^scans: [OptSlotScan]{}
+    scans.try_reserve(workers) !! ()
+    opt_slot_scan_threads(m, calls, results, agg_cand, cursor, workers, ^scans)
+    ^ops_total: 0
+    ^marks_total: 0
+    ^mt_total: 0
+    ^sized_total: 0
+    ^alloc_ids_total: 0
     loop at in 0..<scans.len() {
-        plan.size.extend(foundation.compiler_take_rows<Int>(^scans[at].size))
-        plan.allocs.extend(foundation.compiler_take_rows<[Int]>(^scans[at].allocs))
-        marks.extend(foundation.compiler_take_rows<Int>(^scans[at].marks))
+        ops_total += scans[at].alloc_ops.len()
+        marks_total += scans[at].marks.len()
+        mt_total += scans[at].maybe_touched.len()
+        sized_total += scans[at].sized_ids.len()
+        alloc_ids_total += scans[at].alloc_ids.len()
     }
-    made: opt_slot_mark(^m, ^plan, marks)
-    if made == 0 { return 0 }
-    touched: opt_slot_touched_ranges(m, bounds, plan, 0)
-    if touched.len() < 32 {
-        loop id in touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
+    plan.alloc_ops.try_reserve(ops_total) !! ()
+    marks.try_reserve(marks_total) !! ()
+    maybe_touched.try_reserve(mt_total) !! ()
+    sized_ids.try_reserve(sized_total) !! ()
+    all_alloc_ids.try_reserve(alloc_ids_total) !! ()
+    loop at in 0..<scans.len() {
+        n_sz: scans[at].sized_ids.len()
+        loop j in 0..<n_sz {
+            id: scans[at].sized_ids[j]
+            plan.size[id] = scans[at].sized_vals[j]
+            sized_ids.push(id)
+        }
+        base: plan.alloc_ops.len()
+        n_ids: scans[at].alloc_ids.len()
+        loop j in 0..<n_ids {
+            id: scans[at].alloc_ids[j]
+            all_alloc_ids.push(id)
+            plan.alloc_start[id] = base + scans[at].alloc_start[j]
+            plan.alloc_end[id] = base + scans[at].alloc_start[j + 1]
+        }
+        plan.alloc_ops.extend(foundation.compiler_take_rows<Int>(^scans[at].alloc_ops))
+        marks.extend(foundation.compiler_take_rows<Int>(^scans[at].marks))
+        maybe_touched.extend(foundation.compiler_take_rows<Int>(^scans[at].maybe_touched))
+    }
+    opt_slot_release_scans(^^scans)
+    plan_made: opt_slot_mark(^m, ^plan, marks, agg_cand_ids, sized_ids, all_alloc_ids, local_ret_cands, ^active_local)
+    ^local_made: 0
+    if active_local.len() >= 64 {
+        lchunks: (active_local.len() + 15) /% 16
+        lworkers: threads_mod.compiler_threads_admit(threads, lchunks, active_local.len() * 64, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        if lworkers > 1 {
+            lcursor: Atomic<Int>.new(0)
+            ^lparts: [[OptSlotRebuilt]]{}
+            lparts.try_reserve(lworkers) !! ()
+            opt_slot_local_threads(m, active_local, lcursor, lworkers, ^lparts)
+            loop p in 0..<lparts.len() {
+                loop k in 0..<lparts[p].len() {
+                    id: lparts[p][k].id
+                    swap(^m.functions[id], ^lparts[p][k].function)
+                    local_made += 1
+                }
+            }
+            opt_slot_release_rebuilt(^^lparts)
+        } else {
+            loop id in active_local {
+                bytes: m.types[m.functions[id].result].size
+                if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
+                    compact(^m.functions[id])
+                    local_made += 1
+                }
+            }
+        }
+    } else {
+        loop id in active_local {
+            bytes: m.types[m.functions[id].result].size
+            if ir_opt_local_return_copy(^m.functions[id], -1, bytes) {
+                compact(^m.functions[id])
+                local_made += 1
+            }
+        }
+    }
+    made: plan_made + local_made
+    if plan_made == 0 || maybe_touched.is_empty() { return made }
+    mt_n: maybe_touched.len()
+    rw_workers: if mt_n >= 256 {
+        rchunks: (mt_n + OPT_SLOT_RW_CHUNK - 1) /% OPT_SLOT_RW_CHUNK
+        threads_mod.compiler_threads_admit(threads, rchunks, mt_n * 32, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^mt_total2: 0
+        loop id in maybe_touched { mt_total2 += 1 + m.functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, mt_n, mt_total2, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    if rw_workers <= 1 {
+        loop id in maybe_touched { opt_slot_rewrite(^m.functions[id], plan, id, calls) }
         return made
     }
-    ^rewritten: opt_slot_rebuild_touched(m, touched, plan, calls, workers)
-    loop {
-        rebuilt: rewritten.pop() ?? break
-        m.functions[rebuilt.id] = ^^rebuilt.function
+    rw_cursor: Atomic<Int>.new(0)
+    ^rw_parts: [OptSlotRewritePart]{}
+    rw_parts.try_reserve(rw_workers) !! ()
+    opt_slot_rw_threads(m, maybe_touched, plan, calls, rw_cursor, rw_workers, ^rw_parts)
+    loop p in 0..<rw_parts.len() {
+        ^ri: 0
+        rlen: rw_parts[p].redirects.len()
+        loop ri + 2 < rlen {
+            m.functions[rw_parts[p].redirects[ri]].a[rw_parts[p].redirects[ri + 1]] = rw_parts[p].redirects[ri + 2]
+            ri += 3
+        }
+        loop k in 0..<rw_parts[p].rebuilt.len() {
+            id: rw_parts[p].rebuilt[k].id
+            swap(^m.functions[id], ^rw_parts[p].rebuilt[k].function)
+        }
     }
+    opt_slot_release_rw(^^rw_parts)
     made
 }
 

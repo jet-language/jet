@@ -1,17 +1,49 @@
 // Stable FNV-1a identities for compiler facts.
 
+priv STABLE_ID_PRIME: U64{0x100000001b3}
+priv STABLE_ID_OFFSET: U64{0xcbf29ce484222325}
+
+// Precomputed FNV-1a states after absorbing `namespace` and its NUL separator
+// for the fixed compiler namespaces, avoiding a `[U8]` allocation and copy of
+// `namespace` on every call.
+priv STABLE_ID_NS_IR_SYMBOL: U64{0x5afb851b28f887c0}
+priv STABLE_ID_NS_TYPE_TOKEN: U64{0x10c7ce43b7ef74ca}
+priv STABLE_ID_NS_CONTEXT_KEY: U64{0xc4f74dc9d33dff77}
+priv STABLE_ID_NS_FOREIGN: U64{0x8819ab330c1b9649}
+priv STABLE_ID_NS_TRAIT: U64{0xcbd35760cd3ce5b1}
+priv STABLE_ID_NS_SOURCE_FILE: U64{0x828acf40b1484833}
+
 // Stable FNV-1a over namespace, NUL, and canonical identity; IDs never depend
 // on process hash seeds, allocation order, or a backend's naming scheme.
 stable_id: fn(namespace: String, identity: String) -> U64 {
-    prime: U64{0x100000001b3}
-    // The FNV-1a offset basis 0xcbf29ce484222325, built from two halves that
-    // each fit an Int literal: a wider literal is parsed from its decimal
-    // text on every call, which dominated this function.
-    high: U64{0xcbf29ce4}
-    ^hash: (wrapping(high * U64{0x100000000})) ~ U64{0x84222325}
-    loop byte in namespace.bytes() { hash = wrapping(((hash) ~ U64{byte}) * prime) }
-    hash = wrapping(hash * prime)
-    loop byte in identity.bytes() { hash = wrapping(((hash) ~ U64{byte}) * prime) }
-    if hash == 0 { return U64{1} }
+    prime: STABLE_ID_PRIME
+    ^hash: if namespace == {
+        "ir.symbol" -> STABLE_ID_NS_IR_SYMBOL
+        "type.token" -> STABLE_ID_NS_TYPE_TOKEN
+        "context.key" -> STABLE_ID_NS_CONTEXT_KEY
+        "foreign" -> STABLE_ID_NS_FOREIGN
+        "trait" -> STABLE_ID_NS_TRAIT
+        "source-file" -> STABLE_ID_NS_SOURCE_FILE
+        else -> {
+            ^prefix: STABLE_ID_OFFSET
+            loop byte in namespace.bytes() { prefix = wrapping((prefix ~ U64{byte}) * prime) }
+            wrapping(prefix * prime)
+        }
+    }
+    id_bytes: identity.bytes()
+    n: id_bytes.len()
+    ^i: 0
+    loop i + 4 <= n {
+        hash = wrapping((hash ~ U64{id_bytes[i]}) * prime)
+        hash = wrapping((hash ~ U64{id_bytes[i + 1]}) * prime)
+        hash = wrapping((hash ~ U64{id_bytes[i + 2]}) * prime)
+        hash = wrapping((hash ~ U64{id_bytes[i + 3]}) * prime)
+        i += 4
+    }
+    loop i < n {
+        hash = wrapping((hash ~ U64{id_bytes[i]}) * prime)
+        i += 1
+    }
+    if hash == U64{0} { return U64{1} }
     hash
 }

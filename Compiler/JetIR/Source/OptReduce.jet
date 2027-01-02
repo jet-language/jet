@@ -188,77 +188,417 @@ reduce_is_fill: fn(kind: Int) -> Bool { kind >= REDUCE_FILL && kind <= REDUCE_FI
 
 reduce_is_band: fn(kind: Int) -> Bool { kind == shared3.REDUCE_BAND || kind == shared3.REDUCE_BAND_GUARD }
 
-// The functions of one search thread of ir_opt_reduce_module, in order,
-// with the Loops its search found in each (ir_opt_reduce_loops) and its
-// notes.
-Part2: struct {
-    functions: [shared3.Function],
-    taken: [[ReduceLoop]],
-    report: shared3.Report,
+// Pre-resolved function/runtime IDs for one module sweep.
+priv ReduceEnv: struct {
+    poll: Int,
+    turn: Int,
+    int_clone: Int,
+    checked_fixed: Int,
+    math_fma: Int,
 }
 
-// Searches `parts[at..]`: one thread per part, each part moved into its
-// thread, the last part on this thread; returns the parts in part order.
-// Every thread reads the module's lent rows (ir_opt_lend) in place.
-searchers: fn(view: shared3.Module, parts: ^[[shared3.Function]], at: Int) -> [Part2] {
-    ^done: [Part2]{}
-    if at >= parts.len() { return done }
-    if at == parts.len() - 1 {
-        done.push(search_part(view, foundation.compiler_take_rows<shared3.Function>(^parts[at])))
+priv reduce_env: fn(m: shared3.Module) -> ReduceEnv {
+    ReduceEnv{
+        poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2,
+        turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2,
+        int_clone: shared3.interned_name(m, "jet_rt_int_clone") ?? -2,
+        checked_fixed: shared3.interned_name(m, "jet_int_checked_fixed") ?? -2,
+        math_fma: shared3.interned_name(m, "jet_std_math_fma") ?? -2,
+    }
+}
+
+REDUCE_INF: 1 << 60
+
+// Per-slot use/def summary for a function: first/latest instruction naming
+// each slot, and `fn_def` (-1 never written, >= 0 unique write, -2 multiple).
+priv ReduceInfo: struct {
+    first: [Int]{[Int]{}},
+    latest: [Int]{[Int]{}},
+    fn_def: [Int]{[Int]{}},
+    dirty: [Int]{[Int]{}},
+}
+
+priv ReduceScratch: struct {
+    info: ReduceInfo{ReduceInfo{}},
+    loop_starts: [Int]{[Int]{}},
+    loop_ends: [Int]{[Int]{}},
+    loop_nop: [Bool]{[Bool]{}},
+    loop_has_cand_op: [Bool]{[Bool]{}},
+    cand_loops: [Int]{[Int]{}},
+    body: [Int]{[Int]{}},
+    faults: [Int]{[Int]{}},
+    guards: [Int]{[Int]{}},
+    polls: [Int]{[Int]{}},
+    loads: [Int]{[Int]{}},
+    checks: [Int]{[Int]{}},
+    reads: [Int]{[Int]{}},
+}
+
+priv ReduceChunkDone: struct {
+    chunk_idx: Int,
+    taken_ids: [Int],
+    taken_plans: [[ReduceLoop]],
+    reduced: Int,
+    declined: Int,
+    notes: [String],
+}
+
+priv ReduceWorkerDone: struct {
+    chunks: [ReduceChunkDone],
+}
+
+priv ReduceRebuilt: struct {
+    id: Int,
+    f: shared3.Function,
+}
+
+priv reduce_search_worker: fn(view: shared3.Module, env: ReduceEnv, functions: [shared3.Function], candidates: [Int], chunk: Int, num_chunks: Int, cursor: Atomic<Int>) -> ReduceWorkerDone {
+    cand_n: candidates.len()
+    ^chunks: [ReduceChunkDone]{}
+    ^scratch: ReduceScratch{}
+    ^chunk_report: shared3.report2(0)
+    loop {
+        c: cursor.add(1)
+        if c >= num_chunks { break }
+        lo: c * chunk
+        ^hi: lo + chunk
+        if hi > cand_n { hi = cand_n }
+        ^taken_ids: [Int]{}
+        ^taken_plans: [[ReduceLoop]]{}
+        loop pos in lo..<hi {
+            id: candidates[pos]
+            if functions[id].asm { skip }
+            plans: opt_reduce_loops_readonly(view, env, functions[id], ^scratch, ^chunk_report)
+            if plans.len() > 0 {
+                taken_ids.push(id)
+                taken_plans.push(^^plans)
+            }
+        }
+        if taken_ids.len() > 0 || chunk_report.reduced > 0 || chunk_report.reductions_declined > 0 || chunk_report.reductions.len() > 0 {
+            notes: if chunk_report.reductions.len() > 0 { foundation.compiler_take_rows<String>(^chunk_report.reductions) } else { [String]{} }
+            chunks.push(ReduceChunkDone{
+                chunk_idx: c,
+                taken_ids: ^^taken_ids,
+                taken_plans: ^^taken_plans,
+                reduced: chunk_report.reduced,
+                declined: chunk_report.reductions_declined,
+                notes: ^^notes,
+            })
+            chunk_report.reduced = 0
+            chunk_report.reductions_declined = 0
+        }
+    }
+    ReduceWorkerDone{chunks: ^^chunks}
+}
+
+priv reduce_search_threads: fn(view: shared3.Module, env: ReduceEnv, functions: [shared3.Function], candidates: [Int], chunk: Int, num_chunks: Int, cursor: Atomic<Int>, workers: Int) -> [ReduceWorkerDone] {
+    ^done: [ReduceWorkerDone]{}
+    if workers <= 0 { return done }
+    if workers == 1 {
+        done.push(reduce_search_worker(view, env, functions, candidates, chunk, num_chunks, cursor))
         return done
     }
-    head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     ir_opt_reduce_search_group: #Task(.Group) {
-        head: #Task ^^head_rows {
-            search_part(view, ^^head_rows)
-        }
-        rest: searchers(view, ^parts, at + 1)
-        done.try_reserve(parts.len() - at) !! ()
+        head: #Task reduce_search_worker(view, env, functions, candidates, chunk, num_chunks, cursor)
+        rest: reduce_search_threads(view, env, functions, candidates, chunk, num_chunks, cursor, workers - 1)
+        done.try_reserve(workers) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-search_part: fn(view: shared3.Module, functions: ^^[shared3.Function]) -> Part2 {
-    ^rows: ^^functions
-    ^taken: [[ReduceLoop]]{}
-    taken.try_reserve(rows.len()) !! ()
-    ^part_report: shared3.report2(0)
-    loop row in 0..<rows.len() {
-        taken.push(loops2(view, ^rows[row], ^part_report))
+priv reduce_release_search: fn(parts: ^^[ReduceWorkerDone]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head: rows.pop() ?? return
+    ir_opt_reduce_search_drop_group: #Task(.Group) {
+        drop_head: #Task ^^head { head.chunks.len() }
+        reduce_release_search(^^rows)
+        _: threads_mod.compiler_threads_joined(drop_head)
     }
-    Part2{functions: ^^rows, taken: ^^taken, report: part_report}
 }
 
-// Rewrites only the changed loop functions in `parts[at..]`.
-priv opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int], changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
-    ^done: [[shared3.Function]]{}
-    if at >= parts.len() { return done }
-    if at == parts.len() - 1 {
-        done.push(opt_reduce_rewrite_part_sparse(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], changed_pos, taken, leaves, word_row))
+priv reduce_rewrite_worker: fn(functions: [shared3.Function], changed: [Int], changed_plans: [[ReduceLoop]], leaves: [Int], word_row: Int, cursor: Atomic<Int>) -> [ReduceRebuilt] {
+    n: changed.len()
+    ^out: [ReduceRebuilt]{}
+    loop {
+        k: cursor.add(1)
+        if k >= n { break }
+        id: changed[k]
+        ^tmp: functions[id].copy()
+        rewrite2(^tmp, changed_plans[k], leaves, word_row)
+        out.push(ReduceRebuilt{id: id, f: ^^tmp})
+    }
+    out
+}
+
+priv reduce_rewrite_threads: fn(functions: [shared3.Function], changed: [Int], changed_plans: [[ReduceLoop]], leaves: [Int], word_row: Int, cursor: Atomic<Int>, workers: Int) -> [[ReduceRebuilt]] {
+    ^done: [[ReduceRebuilt]]{}
+    if workers <= 0 { return done }
+    if workers == 1 {
+        done.push(reduce_rewrite_worker(functions, changed, changed_plans, leaves, word_row, cursor))
         return done
     }
-    head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
-    start: bounds[at]
     ir_opt_reduce_rewrite_group: #Task(.Group) {
-        head: #Task ^^head_rows {
-            opt_reduce_rewrite_part_sparse(^^head_rows, start, changed_pos, taken, leaves, word_row)
-        }
-        rest: opt_reduce_rewriters_sparse(^parts, bounds, changed_pos, taken, leaves, word_row, at + 1)
-        done.try_reserve(parts.len() - at) !! ()
+        head: #Task reduce_rewrite_worker(functions, changed, changed_plans, leaves, word_row, cursor)
+        rest: reduce_rewrite_threads(functions, changed, changed_plans, leaves, word_row, cursor, workers - 1)
+        done.try_reserve(workers) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv opt_reduce_rewrite_part_sparse: fn(functions: ^^[shared3.Function], start: Int, changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
-    ^rows: ^^functions
-    loop row in 0..<rows.len() {
-        rewrite2(^rows[row], taken[changed_pos[start + row]], leaves, word_row)
+priv reduce_release_rebuilt: fn(parts: ^^[[ReduceRebuilt]]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head: rows.pop() ?? return
+    ir_opt_reduce_rewrite_drop_group: #Task(.Group) {
+        drop_head: #Task ^^head { head.len() }
+        reduce_release_rebuilt(^^rows)
+        _: threads_mod.compiler_threads_joined(drop_head)
     }
-    rows
+}
+
+priv opt_reduce_needs_compact: fn(f: shared3.Function) -> Bool {
+    op_n: f.op.len()
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop { return true }
+        if op == .Loop && (f.a[k] <= k || f.a[k] >= op_n) { return true }
+        if op == .Block && (f.a[k] <= k || f.a[k] >= op_n) { return true }
+        if op == .If && (f.c[k] <= k || f.c[k] >= op_n) { return true }
+        if op == .End && f.a[k] < 0 { return true }
+    }
+    false
+}
+
+// Single pass over `f.op`: collects every innermost Loop ending in `Br 0`
+// (ignoring trailing `.Nop`s) into `scratch.cand_loops`.
+// Returns:
+//   0 = clean (or zero candidate loops with valid links),
+//   1 = valid links, `.Nop`s exist ONLY outside all candidate loops,
+//   2 = broken link OR a `.Nop` inside a candidate loop (must copy+compact).
+priv opt_reduce_scan_loops: fn(f: shared3.Function, scratch: ^ReduceScratch) -> Int {
+    scratch.loop_starts.clear()
+    scratch.loop_ends.clear()
+    scratch.loop_nop.clear()
+    scratch.loop_has_cand_op.clear()
+    scratch.cand_loops.clear()
+    op_n: f.op.len()
+    ^has_nop: false
+    ^any_cand_nop: false
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop {
+            has_nop = true
+            depth: scratch.loop_nop.len()
+            if depth > 0 { scratch.loop_nop[depth - 1] = true }
+        } else if op == .Load || op == .Store {
+            depth: scratch.loop_has_cand_op.len()
+            if depth > 0 { scratch.loop_has_cand_op[depth - 1] = true }
+        } else if op == .Loop {
+            end: f.a[k]
+            if end <= k || end >= op_n { return 2 }
+            if scratch.loop_starts.len() > 0 {
+                scratch.loop_starts[scratch.loop_starts.len() - 1] = -1
+            }
+            scratch.loop_starts.push(k)
+            scratch.loop_ends.push(end)
+            scratch.loop_nop.push(false)
+            scratch.loop_has_cand_op.push(false)
+        } else if op == .Block {
+            if f.a[k] <= k || f.a[k] >= op_n { return 2 }
+        } else if op == .If {
+            if f.c[k] <= k || f.c[k] >= op_n { return 2 }
+            depth: scratch.loop_has_cand_op.len()
+            if depth > 0 { scratch.loop_has_cand_op[depth - 1] = true }
+        } else if op == .End {
+            if f.a[k] < 0 { return 2 }
+            depth: scratch.loop_ends.len()
+            if depth > 0 && scratch.loop_ends[depth - 1] == k {
+                start: scratch.loop_starts.pop() ?? -1
+                ^_: scratch.loop_ends.pop()
+                had_nop: scratch.loop_nop.pop() ?? false
+                had_cand_op: scratch.loop_has_cand_op.pop() ?? false
+                if start >= 0 && had_cand_op {
+                    ^prev: k - 1
+                    loop prev > start && f.op[prev] == .Nop { prev -= 1 }
+                    if prev > start && f.op[prev] == .Br && f.a[prev] == 0 {
+                        scratch.cand_loops.push(start)
+                        if had_nop { any_cand_nop = true }
+                    }
+                }
+            }
+        }
+    }
+    if scratch.cand_loops.is_empty() { return 0 }
+    if any_cand_nop { return 2 }
+    if has_nop { 1 } else { 0 }
+}
+
+priv opt_reduce_fill_info: fn(f: shared3.Function, info: ^ReduceInfo) {
+    slot_count: f.slot_type.len()
+    op_count: f.op.len()
+    loop i in 0..<info.dirty.len() {
+        s: info.dirty[i]
+        info.first[s] = REDUCE_INF
+        info.latest[s] = -1
+        info.fn_def[s] = -1
+    }
+    info.dirty.clear()
+    if info.first.len() < slot_count {
+        need: slot_count - info.first.len()
+        info.first.try_reserve(need) !! ()
+        info.latest.try_reserve(need) !! ()
+        info.fn_def.try_reserve(need) !! ()
+        loop info.first.len() < slot_count {
+            info.first.push(REDUCE_INF)
+            info.latest.push(-1)
+            info.fn_def.push(-1)
+        }
+    }
+    loop k in 0..<op_count {
+        if f.op[k] == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+            .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                a: f.a[k]
+                if a >= 0 && a < slot_count {
+                    if info.latest[a] < 0 {
+                        info.first[a] = k
+                        info.dirty.push(a)
+                    }
+                    info.latest[a] = k
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                a: f.a[k]
+                if a >= 0 && a < slot_count {
+                    if info.latest[a] < 0 {
+                        info.first[a] = k
+                        info.dirty.push(a)
+                    }
+                    info.latest[a] = k
+                }
+                b: f.b[k]
+                if b >= 0 && b < slot_count {
+                    if info.latest[b] < 0 {
+                        info.first[b] = k
+                        info.dirty.push(b)
+                    }
+                    info.latest[b] = k
+                }
+            }
+            .Store | .StreamStore -> {
+                a: f.a[k]
+                if a >= 0 && a < slot_count {
+                    if info.latest[a] < 0 {
+                        info.first[a] = k
+                        info.dirty.push(a)
+                    }
+                    info.latest[a] = k
+                }
+                c: f.c[k]
+                if c >= 0 && c < slot_count {
+                    if info.latest[c] < 0 {
+                        info.first[c] = k
+                        info.dirty.push(c)
+                    }
+                    info.latest[c] = k
+                }
+            }
+            .Call | .CallRuntime | .DropList -> {
+                arg_first: f.b[k]
+                loop index in arg_first..<(arg_first + f.c[k]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < slot_count {
+                        if info.latest[slot] < 0 {
+                            info.first[slot] = k
+                            info.dirty.push(slot)
+                        }
+                        info.latest[slot] = k
+                    }
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[k]
+                if a >= 0 && a < slot_count {
+                    if info.latest[a] < 0 {
+                        info.first[a] = k
+                        info.dirty.push(a)
+                    }
+                    info.latest[a] = k
+                }
+                arg_first: f.b[k]
+                loop index in arg_first..<(arg_first + f.c[k]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < slot_count {
+                        if info.latest[slot] < 0 {
+                            info.first[slot] = k
+                            info.dirty.push(slot)
+                        }
+                        info.latest[slot] = k
+                    }
+                }
+            }
+        }
+        written: f.dst[k]
+        if written >= 0 && written < slot_count {
+            if info.latest[written] < 0 {
+                info.first[written] = k
+                info.dirty.push(written)
+            }
+            info.latest[written] = k
+            prev_def: info.fn_def[written]
+            if prev_def == -1 { info.fn_def[written] = k } else { info.fn_def[written] = -2 }
+        }
+    }
+}
+
+priv opt_reduce_loops_readonly: fn(m: shared3.Module, env: ReduceEnv, f: shared3.Function, scratch: ^ReduceScratch, report: ^shared3.Report) -> [ReduceLoop] {
+    status: opt_reduce_scan_loops(f, ^scratch)
+    if status == 2 {
+        ^tmp: f.copy()
+        shared3.compact(^tmp)
+        _: opt_reduce_scan_loops(tmp, ^scratch)
+        if scratch.cand_loops.len() == 0 { return [ReduceLoop]{} }
+        opt_reduce_fill_info(tmp, ^scratch.info)
+        return opt_reduce_loops_with(m, env, tmp, ^scratch, ^report)
+    }
+    if scratch.cand_loops.len() == 0 { return [ReduceLoop]{} }
+    if status == 1 {
+        opt_reduce_fill_info(f, ^scratch.info)
+        ^tmp_report: shared3.report2(0)
+        taken: opt_reduce_loops_with(m, env, f, ^scratch, ^tmp_report)
+        if taken.is_empty() {
+            shared3.report_add(^report, ^tmp_report)
+            return taken
+        }
+        ^tmp: f.copy()
+        shared3.compact(^tmp)
+        _: opt_reduce_scan_loops(tmp, ^scratch)
+        if scratch.cand_loops.len() == 0 { return [ReduceLoop]{} }
+        opt_reduce_fill_info(tmp, ^scratch.info)
+        return opt_reduce_loops_with(m, env, tmp, ^scratch, ^report)
+    }
+    opt_reduce_fill_info(f, ^scratch.info)
+    opt_reduce_loops_with(m, env, f, ^scratch, ^report)
+}
+
+priv opt_reduce_collapse_if_versioned: fn(f: ^shared3.Function, taken: ^[ReduceLoop]) {
+    if taken.len() < 2 { return }
+    ^has_pair: false
+    loop i in 0..<(taken.len() - 1) {
+        if f.b[taken[i].at] == shared3.LOOP_VERSIONED && f.b[taken[i + 1].at] == shared3.LOOP_VERSIONED && taken[i].kind == taken[i + 1].kind && taken[i].spec == "" && taken[i].total == taken[i + 1].total && taken[i].index == taken[i + 1].index {
+            has_pair = true
+            break
+        }
+    }
+    if !has_pair { return }
+    ^info: ReduceInfo{}
+    opt_reduce_fill_info(f, ^info)
+    reduce_collapse_versioned(^f, info.latest, ^taken)
 }
 
 // The bodies some Loop of which (`taken`, by body) calls a leaf.
@@ -340,72 +680,44 @@ add_leaves: fn(m: ^shared3.Module, functions: ^[shared3.Function], leaves: [Int]
 // The search parts contain only non-asm bodies in the module's loop
 // index. Compact before reading loop links; keep notes in loop order.
 loops2: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Report) -> [ReduceLoop] {
-    ^taken: [ReduceLoop]{}
     shared3.compact(^f)
-    // Per slot the first and last instruction naming it.
-    slot_count: f.slot_type.len()
-    op_count: f.op.len()
-    ^first: [Int]{}
-    ^latest: [Int]{}
-    first.try_reserve(slot_count) !! ()
-    latest.try_reserve(slot_count) !! ()
-    loop _ in 0..<slot_count {
-        first.push(op_count)
-        latest.push(-1)
-    }
-    loop k in 0..<op_count {
-        op: f.op[k]
-        form: shared3.x64_read_form(op)
-        if form != shared3.X64_READS_NONE {
-            a: f.a[k]
-            if form != shared3.X64_READS_ARGS && a >= 0 && a < slot_count {
-                if k < first[a] { first[a] = k }
-                if k > latest[a] { latest[a] = k }
-            }
-            if form == shared3.X64_READS_AB {
-                b: f.b[k]
-                if b >= 0 && b < slot_count {
-                    if k < first[b] { first[b] = k }
-                    if k > latest[b] { latest[b] = k }
-                }
-            } else if form == shared3.X64_READS_AC {
-                c: f.c[k]
-                if c >= 0 && c < slot_count {
-                    if k < first[c] { first[c] = k }
-                    if k > latest[c] { latest[c] = k }
-                }
-            } else if form == shared3.X64_READS_ARGS || form == shared3.X64_READS_A_ARGS {
-                arg_first: f.b[k]
-                loop index in arg_first..<(arg_first + f.c[k]) {
-                    slot: f.args[index]
-                    if slot >= 0 && slot < slot_count {
-                        if k < first[slot] { first[slot] = k }
-                        if k > latest[slot] { latest[slot] = k }
-                    }
-                }
-            }
-        }
-        written: shared3.x64_write(f, k)
-        if written >= 0 && written < slot_count {
-            if k < first[written] { first[written] = k }
-            if k > latest[written] { latest[written] = k }
-        }
-    }
-    loop at in 0..<f.op.len() {
-        if f.op[at] != .Loop { skip }
-        found: reduce_loop(m, f, at, first, latest)
+    ^scratch: ReduceScratch{}
+    _: opt_reduce_scan_loops(f, ^scratch)
+    if scratch.cand_loops.len() == 0 { return [ReduceLoop]{} }
+    opt_reduce_fill_info(f, ^scratch.info)
+    env: reduce_env(m)
+    ^taken: opt_reduce_loops_with(m, env, f, ^scratch, ^report)
+    reduce_collapse_versioned(^f, scratch.info.latest, ^taken)
+    taken
+}
+
+priv opt_reduce_loops_with: fn(m: shared3.Module, env: ReduceEnv, f: shared3.Function, scratch: ^ReduceScratch, report: ^shared3.Report) -> [ReduceLoop] {
+    ^taken: [ReduceLoop]{}
+    ncands: scratch.cand_loops.len()
+    loop ci in 0..<ncands {
+        at: scratch.cand_loops[ci]
+        ^hint_stores: 0
+        ^hint_loads: 0
+        ^hint_eq: false
+        ^hint_bad_fixed: false
+        ^hint_bad_each: false
+        found: reduce_loop_with(m, env, f, at, ^scratch, ^hint_stores, ^hint_loads, ^hint_eq, ^hint_bad_fixed, ^hint_bad_each)
         if found.reason != "" {
-            if fixed_lane_loop(m, f, at, first, latest) == .Val(lanes) {
-                taken.push(lanes.copy())
-                report.reduced += 1
-                report.reductions.push("fixed sum {shared3.name2(m, f.name)}: vectorized ({lanes.spec})")
-                skip
+            if !hint_bad_fixed && hint_stores == 1 && hint_loads == 2 {
+                if fixed_lane_loop(m, f, at, scratch.info) == .Val(lanes) {
+                    taken.push(lanes.copy())
+                    report.reduced += 1
+                    report.reductions.push("fixed sum {shared3.name2(m, f.name)}: vectorized ({lanes.spec})")
+                    skip
+                }
             }
-            if each_loop(m, f, at, first, latest) == .Val(plan) {
-                taken.push(plan.copy())
-                report.reduced += 1
-                report.reductions.push("each element {shared3.name2(m, f.name)}: vectorized ({plan.spec})")
-                skip
+            if !hint_bad_each && (hint_stores > 0 || (hint_loads > 0 && hint_eq)) {
+                if each_loop_with(m, env, f, at, scratch.info) == .Val(plan) {
+                    taken.push(plan.copy())
+                    report.reduced += 1
+                    report.reductions.push("each element {shared3.name2(m, f.name)}: vectorized ({plan.spec})")
+                    skip
+                }
             }
         }
         what: if {
@@ -423,7 +735,6 @@ loops2: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Report) -> 
             report.reductions.push("{what} reduction {shared3.name2(m, f.name)}: declined ({found.reason})")
         }
     }
-    reduce_collapse_versioned(^f, latest, ^taken)
     taken
 }
 
@@ -440,16 +751,14 @@ reduce_collapse_versioned: fn(f: ^shared3.Function, latest: [Int], taken: ^[Redu
     ^keep_value: [loop _ in 0..<taken.len() { true }]
     ^i: 0
     loop i + 1 < taken.len() {
-        p1: taken[i]
-        p2: taken[i + 1]
-        at1: p1.at
-        at2: p2.at
+        at1: taken[i].at
+        at2: taken[i + 1].at
         if f.b[at1] != shared3.LOOP_VERSIONED || f.b[at2] != shared3.LOOP_VERSIONED {
             i += 1
             skip
         }
         // An each leaf leaves short runs to the Loop, so the fast copy stays.
-        if p1.kind != p2.kind || p1.spec != "" || p1.total != p2.total || p1.index != p2.index {
+        if taken[i].kind != taken[i + 1].kind || taken[i].spec != "" || taken[i].total != taken[i + 1].total || taken[i].index != taken[i + 1].index {
             i += 1
             skip
         }
@@ -498,9 +807,11 @@ reduce_collapse_versioned: fn(f: ^shared3.Function, latest: [Int], taken: ^[Redu
             }
         }
         if safe {
+            p2_total: taken[i + 1].total
+            p2_index: taken[i + 1].index
             loop k in (fast_blk + 1)..<fast_end {
                 w: shared3.x64_write(f, k)
-                if w >= 0 && w != p2.total && w != p2.index && latest[w] > fast_end {
+                if w >= 0 && w != p2_total && w != p2_index && latest[w] > fast_end {
                     safe = false
                     break
                 }
@@ -533,6 +844,13 @@ rewrite2: fn(f: ^shared3.Function, taken: [ReduceLoop], leaves: [Int], word_row:
         return
     }
     ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    cap: f.op.len() + taken.len() * 24
+    code.op.try_reserve(cap) !! ()
+    code.dst.try_reserve(cap) !! ()
+    code.a.try_reserve(cap) !! ()
+    code.b.try_reserve(cap) !! ()
+    code.c.try_reserve(cap) !! ()
+    code.line.try_reserve(cap) !! ()
     ^pending: 0
     loop at in 0..<f.op.len() {
         if pending < taken.len() && taken[pending].at == at {
@@ -559,19 +877,19 @@ EachSort: enum { Index, Bytes, Place, Value, Past, Same }
 
 EachSlot: struct { slot: Int, sort: EachSort, at: Int }
 
-each_slot: fn(f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int) -> EachSlot? {
+each_slot: fn(f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int, info: ReduceInfo) -> EachSlot? {
     loop known in slots {
         if known.slot == slot { return Val(known.copy()) }
     }
-    if slot < 0 || reduce_writes(f, at, end, slot) > 0 { return None }
+    if slot < 0 || reduce_writes_info(f, at, end, slot, info) > 0 { return None }
     Val(EachSlot{slot: slot, sort: .Same, at: slot})
 }
 
 // The place of `slot` in `list`, by what it holds (ir_reduce_same); added
 // when new, -1 when the list is full.
-each_place: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, list: ^[Int], slot: Int, most: Int) -> Int {
+each_place: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, list: ^[Int], slot: Int, most: Int, info: ReduceInfo) -> Int {
     loop (k, other) in list {
-        if reduce_same(m, f, at, end, other, slot, 0) { return k }
+        if reduce_same_info(m, f, at, end, other, slot, 0, info) { return k }
     }
     if list.len() >= most { return -1 }
     list.push(slot)
@@ -602,7 +920,7 @@ priv each_leaf: fn(spec: String) -> encoder.X64SimdLeaf {
 
 // The plan of the Loop at `at` when it is an each loop, as the header
 // comment says.
-each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], latest: [Int]) -> ReduceLoop? {
+priv each_loop_with: fn(m: shared3.Module, env: ReduceEnv, f: shared3.Function, at: Int, info: ReduceInfo) -> ReduceLoop? {
     end: f.a[at]
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return None }
     // Require one element width and kind throughout the loop. A search
@@ -637,13 +955,13 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
     if search && !byte_test { return None }
     of_bytes: bytes > 0 || search
     if exit < 0 || (of_bytes && bytes != writes) || f.b[exit] < 1 { return None }
-    test: reduce_def(f, at, end, f.a[exit])
+    test: reduce_def_info(f, at, end, f.a[exit], info)
     if test < 0 || test > exit || f.op[test] != .Ge { return None }
     index: f.a[test]
     bound: f.b[test]
-    if index < f.param_count || !reduce_counter(m, f, index) || !reduce_counter(m, f, bound) || reduce_writes(f, at, end, index) != 1 || !reduce_invariant(m, f, at, end, bound, 0) { return None }
-    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
-    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
+    if index < f.param_count || !reduce_counter(m, f, index) || !reduce_counter(m, f, bound) || reduce_writes_info(f, at, end, index, info) != 1 || !reduce_invariant_info(m, f, at, end, bound, 0, info) { return None }
+    poll: env.poll
+    turn: env.turn
     ^slots: [EachSlot]{EachSlot{slot: index, sort: .Index, at: index}}
     ^lists: [Int]{}
     ^floats: [Int]{}
@@ -658,14 +976,14 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
         op: f.op[k]
         a: f.a[k]
         b: f.b[k]
-        dst: shared3.x64_write(f, k)
+        dst: f.dst[k]
         if op == .Nop {
             k += 1
             skip
         }
         if stepped && op != .Const { return None }
         // A slot the pass writes lives within it.
-        if dst >= 0 && dst != index && (dst < f.param_count || first[dst] != k || latest[dst] > end) { return None }
+        if dst >= 0 && dst != index && (dst < f.param_count || info.first[dst] != k || info.latest[dst] > end) { return None }
         if op == .Call && dst >= 0 && (a == poll || a == turn) && f.op[k + 1] == .If && f.a[k + 1] == dst && f.b[k + 1] < 0 {
             if k < exit { return None }
             k = f.c[k + 1] + 1
@@ -675,18 +993,18 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
         // inputs. Only a strict comparison with this exact arm order
         // has that behavior for both signed zero and NaN.
         if !of_bytes && (op == .Lt || op == .Gt) && k > exit && k + 5 < end && dst >= 0 {
-            if f.op[k + 1] != .If || f.a[k + 1] != dst || latest[dst] != k + 1 || f.op[k + 3] != .Else || f.op[k + 5] != .End { return None }
+            if f.op[k + 1] != .If || f.a[k + 1] != dst || info.latest[dst] != k + 1 || f.op[k + 3] != .Else || f.op[k + 5] != .End { return None }
             yes: k + 2
             no: k + 4
             if (f.op[yes] != .Move && f.op[yes] != .Copy) || (f.op[no] != .Move && f.op[no] != .Copy) || f.a[yes] != a || f.a[no] != b { return None }
             result: f.dst[yes]
-            if result < f.param_count || result == index || f.dst[no] != result || first[result] != yes || latest[result] > end { return None }
+            if result < f.param_count || result == index || f.dst[no] != result || info.first[result] != yes || info.latest[result] > end { return None }
             if a < 0 || b < 0 || f.slot_type[a] != f.slot_type[b] || f.slot_type[result] != f.slot_type[a] { return None }
             if signed {
                 if m.types[f.slot_type[a]].ty != foundation.TYPE_ID_I32 { return None }
             } else if !each_float(m, f, a, single) { return None }
-            x: each_value(m, f, at, end, slots, a, false, ^floats, ^in_float, ^ops)
-            y: each_value(m, f, at, end, slots, b, false, ^floats, ^in_float, ^ops)
+            x: each_value(m, f, at, end, slots, a, false, ^floats, ^in_float, ^ops, info)
+            y: each_value(m, f, at, end, slots, b, false, ^floats, ^in_float, ^ops, info)
             if x < 0 || y < 0 || ops.len() >= each_mod.X64_EACH_VALUES { return None }
             ops.push("{if op == .Lt { "n" } else { "x" }}{each_letter(x)}{each_letter(y)}")
             slots.push(EachSlot{slot: result, sort: .Value, at: ops.len() - 1})
@@ -698,10 +1016,10 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             // Skip only the prefix on which the equality arm is never
             // entered. Resume at the match, including its original test.
             if ops.len() != 1 || ops[0] != "laa" || floats.len() != 0 || a < 0 || b < 0 || !is_byte(m, f, a) || !is_byte(m, f, b) { return None }
-            left_arg: each_slot(f, at, end, slots, a) ?? return None
-            right_arg: each_slot(f, at, end, slots, b) ?? return None
+            left_arg: each_slot(f, at, end, slots, a, info) ?? return None
+            right_arg: each_slot(f, at, end, slots, b, info) ?? return None
             needle: if left_arg.sort == .Value && right_arg.sort == .Same { b } else if right_arg.sort == .Value && left_arg.sort == .Same { a } else { return None }
-            if !reduce_invariant(m, f, at, end, needle, 0) || f.a[k + 1] != dst || latest[dst] != k + 1 { return None }
+            if !reduce_invariant_info(m, f, at, end, needle, 0, info) || f.a[k + 1] != dst || info.latest[dst] != k + 1 { return None }
             if f.op[k + 1] == .BrIf && f.b[k + 1] >= 1 {
                 k += 2
             } else if f.op[k + 1] == .If && f.b[k + 1] < 0 && f.c[k + 1] == k + 3 && k + 3 < end {
@@ -713,9 +1031,9 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
         }
         if op == .If {
             // A test of another list's length, which the leaf call rules out.
-            past: each_slot(f, at, end, slots, a) ?? return None
+            past: each_slot(f, at, end, slots, a, info) ?? return None
             if past.sort != .Past || b >= 0 || f.op[f.c[k] - 1] != .Unreachable { return None }
-            if !reduce_same(m, f, at, end, past.at, bound, 0) && each_place(m, f, at, end, ^limits, past.at, 4) < 0 { return None }
+            if !reduce_same_info(m, f, at, end, past.at, bound, 0, info) && each_place(m, f, at, end, ^limits, past.at, 4, info) < 0 { return None }
             k = f.c[k] + 1
             skip
         }
@@ -730,9 +1048,9 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             skip
         }
         if op == .Store {
-            place: each_slot(f, at, end, slots, a) ?? return None
+            place: each_slot(f, at, end, slots, a, info) ?? return None
             if place.sort != .Place || b != 0 { return None }
-            value: each_value(m, f, at, end, slots, f.c[k], of_bytes, ^floats, ^in_float, ^ops)
+            value: each_value(m, f, at, end, slots, f.c[k], of_bytes, ^floats, ^in_float, ^ops, info)
             if value < 0 { return None }
             ops.push("w{each_letter(place.at)}{each_letter(value)}")
             in_list[place.at] = value
@@ -741,22 +1059,22 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
         }
         if of_bytes && op == .Drop {
             // A small Int owns nothing.
-            dropped: each_slot(f, at, end, slots, a) ?? return None
+            dropped: each_slot(f, at, end, slots, a, info) ?? return None
             if dropped.sort != .Value { return None }
             k += 1
             skip
         }
         // An explicit Float FMA must round once. Unavailable FMA or
         // an unordered result resumes the original checked scalar loop.
-        if !of_bytes && !signed && !single && op == .CallRuntime && dst >= 0 && f.c[k] == 3 && shared3.calls_route(m, f, k, "jet_std_math_fma") {
+        if !of_bytes && !signed && !single && op == .CallRuntime && a == env.math_fma && dst >= 0 && f.c[k] == 3 {
             if k <= exit || !each_float(m, f, dst, false) { return None }
             x_arg: f.args[b]
             y_arg: f.args[b + 1]
             z_arg: f.args[b + 2]
             if !each_float(m, f, x_arg, false) || !each_float(m, f, y_arg, false) || !each_float(m, f, z_arg, false) { return None }
-            x: each_value(m, f, at, end, slots, x_arg, false, ^floats, ^in_float, ^ops)
-            y: each_value(m, f, at, end, slots, y_arg, false, ^floats, ^in_float, ^ops)
-            z: each_value(m, f, at, end, slots, z_arg, false, ^floats, ^in_float, ^ops)
+            x: each_value(m, f, at, end, slots, x_arg, false, ^floats, ^in_float, ^ops, info)
+            y: each_value(m, f, at, end, slots, y_arg, false, ^floats, ^in_float, ^ops, info)
+            z: each_value(m, f, at, end, slots, z_arg, false, ^floats, ^in_float, ^ops, info)
             if x < 0 || y < 0 || z < 0 || z >= 16 || ops.len() >= 15 { return None }
             addend: "ABCDEFGHIJKLMNOP".slice(z, z + 1)
             ops.push("{addend}{each_letter(x)}{each_letter(y)}")
@@ -765,16 +1083,16 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             k += 1
             skip
         }
-        if !search && of_bytes && op == .CallRuntime && dst >= 0 && is_byte(m, f, dst) && f.c[k] == 5 && shared3.calls_route(m, f, k, "jet_int_checked_fixed") {
+        if !search && of_bytes && op == .CallRuntime && a == env.checked_fixed && dst >= 0 && is_byte(m, f, dst) && f.c[k] == 5 {
             // `U8{value}`, which stops when it isn't one.
-            value: each_value(m, f, at, end, slots, f.args[b], of_bytes, ^floats, ^in_float, ^ops)
-            if value < 0 || !reduce_is_const(f, at, end, f.args[b + 1], 4) { return None }
+            value: each_value(m, f, at, end, slots, f.args[b], of_bytes, ^floats, ^in_float, ^ops, info)
+            if value < 0 || !reduce_is_const_info(f, at, end, f.args[b + 1], 4, info) { return None }
             slots.push(EachSlot{slot: dst, sort: .Value, at: value})
             k += 1
             skip
         }
         if dst < 0 || (k < exit && k != test && op != .Load) { return None }
-        left: each_slot(f, at, end, slots, a) ?? return None
+        left: each_slot(f, at, end, slots, a, info) ?? return None
         if op == .Load {
             if left.sort == .Place {
                 if b != 0 || !(if of_bytes { is_byte(m, f, dst) } else if signed { m.types[f.slot_type[dst]].ty == foundation.TYPE_ID_I32 } else { each_float(m, f, dst, single) }) { return None }
@@ -786,8 +1104,8 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             } else {
                 // A word of a List header or a struct, which no Float element
                 // the pass stores lies in (see a fill's loads).
-                through: m.types[f.slot_type[a]]
-                if left.sort != .Same || m.types[f.slot_type[dst]].size != 8 || through.kind != .Aggregate || through.size < 24 || !reduce_invariant(m, f, at, end, dst, 0) { return None }
+                trow: f.slot_type[a]
+                if left.sort != .Same || m.types[f.slot_type[dst]].size != 8 || m.types[trow].kind != .Aggregate || m.types[trow].size < 24 || !reduce_invariant_info(m, f, at, end, dst, 0, info) { return None }
                 slots.push(EachSlot{slot: dst, sort: .Same, at: dst})
             }
             k += 1
@@ -797,7 +1115,7 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             if (single || signed || search) && left.sort == .Value && f.slot_type[a] != f.slot_type[dst] { return None }
             if m.types[f.slot_type[a]].kind == .Int && left.sort != .Index && !(of_bytes && left.sort == .Value) { return None }
             slots.push(EachSlot{slot: dst, sort: left.sort, at: if left.sort == .Same { dst } else { left.at }})
-            if left.sort == .Same && !reduce_invariant(m, f, at, end, dst, 0) { return None }
+            if left.sort == .Same && !reduce_invariant_info(m, f, at, end, dst, 0, info) { return None }
             k += 1
             skip
         }
@@ -805,8 +1123,8 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             letter: if op == .Add { "p" } else if op == .Sub { "m" } else if op == .Mul { "t" } else if op == .Div { "d" } else if op == .Sqrt { "q" } else { "" }
             if letter == "" { return None }
             if of_bytes || !each_float(m, f, a, single) || (op != .Sqrt && !each_float(m, f, b, single)) { return None }
-            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops)
-            y: if op == .Sqrt { 0 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops) }
+            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops, info)
+            y: if op == .Sqrt { 0 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops, info) }
             if x < 0 || y < 0 { return None }
             ops.push("{letter}{each_letter(x)}{each_letter(y)}")
             slots.push(EachSlot{slot: dst, sort: .Value, at: ops.len() - 1})
@@ -817,8 +1135,8 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
         if of_bytes && dst != index && m.types[f.slot_type[dst]].kind == .Int {
             letter: if op == .Add { "p" } else if op == .Sub { "m" } else if op == .Mul { "t" } else if op == .BitAnd { "a" } else if op == .BitOr { "o" } else if op == .BitXor { "x" } else if op == .Shr { "r" } else { "" }
             if letter == "" || m.types[f.slot_type[a]].kind != .Int { return None }
-            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops)
-            y: if op == .Shr { reduce_const(f, at, end, b) ?? -1 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops) }
+            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops, info)
+            y: if op == .Shr { reduce_const_info(f, end, b, info.fn_def) ?? -1 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops, info) }
             if x < 0 || y < 0 || y > 25 { return None }
             ops.push("{letter}{each_letter(x)}{each_letter(y)}")
             slots.push(EachSlot{slot: dst, sort: .Value, at: ops.len() - 1})
@@ -826,23 +1144,23 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
             k += 1
             skip
         }
-        right: each_slot(f, at, end, slots, b) ?? return None
+        right: each_slot(f, at, end, slots, b, info) ?? return None
         if op == .Ge {
             if left.sort != .Index || right.sort != .Same || !reduce_counter(m, f, b) { return None }
             slots.push(EachSlot{slot: dst, sort: .Past, at: b})
         } else if op == .Mul {
             if f.c[k] != shared3.OVERFLOW_WRAP { return None }
             by: if left.sort == .Index { b } else if right.sort == .Index { a } else { return None }
-            if !reduce_is_const(f, at, end, by, if single || signed { 4 } else { 8 }) { return None }
+            if !reduce_is_const_info(f, at, end, by, if single || signed { 4 } else { 8 }, info) { return None }
             slots.push(EachSlot{slot: dst, sort: .Bytes, at: index})
         } else if op == .Add && dst == index {
-            if a != index || !reduce_is_const(f, at, end, b, 1) { return None }
+            if a != index || !reduce_is_const_info(f, at, end, b, 1, info) { return None }
             stepped = true
         } else if op == .Add {
             if f.c[k] != shared3.OVERFLOW_WRAP { return None }
             step: if of_bytes { EachSort.Index } else { EachSort.Bytes }
             base: if left.sort == .Same && right.sort == step { a } else if left.sort == step && right.sort == .Same { b } else { return None }
-            list: each_place(m, f, at, end, ^lists, base, each_mod.X64_EACH_LISTS)
+            list: each_place(m, f, at, end, ^lists, base, each_mod.X64_EACH_LISTS, info)
             if list < 0 { return None }
             if list >= in_list.len() { in_list.push(-1) }
             slots.push(EachSlot{slot: dst, sort: .Place, at: list})
@@ -875,15 +1193,15 @@ each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], lat
 // The operation that has `slot`'s value, a Float's or for bytes a small Int's.
 // One that stays gets it here, for bytes as a literal where it is one; -1
 // when it has none.
-each_value: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int, of_bytes: Bool, floats: ^[Int], in_float: ^[Int], ops: ^[String]) -> Int {
-    known: each_slot(f, at, end, slots, slot) ?? return -1
+each_value: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int, of_bytes: Bool, floats: ^[Int], in_float: ^[Int], ops: ^[String], info: ReduceInfo) -> Int {
+    known: each_slot(f, at, end, slots, slot, info) ?? return -1
     if known.sort == .Value { return known.at }
     if known.sort != .Same { return -1 }
     loop (k, other) in floats {
         if other == slot { return in_float[k] }
     }
     if of_bytes {
-        if reduce_const(f, at, end, slot) == .Val(literal) {
+        if reduce_const_info(f, end, slot, info.fn_def) == .Val(literal) {
             if literal < 0 || literal >= 676 { return -1 }
             ops.push("c{each_letter(literal /% 26)}{each_letter(literal %% 26)}")
             return ops.len() - 1
@@ -1067,23 +1385,24 @@ reduce_no_update: fn(kind: Int, reason: String) -> ReduceUpdate {
 // Recognize only an explicit eight-lane recurrence. A scalar left-fold
 // over floats cannot be reassociated. Both addresses must be ordinary
 // word arithmetic and the lane buffer must be a private stack allocation.
-priv lane_address: fn(f: shared3.Function, at: Int, end: Int, load: Int, width: Int) -> {base: Int, index: Int}? {
+priv lane_address: fn(f: shared3.Function, at: Int, end: Int, load: Int, width: Int, info: ReduceInfo) -> {base: Int, index: Int}? {
     if load <= at || f.op[load] != .Load || f.b[load] != 0 { return None }
-    address: reduce_def(f, at, end, f.a[load])
+    address: reduce_def_info(f, at, end, f.a[load], info)
     if address <= at || address >= load || f.op[address] != .Add || f.c[address] != shared3.OVERFLOW_WRAP { return None }
     loop side in 0..<2 {
         base: if side == 0 { f.a[address] } else { f.b[address] }
         offset: if side == 0 { f.b[address] } else { f.a[address] }
-        scale: reduce_def(f, at, end, offset)
+        if base < 0 { skip }
+        scale: reduce_def_info(f, at, end, offset, info)
         if scale <= at || scale >= address || f.op[scale] != .Mul || f.c[scale] != shared3.OVERFLOW_WRAP { skip }
-        if reduce_writes(f, at, end, base) != 0 { skip }
-        if reduce_is_const(f, at, end, f.b[scale], width) { return Val({base: base, index: f.a[scale]}) }
-        if reduce_is_const(f, at, end, f.a[scale], width) { return Val({base: base, index: f.b[scale]}) }
+        if reduce_writes_info(f, at, end, base, info) != 0 { skip }
+        if reduce_is_const_info(f, at, end, f.b[scale], width, info) { return Val({base: base, index: f.a[scale]}) }
+        if reduce_is_const_info(f, at, end, f.a[scale], width, info) { return Val({base: base, index: f.b[scale]}) }
     }
     None
 }
 
-priv fixed_lane_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], latest: [Int]) -> ReduceLoop? {
+priv fixed_lane_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, info: ReduceInfo) -> ReduceLoop? {
     end: f.a[at]
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return None }
     ^store: -1
@@ -1103,18 +1422,18 @@ priv fixed_lane_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first:
         } else if op != .Nop && op != .Const && op != .Ge && op != .Lt && op != .Not && op != .Mul && op != .Add && op != .BitAnd { return None }
     }
     if store < 0 || exit < 0 || loads != 2 { return None }
-    sum: reduce_def(f, at, end, f.c[store])
+    sum: reduce_def_info(f, at, end, f.c[store], info)
     if sum <= exit || sum >= store || f.op[sum] != .Add { return None }
     row: f.slot_type[f.dst[sum]]
     if m.types[row].kind != .Float && m.types[row].kind != .Float32 { return None }
     if f.slot_type[f.a[sum]] != row || f.slot_type[f.b[sum]] != row { return None }
     width: m.types[row].size
-    state_load: reduce_def(f, at, end, f.a[sum])
-    source_load: reduce_def(f, at, end, f.b[sum])
+    state_load: reduce_def_info(f, at, end, f.a[sum], info)
+    source_load: reduce_def_info(f, at, end, f.b[sum], info)
     if state_load <= exit || state_load >= sum || source_load <= exit || source_load >= sum || f.a[state_load] != f.a[store] { return None }
-    state: lane_address(f, at, end, state_load, width) ?? return None
-    source: lane_address(f, at, end, source_load, width) ?? return None
-    frame: reduce_def(f, -1, f.op.len(), state.base)
+    state: lane_address(f, at, end, state_load, width, info) ?? return None
+    source: lane_address(f, at, end, source_load, width, info) ?? return None
+    frame: info.fn_def[state.base]
     if frame < 0 || frame >= at || f.op[frame] != .StackAddress || f.a[frame] != width * 8 || state.base == source.base { return None }
     // No escaped alias of the lane array may back the source list.
     ^reads: [Int]{}
@@ -1123,18 +1442,18 @@ priv fixed_lane_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first:
         if reads.contains(state.base) && !(f.op[k] == .Store && f.a[k] == state.base && f.c[k] != state.base) { return None }
     }
     index: source.index
-    mask: reduce_def(f, at, end, state.index)
-    if mask <= exit || mask >= state_load || f.op[mask] != .BitAnd || f.a[mask] != index || !reduce_is_const(f, at, end, f.b[mask], 7) { return None }
-    test: reduce_def(f, at, end, f.a[exit])
+    mask: reduce_def_info(f, at, end, state.index, info)
+    if mask <= exit || mask >= state_load || f.op[mask] != .BitAnd || f.a[mask] != index || !reduce_is_const_info(f, at, end, f.b[mask], 7, info) { return None }
+    test: reduce_def_info(f, at, end, f.a[exit], info)
     if test <= at || test >= exit { return None }
-    bound: reduce_bound(f, at, end, test, index)
-    if bound < 0 || reduce_writes(f, at, end, bound) != 0 || !reduce_counter(m, f, bound) || !reduce_counter(m, f, index) { return None }
-    step: reduce_def(f, at, end, index)
-    if step <= store || f.op[step] != .Add || f.a[step] != index || !reduce_is_const(f, at, end, f.b[step], 1) { return None }
+    bound: reduce_bound_info(f, at, end, test, index, info)
+    if bound < 0 || reduce_writes_info(f, at, end, bound, info) != 0 || !reduce_counter(m, f, bound) || !reduce_counter(m, f, index) { return None }
+    step: reduce_def_info(f, at, end, index, info)
+    if step <= store || f.op[step] != .Add || f.a[step] != index || !reduce_is_const_info(f, at, end, f.b[step], 1, info) { return None }
     loop k in (at + 1)..<end {
-        dst: shared3.x64_write(f, k)
+        dst: f.dst[k]
         if dst < 0 || dst == index { skip }
-        if dst < f.param_count || first[dst] != k || latest[dst] > end { return None }
+        if dst < f.param_count || info.first[dst] != k || info.latest[dst] > end { return None }
         if (f.op[k] == .Add || f.op[k] == .Mul) && k != sum && (m.types[f.slot_type[dst]].kind != .Word || m.types[f.slot_type[dst]].size != 8 || f.c[k] != shared3.OVERFLOW_WRAP) { return None }
     }
     ^plan: reduce_declined(shared3.REDUCE_EACH, "").plan
@@ -1163,7 +1482,7 @@ priv horizontal_type: fn(m: shared3.Module, row: Int) -> String {
     }
 }
 
-priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int]) -> ReduceUpdate {
+priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], info: ReduceInfo) -> ReduceUpdate {
     ^update: reduce_no_update(shared3.REDUCE_EACH, "-")
     loop k in body {
         op: f.op[k]
@@ -1178,9 +1497,9 @@ priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end:
             }
             if total < 0 || f.slot_type[total] != f.slot_type[f.dst[k]] { skip }
             other: if f.a[k] == total { f.b[k] } else { f.a[k] }
-            input: reduce_identity_input(f, at, end, k, other)
-            load: reduce_def(f, at, end, input)
-            if load < 0 || load >= k || f.op[load] != .Load || !body.contains(load) || f.slot_type[input] != f.slot_type[total] { skip }
+            input: reduce_identity_input_info(f, at, end, k, other, info)
+            load: reduce_def_info(f, at, end, input, info)
+            if load < 0 || load >= k || f.op[load] != .Load || !reduce_in_sorted(body, load) || f.slot_type[input] != f.slot_type[total] { skip }
             suffix: horizontal_type(m, f.slot_type[total])
             if suffix == "" || suffix == "u8" || (f.c[k] != shared3.OVERFLOW_WRAP && f.c[k] != shared3.OVERFLOW_TRAP) { skip }
             update.add = k
@@ -1190,10 +1509,10 @@ priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end:
             update.reason = ""
             return update
         }
-        if op != .If || f.b[k] >= 0 || f.c[k] != k + 2 || !body.contains(k + 1) { skip }
+        if op != .If || f.b[k] >= 0 || f.c[k] != k + 2 || !reduce_in_sorted(body, k + 1) { skip }
         if f.op[k + 1] != .Move && f.op[k + 1] != .Copy { skip }
-        test: reduce_def(f, at, end, f.a[k])
-        if test < 0 || test >= k || !body.contains(test) { skip }
+        test: reduce_def_info(f, at, end, f.a[k], info)
+        if test < 0 || test >= k || !reduce_in_sorted(body, test) { skip }
         cmp: f.op[test]
         if cmp != .Lt && cmp != .Gt && cmp != .Le && cmp != .Ge { skip }
         total: f.dst[k + 1]
@@ -1202,8 +1521,8 @@ priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end:
         if horizontal_type(m, f.slot_type[item]) == "" { skip }
         left: f.a[test] == item && f.b[test] == total
         if !left && !(f.a[test] == total && f.b[test] == item) { skip }
-        load: reduce_def(f, at, end, item)
-        if load < 0 || load >= test || f.op[load] != .Load || !body.contains(load) { skip }
+        load: reduce_def_info(f, at, end, item, info)
+        if load < 0 || load >= test || f.op[load] != .Load || !reduce_in_sorted(body, load) { skip }
         update.add = test
         update.match = k
         update.carry = k + 1
@@ -1217,7 +1536,9 @@ priv horizontal_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end:
 }
 
 // The Loop at `at`, against the shape the header comment gives.
-reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], latest: [Int]) -> ReduceFound {
+// Reuses `scratch` buffers and reports single-pass opcode hints so rejected
+// loops skip irrelevant matchers (`sum`/`count`/`fill`/`horizontal`/`fixed_lane`/`each`).
+priv reduce_loop_with: fn(m: shared3.Module, env: ReduceEnv, f: shared3.Function, at: Int, scratch: ^ReduceScratch, hint_stores: ^Int, hint_loads: ^Int, hint_eq: ^Bool, hint_bad_fixed: ^Bool, hint_bad_each: ^Bool) -> ReduceFound {
     end: f.a[at]
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return reduce_declined(shared3.REDUCE_SUM, "-") }
     // The Loop's own instructions, without the bodies of its fault tests
@@ -1225,32 +1546,77 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     // its guard exits (an If with no Else whose body only moves slots and
     // then leaves the Loop; `guards`). An outer Loop is not a candidate: its
     // inner Loops are.
-    ^body: [Int]{}
-    ^faults: [Int]{}
-    ^guards: [Int]{}
-    // The Ifs of stop points (a stop or turn poll's call, then an If with no
-    // Else on what it returned), whose bodies are left out too.
-    ^polls: [Int]{}
-    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
-    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
+    scratch.body.clear()
+    scratch.faults.clear()
+    scratch.guards.clear()
+    scratch.polls.clear()
+    poll: env.poll
+    turn: env.turn
+    ^has_add: false
+    ^has_if: false
+    ^store_count: 0
+    ^load_count: 0
+    ^has_eq: false
+    ^bad_fixed: false
+    ^bad_each: false
     loop ^k: at + 1, k < end - 1 {
-        if f.op[k] == .Loop { return reduce_declined(shared3.REDUCE_SUM, "-") }
-        body.push(k)
-        if f.op[k] == .If && f.b[k] < 0 && f.c[k] > k + 1 && f.op[f.c[k] - 1] == .Unreachable {
-            faults.push(k)
+        op: f.op[k]
+        if op == .Loop { return reduce_declined(shared3.REDUCE_SUM, "-") }
+        scratch.body.push(k)
+        if op == .Add {
+            has_add = true
+            k += 1
+        } else if op == .Load {
+            load_count += 1
+            k += 1
+        } else if op == .Store {
+            store_count += 1
+            k += 1
+        } else if op == .Eq {
+            has_eq = true
+            bad_fixed = true
+            k += 1
+        } else if op == .If && f.b[k] < 0 && f.c[k] > k + 1 && f.op[f.c[k] - 1] == .Unreachable {
+            bad_fixed = true
+            scratch.faults.push(k)
             k = f.c[k] + 1
-        } else if f.op[k] == .If && f.b[k] < 0 && k > at + 1 && f.op[k - 1] == .Call && (f.a[k - 1] == poll || f.a[k - 1] == turn) && f.dst[k - 1] >= 0 && f.a[k] == f.dst[k - 1] {
-            polls.push(k)
+        } else if op == .If && f.b[k] < 0 && k > at + 1 && f.op[k - 1] == .Call && (f.a[k - 1] == poll || f.a[k - 1] == turn) && f.dst[k - 1] >= 0 && f.a[k] == f.dst[k - 1] {
+            bad_fixed = true
+            scratch.polls.push(k)
             k = f.c[k] + 1
-        } else if f.op[k] == .If && f.b[k] < 0 && reduce_leaves(f, k) {
-            guards.push(k)
+        } else if op == .If && f.b[k] < 0 && reduce_leaves(f, k) {
+            bad_fixed = true
+            scratch.guards.push(k)
             k = f.c[k] + 1
-        } else { k += 1 }
+        } else {
+            if op == .If {
+                has_if = true
+                bad_fixed = true
+            } else if op != .Nop && op != .Const && op != .Ge && op != .Lt && op != .Not && op != .Mul && op != .BitAnd && op != .BrIf {
+                bad_fixed = true
+            }
+            if !bad_each {
+                if op == .Call {
+                    if f.a[k] != poll && f.a[k] != turn { bad_each = true }
+                } else if op == .CallRuntime {
+                    if f.a[k] != env.math_fma && f.a[k] != env.checked_fixed { bad_each = true }
+                } else if op == .CallIndirect || op == .CopyBytes || op == .StackAddress || op == .Offset || op == .Close || op == .DropList || op == .FunctionAddress || op == .ConstText || op == .ConstBigInt || op == .IntBig || op == .StreamStore || op == .Convert || op == .Neg || op == .Shl || op == .Rem || op == .FloorDiv || op == .Mod || op == .Block || op == .Ne || op == .Le || op == .Not || op == .Unreachable {
+                    bad_each = true
+                }
+            }
+            k += 1
+        }
     }
-    ^update: reduce_sum_update(m, f, at, end, body)
-    if update.reason == "-" { update = reduce_count_update(m, f, at, end, body, faults, guards) }
-    if update.reason == "-" { update = reduce_fill_update(m, f, at, end, body) }
-    if update.reason == "-" { update = horizontal_update(m, f, at, end, body) }
+    hint_stores = store_count
+    hint_loads = load_count
+    hint_eq = has_eq
+    hint_bad_fixed = bad_fixed
+    hint_bad_each = bad_each
+    ^update: reduce_no_update(shared3.REDUCE_SUM, "-")
+    if has_add && load_count > 0 { update = reduce_sum_update_info(m, f, at, end, scratch.body, scratch.info) }
+    if update.reason == "-" && has_if { update = reduce_count_update(m, f, at, end, scratch.body, scratch.faults, scratch.guards, scratch.polls, scratch.info) }
+    if update.reason == "-" && store_count == 1 { update = reduce_fill_update(m, env, f, at, end, scratch.body, scratch.info) }
+    if update.reason == "-" && load_count > 0 && (has_add || has_if) { update = horizontal_update(m, f, at, end, scratch.body, scratch.info) }
     kind: update.kind
     if update.reason != "" { return reduce_declined(kind, update.reason) }
     add: update.add
@@ -1260,10 +1626,10 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     fill: update.store >= 0
     convert: update.convert
     // The element access: the load of a sum or count, the Store of a fill.
-    access: if fill { update.store } else { reduce_def(f, at, end, element) }
+    access: if fill { update.store } else { reduce_def_info(f, at, end, element, scratch.info) }
     // A fill's loads, which only its List's length and data may be.
-    ^loads: [Int]{}
-    loop k in body {
+    scratch.loads.clear()
+    loop k in scratch.body {
         dropped: f.op[k] == .Drop && carry >= 0 && f.a[k] == total && add < k && k < carry
         // The widened element is an Int in 0..=255, inline, so its drop
         // frees nothing.
@@ -1272,13 +1638,13 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
         stored: k == update.store || k == update.clone || k == convert
         // The stop point after the checked conversion, which publishes no
         // stop for any value the leaf stores.
-        converted: convert >= 0 && (k == convert + 1 || k == convert + 2) && polls.contains(convert + 2)
+        converted: convert >= 0 && (k == convert + 1 || k == convert + 2) && reduce_in_sorted(scratch.polls, convert + 2)
         // The Loop's own check (Build.jet ir_loop_check) and any other stop
         // point: the leaf's run is finite, and the one pass the Loop runs
         // after it still checks.
-        checked: (f.op[k] == .Call && (f.a[k] == poll || f.a[k] == turn) && polls.contains(k + 1)) || (f.op[k] == .If && polls.contains(k))
-        if fill && f.op[k] == .Load { loads.push(k) }
-        if !reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (faults.contains(k) || guards.contains(k) || k == update.match || k == update.outer)) {
+        checked: (f.op[k] == .Call && (f.a[k] == poll || f.a[k] == turn) && reduce_in_sorted(scratch.polls, k + 1)) || (f.op[k] == .If && reduce_in_sorted(scratch.polls, k))
+        if fill && f.op[k] == .Load { scratch.loads.push(k) }
+        if !reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (reduce_in_sorted(scratch.faults, k) || reduce_in_sorted(scratch.guards, k) || k == update.match || k == update.outer)) {
             return reduce_declined(kind, "the Loop holds a {shared3.op_name(f.op[k])}")
         }
     }
@@ -1289,50 +1655,50 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     stride: if horizontal { m.types[f.slot_type[element]].size } else { shared3.reduce_width(kind) }
     // The address: data + index * stride, or data + index for one-byte
     // elements. `user` reads the (scaled) index for it.
-    address: reduce_def(f, at, end, f.a[access])
+    address: reduce_def_info(f, at, end, f.a[access], scratch.info)
     if address < 0 || f.op[address] != .Add || f.c[address] != shared3.OVERFLOW_WRAP {
         return reduce_declined(kind, "the element address")
     }
     ^scaled: -1
     ^base: -1
     ^scaled_index: -1
-    left_offset: reduce_def(f, at, end, f.a[address])
-    right_offset: reduce_def(f, at, end, f.b[address])
+    left_offset: reduce_def_info(f, at, end, f.a[address], scratch.info)
+    right_offset: reduce_def_info(f, at, end, f.b[address], scratch.info)
     if stride != 1 || (horizontal && ((left_offset >= 0 && f.op[left_offset] == .Mul) || (right_offset >= 0 && f.op[right_offset] == .Mul))) {
         scaled = if left_offset >= 0 && f.op[left_offset] == .Mul { left_offset } else { right_offset }
         if scaled < 0 || f.op[scaled] != .Mul || f.c[scaled] != shared3.OVERFLOW_WRAP {
             return reduce_declined(kind, "the element address")
         }
         base = if scaled == left_offset { f.b[address] } else { f.a[address] }
-        stride_right: reduce_is_const(f, at, end, f.b[scaled], stride)
-        if !stride_right && !reduce_is_const(f, at, end, f.a[scaled], stride) {
+        stride_right: reduce_is_const_info(f, at, end, f.b[scaled], stride, scratch.info)
+        if !stride_right && !reduce_is_const_info(f, at, end, f.a[scaled], stride, scratch.info) {
             return reduce_declined(kind, "the element stride")
         }
         scaled_index = if stride_right { f.a[scaled] } else { f.b[scaled] }
     } else {
-        base_left: reduce_invariant(m, f, at, end, f.a[address], 0)
+        base_left: reduce_invariant_info(m, f, at, end, f.a[address], 0, scratch.info)
         base = if base_left { f.a[address] } else { f.b[address] }
         scaled_index = if base_left { f.b[address] } else { f.a[address] }
     }
     user: if scaled >= 0 { scaled } else { address }
-    if !reduce_invariant(m, f, at, end, base, 0) {
+    if !reduce_invariant_info(m, f, at, end, base, 0, scratch.info) {
         return reduce_declined(kind, "the List's data changes in the Loop")
     }
     // The index: written once, by `i <- i + 1`; the scaled slot is it or a
     // Move or Copy of it.
-    widen: reduce_def(f, at, end, scaled_index)
+    widen: reduce_def_info(f, at, end, scaled_index, scratch.info)
     index: if widen >= 0 && (f.op[widen] == .Move || f.op[widen] == .Copy) { f.a[widen] } else { scaled_index }
-    step: reduce_def(f, at, end, index)
-    if step < 0 || f.op[step] != .Add || f.a[step] != index || !reduce_is_const(f, at, end, f.b[step], 1) {
+    step: reduce_def_info(f, at, end, index, scratch.info)
+    if step < 0 || f.op[step] != .Add || f.a[step] != index || !reduce_is_const_info(f, at, end, f.b[step], 1, scratch.info) {
         return reduce_declined(kind, "the index does not step by 1")
     }
     if !reduce_counter(m, f, index) {
         return reduce_declined(kind, "the index is not an Int or a word")
     }
-    if !fill && reduce_def(f, at, end, total) != (if carry >= 0 { carry } else { add }) {
+    if !fill && reduce_def_info(f, at, end, total, scratch.info) != (if carry >= 0 { carry } else { add }) {
         return reduce_declined(kind, "the total has another write")
     }
-    loop k in body {
+    loop k in scratch.body {
         if k == add || k == step || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int {
             skip
         }
@@ -1344,33 +1710,33 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     // of the total or the index; all before the element access, which comes
     // before the add (a sum or count), which comes before the step.
     ^bound: -1
-    loop k in body {
-        if f.op[k] != .BrIf && !guards.contains(k) { skip }
+    loop k in scratch.body {
+        if f.op[k] != .BrIf && !reduce_in_sorted(scratch.guards, k) { skip }
         // The numeric prefix of a total-order extremum stops at a zero
         // or NaN. The leaf replays either, including an exceptional seed.
         if horizontal && update.match >= 0 && k > access && k < add && f.op[k] == .BrIf && f.b[k] == 1 {
-            row: m.types[f.slot_type[element]]
-            test_at: reduce_def(f, at, end, f.a[k])
-            if (row.kind == .Float || row.kind == .Float32) && test_at > access && test_at < k && f.a[test_at] == element {
+            rkind: m.types[f.slot_type[element]].kind
+            test_at: reduce_def_info(f, at, end, f.a[k], scratch.info)
+            if (rkind == .Float || rkind == .Float32) && test_at > access && test_at < k && f.a[test_at] == element {
                 if f.op[test_at] == .Ne && f.b[test_at] == element { skip }
-                if f.op[test_at] == .Eq && reduce_is_const(f, at, end, f.b[test_at], 0) { skip }
+                if f.op[test_at] == .Eq && reduce_is_const_info(f, at, end, f.b[test_at], 0, scratch.info) { skip }
             }
         }
         if (f.op[k] == .BrIf && f.b[k] < 1) || k > access {
             return reduce_declined(kind, "an exit after the element {if fill { "store" } else { "load" }}")
         }
-        test: reduce_def(f, at, end, f.a[k])
+        test: reduce_def_info(f, at, end, f.a[k], scratch.info)
         if test < 0 { return reduce_declined(kind, "an exit") }
         if f.op[test] == .IntBig && (f.a[test] == total || f.a[test] == index) { skip }
         if f.op[k] == .If { return reduce_declined(kind, "an exit other than the index test") }
-        found: reduce_bound(f, at, end, test, index)
+        found: reduce_bound_info(f, at, end, test, index, scratch.info)
         if found < 0 || bound >= 0 {
             return reduce_declined(kind, "an exit other than the index test")
         }
         bound = found
     }
     if bound < 0 { return reduce_declined(kind, "no index test") }
-    if !reduce_invariant(m, f, at, end, bound, 0) || !reduce_counter(m, f, bound) {
+    if !reduce_invariant_info(m, f, at, end, bound, 0, scratch.info) || !reduce_counter(m, f, bound) {
         return reduce_declined(kind, "the bound changes in the Loop")
     }
     if (fill && step < access) || (!fill && (access > add || step < add)) || step < user || (widen >= 0 && step < widen) {
@@ -1383,18 +1749,18 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     // stands for has 0 <= i < bound.
     ^limit: -1
     // The words the fault tests check the index against.
-    ^checks: [Int]{}
-    loop k in faults {
-        test: reduce_def(f, at, end, f.a[k])
-        if test < 0 || test > k || k > step || f.op[test] != .Ge || !reduce_from_index(f, at, end, f.a[test], index, step, 0) {
+    scratch.checks.clear()
+    loop k in scratch.faults {
+        test: reduce_def_info(f, at, end, f.a[k], scratch.info)
+        if test < 0 || test > k || k > step || f.op[test] != .Ge || !reduce_from_index_info(f, at, end, f.a[test], index, step, 0, scratch.info) {
             return reduce_declined(kind, "a fault test the run does not rule out")
         }
         checked: f.b[test]
-        checks.push(checked)
-        if reduce_same(m, f, at, end, checked, bound, 0) || (limit >= 0 && reduce_same(m, f, at, end, checked, limit, 0)) {
+        scratch.checks.push(checked)
+        if reduce_same_info(m, f, at, end, checked, bound, 0, scratch.info) || (limit >= 0 && reduce_same_info(m, f, at, end, checked, limit, 0, scratch.info)) {
             skip
         }
-        if limit >= 0 || !reduce_invariant(m, f, at, end, checked, 0) || m.types[f.slot_type[checked]].kind != .Word || m.types[f.slot_type[checked]].size != 8 {
+        if limit >= 0 || !reduce_invariant_info(m, f, at, end, checked, 0, scratch.info) || m.types[f.slot_type[checked]].kind != .Word || m.types[f.slot_type[checked]].size != 8 {
             return reduce_declined(kind, "a fault test the run does not rule out")
         }
         limit = checked
@@ -1404,20 +1770,19 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
     // does not change of an Aggregate of at least 24 bytes (a List header,
     // or a struct holding one). No such Aggregate lies in a run of elements
     // of at most 8 bytes, so no store of the run changes what they read.
-    loop k in loads {
+    loop k in scratch.loads {
         source: f.a[k]
         through_row: f.slot_type[source]
         loaded: f.dst[k]
-        if (loaded != base && loaded != bound && !checks.contains(loaded)) || m.types[f.slot_type[loaded]].size != 8 || m.types[through_row].kind != .Aggregate || m.types[through_row].size < 24 || !reduce_invariant(m, f, at, end, source, 0) {
+        if (loaded != base && loaded != bound && !scratch.checks.contains(loaded)) || m.types[f.slot_type[loaded]].size != 8 || m.types[through_row].kind != .Aggregate || m.types[through_row].size < 24 || !reduce_invariant_info(m, f, at, end, source, 0, scratch.info) {
             return reduce_declined(kind, "a load in a Loop that stores")
         }
     }
     // Who reads the total and the index in the Loop, and the slots that
     // live within one pass.
-    ^reads: [Int]{}
-    loop k in body {
-        shared3.x64_reads_into(f, k, ^reads)
-        loop slot in reads {
+    loop k in scratch.body {
+        shared3.x64_reads_into(f, k, ^scratch.reads)
+        loop slot in scratch.reads {
             if total >= 0 && slot == total && k != add && f.op[k] != .IntBig && f.op[k] != .Drop {
                 return reduce_declined(kind, "the total is read in the Loop")
             }
@@ -1425,16 +1790,16 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
                 return reduce_declined(kind, "the index is read in the Loop")
             }
         }
-        written: shared3.x64_write(f, k)
+        written: f.dst[k]
         if written < 0 || written == total || written == index { skip }
-        if written < f.param_count || first[written] < at || latest[written] > end || first[written] != k {
+        if written < f.param_count || scratch.info.first[written] < at || scratch.info.latest[written] > end || scratch.info.first[written] != k {
             return reduce_declined(kind, "a slot lives past one pass")
         }
     }
     ^plan: ReduceLoop{at: at, kind: kind, total: total, index: index, bound: bound, base: base, value: update.value, limit: limit, narrow: update.narrow, high: update.high, low_out: update.low_out, high_out: update.high_out}
     if horizontal {
         if total == index || (carry >= 0 && carry >= step) { return reduce_declined(kind, "the carry crosses the index step") }
-        loop k in body {
+        loop k in scratch.body {
             if k == add || k == step { skip }
             if (f.op[k] == .Add || f.op[k] == .Sub || f.op[k] == .Mul) && f.c[k] != shared3.OVERFLOW_WRAP { return reduce_declined(kind, "other checked arithmetic") }
             if f.op[k] == .Drop { return reduce_declined(kind, "a scalar pass has a drop") }
@@ -1452,10 +1817,16 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
 // strictly before its use, and the same row at every hop. A conversion
 // (including byte widening) must still pass its own checks.
 priv reduce_identity_input: fn(f: shared3.Function, at: Int, end: Int, use_at: Int, slot: Int) -> Int {
+    ^info: ReduceInfo{}
+    opt_reduce_fill_info(f, ^info)
+    reduce_identity_input_info(f, at, end, use_at, slot, info)
+}
+
+priv reduce_identity_input_info: fn(f: shared3.Function, at: Int, end: Int, use_at: Int, slot: Int, info: ReduceInfo) -> Int {
     ^current: slot
     ^before: use_at
     loop {
-        def: reduce_def(f, at, end, current)
+        def: reduce_def_info(f, at, end, current, info)
         if def < 0 || def >= before { return -1 }
         if f.op[def] != .Move && f.op[def] != .Copy { return current }
         source: f.a[def]
@@ -1490,18 +1861,24 @@ priv reduce_identity_input: fn(f: shared3.Function, at: Int, end: Int, use_at: I
 // in the Loop, or `s <- t + e` carried back by `move t <- s` (`carry`; an
 // owned total, which the Loop may drop in between).
 reduce_sum_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int]) -> ReduceUpdate {
+    ^info: ReduceInfo{}
+    opt_reduce_fill_info(f, ^info)
+    reduce_sum_update_info(m, f, at, end, body, info)
+}
+
+priv reduce_sum_update_info: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], info: ReduceInfo) -> ReduceUpdate {
     ^found: reduce_no_update(shared3.REDUCE_SUM, "-")
     ^adds: 0
     loop k in body {
         if f.op[k] != .Add || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int { skip }
-        total: reduce_total(f, body, k)
+        total: reduce_total_info(f, body, k, info)
         if total < 0 { skip }
         other: if f.a[k] == total { f.b[k] } else { f.a[k] }
-        input: reduce_identity_input(f, at, end, k, other)
-        def: reduce_def(f, at, end, input)
-        if def < 0 || f.op[def] != .Load || !body.contains(def) { skip }
+        input: reduce_identity_input_info(f, at, end, k, other, info)
+        def: reduce_def_info(f, at, end, input, info)
+        if def < 0 || f.op[def] != .Load || !reduce_in_sorted(body, def) { skip }
         adds += 1
-        found = ReduceUpdate{kind: shared3.REDUCE_SUM, add: k, total: total, element: input, carry: if total == f.dst[k] { -1 } else { reduce_carry(f, body, k, total) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
+        found = ReduceUpdate{kind: shared3.REDUCE_SUM, add: k, total: total, element: input, carry: if total == f.dst[k] { -1 } else { reduce_carry_info(f, body, k, total, info) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
     }
     if adds > 1 { return reduce_no_update(shared3.REDUCE_SUM, "more than one total") }
     found
@@ -1518,17 +1895,25 @@ reduce_total: fn(f: shared3.Function, body: [Int], k: Int) -> Int {
     return -1
 }
 
+priv reduce_total_info: fn(f: shared3.Function, body: [Int], k: Int, info: ReduceInfo) -> Int {
+    sum: f.dst[k]
+    if f.a[k] == sum || f.b[k] == sum { return sum }
+    if reduce_carry_info(f, body, k, f.a[k], info) >= 0 { return f.a[k] }
+    if reduce_carry_info(f, body, k, f.b[k], info) >= 0 { return f.b[k] }
+    -1
+}
+
 // A count's update: an If with no Else (`match`), not a fault test or
 // guard exit, whose body is an Int Add of 1 into a total (either form a
 // sum's add takes, with the Const 1 it may make, the total's drop and the
 // carry), on `t <- e == v` (either order) with `e` loaded in the Loop, or
 // an Int an unsigned byte loaded in the Loop is widened to, and `v` of e's
 // type, unchanged by the Loop. The element's type picks the leaf.
-reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int]) -> ReduceUpdate {
+priv reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int], polls: [Int], info: ReduceInfo) -> ReduceUpdate {
     ^found: reduce_no_update(shared3.REDUCE_COUNT_BYTES, "-")
     ^counts: 0
     loop k in body {
-        if f.op[k] != .If || f.b[k] >= 0 || faults.contains(k) || guards.contains(k) { skip }
+        if f.op[k] != .If || f.b[k] >= 0 || reduce_in_sorted(faults, k) || reduce_in_sorted(guards, k) || reduce_in_sorted(polls, k) { skip }
         ^inner: k
         loop j in (k + 1)..<f.c[k] {
             // An If inside answers for its own adds.
@@ -1540,12 +1925,12 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
             if f.op[j] != .Add || f.dst[j] < 0 || m.types[f.slot_type[f.dst[j]]].kind != .Int {
                 skip
             }
-            total: reduce_total(f, body, j)
+            total: reduce_total_info(f, body, j, info)
             if total < 0 { skip }
             one: if f.a[j] == total { f.b[j] } else { f.a[j] }
-            if !reduce_is_const(f, at, end, one, 1) { skip }
+            if !reduce_is_const_info(f, at, end, one, 1, info) { skip }
             counts += 1
-            found = ReduceUpdate{kind: shared3.REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { reduce_carry(f, body, j, total) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
+            found = ReduceUpdate{kind: shared3.REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { reduce_carry_info(f, body, j, total, info) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
         }
     }
     if counts == 0 { return found }
@@ -1563,22 +1948,22 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
     if found.carry > f.c[k] {
         return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the total is carried after the count's If")
     }
-    test: reduce_def(f, at, end, f.a[k])
+    test: reduce_def_info(f, at, end, f.a[k], info)
     if test < 0 || test > k { return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the count's test") }
-    if f.op[test] != .Eq { return reduce_band_update(m, f, at, end, body, ^^found, test) }
-    left_input: reduce_identity_input(f, at, end, test, f.a[test])
-    right_input: reduce_identity_input(f, at, end, test, f.b[test])
-    left: reduce_element(m, f, at, end, left_input)
-    right: reduce_element(m, f, at, end, right_input)
+    if f.op[test] != .Eq { return reduce_band_update(m, f, at, end, body, ^^found, test, info) }
+    left_input: reduce_identity_input_info(f, at, end, test, f.a[test], info)
+    right_input: reduce_identity_input_info(f, at, end, test, f.b[test], info)
+    left: reduce_element(m, f, at, end, left_input, info)
+    right: reduce_element(m, f, at, end, right_input, info)
     // `operand` the test's element side: the loaded element or its Int.
     ^operand: -1
     ^element: -1
     ^value: -1
-    if left >= 0 && reduce_invariant(m, f, at, end, f.b[test], 0) {
+    if left >= 0 && reduce_invariant_info(m, f, at, end, f.b[test], 0, info) {
         operand = left_input
         element = left
         value = f.b[test]
-    } else if right >= 0 && reduce_invariant(m, f, at, end, f.a[test], 0) {
+    } else if right >= 0 && reduce_invariant_info(m, f, at, end, f.a[test], 0, info) {
         operand = right_input
         element = right
         value = f.a[test]
@@ -1612,7 +1997,7 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
 // A band count's update, from the count `found` whose If's test is `test`,
 // no equality: that test, and the one of an If around it, each compare the
 // same loaded element with one end the Loop does not change.
-reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], found: ^^ReduceUpdate, test: Int) -> ReduceUpdate {
+priv reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], found: ^^ReduceUpdate, test: Int, info: ReduceInfo) -> ReduceUpdate {
     kind: shared3.REDUCE_COUNT_BYTES
     ^band: ^^found
     // The If right around the count's: nothing but the inner test, its
@@ -1628,7 +2013,7 @@ reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int
             inside: j >= band.match && j <= f.c[band.match]
             if !inside && j != test && f.op[j] != .Const { return reduce_no_update(kind, "other work between the count's tests") }
         }
-        first: reduce_def(f, at, end, f.a[band.outer])
+        first: reduce_def_info(f, at, end, f.a[band.outer], info)
         if first < 0 || first > band.outer { return reduce_no_update(kind, "the count's test") }
         tests.push(first)
     }
@@ -1636,17 +2021,19 @@ reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int
         if f.op[k] != .Lt && f.op[k] != .Le && f.op[k] != .Gt && f.op[k] != .Ge {
             return reduce_no_update(kind, "the count's test is not an equality or a band")
         }
-        left: reduce_def(f, at, end, f.a[k])
-        loaded: left >= 0 && f.op[left] == .Load && !reduce_invariant(m, f, at, end, f.a[k], 0)
+        left: reduce_def_info(f, at, end, f.a[k], info)
+        loaded: left >= 0 && f.op[left] == .Load && !reduce_invariant_info(m, f, at, end, f.a[k], 0, info)
         element: if loaded { f.a[k] } else { f.b[k] }
         value: if loaded { f.b[k] } else { f.a[k] }
-        load: reduce_def(f, at, end, element)
-        if load < 0 || f.op[load] != .Load || !reduce_invariant(m, f, at, end, value, 0) || (band.element >= 0 && band.element != element) {
+        load: reduce_def_info(f, at, end, element, info)
+        if load < 0 || f.op[load] != .Load || !reduce_invariant_info(m, f, at, end, value, 0, info) || (band.element >= 0 && band.element != element) {
             return reduce_no_update(kind, "the count's test is not one element against the band's ends")
         }
-        ty: m.types[f.slot_type[element]]
-        other: m.types[f.slot_type[value]]
-        if ty.kind != other.kind || ty.size != other.size || (ty.kind != .Int && (ty.kind != .Word || ty.size != 8 || !ty.signed || !other.signed)) {
+        erow: f.slot_type[element]
+        vrow: f.slot_type[value]
+        ekind: m.types[erow].kind
+        esize: m.types[erow].size
+        if ekind != m.types[vrow].kind || esize != m.types[vrow].size || (ekind != .Int && (ekind != .Word || esize != 8 || !m.types[erow].signed || !m.types[vrow].signed)) {
             return reduce_no_update(kind, "the band is not of Ints or signed 8-byte words")
         }
         band.element = element
@@ -1674,7 +2061,7 @@ reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int
 // changes is not a fill. A Bool, Char or word of no drop picks the fill of
 // its stored width (X64Select.jet ir_x64_value_width), an Int the fill of
 // Ints.
-reduce_fill_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int]) -> ReduceUpdate {
+priv reduce_fill_update: fn(m: shared3.Module, env: ReduceEnv, f: shared3.Function, at: Int, end: Int, body: [Int], info: ReduceInfo) -> ReduceUpdate {
     ^store: -1
     loop k in body {
         if f.op[k] != .Store { skip }
@@ -1687,21 +2074,30 @@ reduce_fill_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int
     ^clone: -1
     ^convert: -1
     ^narrow: -1
-    def: reduce_def(f, at, end, stored)
-    if def >= 0 && shared3.calls_route(m, f, def, "jet_rt_int_clone") && f.c[def] == 1 {
-        clone = def
-        value = f.args[f.b[def]]
-    }
-    if def >= 0 && shared3.calls_route(m, f, def, "jet_int_checked_fixed") && f.c[def] == 5 && m.types[f.slot_type[f.args[f.b[def]]]].kind == .Int {
-        loop fixed in 0..<8 {
-            if reduce_is_const(f, at, end, f.args[f.b[def] + 1], fixed) { narrow = fixed }
-        }
-        if narrow >= 0 {
-            convert = def
+    def: reduce_def_info(f, at, end, stored, info)
+    if def >= 0 && f.op[def] == .CallRuntime {
+        if f.a[def] == env.int_clone && f.c[def] == 1 {
+            clone = def
             value = f.args[f.b[def]]
+        } else if f.a[def] == env.checked_fixed && f.c[def] == 5 && m.types[f.slot_type[f.args[f.b[def]]]].kind == .Int {
+            kind_slot: f.args[f.b[def] + 1]
+            if kind_slot >= f.param_count {
+                ^kdef: reduce_def_info(f, at, end, kind_slot, info)
+                if kdef < 0 && reduce_writes_info(f, at, end, kind_slot, info) == 0 {
+                    fd: info.fn_def[kind_slot]
+                    if fd >= 0 && fd <= at { kdef = fd }
+                }
+                if kdef >= 0 && f.op[kdef] == .Const && f.a[kdef] >= 0 && f.a[kdef] < 8 {
+                    narrow = f.a[kdef]
+                }
+            }
+            if narrow >= 0 {
+                convert = def
+                value = f.args[f.b[def]]
+            }
         }
     }
-    if !reduce_invariant(m, f, at, end, value, 0) {
+    if !reduce_invariant_info(m, f, at, end, value, 0, info) {
         return reduce_no_update(REDUCE_FILL, "-")
     }
     ty_row: f.slot_type[stored]
@@ -1731,15 +2127,15 @@ reduce_fill_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int
 // when the Loop loads it, or the unsigned byte the Loop loads and Copies
 // or Moves into the Int `slot` (`Int{b}`: an Int in 0..=255);
 // -1 for neither.
-reduce_element: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
-    def: reduce_def(f, at, end, slot)
+priv reduce_element: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int, info: ReduceInfo) -> Int {
+    def: reduce_def_info(f, at, end, slot, info)
     if def < 0 { return -1 }
     if f.op[def] == .Load { return slot }
     if (f.op[def] != .Copy && f.op[def] != .Move) || m.types[f.slot_type[slot]].kind != .Int {
         return -1
     }
     source: f.a[def]
-    loaded: reduce_def(f, at, end, source)
+    loaded: reduce_def_info(f, at, end, source, info)
     byte_row: f.slot_type[source]
     if loaded < 0 || f.op[loaded] != .Load || m.types[byte_row].kind != .Word || m.types[byte_row].size != 1 || m.types[byte_row].signed {
         return -1
@@ -1760,6 +2156,29 @@ reduce_carry: fn(f: shared3.Function, body: [Int], k: Int, total: Int) -> Int {
     found
 }
 
+priv reduce_carry_info: fn(f: shared3.Function, body: [Int], k: Int, total: Int, info: ReduceInfo) -> Int {
+    sum: f.dst[k]
+    if total < 0 || total == sum || sum < 0 { return -1 }
+    if total >= info.latest.len() || sum >= info.latest.len() { return -1 }
+    latest_sum: info.latest[sum]
+    if latest_sum <= k || info.latest[total] <= k { return -1 }
+    ^lo: 0
+    ^hi: body.len()
+    loop lo < hi {
+        mid: lo + ((hi - lo) >> 1)
+        if body[mid] <= k { lo = mid + 1 } else { hi = mid }
+    }
+    ^found: -1
+    loop idx in lo..<body.len() {
+        j: body[idx]
+        if j > latest_sum { break }
+        if f.op[j] != .Move || f.dst[j] != total || f.a[j] != sum { skip }
+        if found >= 0 { return -1 }
+        found = j
+    }
+    found
+}
+
 // Whether the body of the If at `k` (a pass's top level) only moves slots
 // and then leaves the Loop: a `br` past the If and the Loop.
 reduce_leaves: fn(f: shared3.Function, k: Int) -> Bool {
@@ -1771,13 +2190,40 @@ reduce_leaves: fn(f: shared3.Function, k: Int) -> Bool {
     true
 }
 
+priv reduce_in_sorted: fn(list: [Int], target: Int) -> Bool {
+    ^lo: 0
+    ^hi: list.len()
+    loop lo < hi {
+        mid: lo + ((hi - lo) >> 1)
+        v: list[mid]
+        if v == target { return true }
+        if v < target { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
 // The one write of `slot` inside the Loop at..end, or -1 (none, or more
 // than one).
 reduce_def: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
     if slot < 0 { return -1 }
     ^def: -1
     loop k in (at + 1)..<end {
-        if shared3.x64_write(f, k) != slot { skip }
+        if f.dst[k] != slot { skip }
+        if def >= 0 { return -1 }
+        def = k
+    }
+    def
+}
+
+priv reduce_def_info: fn(f: shared3.Function, at: Int, end: Int, slot: Int, info: ReduceInfo) -> Int {
+    if slot < 0 || slot >= info.latest.len() { return -1 }
+    if info.latest[slot] <= at || info.first[slot] >= end { return -1 }
+    d: info.fn_def[slot]
+    if d == -1 { return -1 }
+    if d >= 0 { return if d > at && d < end { d } else { -1 } }
+    ^def: -1
+    loop k in (at + 1)..<end {
+        if f.dst[k] != slot { skip }
         if def >= 0 { return -1 }
         def = k
     }
@@ -1787,12 +2233,12 @@ reduce_def: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
 // Whether `slot` holds `value` in the Loop: the Loop writes it once with
 // that Const, or never writes it and its one write anywhere is that Const,
 // before the Loop.
-reduce_is_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int, value: Int) -> Bool {
-    if slot < f.param_count { return false }
-    ^def: reduce_def(f, at, end, slot)
+priv reduce_is_const_info: fn(f: shared3.Function, at: Int, end: Int, slot: Int, value: Int, info: ReduceInfo) -> Bool {
+    if slot < f.param_count || slot >= info.fn_def.len() { return false }
+    ^def: reduce_def_info(f, at, end, slot, info)
     if def < 0 {
-        if reduce_writes(f, at, end, slot) > 0 { return false }
-        def = reduce_def(f, -1, f.op.len(), slot)
+        if reduce_writes_info(f, at, end, slot, info) > 0 { return false }
+        def = info.fn_def[slot]
         if def < 0 || def > at { return false }
     }
     f.op[def] == .Const && f.a[def] == value
@@ -1800,10 +2246,10 @@ reduce_is_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int, value: In
 
 // The value of the one Const that writes `slot` in the function, before the
 // Loop or in it.
-reduce_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int? {
-    if slot < f.param_count { return None }
-    def: reduce_def(f, -1, f.op.len(), slot)
-    if def < 0 || def >= end || f.op[def] != .Const || !reduce_is_const(f, at, end, slot, f.a[def]) { return None }
+priv reduce_const_info: fn(f: shared3.Function, end: Int, slot: Int, fn_def: [Int]) -> Int? {
+    if slot < f.param_count || slot >= fn_def.len() { return None }
+    def: fn_def[slot]
+    if def < 0 || def >= end || f.op[def] != .Const { return None }
     Val(f.a[def])
 }
 
@@ -1815,10 +2261,15 @@ reduce_allowed: fn(op: shared3.Op2) -> Bool {
     }
 }
 
-reduce_writes: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
+priv reduce_writes_info: fn(f: shared3.Function, at: Int, end: Int, slot: Int, info: ReduceInfo) -> Int {
+    if slot < 0 || slot >= info.latest.len() { return 0 }
+    if info.latest[slot] <= at || info.first[slot] >= end { return 0 }
+    d: info.fn_def[slot]
+    if d == -1 { return 0 }
+    if d >= 0 { return if d > at && d < end { 1 } else { 0 } }
     ^count: 0
     loop k in (at + 1)..<end {
-        if shared3.x64_write(f, k) == slot { count += 1 }
+        if f.dst[k] == slot { count += 1 }
     }
     count
 }
@@ -1828,14 +2279,14 @@ reduce_writes: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
 // Loop stores nothing, or only a fill's run, which no such load reads:
 // ir_reduce_loop), or a Move of one (a Copy, but not of an Int, which
 // may copy a big Int).
-reduce_invariant: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int, depth: Int) -> Bool {
+priv reduce_invariant_info: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int, depth: Int, info: ReduceInfo) -> Bool {
     if slot < 0 || depth > 3 { return false }
-    if reduce_writes(f, at, end, slot) == 0 { return true }
-    def: reduce_def(f, at, end, slot)
+    if reduce_writes_info(f, at, end, slot, info) == 0 { return true }
+    def: reduce_def_info(f, at, end, slot, info)
     if def < 0 { return false }
     if f.op[def] == .Const { return true }
     copies: f.op[def] == .Move || (f.op[def] == .Copy && m.types[f.slot_type[slot]].kind != .Int)
-    (f.op[def] == .Load || copies) && reduce_invariant(m, f, at, end, f.a[def], depth + 1)
+    (f.op[def] == .Load || copies) && reduce_invariant_info(m, f, at, end, f.a[def], depth + 1, info)
 }
 
 // An index or bound the leaf reads as a raw word: an Int, or an 8-byte
@@ -1849,37 +2300,37 @@ reduce_counter: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
 // Whether `slot` holds the index's value of the current pass: it is the
 // index, or the Loop writes it once, before the step, with a Move or Copy
 // of such a slot.
-reduce_from_index: fn(f: shared3.Function, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int) -> Bool {
+priv reduce_from_index_info: fn(f: shared3.Function, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int, info: ReduceInfo) -> Bool {
     if slot == index { return true }
     if depth > 3 { return false }
-    def: reduce_def(f, at, end, slot)
+    def: reduce_def_info(f, at, end, slot, info)
     if def < 0 || def > step || (f.op[def] != .Move && f.op[def] != .Copy) { return false }
-    reduce_from_index(f, at, end, f.a[def], index, step, depth + 1)
+    reduce_from_index_info(f, at, end, f.a[def], index, step, depth + 1, info)
 }
 
 // Whether `left` and `right` hold the same word in every pass: the same
 // slot, or each loaded once in the Loop, with the same width, from the
 // same offset of such slots (the Loop stores nothing). An Int and a word
 // load of one field read the same bits.
-reduce_same: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, left: Int, right: Int, depth: Int) -> Bool {
+priv reduce_same_info: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, left: Int, right: Int, depth: Int, info: ReduceInfo) -> Bool {
     if left == right { return left >= 0 }
     if depth > 3 { return false }
-    l: reduce_def(f, at, end, left)
-    r: reduce_def(f, at, end, right)
+    l: reduce_def_info(f, at, end, left, info)
+    r: reduce_def_info(f, at, end, right, info)
     if l < 0 || r < 0 || f.op[l] != .Load || f.op[r] != .Load || f.b[l] != f.b[r] || m.types[f.slot_type[left]].size != m.types[f.slot_type[right]].size {
         return false
     }
-    reduce_invariant(m, f, at, end, f.a[l], 0) && reduce_same(m, f, at, end, f.a[l], f.a[r], depth + 1)
+    reduce_invariant_info(m, f, at, end, f.a[l], 0, info) && reduce_same_info(m, f, at, end, f.a[l], f.a[r], depth + 1, info)
 }
 
 // The bound `test` (the Bool a BrIf leaves on) compares `index` with: `i >=
 // n`, `n <= i`, `i == n`, or `!(i < n)`; -1 for any other test.
-reduce_bound: fn(f: shared3.Function, at: Int, end: Int, test: Int, index: Int) -> Int {
+priv reduce_bound_info: fn(f: shared3.Function, at: Int, end: Int, test: Int, index: Int, info: ReduceInfo) -> Int {
     op: f.op[test]
     if (op == .Ge || op == .Eq) && f.a[test] == index { return f.b[test] }
     if op == .Le && f.b[test] == index { return f.a[test] }
     if op != .Not { return -1 }
-    less: reduce_def(f, at, end, f.a[test])
+    less: reduce_def_info(f, at, end, f.a[test], info)
     if less < 0 || f.op[less] != .Lt || f.a[less] != index { return -1 }
     f.b[less]
 }
@@ -2100,123 +2551,106 @@ reduce_width: fn(kind: Int) -> Int {
 // thread each, joined in part order: every body, every row and the report
 // are the same for any thread count.
 module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: threads_mod.CompilerThreads, report: ^Report) -> [Int] {
+    cand_n: candidates.len()
+    if cand_n == 0 { return [Int]{} }
     word_row: word_row2(^m)
     bodies: functions.len()
-    ^loop_ids: [Int]{}
-    ^loop_weights: [Int]{}
-    ^loop_total: 0
-    loop id in candidates {
-        if functions[id].asm { skip }
-        w: 1 + functions[id].op.len()
-        loop_ids.push(id)
-        loop_weights.push(w)
-        loop_total += w
+    env: reduce_env(m)
+    ^workers: 1
+    if cand_n >= 256 {
+        workers = threads_mod.compiler_threads_admit(threads, cand_n, cand_n * MIN_INSTRUCTIONS_PER_THREAD2, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else if cand_n > 1 {
+        ^total_ops: 0
+        loop id in candidates {
+            if !functions[id].asm { total_ops += 1 + functions[id].op.len() }
+        }
+        workers = threads_mod.compiler_threads_admit(threads, cand_n, total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     }
-    active_count: loop_ids.len()
-    if active_count == 0 { return [Int]{} }
-    ^taken: [[ReduceLoop]]{}
-    taken.try_reserve(active_count) !! ()
-    workers: threads_mod.compiler_threads_admit(threads, active_count, loop_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    ^changed: [Int]{}
+    ^changed_plans: [[ReduceLoop]]{}
     if workers <= 1 {
-        loop id in loop_ids { taken.push(loops2(m, ^functions[id], ^report)) }
-        leaves: opt_reduce_leaves_at(m, taken, bodies)
-        specs: each_rows(m, ^taken, leaves, bodies)
-        ^changed: [Int]{}
-        loop pos in 0..<active_count {
-            if taken[pos].len() > 0 {
-                id: loop_ids[pos]
-                rewrite2(^functions[id], taken[pos], leaves, word_row)
+        ^scratch: ReduceScratch{}
+        loop id in candidates {
+            if functions[id].asm { skip }
+            plans: opt_reduce_loops_readonly(m, env, functions[id], ^scratch, ^report)
+            if plans.len() > 0 {
                 changed.push(id)
+                changed_plans.push(^^plans)
             }
         }
-        add_leaves(^m, ^functions, leaves, bodies, word_row)
-        add_each_leaves(^m, ^functions, specs, word_row)
-        return changed
-    }
-    bounds: threads_mod.compiler_threads_partition(loop_weights, workers)
-    ^parts: [[Function]]{}
-    parts.try_reserve(workers) !! ()
-    loop part in 0..<workers {
-        start: bounds[part]
-        end: bounds[part + 1]
-        ^rows: [Function]{}
-        rows.try_reserve(end - start) !! ()
-        loop pos in start..<end {
-            id: loop_ids[pos]
-            rows.push(replace(^functions[id], function_named(names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), 0)))
+    } else {
+        chunk: if cand_n >= 1024 { 16 } else if cand_n >= 256 { 8 } else if cand_n >= 64 { 4 } else { 1 }
+        num_chunks: (cand_n + chunk - 1) /% chunk
+        ^view: lend2(^m)
+        cursor: Atomic<Int>.new(0)
+        ^found: reduce_search_threads(view, env, functions, candidates, chunk, num_chunks, cursor, workers)
+        lend_into(^m, ^view)
+        ^chunk_w: [Int]{}
+        ^chunk_i: [Int]{}
+        chunk_w.try_reserve(num_chunks) !! ()
+        chunk_i.try_reserve(num_chunks) !! ()
+        loop _ in 0..<num_chunks {
+            chunk_w.push(-1)
+            chunk_i.push(0)
         }
-        parts.push(^^rows)
-    }
-    ^view: lend2(^m)
-    ^found: searchers(view, ^parts, 0)
-    lend_into(^m, ^view)
-    ^put_pos: 0
-    loop at in 0..<found.len() {
-        taken.extend(foundation.compiler_take_rows<[ReduceLoop]>(^found[at].taken))
-        report_add(^report, ^found[at].report)
-        ^part_funcs: foundation.compiler_take_rows<Function>(^found[at].functions)
-        part_funcs.reverse()
-        loop part_funcs.len() > 0 {
-            f: part_funcs.pop() ?? break
-            functions[loop_ids[put_pos]] = ^^f
-            put_pos += 1
+        loop w in 0..<found.len() {
+            clen: found[w].chunks.len()
+            loop i in 0..<clen {
+                cidx: found[w].chunks[i].chunk_idx
+                chunk_w[cidx] = w
+                chunk_i[cidx] = i
+            }
         }
-    }
-    leaves: opt_reduce_leaves_at(m, taken, bodies)
-    specs: each_rows(m, ^taken, leaves, bodies)
-    ^changed: [Int]{}
-    ^changed_pos: [Int]{}
-    loop pos in 0..<active_count {
-        if taken[pos].len() > 0 {
-            changed.push(loop_ids[pos])
-            changed_pos.push(pos)
+        loop c in 0..<num_chunks {
+            w: chunk_w[c]
+            if w < 0 { skip }
+            i: chunk_i[c]
+            report.reduced += found[w].chunks[i].reduced
+            report.reductions_declined += found[w].chunks[i].declined
+            if found[w].chunks[i].notes.len() > 0 {
+                report.reductions.extend(foundation.compiler_take_rows<String>(^found[w].chunks[i].notes))
+            }
+            if found[w].chunks[i].taken_ids.len() > 0 {
+                changed.extend(foundation.compiler_take_rows<Int>(^found[w].chunks[i].taken_ids))
+                changed_plans.extend(foundation.compiler_take_rows<[ReduceLoop]>(^found[w].chunks[i].taken_plans))
+            }
         }
+        reduce_release_search(^^found)
     }
-    if changed.len() > 32 {
-        ^rw_weights: [Int]{}
-        rw_weights.try_reserve(changed.len()) !! ()
-        ^rw_total: 0
-        loop id in changed {
-            w: 1 + functions[id].op.len()
-            rw_weights.push(w)
-            rw_total += w
+    loop k in 0..<changed.len() {
+        id: changed[k]
+        if opt_reduce_needs_compact(functions[id]) { compact(^functions[id]) }
+        if changed_plans[k].len() >= 2 { opt_reduce_collapse_if_versioned(^functions[id], ^changed_plans[k]) }
+    }
+    if changed.len() == 0 { return changed }
+    leaves: opt_reduce_leaves_at(m, changed_plans, bodies)
+    specs: each_rows(m, ^changed_plans, leaves, bodies)
+    if changed.len() > 1 {
+        ^rw_workers: 1
+        if changed.len() >= 64 {
+            rw_workers = threads_mod.compiler_threads_admit(threads, changed.len(), changed.len() * MIN_INSTRUCTIONS_PER_THREAD2, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+        } else {
+            ^rw_total: 0
+            loop id in changed { rw_total += 1 + functions[id].op.len() }
+            rw_workers = threads_mod.compiler_threads_admit(threads, changed.len(), rw_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
         }
-        rw_workers: threads_mod.compiler_threads_admit(threads, changed.len(), rw_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
         if rw_workers <= 1 {
             loop k in 0..<changed.len() {
-                rewrite2(^functions[changed[k]], taken[changed_pos[k]], leaves, word_row)
+                rewrite2(^functions[changed[k]], changed_plans[k], leaves, word_row)
             }
         } else {
-            rw_bounds: threads_mod.compiler_threads_partition(rw_weights, rw_workers)
-            ^rw_parts: [[Function]]{}
-            rw_parts.try_reserve(rw_workers) !! ()
-            loop part in 0..<rw_workers {
-                start: rw_bounds[part]
-                end: rw_bounds[part + 1]
-                ^rows: [Function]{}
-                rows.try_reserve(end - start) !! ()
-                loop k in start..<end {
-                    id: changed[k]
-                    rows.push(replace(^functions[id], function_named(names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), 0)))
-                }
-                rw_parts.push(^^rows)
-            }
-            ^rewritten: opt_reduce_rewriters_sparse(^rw_parts, rw_bounds, changed_pos, taken, leaves, word_row, 0)
-            ^rw_k: 0
-            loop at in 0..<rewritten.len() {
-                ^part_funcs: foundation.compiler_take_rows<Function>(^rewritten[at])
-                part_funcs.reverse()
-                loop part_funcs.len() > 0 {
-                    f: part_funcs.pop() ?? break
-                    functions[changed[rw_k]] = ^^f
-                    rw_k += 1
+            rw_cursor: Atomic<Int>.new(0)
+            ^rebuilt: reduce_rewrite_threads(functions, changed, changed_plans, leaves, word_row, rw_cursor, rw_workers)
+            loop p in 0..<rebuilt.len() {
+                loop i in 0..<rebuilt[p].len() {
+                    id: rebuilt[p][i].id
+                    swap(^functions[id], ^rebuilt[p][i].f)
                 }
             }
+            reduce_release_rebuilt(^^rebuilt)
         }
-    } else if changed.len() > 0 {
-        loop k in 0..<changed.len() {
-            rewrite2(^functions[changed[k]], taken[changed_pos[k]], leaves, word_row)
-        }
+    } else {
+        rewrite2(^functions[changed[0]], changed_plans[0], leaves, word_row)
     }
     add_leaves(^m, ^functions, leaves, bodies, word_row)
     add_each_leaves(^m, ^functions, specs, word_row)

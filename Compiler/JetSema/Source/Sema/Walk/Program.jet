@@ -118,6 +118,9 @@ Program: struct {
     // One of Core's own records (CoreCalls.jet, core_records), which is no
     // other's equal. Its head's name to its type, and back.
     record_core: [Bool],
+    record_indexed: Int{0},
+    record_first: [Int:U32]{[Int:U32]{}},
+    record_next: [U32]{[U32]{}},
     core_types: [U32:U32],
     core_home: [U32:U32],
     records_live: Bool,
@@ -250,11 +253,13 @@ file_new: fn(source: ^^[U8]) -> File { File{source: source, decl: [U32:U32]{}, a
 file_decl: fn(program: Program, file: File, name: U32) -> U32 {
     if file.decl.get(name) == .Val(own) { return own }
     ^decl: U32{0}
+    name_i: Int{name}
     loop block in file.blocks {
         // What Core names bare gives way to the program's own.
         if decl != U32{0} && block & MODULE_CORE != U32{0} { break }
-        found: program.members.get((Int{block} << 32) | Int{name}) ?? U32{0}
-        if found != U32{0} { decl = if decl == U32{0} { found } else { DECL_OTHER } }
+        if program.members.get((Int{block} << 32) | name_i) == .Val(found) {
+            if found != U32{0} { decl = if decl == U32{0} { found } else { DECL_OTHER } }
+        }
     }
     decl
 }
@@ -336,29 +341,61 @@ name_declared: fn(program: Program, file: File, names: names_mod.NameTable, text
 // The type written `{a: A, b: B}`, a record without a name. Read, made and
 // copied like a declared one whose fields are all public.
 type_record: fn(program: ^Program, names: [U32], parts: [U32]) -> U32 {
-    if names.len() == 0 { return TYPE_NONE }
-    loop at in 0..<names.len() {
+    n: names.len()
+    if n == 0 { return TYPE_NONE }
+    loop at in 0..<n {
         if names[at] == U32{0} || parts[at] == TYPE_NONE || parts[at] == TYPE_UNIT || parts[at] == TYPE_ABSENT || parts[at] == TYPE_NEVER || program.type_kind[Int{parts[at]}] == KIND_RESULT { return TYPE_NONE }
         loop before in 0..<at { if names[before] == names[at] { return TYPE_NONE } }
     }
-    // ponytail: a walk over all of them; src0/ has a few hundred. A map by the first field when that shows.
-    loop known in 0..<program.record_type.len() {
+    // Lazily index any records appended outside `type_record` (CoreCalls/Calls/Collections).
+    loop program.record_indexed < program.record_type.len() {
+        idx: program.record_indexed
+        program.record_indexed += 1
+        if !program.record_core[idx] {
+            f0: Int{program.record_start[idx]}
+            f1: Int{program.record_start[idx + 1]}
+            if f1 > f0 {
+                rkey: (Int{program.record_name[f0]} << 32) | Int{program.record_part[f0]}
+                prev_r: program.record_first.get(rkey) ?? U32{0}
+                loop program.record_next.len() < idx { program.record_next.push(U32{0}) }
+                program.record_next.push(prev_r)
+                program.record_first[rkey] = U32{idx + 1}
+            }
+        }
+    }
+    key: (Int{names[0]} << 32) | Int{parts[0]}
+    ^cur: program.record_first.get(key) ?? U32{0}
+    loop cur != U32{0} {
+        known: Int{cur - U32{1}}
         first: Int{program.record_start[known]}
-        if program.record_core[known] || Int{program.record_start[known + 1]} - first != names.len() { skip }
-        ^same: true
-        loop at in 0..<names.len() { if program.record_name[first + at] != names[at] || program.record_part[first + at] != parts[at] { same = false } }
-        if same { return program.record_type[known] }
+        if Int{program.record_start[known + 1]} - first == n {
+            ^same: true
+            loop at in 1..<n {
+                if program.record_name[first + at] != names[at] || program.record_part[first + at] != parts[at] {
+                    same = false
+                    break
+                }
+            }
+            if same { return program.record_type[known] }
+        }
+        cur = if known < program.record_next.len() { program.record_next[known] } else { U32{0} }
     }
     made: type_made(^program, KIND_STRUCT, U32{0})
+    new_idx: program.record_type.len()
     program.record_type.push(made)
     program.record_core.push(false)
-    loop at in 0..<names.len() {
+    loop at in 0..<n {
         program.record_name.push(names[at])
         program.record_part.push(parts[at])
         if program.marked_type[Int{parts[at]}] { program.marked_type[Int{made}] = true }
     }
     program.record_start.push(U32{program.record_name.len()})
-    if program.records_live { record_rows(^program, program.record_type.len() - 1) }
+    prev_first: program.record_first.get(key) ?? U32{0}
+    loop program.record_next.len() < new_idx { program.record_next.push(U32{0}) }
+    program.record_next.push(prev_first)
+    program.record_first[key] = U32{new_idx + 1}
+    program.record_indexed = new_idx + 1
+    if program.records_live { record_rows(^program, new_idx) }
     made
 }
 
@@ -376,22 +413,91 @@ record_rows: fn(program: ^Program, known: Int) {
     program.copy_start.push(U32{program.copy_field.len()})
 }
 
-type_core: fn(program: ^Program, head: U32, args: [U32]) -> U32 {
+type_core0: fn(program: ^Program, head: U32) -> U32 {
     if head == U32{0} { return TYPE_NONE }
-    loop part in args {
-        if part == TYPE_NONE || part == TYPE_ABSENT || Int{part} >= program.type_kind.len() { return TYPE_NONE }
+    key: Int{head} << 32
+    previous: program.core_first.get(key) ?? TYPE_NONE
+    ^known: previous
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        if program.core_start[row + 1] == program.core_start[row] { return known }
+        known = program.core_next[row]
     }
-    first: if args.len() == 0 { U32{0} } else { args[0] }
-    key: (Int{head} << 32) | Int{first}
+    made: type_made(^program, KIND_CORE, U32{program.core_head.len()})
+    program.core_head.push(head)
+    program.core_next.push(previous)
+    program.core_start.push(U32{program.core_part.len()})
+    program.core_first[key] = made
+    made
+}
+
+type_core1: fn(program: ^Program, head: U32, a0: U32) -> U32 {
+    if head == U32{0} || a0 == TYPE_NONE || a0 == TYPE_ABSENT || Int{a0} >= program.type_kind.len() { return TYPE_NONE }
+    key: (Int{head} << 32) | Int{a0}
     previous: program.core_first.get(key) ?? TYPE_NONE
     ^known: previous
     loop known != TYPE_NONE {
         row: Int{program.type_row[Int{known}]}
         start: Int{program.core_start[row]}
-        if Int{program.core_start[row + 1]} - start == args.len() {
+        if Int{program.core_start[row + 1]} - start == 1 { return known }
+        known = program.core_next[row]
+    }
+    made: type_made(^program, KIND_CORE, U32{program.core_head.len()})
+    program.core_head.push(head)
+    program.core_next.push(previous)
+    if program.marked_type[Int{a0}] { program.marked_type[Int{made}] = true }
+    program.core_part.push(a0)
+    program.core_start.push(U32{program.core_part.len()})
+    program.core_first[key] = made
+    made
+}
+
+type_core2: fn(program: ^Program, head: U32, a0: U32, a1: U32) -> U32 {
+    tlen: program.type_kind.len()
+    if head == U32{0} || a0 == TYPE_NONE || a0 == TYPE_ABSENT || Int{a0} >= tlen || a1 == TYPE_NONE || a1 == TYPE_ABSENT || Int{a1} >= tlen { return TYPE_NONE }
+    key: (Int{head} << 32) | Int{a0}
+    previous: program.core_first.get(key) ?? TYPE_NONE
+    ^known: previous
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        start: Int{program.core_start[row]}
+        if Int{program.core_start[row + 1]} - start == 2 && program.core_part[start + 1] == a1 { return known }
+        known = program.core_next[row]
+    }
+    made: type_made(^program, KIND_CORE, U32{program.core_head.len()})
+    program.core_head.push(head)
+    program.core_next.push(previous)
+    if program.marked_type[Int{a0}] || program.marked_type[Int{a1}] { program.marked_type[Int{made}] = true }
+    program.core_part.push(a0)
+    program.core_part.push(a1)
+    program.core_start.push(U32{program.core_part.len()})
+    program.core_first[key] = made
+    made
+}
+
+type_core: fn(program: ^Program, head: U32, args: [U32]) -> U32 {
+    if head == U32{0} { return TYPE_NONE }
+    argc: args.len()
+    if argc == 0 { return type_core0(^program, head) }
+    if argc == 1 { return type_core1(^program, head, args[0]) }
+    if argc == 2 { return type_core2(^program, head, args[0], args[1]) }
+    tlen: program.type_kind.len()
+    loop part in args {
+        if part == TYPE_NONE || part == TYPE_ABSENT || Int{part} >= tlen { return TYPE_NONE }
+    }
+    key: (Int{head} << 32) | Int{args[0]}
+    previous: program.core_first.get(key) ?? TYPE_NONE
+    ^known: previous
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        start: Int{program.core_start[row]}
+        if Int{program.core_start[row + 1]} - start == argc {
             ^same: true
-            loop index in 0..<args.len() {
-                if program.core_part[start + index] != args[index] { same = false }
+            loop index in 1..<argc {
+                if program.core_part[start + index] != args[index] {
+                    same = false
+                    break
+                }
             }
             if same { return known }
         }
@@ -474,30 +580,35 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             type_option(^program, inner)
         }
         .Named(text) -> {
-            decl: decl_written(program, file, names, text)
             if program.type_params.len() > 0 && names_mod.name_find(names, text) == .Val(name) {
                 if program.type_params.get(name.id) == .Val(param) { return param }
             }
-            if !program.initial_types && decl == U32{0} && text == "Dyn" {
+            decl: decl_written(program, file, names, text)
+            if decl != U32{0} {
+                dk: decl & U32{7}
+                if program.resolving && dk == DECL_OPAQUE { return decl >> 3 }
+                return if dk == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{decl >> 3}]) { decl >> 3 } else { TYPE_NONE }
+            }
+            if !program.initial_types && text == "Dyn" {
                 if names_mod.name_find(names, text) == .Val(name) && file_alias(file, name.id) != U32{0} { return TYPE_NONE }
                 return TYPE_DYN
             }
-            if decl == U32{0} && text == "Range" {
+            if text == "Range" {
                 if names_mod.name_find(names, text) == .Val(name) && file_alias(file, name.id) != U32{0} { return TYPE_NONE }
                 return TYPE_RANGE
             }
-            if decl == U32{0} && text == "Ordering" && !name_declared(program, file, names, text) { return type_core(^program, program.heads.ordering, [U32]{}) }
-            if program.resolving {
-                if decl & U32{7} == DECL_OPAQUE { return decl >> 3 }
-                if decl == U32{0} && text.split_once(".") == .Val(parts) {
-                    base: names_mod.name_find(names, parts.before) ?? return TYPE_NONE
-                    target: file.file_types.get(base.id) ?? return TYPE_NONE
-                    name: names_mod.name_find(names, parts.after) ?? return TYPE_NONE
-                    member: program.members.get((Int{target} << 32) | Int{name.id}) ?? return TYPE_NONE
-                    if member & U32{7} == DECL_TYPE || member & U32{7} == DECL_OPAQUE { return member >> 3 }
-                }
+            if text == "Ordering" {
+                if names_mod.name_find(names, text) == .Val(name) && file_alias(file, name.id) != U32{0} { return TYPE_NONE }
+                return type_core0(^program, program.heads.ordering)
             }
-            if decl & U32{7} == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{decl >> 3}]) { decl >> 3 } else { TYPE_NONE }
+            if program.resolving && text.split_once(".") == .Val(parts) {
+                base: names_mod.name_find(names, parts.before) ?? return TYPE_NONE
+                target: file.file_types.get(base.id) ?? return TYPE_NONE
+                name: names_mod.name_find(names, parts.after) ?? return TYPE_NONE
+                member: program.members.get((Int{target} << 32) | Int{name.id}) ?? return TYPE_NONE
+                if member & U32{7} == DECL_TYPE || member & U32{7} == DECL_OPAQUE { return member >> 3 }
+            }
+            TYPE_NONE
         }
         .Map(key, _, value) -> {
             written: type_written(^program, file, names, key)
@@ -505,7 +616,7 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             if written != TYPE_INT && written != TYPE_STRING && !type_sized(written) && !(key_type(program, written) && (!program.records_live || map_key(program, program.field_type, written, 8))) { return TYPE_NONE }
             item: type_written(^program, file, names, value)
             head: program.heads.map
-            type_core(^program, head, [U32]{written, item})
+            type_core2(^program, head, written, item)
         }
         .Apply(text, args) -> {
             // A concrete application can cross a signature unchanged. Its
@@ -530,11 +641,11 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
                 held: type_written(^program, file, names, args[0])
                 if held == TYPE_UNIT { return TYPE_NONE }
                 own: if text == "Atomic" { program.heads.atomic } else if text == "Sender" { program.heads.sender } else { program.heads.receiver }
-                return type_core(^program, own, [U32]{held})
+                return type_core1(^program, own, held)
             }
             if program.resolving && args.len() == 1 && (text == "Rows" || text == "Row") {
                 name: names_mod.name_find(names, text) ?? return TYPE_NONE
-                if file.brought.get(name.id) == None || name_declared(program, file, names, text) { return TYPE_NONE }
+                if file.brought.get(name.id) == None || file_decl(program, file, name.id) != U32{0} || file_alias(file, name.id) != U32{0} { return TYPE_NONE }
                 held: type_written(^program, file, names, args[0])
                 own: if text == "Rows" { program.heads.rows } else { program.heads.row }
                 return core_table(^program, own, held)
@@ -563,13 +674,13 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             // Only the head of a generic function names a task's handle.
             if text == "Task" && program.type_kind[Int{part}] != KIND_PARAM { return TYPE_NONE }
             head: if text == "Task" { program.heads.task } else if text == "Set" { program.heads.set } else if text == "Iter" { program.heads.iter } else { program.heads.view }
-            type_core(^program, head, [U32]{part})
+            type_core1(^program, head, part)
         }
         .Shared(inner) -> {
             if !program.resolving { return TYPE_NONE }
             part: type_written(^program, file, names, inner)
             head: program.heads.shared
-            type_core(^program, head, [U32]{part})
+            type_core1(^program, head, part)
         }
         .Tuple(fields) -> {
             ^parts: [U32]{}
@@ -624,10 +735,12 @@ decl_written: fn(program: Program, file: File, names: names_mod.NameTable, text:
         // A lifted declaration can have a dotted spelling of its own.
         // A real module qualifier always wins, including failed lookups.
         if names_mod.name_find(names, halves.before) == .Val(base) {
-            if file_alias(file, base.id) != U32{0} || file.file_types.get(base.id) != None {
+            mod_num: file_alias(file, base.id)
+            if mod_num != U32{0} {
                 member: names_mod.name_find(names, halves.after) ?? return U32{0}
-                return decl_member(program, file, base.id, member.id)
+                return program.members.get((Int{mod_num} << 32) | Int{member.id}) ?? U32{0}
             }
+            if file.file_types.get(base.id) != None { return U32{0} }
         }
     }
     name: names_mod.name_find(names, text) ?? return U32{0}
@@ -693,6 +806,9 @@ program_worker_copy: fn(p: Program, keep_direct: Bool{false}) -> Program {
         record_part: p.record_part.copy(),
         record_type: p.record_type.copy(),
         record_core: p.record_core.copy(),
+        record_indexed: p.record_indexed,
+        record_first: p.record_first.copy(),
+        record_next: p.record_next.copy(),
         core_types: p.core_types.copy(),
         core_home: p.core_home.copy(),
         records_live: p.records_live,
@@ -788,6 +904,9 @@ program_strip_for_kept: fn(p: ^Program) -> Program {
     garbage.record_name = replace(^p.record_name, [U32]{})
     garbage.record_part = replace(^p.record_part, [U32]{})
     garbage.record_core = replace(^p.record_core, [Bool]{})
+    garbage.record_first = replace(^p.record_first, [Int:U32]{})
+    garbage.record_next = replace(^p.record_next, [U32]{})
+    p.record_indexed = 0
     garbage.list_of = replace(^p.list_of, [U32]{})
     garbage.option_of = replace(^p.option_of, [U32]{})
     garbage.marked_type = replace(^p.marked_type, [Bool]{})

@@ -106,7 +106,7 @@ statement_tail_store_init: fn() -> shared3.StatementTailStore {
 }
 
 // A body's live-after queries name few locals: its name table starts small.
-STATEMENT_TAIL_NAME_SLOTS: 16
+STATEMENT_TAIL_NAME_SLOTS: 4
 
 ScopeModulePolicy: struct {
     unit_explicit_units: Bool,
@@ -241,8 +241,11 @@ program_fork_delta: fn(program: shared3.ProgramTables) -> foundation.InternerDel
 // The id keyed `key`, a run-wide one or one of the checking body's own; None
 // for a key no declaration holds.
 symbol_lookup: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, key: String) -> foundation.SymbolID? {
-    if shared3.symbol_find2(program, key) == .Val(found) { return Val(found) }
-    foundation.symbol_local_keys_find(check.context.arena.tree.symbols, key)
+    if key == "" { return Val(foundation.symbol_none()) }
+    hash: names_mod.name_text_hash(key)
+    if types.symbol_find_hashed(program.registration_graph.symbols, key, hash) == .Val(found) { return Val(found) }
+    if check.context.arena.tree.symbols.ends.len() <= 1 { return None }
+    foundation.symbol_local_keys_find_hashed(check.context.arena.tree.symbols, key, hash)
 }
 
 // The first row named `name` among `checked_types` that `module_identity` owns.
@@ -264,10 +267,19 @@ scope_checked_type_name_id: fn(program: shared3.ProgramTables, name: String) -> 
 }
 
 loop_break_flows_snapshot: fn(source: [shared3.LoopBreakFlows]) -> [shared3.LoopBreakFlows] {
-    result: [loop frame in source {
-        paths: [loop path in frame.paths { shared3.ownership_state_snapshot(path) }]
-        shared3.LoopBreakFlows{paths: paths}
-    }]
+    ^result: [shared3.LoopBreakFlows]{}
+    if source.len() > 0 { result.try_reserve(source.len()) !! () }
+    loop fi in 0..<source.len() {
+        path_count: source[fi].paths.len()
+        if path_count == 0 {
+            result.push(shared3.LoopBreakFlows{paths: [shared3.OwnershipState]{}})
+        } else {
+            ^paths: [shared3.OwnershipState]{}
+            paths.try_reserve(path_count) !! ()
+            loop pi in 0..<path_count { paths.push(shared3.ownership_state_snapshot(source[fi].paths[pi])) }
+            result.push(shared3.LoopBreakFlows{paths: ^^paths})
+        }
+    }
     result
 }
 
@@ -536,9 +548,10 @@ scope_module_policy: fn(table: ^shared3.ScopeTable, graph: shared3.RegistrationG
         function_unit_ends: [[Int:Bool]]{},
     }
     if shared3.registration_module_index2(graph, module_identity) == .Val(module_index) {
-        loop fact in graph.modules[module_index].program.rule_facts {
-            if fact.site != (Val(items.RuleSite.Block)) && fact.site != (Val(items.RuleSite.Statement)) { skip }
-            target: fact.target ?? skip
+        loop fact_index in 0..<graph.modules[module_index].program.rule_facts.len() {
+            site: graph.modules[module_index].program.rule_facts[fact_index].site
+            if site != (Val(items.RuleSite.Block)) && site != (Val(items.RuleSite.Statement)) { skip }
+            target: graph.modules[module_index].program.rule_facts[fact_index].target ?? skip
             policy.statement_targets.add(target.start, true).drop("statement rule target membership")
         }
         loop declaration_index in 0..<graph.modules[module_index].program.policy_declarations.len() {
@@ -556,11 +569,12 @@ scope_module_policy: fn(table: ^shared3.ScopeTable, graph: shared3.RegistrationG
         }
         loop declaration_index in 0..<graph.modules.len() {
             if policy.unit_explicit_units { break }
-            loop declaration in graph.modules[declaration_index].program.policy_declarations {
-                if declaration.scope != statements_mod.PolicyScope.Package && !(declaration.scope == statements_mod.PolicyScope.Module && graph.modules[declaration_index].module_identity == module_identity) {
+            loop policy_index in 0..<graph.modules[declaration_index].program.policy_declarations.len() {
+                scope_kind: graph.modules[declaration_index].program.policy_declarations[policy_index].scope
+                if scope_kind != statements_mod.PolicyScope.Package && !(scope_kind == statements_mod.PolicyScope.Module && graph.modules[declaration_index].module_identity == module_identity) {
                     skip
                 }
-                if declaration.key == statements_mod.PolicyKey.ExplicitUnits && graph.modules[declaration_index].package_identity == graph.modules[module_index].package_identity {
+                if graph.modules[declaration_index].program.policy_declarations[policy_index].key == statements_mod.PolicyKey.ExplicitUnits && graph.modules[declaration_index].package_identity == graph.modules[module_index].package_identity {
                     policy.unit_explicit_units = true
                     break
                 }
@@ -893,10 +907,12 @@ priv scope_resolve_lowering_hashed: fn(table: shared3.ScopeTable, name: String, 
 // the root, the reverse visibility walk always selects the last one, even
 // before its declaration. Mixed frames still need the guarded walk.
 priv scope_project_root: fn(table: shared3.ScopeTable, positions: ScopeNameIndex) -> [Int] {
-    if positions.buckets.len() == 0 { return [Int]{} }
-    mask: positions.buckets.len() - 1
-    ^rows: [loop _ in positions.buckets { -1 }]
-    loop row in positions.names {
+    buckets_len: positions.buckets.len()
+    if buckets_len == 0 { return [Int]{} }
+    mask: buckets_len - 1
+    ^rows: [loop _ in 0..<buckets_len { -1 }]
+    loop ni in 0..<positions.names.len() {
+        row: positions.names[ni]
         hash_tag: row.hash & 0x3fffffff
         ^bucket: hash_tag & mask
         loop rows[bucket] != -1 { bucket = (bucket + 1) & mask }
@@ -921,22 +937,44 @@ scope_resolve_at_in_positions: fn(table: shared3.ScopeTable, name: String, use_s
             found: scope_resolve_in_positions(table, table.name_index, ls, use_start)
             if found != None { return found }
         }
-        if table.root_buckets.len() > 0 && table.current >= 0 && table.frames[0].parent < 0 {
-            mask: I64{table.root_buckets.len() - 1}
+        rb_len: table.root_buckets.len()
+        if rb_len > 0 && table.current >= 0 && table.frames[0].parent < 0 {
+            mask: I64{rb_len - 1}
             h: I64{hash & 0x3fffffff}
             ^bucket: h & mask
-            loop {
-                entry: I64{table.root_buckets[Int{bucket}]}
-                if entry == I64{-1} { return None }
-                packed: if entry >= I64{0} { entry } else { I64{-2} - entry }
-                if (packed >> I64{32}) == h {
-                    row: Int{packed & I64{0xffffffff}}
-                    if table.bindings[row].symbol.name == name {
-                        if entry >= I64{0} && table.bindings[row].frame == 0 { return Val(row) }
-                        break
+            bindings_len: table.bindings.len()
+            if (rb_len & (rb_len - 1)) == 0 {
+                #Raw("rb_len is a positive power of two so bucket & mask < rb_len; row < bindings_len is checked before indexing bindings") {
+                    #Unchecked(bounds) {
+                        loop {
+                            entry: I64{table.root_buckets[Int{bucket}]}
+                            if entry == I64{-1} { return None }
+                            packed: if entry >= I64{0} { entry } else { I64{-2} - entry }
+                            if (packed >> I64{32}) == h {
+                                row: Int{packed & I64{0xffffffff}}
+                                if row >= 0 && row < bindings_len && table.bindings[row].symbol.name == name {
+                                    if entry >= I64{0} && table.bindings[row].frame == 0 { return Val(row) }
+                                    break
+                                }
+                            }
+                            bucket = wrapping(bucket + I64{1}) & mask
+                        }
                     }
                 }
-                bucket = (bucket + I64{1}) & mask
+            } else {
+                loop {
+                    entry: I64{table.root_buckets[Int{bucket}]}
+                    if entry == I64{-1} { return None }
+                    packed: if entry >= I64{0} { entry } else { I64{-2} - entry }
+                    if (packed >> I64{32}) == h {
+                        row: Int{packed & I64{0xffffffff}}
+                        if table.bindings[row].symbol.name == name {
+                            if entry >= I64{0} && table.bindings[row].frame == 0 { return Val(row) }
+                            break
+                        }
+                    }
+                    bucket = wrapping(bucket + I64{1}) & mask
+                }
             }
         }
         if table.base_binding_count > 0 && table.base_table == .Val(shared_base) {
@@ -1009,12 +1047,11 @@ scope_module_storage_symbol: fn(environment: shared3.ScopeEnvironment, program: 
             return None
         }
     }
-    graph: program.registration_graph
-    module_index: shared3.registration_module_index2(graph, module_identity) ?? return None
-    loop constant_index in 0..<graph.modules[module_index].constants.len() {
-        if graph.modules[module_index].constants[constant_index].symbol.id != id { skip }
-        if graph.modules[module_index].constants[constant_index].declaration.mutable && !graph.modules[module_index].constants[constant_index].declaration.is_comptime {
-            return Val(graph.modules[module_index].constants[constant_index].declaration.is_persist)
+    module_index: shared3.registration_module_index2(program.registration_graph, module_identity) ?? return None
+    loop constant_index in 0..<program.registration_graph.modules[module_index].constants.len() {
+        if program.registration_graph.modules[module_index].constants[constant_index].symbol.id != id { skip }
+        if program.registration_graph.modules[module_index].constants[constant_index].declaration.mutable && !program.registration_graph.modules[module_index].constants[constant_index].declaration.is_comptime {
+            return Val(program.registration_graph.modules[module_index].constants[constant_index].declaration.is_persist)
         }
         return None
     }
@@ -1069,9 +1106,9 @@ priv scope_item_field: fn(type_delta: ^[foundation.InternerDelta], program: shar
         // without an arity find it.
         if arity < 0 {
             wanted: if getter { member.copy() } else { shared3.computed_field_getter(member) }
-            loop method in definition.methods {
-                if !method.compiler_generated || !shared3.name_is(program, context, method.name, wanted) { skip }
-                return Val(ScopeFieldLookup{shared_field: false, parameter_count: definition.type_params.len(), inline_module: None, name: Val(method.name), computed: true})
+            loop mi in 0..<definition.methods.len() {
+                if !definition.methods[mi].compiler_generated || !shared3.name_is(program, context, definition.methods[mi].name, wanted) { skip }
+                return Val(ScopeFieldLookup{shared_field: false, parameter_count: definition.type_params.len(), inline_module: None, name: Val(definition.methods[mi].name), computed: true})
             }
         }
         if definition.fields.len() > 0 {
@@ -1094,7 +1131,7 @@ priv scope_find_field: fn(type_delta: ^[foundation.InternerDelta], program: shar
             result.is_package_pub = fields[i].is_package_pub
             result.name_span = fields[i].name_span
             result.ty = foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, fields[i].ty)
-            result.parameters = [loop param in params { shared3.name_text2(program, context, param.name) }]
+            result.parameters = [loop pi in 0..<params.len() { shared3.name_text2(program, context, params[pi].name) }]
         }
         return result
     }
@@ -1122,8 +1159,8 @@ scope_item_struct: fn(item: foundation.Item) -> ScopeStructShape? {
 
 scope_item_struct_has_method: fn(program: shared3.ProgramTables, context: shared3.CheckContext, item: foundation.Item, method_name: String) -> Bool {
     if item == .Struct(definition) {
-        loop m in definition.methods {
-            if shared3.name_is(program, context, m.name, method_name) { return true }
+        loop mi in 0..<definition.methods.len() {
+            if shared3.name_is(program, context, definition.methods[mi].name, method_name) { return true }
         }
     }
     false
@@ -1137,8 +1174,7 @@ scope_item_struct_c_layout: fn(item: foundation.Item) -> Bool {
 scope_item_struct_states: fn(ast_names: names_mod.NameTable, item: foundation.Item) -> [String]? {
     if item == .Struct(definition) {
         declared: definition.state ?? return Val([String]{})
-        labels: [loop member in declared.states { member.name }]
-        return Val([loop _n in labels { names_mod.ast_name_text(ast_names, _n) }])
+        return Val([loop si in 0..<declared.states.len() { names_mod.ast_name_text(ast_names, declared.states[si].name) }])
     }
     None
 }
@@ -1168,8 +1204,8 @@ scope_nominal_enum: fn(graph: shared3.RegistrationGraph, module_index: Int, row:
 
 scope_item_enum_declares: fn(ast_names: names_mod.NameTable, item: foundation.Item, variant: String) -> Bool {
     if item == .Enum(definition) {
-        loop candidate in definition.variants {
-            if names_mod.ast_name_is(ast_names, candidate.name, variant) { return true }
+        loop vi in 0..<definition.variants.len() {
+            if names_mod.ast_name_is(ast_names, definition.variants[vi].name, variant) { return true }
         }
     }
     false
@@ -1664,8 +1700,7 @@ loop_value_set_pending_type: fn(context: ^CheckContext, kind: LoopValueKind, lab
 }
 
 loop_value_push_frame: fn(type_table: foundation.Interner, context: ^CheckContext, label: String?, entry: OwnershipFork) {
-    pending: context.pending_loop_value
-    context.pending_loop_value = None
+    pending: replace(^context.pending_loop_value, None)
     ^kind: LoopValueKind.Effect
     ^resolved_label: label
     ^result_type: foundation.type_none()
@@ -3044,8 +3079,10 @@ symbol_id2: fn(program: ProgramTables, context: ^CheckContext, kind: types.Symbo
 
 // The id of the declaration keyed `key` (symbol_key_text), as sema_symbol_id.
 symbol_id_of: fn(program: ProgramTables, context: ^CheckContext, key: String) -> foundation.SymbolID {
-    if symbol_find2(program, key) == .Val(found) { return found }
-    foundation.symbol_local_keys_intern(^context.arena.tree.symbols, key)
+    if key == "" { return foundation.symbol_none() }
+    hash: names_mod.name_text_hash(key)
+    if types.symbol_find_hashed(program.registration_graph.symbols, key, hash) == .Val(found) { return found }
+    foundation.symbol_local_keys_intern_hashed(^context.arena.tree.symbols, key, hash)
 }
 
 // The key text of `id`, a run-wide id or one of the checking body's own. A
@@ -3067,8 +3104,7 @@ program_symbol_key: fn(program: ProgramTables, id: foundation.SymbolID) -> Strin
 // no row (a body's own symbol has none) is a compiler bug, reported rather
 // than lowered to a guessed callee.
 call_callee_decl: fn(program: ProgramTables, symbol: foundation.SymbolID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> foundation.DeclID? {
-    graph: program.registration_graph
-    if !types.symbol_is_local(symbol) && registration_callable_id(graph, symbol) == .Val(id) {
+    if !types.symbol_is_local(symbol) && registration_callable_id(program.registration_graph, symbol) == .Val(id) {
         return Val(id)
     }
     key: if types.symbol_is_local(symbol) { "" } else { program_symbol_key(program, symbol) }
@@ -3079,8 +3115,7 @@ call_callee_decl: fn(program: ProgramTables, symbol: foundation.SymbolID, span: 
 // The key text of the registered declaration `id` (diagnostics, call facts,
 // effect node keys). A DeclID is only minted from a graph's table.
 program_decl_key: fn(program: ProgramTables, id: foundation.DeclID) -> String {
-    graph: program.registration_graph
-    types.decl_table_key(graph.decls, graph.symbols, id)
+    types.decl_table_key(program.registration_graph.decls, program.registration_graph.symbols, id)
 }
 
 program_tables_init: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, checked_types: [foundation.TTypeDef]) -> ProgramTables {
@@ -3103,8 +3138,8 @@ priv enum_has_computed_field: fn(graph: RegistrationGraph) -> Bool {
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].nominals.len() {
             if graph.modules[module_index].nominals[row].source == .SourceAST(item) && item == .Enum(definition) {
-                loop method in definition.methods {
-                    if shared3.computed_field_getter_function(graph.interner.names, method) { return true }
+                loop mi in 0..<definition.methods.len() {
+                    if shared3.computed_field_getter_function(graph.interner.names, definition.methods[mi]) { return true }
                 }
             }
         }
@@ -3118,13 +3153,13 @@ program_tables_with: fn(graph: ^^RegistrationGraph, checked_types: [foundation.T
     ^names: names_mod.name_table_sized(checked_types.len() * 2 + 2)
     ^name_rows: [[Int]]{[Int]{}}
     ^has_computed: false
-    loop (index, definition) in checked_types {
-        id: names_mod.name_index(names_mod.name_intern(^names, definition.name))
+    loop index in 0..<checked_types.len() {
+        id: names_mod.name_index(names_mod.name_intern(^names, checked_types[index].name))
         if id == name_rows.len() { name_rows.push([Int]{}) }
         name_rows[id].push(index)
-        if !has_computed && definition.kind == .Struct(fields, _) {
-            loop field in fields {
-                if field.computed {
+        if !has_computed && checked_types[index].kind == .Struct(fields, _) {
+            loop fi in 0..<fields.len() {
+                if fields[fi].computed {
                     has_computed = true
                     break
                 }
@@ -3181,25 +3216,23 @@ scope_environment_init: fn(module_identity: names_mod.ModuleID, package_identity
 // The identity text of the environment's module: its graph's spelling, or the
 // module name a snapshot check names its module by.
 scope_environment_module_text: fn(environment: ScopeEnvironment, program: ProgramTables) -> String {
-    graph: program.registration_graph
     // Snapshot: the empty graph holds no module; a lone program is named by
     // the name its check was given.
-    if graph.mode == .Snapshot { return environment.module_name.copy() }
-    names_mod.module_text(graph.module_table, environment.module_identity)
+    if program.registration_graph.mode == .Snapshot { return environment.module_name.copy() }
+    names_mod.module_text(program.registration_graph.module_table, environment.module_identity)
 }
 
 // The identity text of module `module_identity` as the environment's checks
 // spell it (sema_scope_environment_module_text); "" for another module of a
 // snapshot check, which has none.
 scope_module_text: fn(environment: ScopeEnvironment, program: ProgramTables, module_identity: names_mod.ModuleID) -> String {
-    graph: program.registration_graph
     // Snapshot: the empty graph holds no module; only the lone program's own
     // has a name, the one its check was given.
-    if graph.mode == .Snapshot {
+    if program.registration_graph.mode == .Snapshot {
         if module_identity == environment.module_identity { return environment.module_name.copy() }
         return ""
     }
-    names_mod.module_text(graph.module_table, module_identity)
+    names_mod.module_text(program.registration_graph.module_table, module_identity)
 }
 
 // The first checked declaration of `name` owned by `module_identity`.
@@ -3209,11 +3242,9 @@ scope_checked_type_row: fn(environment: ScopeEnvironment, program: ProgramTables
 
 // The checked declaration a qualified `module.Name` spelling names.
 scope_checked_type_row_qualified: fn(program: ProgramTables, qualified: String) -> Int? {
-    parts: qualified.split(".").to_list()
-    if parts.len() < 2 { return None }
-    graph: program.registration_graph
-    owner: names_mod.module_find(graph.module_table, parts.slice(0, parts.len() - 1).join(".")) ?? return None
-    scope_checked_type_row_in(program, owner, parts[parts.len() - 1])
+    cut: qualified.cut_last(".") ?? return None
+    owner: names_mod.module_find(program.registration_graph.module_table, cut.before) ?? return None
+    scope_checked_type_row_in(program, owner, cut.after)
 }
 
 // Every checked declaration row named `name`, in declaration order.
@@ -3227,32 +3258,30 @@ scope_checked_type_name_rows: fn(environment: ScopeEnvironment, program: Program
 // and module ids are local to a graph. Another parse may have both the same
 // numbers and the same table lengths but different line starts and debug text.
 priv scope_enter_sources: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_index: Int) {
-    graph: program.registration_graph
-    if environment.module_row == module_index && environment.module_identity == graph.modules[module_index].module_identity {
+    if environment.module_row == module_index && environment.module_identity == program.registration_graph.modules[module_index].module_identity {
         if environment.source_graph == .Val(previous) && previous.same(program.source_graph) { return }
     }
-    environment.source_segments = Shared{graph.modules[module_index].source_segments.copy()}
-    environment.debug_sites = Shared{graph.modules[module_index].program.debug_sites.copy()}
+    environment.source_segments = Shared{program.registration_graph.modules[module_index].source_segments.copy()}
+    environment.debug_sites = Shared{program.registration_graph.modules[module_index].program.debug_sites.copy()}
     environment.source_graph = Val(program.source_graph.copy())
 }
 
 // Retarget scope facts while the program tables retain their one graph owner.
 // No field is taken from a borrowed environment or program parameter.
 scope_environment_enter_module: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_index: Int, comptime_body_values: ^^ComptimeBodyValues) {
-    graph: program.registration_graph
     scope_enter_sources(^environment, program, module_index)
-    environment.module_identity = graph.modules[module_index].module_identity
+    environment.module_identity = program.registration_graph.modules[module_index].module_identity
     environment.module_row = module_index
     environment.root_imports = None
-    environment.package_identity = graph.modules[module_index].package_identity.copy()
-    environment.module_name = graph.modules[module_index].module_name.copy()
-    environment.declared_module = graph.modules[module_index].declared_module.copy()
-    environment.source_file = graph.modules[module_index].source_file.copy()
-    environment.source_origin = graph.modules[module_index].source_origin
+    environment.package_identity = program.registration_graph.modules[module_index].package_identity.copy()
+    environment.module_name = program.registration_graph.modules[module_index].module_name.copy()
+    environment.declared_module = program.registration_graph.modules[module_index].declared_module.copy()
+    environment.source_file = program.registration_graph.modules[module_index].source_file.copy()
+    environment.source_origin = program.registration_graph.modules[module_index].source_origin
     environment.declarations = [ScopeDeclaration]{}
     environment.generic_params = [foundation.TGenericParam]{}
     environment.comptime_body_values = ^^comptime_body_values
-    environment.else_arms = Shared{graph.modules[module_index].program.else_arms.copy()}
+    environment.else_arms = Shared{program.registration_graph.modules[module_index].program.else_arms.copy()}
     environment.while_building = false
     environment.function_name = ""
 }
@@ -3263,17 +3292,16 @@ scope_environment_enter_module: fn(environment: ^ScopeEnvironment, program: Prog
 // text and carries its E3405 unwrap edit as a run-time one does.
 // False when the graph has no such module.
 scope_environment_enter_comptime_module: fn(environment: ^ScopeEnvironment, program: ProgramTables, module_identity: names_mod.ModuleID, comptime_body_values: ^^ComptimeBodyValues) -> Bool {
-    graph: program.registration_graph
-    module_index: registration_module_index2(graph, module_identity) ?? return false
+    module_index: registration_module_index2(program.registration_graph, module_identity) ?? return false
     scope_enter_sources(^environment, program, module_index)
-    environment.module_identity = graph.modules[module_index].module_identity
+    environment.module_identity = program.registration_graph.modules[module_index].module_identity
     environment.module_row = module_index
     environment.root_imports = None
-    environment.package_identity = graph.modules[module_index].package_identity.copy()
-    environment.module_name = graph.modules[module_index].module_name.copy()
-    environment.declared_module = graph.modules[module_index].declared_module.copy()
-    environment.source_file = graph.modules[module_index].source_file.copy()
-    environment.source_origin = graph.modules[module_index].source_origin
+    environment.package_identity = program.registration_graph.modules[module_index].package_identity.copy()
+    environment.module_name = program.registration_graph.modules[module_index].module_name.copy()
+    environment.declared_module = program.registration_graph.modules[module_index].declared_module.copy()
+    environment.source_file = program.registration_graph.modules[module_index].source_file.copy()
+    environment.source_origin = program.registration_graph.modules[module_index].source_origin
     environment.declarations = [ScopeDeclaration]{}
     environment.generic_params = [foundation.TGenericParam]{}
     environment.comptime_body_values = ^^comptime_body_values
@@ -3301,23 +3329,20 @@ scope_caller_index: fn(environment: ScopeEnvironment, graph: RegistrationGraph) 
 }
 
 scope_environment_boxed_edge: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, owner: foundation.SymbolID, edge: String) -> Bool {
-    graph: program.registration_graph
-    row: type_graph_nominal_row(graph, owner) ?? return false
-    module_identity: graph.modules[row.module_index].module_identity
-    if scope_checked_type_row(environment, program, module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name) == .Val(checked_row) {
+    row: type_graph_nominal_row(program.registration_graph, owner) ?? return false
+    module_identity: program.registration_graph.modules[row.module_index].module_identity
+    if scope_checked_type_row(environment, program, module_identity, program.registration_graph.modules[row.module_index].nominals[row.row].symbol.name) == .Val(checked_row) {
         return type_has_boxed_edge(program.checked_types[checked_row], edge)
     }
-    // Matched in place: a pattern on the indexed path copies the whole item.
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    if nominal.source == .SourceAST(definition) {
+    if program.registration_graph.modules[row.module_index].nominals[row.row].source == .SourceAST(definition) {
         // The declaration's own name resolves to this nominal in its own
         // module, so its edges are the ones keyed by the owner (what
         // sema_checked_boxed_edges looks up after resolving that name).
-        if registration_root_name(program.registration_graph.interner.names, definition) == nominal.symbol.name {
+        if registration_root_name(program.registration_graph.interner.names, definition) == program.registration_graph.modules[row.module_index].nominals[row.row].symbol.name {
             edges: program.boxed_edges.get(owner.id) ?? return false
             return edges.contains(edge)
         }
-        return boxed_edges2(^type_delta, graph, program.boxed_edges, module_identity, definition).contains(edge)
+        return boxed_edges2(^type_delta, program.registration_graph, program.boxed_edges, module_identity, definition).contains(edge)
     }
     false
 }
@@ -3771,10 +3796,8 @@ body_check_swap_scopes: fn(check: ^BodyCheck, scopes: ^ScopeTable) {
 name_delta_clone: fn(source: [foundation.InternerDelta]) -> [foundation.InternerDelta] {
     if source.len() == 0 { return [foundation.InternerDelta]{} }
     ^d: type_i_ds.interner_fork_delta_from_marks(source[0].base)
-    loop idx in 1..<source[0].names.texts.len() {
-        ^_: names_mod.name_intern(^d.names, source[0].names.texts[idx])
-    }
-    ^_: names_mod.name_table_merge(^d.places, source[0].places, 1)
+    if source[0].names.texts.len() > 1 { ^_: names_mod.name_table_merge(^d.names, source[0].names, 1) }
+    if source[0].places.texts.len() > 1 { ^_: names_mod.name_table_merge(^d.places, source[0].places, 1) }
     [foundation.InternerDelta]{d}
 }
 
@@ -4429,8 +4452,7 @@ scope_frame_owner_key: fn(table: ScopeTable, start: Int) -> String {
     ^owner: ""
     ^frame: start
     loop frame > 0 {
-        frame_owner: table.frames[frame].owner
-        owner = if owner == "" { frame_owner.copy() } else { "{frame_owner}/{owner}" }
+        owner = if owner == "" { table.frames[frame].owner.copy() } else { "{table.frames[frame].owner}/{owner}" }
         frame = table.frames[frame].parent
     }
     owner
@@ -4492,17 +4514,17 @@ scope_add_module_symbol: fn(table: ^ScopeTable, symbol: types.Symbol, key: Strin
 // and the same hash indexes it.
 scope_bind_definition_site: fn(table: ^ScopeTable, graph: RegistrationGraph, func: foundation.Func) {
     module_index: registration_module_index_text(graph, func.definition_module) ?? return
-    site_hashes: [loop name in func.site_names { names_mod.name_text_hash(name) }]
-    loop symbol in graph.modules[module_index].symbols {
-        hash: names_mod.name_text_hash(symbol.name)
-        if scope_site_name(func.site_names, site_hashes, symbol.name, hash) { skip }
-        scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: symbol.copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
+    site_hashes: [loop i in 0..<func.site_names.len() { names_mod.name_text_hash(func.site_names[i]) }]
+    loop symbol_index in 0..<graph.modules[module_index].symbols.len() {
+        hash: names_mod.name_text_hash(graph.modules[module_index].symbols[symbol_index].name)
+        if scope_site_name(func.site_names, site_hashes, graph.modules[module_index].symbols[symbol_index].name, hash) { skip }
+        scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: graph.modules[module_index].symbols[symbol_index].copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
     }
-    loop import in graph.modules[module_index].imports {
-        loop binding in import.bindings {
-            hash: names_mod.name_text_hash(binding.symbol.name)
-            if scope_site_name(func.site_names, site_hashes, binding.symbol.name, hash) { skip }
-            scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: registration_binding_symbol(graph, binding), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
+    loop import_index in 0..<graph.modules[module_index].imports.len() {
+        loop binding_index in 0..<graph.modules[module_index].imports[import_index].bindings.len() {
+            hash: names_mod.name_text_hash(graph.modules[module_index].imports[import_index].bindings[binding_index].symbol.name)
+            if scope_site_name(func.site_names, site_hashes, graph.modules[module_index].imports[import_index].bindings[binding_index].symbol.name, hash) { skip }
+            scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: registration_binding_symbol(graph, graph.modules[module_index].imports[import_index].bindings[binding_index]), own_key: "", mutable: false, access: foundation.AccessConvention.Read}, hash)
         }
     }
 }
@@ -4510,12 +4532,29 @@ scope_bind_definition_site: fn(table: ^ScopeTable, graph: RegistrationGraph, fun
 scope_add_compiler_builtin: fn(table: ^ScopeTable, graph: RegistrationGraph) -> Bool {
     builtin: registration_compiler_builtin_row(graph, "Err") ?? return true
     id: graph.modules[builtin.module_index].nominals[builtin.row].symbol.id
-    loop i in 0..<table.bindings.len() {
-        if table.bindings[i].frame == 0 && binding_flag(table.bindings[i], BINDING_FLAG_COMPILER_BUILTIN) && table.bindings[i].symbol.id == id {
-            return true
+    hash: names_mod.name_text_hash("Err")
+    if scope_name_slot_hashed(table, "Err", hash) == .Val(slot) {
+        ^index: table.name_index.names[slot].first
+        loop index >= 0 {
+            if table.bindings[index].frame == 0 && binding_flag(table.bindings[index], BINDING_FLAG_COMPILER_BUILTIN) && table.bindings[index].symbol.id == id {
+                return true
+            }
+            index = table.name_index.next[index - table.name_index.offset]
         }
     }
-    scope_push_binding(^table, ScopeBinding{frame: 0, symbol: graph.modules[builtin.module_index].nominals[builtin.row].symbol.copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read, flags: BINDING_FLAG_COMPILER_BUILTIN})
+    if table.base_binding_count > 0 && table.base_table == .Val(shared_base) {
+        base_guard: shared_base.guard_read()
+        if scope_name_slot_in(table, base_guard.value, "Err", hash) == .Val(slot) {
+            ^index: base_guard.value.names[slot].first
+            loop index >= 0 {
+                if table.bindings[index].frame == 0 && binding_flag(table.bindings[index], BINDING_FLAG_COMPILER_BUILTIN) && table.bindings[index].symbol.id == id {
+                    return true
+                }
+                index = base_guard.value.next[index - base_guard.value.offset]
+            }
+        }
+    }
+    scope_push_binding_hashed(^table, ScopeBinding{frame: 0, symbol: graph.modules[builtin.module_index].nominals[builtin.row].symbol.copy(), own_key: "", mutable: false, access: foundation.AccessConvention.Read, flags: BINDING_FLAG_COMPILER_BUILTIN}, hash)
     true
 }
 
@@ -4577,8 +4616,8 @@ scope_apply_unit_policy_for_function: fn(table: ^ScopeTable, graph: Registration
 
 scope_push_unit_policy: fn(table: ^ScopeTable, declarations: [foundation.PolicyDeclaration]) -> Bool {
     previous: table.unit_explicit_units
-    loop declaration in declarations {
-        if declaration.key == statements_mod.PolicyKey.ExplicitUnits { table.unit_explicit_units = true }
+    loop i in 0..<declarations.len() {
+        if declarations[i].key == statements_mod.PolicyKey.ExplicitUnits { table.unit_explicit_units = true }
     }
     previous
 }
@@ -4616,8 +4655,7 @@ scope_has_loop_label: fn(table: ScopeTable, name: String) -> Bool {
 scope_push_loop_label: fn(table: ^ScopeTable, name: String) -> Bool {
     ^duplicate: scope_has_loop_label(table, name)
     if scope_resolve_index(table, name) == .Val(binding_index) {
-        binding: table.bindings[binding_index]
-        if scope_name_blocks_binding(binding.symbol.kind) { duplicate = true }
+        if scope_name_blocks_binding(table.bindings[binding_index].symbol.kind) { duplicate = true }
     }
     table.loop_labels.push(ScopeLoopLabel{name: name.copy()})
     !duplicate
@@ -4634,8 +4672,27 @@ scope_push_binding: fn(table: ^ScopeTable, binding: ^^ScopeBinding) {
 }
 
 scope_name_slot_in: fn(table: ScopeTable, index: ScopeNameIndex, name: String, hash: Int) -> Int? {
-    if index.names.len() == 0 || index.buckets.len() == 0 { return None }
-    ^id: index.buckets[hash & (index.buckets.len() - 1)]
+    names_len: index.names.len()
+    buckets_len: index.buckets.len()
+    if names_len == 0 || buckets_len == 0 { return None }
+    if (buckets_len & (buckets_len - 1)) == 0 {
+        bindings_len: table.bindings.len()
+        #Raw("buckets_len is a positive power of two; id < names_len and first < bindings_len are checked before indexing") {
+            #Unchecked(bounds) {
+                ^id: index.buckets[hash & (buckets_len - 1)]
+                loop id >= 0 {
+                    if id >= names_len { return None }
+                    if index.names[id].hash == hash {
+                        first: index.names[id].first
+                        if first >= 0 && first < bindings_len && table.bindings[first].symbol.name == name { return Val(id) }
+                    }
+                    id = index.names[id].collision
+                }
+            }
+        }
+        return None
+    }
+    ^id: index.buckets[hash & (buckets_len - 1)]
     loop id >= 0 {
         if index.names[id].hash == hash && table.bindings[index.names[id].first].symbol.name == name { return Val(id) }
         id = index.names[id].collision
@@ -4661,10 +4718,9 @@ scope_name_slot: fn(table: ScopeTable, name: String) -> Int? {
 scope_build_time: fn(table: ScopeTable, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
     if table.comptime_execution_depth > 0 { return true }
     if (table.location_function ?? environment.function_name) != "build" { return false }
-    graph: program.registration_graph
-    module_index: scope_caller_index(environment, graph) ?? return false
-    loop item in graph.modules[module_index].program.items {
-        if item == .Func(function) && function.name == names_mod.NAME_BUILD {
+    module_index: scope_caller_index(environment, program.registration_graph) ?? return false
+    loop i in 0..<program.registration_graph.modules[module_index].program.items.len() {
+        if program.registration_graph.modules[module_index].program.items[i] == .Func(function) && function.name == names_mod.NAME_BUILD {
             return function_is_build_entry(program.registration_graph.interner.names, function)
         }
     }
@@ -4712,8 +4768,7 @@ scope_lowering_owner_for_span: fn(table: ScopeTable, span: foundation.Span) -> I
     ^i: table.lowering_rules.len()
     loop i > 0 {
         i -= 1
-        rule: table.lowering_rules[i]
-        if span.start >= rule.template_base && span.start < rule.template_end {
+        if span.start >= table.lowering_rules[i].template_base && span.start < table.lowering_rules[i].template_end {
             return Val(i)
         }
     }
@@ -4726,43 +4781,47 @@ scope_lowering_owner_for_span: fn(table: ScopeTable, span: foundation.Span) -> I
 // allowlist falls through to a fresh check.
 lowering_can_reuse_prechecked: fn(top: LoweringRuleScope, expr: foundation.ExprNode, expected: foundation.TypeID, check: BodyCheck) -> Bool {
     if top.in_splice != 0 { return false }
-    pre: top.prechecked ?? return false
-    if pre.expr.id != expr.id { return false }
-    if !foundation.type_is_none(expected) { return false }
-    if check.scopes.current != pre.template_frame { return false }
-    if check.context.duty_scope_depth != pre.duty_scope_depth { return false }
-    if check.scopes.loop_depth != pre.loop_depth { return false }
-    if check.context.unsafe_depth != pre.unsafe_depth { return false }
-    if check.scopes.comptime_execution_depth != pre.comptime_execution_depth { return false }
-    if check.scopes.transaction_depth != pre.transaction_depth { return false }
-    if check.scopes.sealed_body == .Val(sealed) {
-        if !pre.sealed_present || sealed.construct != pre.sealed_construct { return false }
-    } else if pre.sealed_present {
-        return false
+    if top.prechecked == .Val(pre) {
+        if pre.expr.id != expr.id { return false }
+        if !foundation.type_is_none(expected) { return false }
+        if check.scopes.current != pre.template_frame { return false }
+        if check.context.duty_scope_depth != pre.duty_scope_depth { return false }
+        if check.scopes.loop_depth != pre.loop_depth { return false }
+        if check.context.unsafe_depth != pre.unsafe_depth { return false }
+        if check.scopes.comptime_execution_depth != pre.comptime_execution_depth { return false }
+        if check.scopes.transaction_depth != pre.transaction_depth { return false }
+        if check.scopes.sealed_body == .Val(sealed) {
+            if !pre.sealed_present || sealed.construct != pre.sealed_construct { return false }
+        } else if pre.sealed_present {
+            return false
+        }
+        if (check.context.defer_frame != None) != pre.defer_present { return false }
+        if (check.scopes.deep_check != None) != pre.deep_present { return false }
+        if check.context.borrow_ctx { return false }
+        if check.context.failure_carrier_root { return false }
+        if check.context.failure_success_view { return false }
+        if check.context.suppress_partial_move_root_read { return false }
+        if check.context.allow_string_view_read { return false }
+        return true
     }
-    if (check.context.defer_frame != None) != pre.defer_present { return false }
-    if (check.scopes.deep_check != None) != pre.deep_present { return false }
-    if check.context.borrow_ctx { return false }
-    if check.context.failure_carrier_root { return false }
-    if check.context.failure_success_view { return false }
-    if check.context.suppress_partial_move_root_read { return false }
-    if check.context.allow_string_view_read { return false }
-    true
+    false
 }
 
 scope_effective_definition_module: fn(environment: ScopeEnvironment, table: ScopeTable) -> String {
     if scope_active_lowering_index(table) == .Val(idx) {
-        return "{table.lowering_rules[idx].definition_module}"
+        return table.lowering_rules[idx].definition_module.copy()
     }
-    "{environment.definition_module}"
+    environment.definition_module.copy()
 }
 
 scope_resolve_type: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, table: ScopeTable, program: ProgramTables) -> foundation.TypeID {
+    if table.lowering_rules.len() == 0 && environment.definition_module == "" {
+        return expr_expected_type(^type_delta, ty, environment, program)
+    }
     def_mod: scope_effective_definition_module(environment, table)
     if def_mod == "" { return expr_expected_type(^type_delta, ty, environment, program) }
-    graph: program.registration_graph
-    def_row: registration_module_index_text(graph, def_mod) ?? -1
-    type_resolve_declared_recursive(^type_delta, graph, ty, scope_caller_row(environment, graph), environment.generic_params, def_row, environment.site_names)
+    def_row: registration_module_index_text(program.registration_graph, def_mod) ?? -1
+    type_resolve_declared_recursive(^type_delta, program.registration_graph, ty, scope_caller_row(environment, program.registration_graph), environment.generic_params, def_row, environment.site_names)
 }
 
 // Open-address the immutable prefix once on the module template, at the
@@ -4800,19 +4859,18 @@ scope_near_visible_names: fn(table: ScopeTable, name: String) -> [String] {
             }
             max_dist: if found.len() == 3 { distances[2] - 1 } else { limit }
             if max_dist < 1 { return found }
-            candidate: table.bindings[index].symbol.name
-            diff: candidate.count_bytes() - name_len
+            diff: table.bindings[index].symbol.name.count_bytes() - name_len
             if diff > max_dist || diff < -max_dist { skip }
-            if candidate == name || candidate.starts_with("__") || candidate.starts_with("@") || candidate.starts_with("\u{0}") || found.contains(candidate) {
+            if table.bindings[index].symbol.name == name || table.bindings[index].symbol.name.starts_with("__") || table.bindings[index].symbol.name.starts_with("@") || table.bindings[index].symbol.name.starts_with("\u{0}") || found.contains(table.bindings[index].symbol.name) {
                 skip
             }
-            distance: edit_distance2(name, candidate)
+            distance: edit_distance2(name, table.bindings[index].symbol.name)
             if distance > max_dist { skip }
             ^at: found.len()
             loop at > 0 && distances[at - 1] > distance { at -= 1 }
             if at == 3 { skip }
             // copy: the name outlives the scope table it is read from.
-            found.insert(at, candidate.copy())
+            found.insert(at, table.bindings[index].symbol.name.copy())
             distances.insert(at, distance)
             if found.len() > 3 {
                 ^_: found.pop()
@@ -5111,19 +5169,19 @@ scope_storage_non_sendable: fn(type_delta: [foundation.InternerDelta], ty: found
 scope_record_module_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     name: scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, place) ?? return
     index: scope_resolve_index(check.scopes, name) ?? return
-    binding: check.scopes.bindings[index]
-    kind: binding.symbol.kind
+    kind: check.scopes.bindings[index].symbol.kind
     if kind != types.SymbolKind.Parameter && kind != types.SymbolKind.Local {
-        if scope_record_module_storage_write(^type_delta, binding.symbol, name, span, program, environment, ^check) { return }
+        symbol: check.scopes.bindings[index].symbol.copy()
+        if scope_record_module_storage_write(^type_delta, symbol, name, span, program, environment, ^check) { return }
         check.context.module_state.writes.push(declarations_mod.TEffectSpan{name: "{name}", span: span})
         return
     }
-    if binding_flag(binding, BINDING_FLAG_OWN_CELL) {
+    if binding_flag(check.scopes.bindings[index], BINDING_FLAG_OWN_CELL) {
         return
     }
-    if kind == types.SymbolKind.Parameter && binding.access == foundation.AccessConvention.Write {
+    if kind == types.SymbolKind.Parameter && check.scopes.bindings[index].access == foundation.AccessConvention.Write {
         // The `^` mark is what lends this write, so the write uses it (E0518).
-        ownership_note_binding_write(^check.state, binding)
+        ownership_note_binding_write(^check.state, check.scopes.bindings[index])
         return
     }
     check.context.module_state.writes.push(declarations_mod.TEffectSpan{name: name, span: span, held: true})
@@ -5135,12 +5193,12 @@ scope_record_module_write: fn(type_delta: ^[foundation.InternerDelta], tables: f
 scope_record_lent_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     name: scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, place) ?? return
     index: scope_resolve_index(check.scopes, name) ?? return
-    binding: check.scopes.bindings[index]
-    kind: binding.symbol.kind
+    kind: check.scopes.bindings[index].symbol.kind
     if kind == types.SymbolKind.Parameter || kind == types.SymbolKind.Local {
         return
     }
-    if scope_record_module_storage_write(^type_delta, binding.symbol, name, span, program, environment, ^check) { return }
+    symbol: check.scopes.bindings[index].symbol.copy()
+    if scope_record_module_storage_write(^type_delta, symbol, name, span, program, environment, ^check) { return }
     check.context.module_state.writes.push(declarations_mod.TEffectSpan{name: name, span: span})
 }
 
@@ -5237,40 +5295,52 @@ scope_place_root: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTable
 scope_declare_local: fn(table: ^ScopeTable, symbol: types.Symbol, key: String, mutable: Bool, access: foundation.AccessConvention, integer_bounds: foundation.TIntegerBounds?, string_view: Bool) -> Bool {
     if symbol.name == "_" { return true }
     if scope_has_loop_label(table, symbol.name) { return false }
-    if scope_resolve_index(table, symbol.name) == .Val(index) {
-        previous: table.bindings[index].symbol
+    hash: names_mod.name_text_hash(symbol.name)
+    if scope_resolve_index(table, symbol.name, hash) == .Val(index) {
         // A lambda of a lowering template may take a parameter `w` where the
         // caller has a `w`: its body means the caller's nowhere
         // (rule_template_own_names).
         callers: if symbol.kind == types.SymbolKind.Parameter && scope_active_lowering_index(table) == .Val(rule) { index < table.lowering_rules[rule].bindings_start } else { false }
-        if !callers && scope_name_blocks_binding(previous.kind) { return false }
+        if !callers && scope_name_blocks_binding(table.bindings[index].symbol.kind) { return false }
     }
     frame: table.current
     flags: if string_view { BINDING_FLAG_STRING_VIEW } else { U32{0} }
     cold: if integer_bounds != None { Val(ScopeBindingCold{integer_bounds: integer_bounds.copy()}) } else { None }
-    scope_push_binding(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), access: access, mutable: mutable, flags: flags, cold: cold})
+    scope_push_binding_hashed(^table, ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), access: access, mutable: mutable, flags: flags, cold: cold}, hash)
     true
+}
+
+// Fast path when `name` was just declared at the top of the active scope
+// frame, avoiding hashing and slot probing.
+priv scope_just_declared_index: fn(table: ScopeTable, name: String) -> Int? {
+    if table.lowering_rules.len() == 0 && table.lookup_counters.tx == None && table.bindings.len() > 0 {
+        last: table.bindings.len() - 1
+        if table.bindings[last].frame == table.current && table.bindings[last].symbol.name == name {
+            return Val(last)
+        }
+    }
+    scope_resolve_index(table, name)
 }
 
 // Marks the binding `name` as a place alias (SEMA_BINDING_FLAG_PLACE_ALIAS)
 // after it is declared. A name that did not declare (`_`, a duplicate) has no
 // row to mark.
 scope_mark_place_alias: fn(table: ^ScopeTable, name: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     binding_set_flag(^table.bindings[index], BINDING_FLAG_PLACE_ALIAS)
 }
 
 // Marks the binding `name` just declared as what `map.get(key)` lent
 // (SEMA_BINDING_FLAG_MAP_LENT).
 scope_mark_map_lent: fn(table: ^ScopeTable, name: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     binding_set_flag(^table.bindings[index], BINDING_FLAG_MAP_LENT)
 }
 
 // Marks the binding `name` just declared as a loop item
 // (SEMA_BINDING_FLAG_LOOP_ITEM).
 scope_mark_loop_item: fn(table: ^ScopeTable, name: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_LOOP_ITEM)
 }
@@ -5279,7 +5349,7 @@ scope_mark_loop_item: fn(table: ^ScopeTable, name: String) {
 // type lends for reading (BINDING_FLAG_LENT_PARAMETER); `lender` names the call
 // the lambda is written in, "" when it isn't an argument.
 scope_mark_lent_parameter: fn(table: ^ScopeTable, name: String, lender: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_LENT_PARAMETER)
     if lender == "" { return }
@@ -5291,7 +5361,7 @@ scope_mark_lent_parameter: fn(table: ^ScopeTable, name: String, lender: String) 
 // Keeps the element places a loop name over a parameter-owned collection
 // reads (SemaScopeBindingCold.element_places).
 scope_mark_element_places: fn(table: ^ScopeTable, name: String, places: ^^[OwnershipPlace]) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_element_places(^table.bindings[index], ^^places)
 }
@@ -5299,7 +5369,7 @@ scope_mark_element_places: fn(table: ^ScopeTable, name: String, places: ^^[Owner
 // Marks the `:` binding `name` just declared as a window over one map value
 // (SEMA_BINDING_FLAG_MAP_SLOT).
 scope_mark_map_slot: fn(table: ^ScopeTable, name: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_MAP_SLOT)
 }
@@ -5307,7 +5377,7 @@ scope_mark_map_slot: fn(table: ^ScopeTable, name: String) {
 // Keeps `init` on the `:` binding `name` just declared
 // (SemaScopeBindingCold.fresh_cell).
 scope_mark_fresh_cell: fn(table: ^ScopeTable, name: String, init: foundation.ExprNode) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_fresh_cell(^table.bindings[index], init)
 }
@@ -5315,7 +5385,7 @@ scope_mark_fresh_cell: fn(table: ^ScopeTable, name: String, init: foundation.Exp
 // Keeps the rights of the `Authority` the binding `name` just declared holds
 // (SemaScopeBindingCold.authority_rights).
 scope_mark_authority_rights: fn(table: ^ScopeTable, name: String, rights: ^^AuthorityRights) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_authority_rights(^table.bindings[index], ^^rights)
 }
@@ -5323,7 +5393,7 @@ scope_mark_authority_rights: fn(table: ^ScopeTable, name: String, rights: ^^Auth
 // Marks the `:` binding `name` just declared as a cell the body built
 // (SEMA_BINDING_FLAG_OWN_CELL).
 scope_mark_own_cell: fn(table: ^ScopeTable, name: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_OWN_CELL)
 }
@@ -5335,7 +5405,7 @@ scope_mark_own_cell: fn(table: ^ScopeTable, name: String) {
 scope_mark_lambda_binding: fn(table: ^ScopeTable, name: String, statement: TStmt) {
     if statement == .Let(_, _, init, _) {
         if init.kind == .Lambda(lambda) {
-            index: scope_resolve_index(table, name) ?? return
+            index: scope_just_declared_index(table, name) ?? return
             scope_note_binding_edit(^table, index)
             // copy: the statement keeps its lambda; the binding keeps its own facts.
             confined: if lambda.capture_facts.confined.len() > 0 { Val(lambda.capture_facts.confined[0].copy()) } else { None }
@@ -5352,10 +5422,9 @@ scope_local_lambda_effects: fn(ast_names: names_mod.NameTable, tables: foundatio
         ident_view: foundation.ast_over_expr_ident(tables, own, callee)
         name: ident_view.name
         index: scope_resolve_index(table, foundation.ast_over_name_text(ast_names, own, name)) ?? return None
-        binding: table.bindings[index]
-        if binding.mutable { return None }
+        if table.bindings[index].mutable { return None }
         // copy: the binding keeps its facts for every later call.
-        return binding_lambda_effects(binding)
+        return binding_lambda_effects(table.bindings[index])
     }
     None
 }
@@ -5363,7 +5432,7 @@ scope_local_lambda_effects: fn(ast_names: names_mod.NameTable, tables: foundatio
 // Keeps `literal` on the binding `name` just declared
 // (SemaScopeBindingCold.number_literal).
 scope_mark_number_literal: fn(table: ^ScopeTable, name: String, literal: foundation.ExprNode?) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_number_literal(^table.bindings[index], literal)
 }
@@ -5371,7 +5440,7 @@ scope_mark_number_literal: fn(table: ^ScopeTable, name: String, literal: foundat
 // Keeps the literal magnitude of the unit value bound to `name`
 // (SemaScopeBindingCold.unit_magnitude).
 scope_mark_unit_magnitude: fn(table: ^ScopeTable, name: String, magnitude: Float) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_unit_magnitude(^table.bindings[index], magnitude)
 }
@@ -5379,7 +5448,7 @@ scope_mark_unit_magnitude: fn(table: ^ScopeTable, name: String, magnitude: Float
 // Keeps the ClosureInfo `info` on the binding `name` just declared
 // (SemaScopeBindingCold.closure).
 scope_mark_closure: fn(table: ^ScopeTable, name: String, info: ^^foundation.TComptimeValue) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_closure(^table.bindings[index], ^^info)
 }
@@ -5387,13 +5456,13 @@ scope_mark_closure: fn(table: ^ScopeTable, name: String, info: ^^foundation.TCom
 // Marks the binding `name` just declared as taking the changeable mark `^` at
 // its name's start (SEMA_BINDING_FLAG_CHANGEABLE_MARK, zero heap allocation).
 scope_mark_changeable_mark_at: fn(table: ^ScopeTable, name: String, _at: foundation.Span) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_CHANGEABLE_MARK)
 }
 
 scope_mark_pattern_subject: fn(table: ^ScopeTable, name: String, subject: String) {
-    index: scope_resolve_index(table, name) ?? return
+    index: scope_just_declared_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_pattern_subject(^table.bindings[index], subject)
 }
@@ -5407,18 +5476,17 @@ scope_refine_local: fn(table: ^ScopeTable, symbol: types.Symbol, key: String) {
 }
 
 scope_declaration_site: fn(environment: ScopeEnvironment, program: ProgramTables, id: foundation.SymbolID) -> ScopeDeclarationSite? {
-    graph: program.registration_graph
     // The first function and nominal rows by key replace the module scan
     // (earlier modules first, functions before nominals in one module).
     ^function_module: -1
     ^function_row: -1
-    if registration_callable_row_of(graph, id) == .Val(callable) {
+    if registration_callable_row_of(program.registration_graph, id) == .Val(callable) {
         if callable == .Function(module_index, row) {
             function_module = module_index
             function_row = row
         }
     }
-    if graph.nominal_symbol_rows.get(id.id) == .Val(nominal) {
+    if program.registration_graph.nominal_symbol_rows.get(id.id) == .Val(nominal) {
         if function_module < 0 || nominal.module_index < function_module {
             return Val(ScopeDeclarationSite.Nominal{module_index: nominal.module_index, row: nominal.row})
         }
@@ -5437,12 +5505,11 @@ scope_declaration_site: fn(environment: ScopeEnvironment, program: ProgramTables
 scope_resolve_declaration: fn(environment: ScopeEnvironment, program: ProgramTables, id: foundation.SymbolID) -> foundation.Item? {
     site: scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) { return Val(environment.declarations[index].item.copy()) }
-    graph: program.registration_graph
     if site == .Function(module_index, row) {
-        return Val(foundation.Item.Func{value: graph.modules[module_index].functions[row].declaration.copy()})
+        return Val(foundation.Item.Func{value: program.registration_graph.modules[module_index].functions[row].declaration.copy()})
     }
     if site == .Nominal(module_index, row) {
-        return registration_nominal_source_item(graph.modules[module_index].nominals[row].source)
+        return registration_nominal_source_item(program.registration_graph.modules[module_index].nominals[row].source)
     }
     None
 }
@@ -5466,8 +5533,7 @@ scope_declaration_kind: fn(program: ProgramTables, environment: ScopeEnvironment
     }
     if site == .Function(_, _) { return Val(ScopeDeclarationKind.Func) }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        return scope_nominal_kind(graph, module_index, row)
+        return scope_nominal_kind(program.registration_graph, module_index, row)
     }
     None
 }
@@ -5504,8 +5570,7 @@ scope_declaration_struct: fn(environment: ScopeEnvironment, program: ProgramTabl
     site: scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) { return scope_item_struct(environment.declarations[index].item) }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        return scope_nominal_struct(graph, module_index, row)
+        return scope_nominal_struct(program.registration_graph, module_index, row)
     }
     None
 }
@@ -5525,8 +5590,7 @@ scope_declaration_struct_has_method: fn(environment: ScopeEnvironment, program: 
         return scope_item_struct_has_method(program, context, environment.declarations[index].item, method_name)
     }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
+        if program.registration_graph.modules[module_index].nominals[row].source == .SourceAST(item) {
             return scope_item_struct_has_method(program, context, item, method_name)
         }
     }
@@ -5538,8 +5602,7 @@ scope_declaration_struct_c_layout: fn(environment: ScopeEnvironment, program: Pr
     site: scope_declaration_site(environment, program, id) ?? return false
     if site == .Local(index) { return scope_item_struct_c_layout(environment.declarations[index].item) }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
+        if program.registration_graph.modules[module_index].nominals[row].source == .SourceAST(item) {
             return scope_item_struct_c_layout(item)
         }
     }
@@ -5555,8 +5618,7 @@ scope_declaration_struct_states: fn(program: ProgramTables, environment: ScopeEn
         return scope_item_struct_states(program.registration_graph.interner.names, environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
+        if program.registration_graph.modules[module_index].nominals[row].source == .SourceAST(item) {
             return scope_item_struct_states(program.registration_graph.interner.names, item)
         }
     }
@@ -5574,8 +5636,7 @@ scope_declaration_enum_env: fn(environment: ScopeEnvironment, program: ProgramTa
         return scope_item_enum(environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        return scope_nominal_enum(graph, module_index, row)
+        return scope_nominal_enum(program.registration_graph, module_index, row)
     }
     None
 }
@@ -5587,8 +5648,7 @@ scope_declaration_enum_declares: fn(program: ProgramTables, environment: ScopeEn
         return scope_item_enum_declares(program.registration_graph.interner.names, environment.declarations[index].item, variant)
     }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        return scope_nominal_enum_declares(graph, module_index, row, variant)
+        return scope_nominal_enum_declares(program.registration_graph, module_index, row, variant)
     }
     false
 }
@@ -5601,8 +5661,7 @@ scope_declaration_distinct: fn(program: ProgramTables, environment: ScopeEnviron
         return scope_item_distinct(environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
-        graph: program.registration_graph
-        return scope_nominal_distinct(graph, module_index, row)
+        return scope_nominal_distinct(program.registration_graph, module_index, row)
     }
     None
 }
@@ -5621,12 +5680,11 @@ scope_declaration_function_type_params: fn(program: ProgramTables, environment: 
     if site == .Local(index) {
         return scope_item_function_type_params(environment.declarations[index].item)
     }
-    graph: program.registration_graph
     if site == .Function(module_index, row) {
-        return graph.modules[module_index].functions[row].declaration.type_params.copy()
+        return program.registration_graph.modules[module_index].functions[row].declaration.type_params.copy()
     }
     if site == .Nominal(module_index, row) {
-        return scope_nominal_function_type_params(graph, module_index, row)
+        return scope_nominal_function_type_params(program.registration_graph, module_index, row)
     }
     [foundation.TypeParam]{}
 }
@@ -5640,9 +5698,8 @@ scope_declaration_function_params: fn(environment: ScopeEnvironment, program: Pr
         if environment.declarations[index].item == .Func(func) { return Val(func.params.copy()) }
         return None
     }
-    graph: program.registration_graph
     if site == .Function(module_index, row) {
-        return Val(graph.modules[module_index].functions[row].declaration.params.copy())
+        return Val(program.registration_graph.modules[module_index].functions[row].declaration.params.copy())
     }
     None
 }

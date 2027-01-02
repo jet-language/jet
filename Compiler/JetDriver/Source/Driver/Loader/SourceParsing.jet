@@ -357,11 +357,23 @@ priv analyze_direct_chunks: fn(
 }
 
 priv merge_unit_rest_words: fn(parts: ^^[shared4.UnitWords]) -> shared4.UnitWords {
-    ^merged_table: names_mod.name_table_sized(256)
+    ^est_words: 256
+    ^est_spells: 0
+    loop p_idx in 0..<parts.len() {
+        if parts[p_idx].words.len() * 2 > est_words { est_words = parts[p_idx].words.len() * 2 }
+        if parts[p_idx].spells.len() > 0 { est_spells += parts[p_idx].spells[0].len() }
+    }
+    ^merged_table: names_mod.name_table_sized(est_words)
+    merged_table.ends = [Int]{}
+    merged_table.bytes = [U8]{}
+    empty_bytes: [U8]{}
     ^seen_keys: [Bool]{}
+    seen_keys.try_reserve(est_words * 4) !! ()
     ^merged_spells: [Int]{}
+    merged_spells.try_reserve(est_spells) !! ()
     ^local_map: [Int]{}
-    loop part in ^^parts {
+    loop raw_part in ^^parts {
+        ^part: ^^raw_part
         w_count: part.words.len()
         local_map.clear()
         local_map.try_reserve(w_count) !! ()
@@ -369,11 +381,20 @@ priv merge_unit_rest_words: fn(parts: ^^[shared4.UnitWords]) -> shared4.UnitWord
             if i == 0 || part.words[i].is_empty() {
                 local_map.push(0)
             } else {
-                local_map.push(names_mod.name_index(names_mod.name_intern(^merged_table, part.words[i])))
+                h: names_mod.name_text_hash(part.words[i])
+                slot_or_id: names_mod.name_slot_text(merged_table, h, part.words[i])
+                if slot_or_id >= 0 {
+                    local_map.push(slot_or_id)
+                } else {
+                    word_owned: replace(^part.words[i], "")
+                    local_map.push(names_mod.name_index(names_mod.name_insert(^merged_table, -slot_or_id - 1, h, empty_bytes, 0, 0, ^^word_owned)))
+                }
             }
         }
         if part.spells.len() > 0 {
-            loop spell in part.spells[0] {
+            spell_count: part.spells[0].len()
+            loop si in 0..<spell_count {
+                spell: part.spells[0][si]
                 local_id: spell >> 2
                 if local_id < 0 || local_id >= w_count { skip }
                 gid: local_map[local_id]
@@ -419,7 +440,7 @@ lex_core_text_catalog: fn(text: String, text_bytes: ^^[U8], module_name: String,
     carrier: shared4.inline_package_threads(text, source, threads)!
     if carrier.found { shared4.blank_bytes(^source, carrier.start, carrier.end) }
     if lazy {
-        loop body in rows.bodies { shared4.blank_bytes(^source, body.start + 1, body.end - 1) }
+        loop bi in 0..<rows.bodies.len() { shared4.blank_bytes(^source, rows.bodies[bi].start + 1, rows.bodies[bi].end - 1) }
     }
     lexed: chunks.lex_generated_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
@@ -503,24 +524,26 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
     spellings: ^^unit.spellings ?? shared4.Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
     demand: ^^unit.demand ?? shared4.empty_core_identifier_demand()
     routes: ^^unit.routes ?? shared4.core_routes(module_name)
+    raw_items: replace(^parsed.program.items, [foundation.Item]{})
     ^kept: [foundation.Item]{}
+    kept.try_reserve(raw_items.len()) !! ()
     // What the imports and the dropped declarations spell names nothing the
     // program keeps: reach takes what an import selects from the import.
     // copy: each span stays in the parsed import or item it is read from.
     ^quiet: [foundation.Span]{}
-    loop declaration in parsed.program.imports { quiet.push(foundation.Span{start: declaration.span.start, end: declaration.span.end}) }
-    loop span in held.dropped { quiet.push(span) }
+    loop imp_idx in 0..<parsed.program.imports.len() { quiet.push(foundation.Span{start: parsed.program.imports[imp_idx].span.start, end: parsed.program.imports[imp_idx].span.end}) }
+    loop di in 0..<held.dropped.len() { quiet.push(held.dropped[di]) }
     ^next_held: 0
     ^dropped: [foundation.Item]{}
     ^dropped_at: [Int]{}
     ^at: -1
-    loop item in parsed.program.items {
+    loop item in ^^raw_items {
         at += 1
         // A held declaration's stub keeps its place for the declaration.
         if next_held < held.declarations.len() && item == .Func(value) && value.name_span.start == held.declarations[next_held].name_start {
             held.declarations[next_held].position = kept.len()
             next_held += 1
-            kept.push(item)
+            kept.push(^^item)
             skip
         }
         ^left_out: false
@@ -543,10 +566,10 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
         if {
-            !left_out -> kept.push(item)
+            !left_out -> kept.push(^^item)
             unit.keep_dropped -> {
                 dropped_at.push(at)
-                dropped.push(item)
+                dropped.push(^^item)
             }
         }
     }
@@ -619,10 +642,10 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
         }
     }
     item_ends: if unit.lazy { shared4.core_item_ends(kept) } else { [Int]{} }
-    parsed.program.items = kept
+    parsed.program.items = ^^kept
     ^diagnostics: [foundation.Diagnostic]{}
-    loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity != foundation.LINT { diagnostics.push(diagnostic) }
+    loop diagnostic in ^^parsed.diagnostics {
+        if diagnostic.severity != foundation.LINT { diagnostics.push(^^diagnostic) }
     }
     ^bodies: [foundation.Span]{}
     ^ready_regions: shared4.CoreReady?{None}
@@ -681,8 +704,8 @@ prelude_checked_items: fn(ast_names: names_mod.NameTable, tables: foundation.AST
                     skip
                 }
                 ^is_diagnostic: false
-                loop block in definition.trait_impls {
-                    if names_mod.ast_name_text(ast_names, block.trait_name) == "Diagnostic" {
+                loop ti_idx in 0..<definition.trait_impls.len() {
+                    if names_mod.ast_name_text(ast_names, definition.trait_impls[ti_idx].trait_name) == "Diagnostic" {
                         is_diagnostic = true
                         break
                     }
@@ -808,9 +831,9 @@ source_unit_text: fn(request: CompileRequest, unit: SourceUnit) -> String? {
         return request.core_sources[unit.file_index].try_source()
     }
     if unit.source_origin == shared3.SourceOrigin.CompilerGenerated {
-        loop generated in request.generated_modules {
-            if generated.package_identity == unit.package_identity && generated.relative_path == unit.relative_path && generated_module_path(generated.package_identity, generated.relative_path) == unit.path {
-                return Val(generated.source.copy())
+        loop gen_idx in 0..<request.generated_modules.len() {
+            if request.generated_modules[gen_idx].package_identity == unit.package_identity && request.generated_modules[gen_idx].relative_path == unit.relative_path && generated_module_path(request.generated_modules[gen_idx].package_identity, request.generated_modules[gen_idx].relative_path) == unit.path {
+                return Val(request.generated_modules[gen_idx].source.copy())
             }
         }
         return None
@@ -828,8 +851,8 @@ source_unit_text: fn(request: CompileRequest, unit: SourceUnit) -> String? {
 // Whether a `meta.rewrite_body` module replaces a function of the
 // authorized file at `path` (JetDriverReplacedFunction).
 file_has_replaced: fn(request: CompileRequest, path: String) -> Bool {
-    loop generated in request.generated_modules {
-        if generated.replaces == .Val(replaced) && replaced.path == path { return true }
+    loop gen_idx in 0..<request.generated_modules.len() {
+        if request.generated_modules[gen_idx].replaces == .Val(replaced) && replaced.path == path { return true }
     }
     false
 }
@@ -850,8 +873,8 @@ ReplacedFile: struct {
 replaced_file: fn(request: CompileRequest, path: String, source: String) -> ReplacedFile {
     ^bytes: source.bytes()
     length: bytes.len()
-    loop generated in request.generated_modules {
-        replaced: generated.replaces ?? skip
+    loop gen_idx in 0..<request.generated_modules.len() {
+        replaced: request.generated_modules[gen_idx].replaces ?? skip
         if replaced.path != path || replaced.start < 0 || replaced.end > length || replaced.start >= replaced.end {
             skip
         }
@@ -862,20 +885,20 @@ replaced_file: fn(request: CompileRequest, path: String, source: String) -> Repl
     ^text: String.from_bytes(bytes) !! source.copy()
     ^segments: [shared3.SourceSegment]{}
     ^zoned: false
-    loop generated in request.generated_modules {
-        if generated.replaces == .Val(replaced) && replaced.path == path {
+    loop gen_idx in 0..<request.generated_modules.len() {
+        if request.generated_modules[gen_idx].replaces == .Val(replaced) && replaced.path == path {
             text = "{text}\n"
-            if !zoned && generated.source.contains("{PROFILED_ALIAS}.") {
+            if !zoned && request.generated_modules[gen_idx].source.contains("{PROFILED_ALIAS}.") {
                 zoned = true
                 text = "{text}{PROFILED_IMPORT}\n"
             }
             start: text.count_bytes()
-            text = "{text}{generated.source}"
+            text = "{text}{request.generated_modules[gen_idx].source}"
             segments.push(shared3.SourceSegment{
                 generated: foundation.Span{start: start, end: text.count_bytes()},
-                source_file: generated_module_path(generated.package_identity, generated.relative_path),
+                source_file: generated_module_path(request.generated_modules[gen_idx].package_identity, request.generated_modules[gen_idx].relative_path),
                 source_start: 0,
-                line_starts: parser.line_starts2(generated.source.bytes()),
+                line_starts: parser.line_starts2(request.generated_modules[gen_idx].source.bytes()),
                 origin: shared3.SourceOrigin.CompilerGenerated,
             })
         }
@@ -927,18 +950,17 @@ parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, pr
     if unit.file_index < 0 || unit.file_index >= request.core_sources.len() {
         return ParseJob{kind: ParseJobKind.Missing}
     }
-    row: request.core_sources[unit.file_index]
     text: if ^^captured == .Val(snapshot) { ^^snapshot } else {
-        row.try_source() ?? return ParseJob{kind: ParseJobKind.Missing}
+        request.core_sources[unit.file_index].try_source() ?? return ParseJob{kind: ParseJobKind.Missing}
     }
-    tested: request.core_tests != "" && row.path == request.core_tests
+    tested: request.core_tests != "" && request.core_sources[unit.file_index].path == request.core_tests
     if interface.on && !tested && request.core_interface == .Val(reader) {
-        block: block2(reader, ^interface, unit.file_index, row.module_name)
+        block: block2(reader, ^interface, unit.file_index, request.core_sources[unit.file_index].module_name)
         if block.len() > 0 {
-            return ParseJob{kind: ParseJobKind.CoreInterfaced, text: ^^text, module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, path: "{row.path}", interface: block, fragments_at: fragments_at2(interface, unit.file_index, row.module_name)}
+            return ParseJob{kind: ParseJobKind.CoreInterfaced, text: ^^text, module_name: "{request.core_sources[unit.file_index].module_name}", owned_members: request.core_sources[unit.file_index].owned_members.copy(), runtime: request.core_sources[unit.file_index].runtime, path: "{request.core_sources[unit.file_index].path}", interface: block, fragments_at: fragments_at2(interface, unit.file_index, request.core_sources[unit.file_index].module_name)}
         }
     }
-    ParseJob{kind: ParseJobKind.Core, text: ^^text, module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, tested: tested}
+    ParseJob{kind: ParseJobKind.Core, text: ^^text, module_name: "{request.core_sources[unit.file_index].module_name}", owned_members: request.core_sources[unit.file_index].owned_members.copy(), runtime: request.core_sources[unit.file_index].runtime, tested: tested}
 }
 
 parse_job_bytes: fn(job: ParseJob) -> Int {
@@ -952,13 +974,13 @@ parse_job_bytes: fn(job: ParseJob) -> Int {
 merge_lexed: fn(compilation_names: ^names_mod.NameTable, unit: ^LexedUnit, store_prelude: Bool{true}) {
     if unit.kind == LEXED_CACHED_USER {
         if unit.cached_parse == .Val(cached) {
-            unit.core_names = [loop spelling in cached.strings { names_mod.name_intern(^compilation_names, spelling) }]
+            unit.core_names = [loop si in 0..<cached.strings.len() { names_mod.name_intern(^compilation_names, cached.strings[si]) }]
         }
         return
     }
     if unit.kind == LEXED_CORE_HEADS {
         if unit.rows == .Val(rows) {
-            unit.core_names = [loop spelling in rows.strings { names_mod.name_intern(^compilation_names, spelling) }]
+            unit.core_names = [loop si in 0..<rows.strings.len() { names_mod.name_intern(^compilation_names, rows.strings[si]) }]
         }
         return
     }
@@ -968,7 +990,7 @@ merge_lexed: fn(compilation_names: ^names_mod.NameTable, unit: ^LexedUnit, store
     }
     names_mod.name_table_merge_resolved(^compilation_names, unit.lexed[0].tables.names, ^unit.resolve[0])
     if unit.lazy && unit.rows == .Val(rows) && rows.strings.len() > 0 {
-        unit.core_names = [loop spelling in rows.strings { names_mod.name_intern(^compilation_names, spelling) }]
+        unit.core_names = [loop si in 0..<rows.strings.len() { names_mod.name_intern(^compilation_names, rows.strings[si]) }]
     }
     // Only the Prelude entry checks marker rules against a full table on
     // a stream worker. Core reach needs just this unit's spellings.
@@ -1045,10 +1067,10 @@ parse_user_direct_chunks: fn(
         ^demand: empty_core_identifier_demand()
         collect_core_identifier_demand_with_catalog(only.tokens, only.tables, catalog, ^demand, true)
         ^parsed: entry_mod.parse_unit_threads(lexer.Lexed{tokens: ^^only.tokens, tables: ^^only.tables, diagnostics: ^^diagnostics}, ^source, ^only.line_starts, [Int]{0, tok_count}, threads_mod.compiler_threads_single())!
-        ext: extract_nested_scoped_imports(parsed.names, parsed.program.items)
+        ext: extract_nested_scoped_imports(parsed.names, ^parsed.program.items)
         late_hashes: entry_mod.defer_local_names_hashed(^parsed)
         unit: ParsedUnit{parsed: ^^parsed, demand: ^^demand, lines: line_count, tokens: tok_count, line_starts: ^^only.line_starts, words: Val(^^words)}
-        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module, has_test: ext.has_test}
     }
     ^any_error: false
     ^any_render: false
@@ -1056,15 +1078,15 @@ parse_user_direct_chunks: fn(
     ^any_native_iter: false
     ^total_tokens: 0
     ^total_lines: 0
-    loop c in lexed_chunks.chunks {
-        total_tokens += c.tokens.len()
-        total_lines += c.line_starts.len()
-        if !any_error && (has_errors2(c.diagnostics) || has_errors2(c.bidi_diagnostics) || has_errors2(c.terminator_diagnostics)) {
+    loop ci in 0..<chunk_count {
+        total_tokens += lexed_chunks.chunks[ci].tokens.len()
+        total_lines += lexed_chunks.chunks[ci].line_starts.len()
+        if !any_error && (has_errors2(lexed_chunks.chunks[ci].diagnostics) || has_errors2(lexed_chunks.chunks[ci].bidi_diagnostics) || has_errors2(lexed_chunks.chunks[ci].terminator_diagnostics)) {
             any_error = true
         }
-        if !any_render && chunk_has_render(c.tables, catalog) { any_render = true }
-        if !any_duration && chunk_has_duration_spelling(c.tables, catalog) { any_duration = true }
-        if !any_native_iter && chunk_has_native_iter(c.tokens, c.tables, catalog) { any_native_iter = true }
+        if !any_render && chunk_has_render(lexed_chunks.chunks[ci].tables, catalog) { any_render = true }
+        if !any_duration && chunk_has_duration_spelling(lexed_chunks.chunks[ci].tables, catalog) { any_duration = true }
+        if !any_native_iter && chunk_has_native_iter(lexed_chunks.chunks[ci].tokens, lexed_chunks.chunks[ci].tables, catalog) { any_native_iter = true }
     }
     if any_error {
         ^lexer_diags: [foundation.Diagnostic]{}
@@ -1111,7 +1133,7 @@ parse_user_direct_chunks: fn(
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^bidi_diagnostics, ^chunk.bidi_diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^terminator_diagnostics, ^chunk.terminator_diagnostics)
         chunk_line_count: chunk.line_starts.len()
-        loop ls in chunk.line_starts { all_line_starts.push(ls) }
+        loop li in 0..<chunk_line_count { all_line_starts.push(chunk.line_starts[li]) }
         empty_colon: parser.ColonLocal{candidates: [parser.ColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
         inputs.push(entry_mod.ChunkPrepared{tokens: ^^chunk.tokens, tables: ^^chunk.tables, source: [U8]{}, source_offset: chunk.start, line_starts: ^^chunk.line_starts, line_base: line_base, colon: empty_colon, marker_scopes: [parser.MarkerScope2]{}, whole: false, fences: false})
         slots.push(entry_mod.ChunkSlot{index: index, is_last: index + 1 == chunk_count, tok_start: 0, tok_end: 0, byte_start: chunk.start, byte_end: chunk.end, line_idx_start: line_base, line_idx_end: line_base + chunk_line_count, needs_colon: true})
@@ -1138,11 +1160,11 @@ parse_user_direct_chunks: fn(
     merged: threads_mod.compiler_threads_slot_taken(^^merged_opt)
     if outcome.ok {
         ^parsed: ^^outcome.result
-        ext: extract_nested_scoped_imports(parsed.names, parsed.program.items)
+        ext: extract_nested_scoped_imports(parsed.names, ^parsed.program.items)
         late_hashes: entry_mod.defer_local_names_hashed(^parsed)
         line_count: if all_line_starts.len() > 0 { all_line_starts.len() - 1 } else { 0 }
         unit: ParsedUnit{parsed: ^^parsed, demand: ^^merged.demand, lines: line_count, tokens: total_tokens, line_starts: ^^all_line_starts, words: Val(^^merged.words)}
-        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module, has_test: ext.has_test}
     }
     // Fallback on whole-file directives, fences, or chunk parse errors.
     lexed: lex_user_unit_bytes_catalog("", ^^source, false, threads_mod.compiler_threads_single(), seed_names, catalog, retain_demand: true, do_resolve: false)!
@@ -1159,49 +1181,76 @@ ParseLocalResult: struct {
     has_code_module: Bool,
     has_inline_module: Bool{false},
     has_bodyless_module: Bool{false},
+    has_test: Bool{false},
 }
 
-extract_nested_scoped_imports: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> {nested: [ScopedImport], has_code_module: Bool, has_inline_module: Bool, has_bodyless_module: Bool} {
+priv items_scan_nested: fn(items: ^[foundation.Item], has_test: ^Bool, has_code_mod: ^Bool) {
+    loop i in 0..<items.len() {
+        if items[i].in_place() == {
+            .Test(_) -> { has_test = true }
+            .Module(definition) -> {
+                if items_mod.ast_module_is_code(definition) {
+                    if definition.body.in_place() == .Val(body) {
+                        has_code_mod = true
+                        items_scan_nested(^body, ^has_test, ^has_code_mod)
+                    }
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+extract_nested_scoped_imports: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item]) -> {nested: [ScopedImport], has_code_module: Bool, has_inline_module: Bool, has_bodyless_module: Bool, has_test: Bool} {
     ^nested: [ScopedImport]{}
     ^has_cm: false
     ^has_inline: false
     ^has_bodyless: false
-    loop item in items {
-        if item == .Module(definition) {
-            if items_mod.ast_module_is_instance(definition) {
-                has_inline = true
-            } else if items_mod.ast_module_is_code(definition) {
-                if definition.body == .Val(body) {
-                    has_cm = true
+    ^has_test: false
+    loop i in 0..<items.len() {
+        if items[i].in_place() == {
+            .Test(_) -> { has_test = true }
+            .Module(definition) -> {
+                if items_mod.ast_module_is_instance(definition) {
                     has_inline = true
-                    mod_name: names_mod.ast_name_text(ast_names, definition.name)
-                    scoped_imports2(ast_names, definition.imports, body, mod_name, definition.is_pub, ^nested)
-                } else {
-                    has_bodyless = true
+                } else if items_mod.ast_module_is_code(definition) {
+                    if definition.body.in_place() == .Val(body) {
+                        has_cm = true
+                        has_inline = true
+                        ^sub_cm: false
+                        items_scan_nested(^body, ^has_test, ^sub_cm)
+                        if definition.imports.len() > 0 || sub_cm {
+                            mod_name: names_mod.ast_name_text(ast_names, definition.name)
+                            scoped_imports2(ast_names, definition.imports, body, mod_name, definition.is_pub, ^nested)
+                        }
+                    } else {
+                        has_bodyless = true
+                    }
                 }
             }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
         }
     }
-    {nested: ^^nested, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless}
+    {nested: ^^nested, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless, has_test: has_test}
 }
 
 parse_local_with_meta: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> ParseLocalResult Err! {
     ^lexed: ^^input
     if lexed.kind == LEXED_USER || lexed.kind == LEXED_READY {
         ^unit: finish_lexed(^^lexed, threads)!
-        ext: extract_nested_scoped_imports(unit.parsed.names, unit.parsed.program.items)
+        ext: extract_nested_scoped_imports(unit.parsed.names, ^unit.parsed.program.items)
         late_hashes: entry_mod.defer_local_names_hashed(^unit.parsed)
-        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+        return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module, has_test: ext.has_test}
     }
     ^names: names_mod.name_table_compilation()
     resolve_seeded_lex(^lexed)
     merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: finish_lexed_with_names(^^lexed, threads, names, true)!
     done.parsed = remap_mod.ast_merge_late_names_with_items(^names, ^^done.parsed, ^done.dropped)
-    ext: extract_nested_scoped_imports(names, done.parsed.program.items)
+    ext: extract_nested_scoped_imports(names, ^done.parsed.program.items)
     done.parsed.names = ^^names
     late_hashes: entry_mod.defer_local_names_hashed(^done.parsed)
-    ParseLocalResult{unit: ^^done, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module}
+    ParseLocalResult{unit: ^^done, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module, has_test: ext.has_test}
 }
 
 // No compilation ids cross into a file worker. Ordinary files parse the

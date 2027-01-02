@@ -88,12 +88,11 @@ report_paste_outside_template: fn(state: ^shared.State, token: lexer.Token) {
 // with a `{` byte reads its text.
 glued_paste: fn(state: shared.State, token: lexer.Token) -> Bool {
     if state.sources.len() == 0 { return false }
-    source: state.sources[0]
     lo: token.span.start - state.source_offset
     hi: token.span.end - state.source_offset
-    if lo < 0 || hi > source.len() { return false }
+    if lo < 0 || hi > state.sources[0].len() { return false }
     ^brace: lo
-    loop brace < hi && source[brace] != (U8{123}) { brace += 1 }
+    loop brace < hi && state.sources[0][brace] != (U8{123}) { brace += 1 }
     if brace == hi { return false }
     text: shared.text2(state, token)
     if !text.contains("#{{") { return false }
@@ -152,8 +151,8 @@ innermost_open_delimiter: fn(state: shared.State) -> lexer.Token? {
 }
 
 error_within: fn(state: shared.State, start: Int, end: Int) -> Bool {
-    loop diagnostic in state.diagnostics {
-        if diagnostic.severity == 1 && diagnostic.span == .Val(span) && span.start >= start && span.start < end {
+    loop i in 0..<state.diagnostics.len() {
+        if state.diagnostics[i].severity == 1 && state.diagnostics[i].span == .Val(span) && span.start >= start && span.start < end {
             return true
         }
     }
@@ -584,6 +583,9 @@ State: struct {
     // Pre-resolved Name IDs (-1 when absent from `tables[0].names`) for hot
     // keyword/habit checks without allocating temporary Strings.
     words: WordIds{WordIds{}},
+    // Cached from `tables[0]` so hot token paths avoid `state.tables[0]` indirection.
+    has_paste: Bool{false},
+    has_fences: Bool{true},
 }
 
 word_ids_for: fn(tables: lexer.TokenTables) -> WordIds {
@@ -635,56 +637,114 @@ word_ids_for: fn(tables: lexer.TokenTables) -> WordIds {
 }
 
 // First UTF-8 byte of `token.decoded`, or -1 when empty, without allocating.
+// Without fences or pastes, an ASCII-headed `TOKEN_IDENT` starts with the exact
+// byte at `token.span.start` in the L1-hot source buffer, avoiding a random
+// cache miss into `tables[0].names`.
+#Inline(Always)
 decoded_first_byte: fn(state: State, token: lexer.Token) -> Int {
+    if !state.has_fences && !state.has_paste && token.kind == lexer.TOKEN_IDENT && token.decoded != names_mod.name_empty() && token.span.start < token.span.end && state.sources.len() > 0 {
+        rel: token.span.start - state.source_offset
+        src_len: state.sources[0].len()
+        if rel >= 0 && rel < src_len {
+            #Raw("state.sources.len() > 0 and 0 <= rel < src_len == state.sources[0].len()") {
+                #Unchecked(bounds) {
+                    b: state.sources[0][rel]
+                    if b < (U8{128}) && (rel + 1 >= src_len || state.sources[0][rel + 1] < (U8{128})) {
+                        return Int{b}
+                    }
+                }
+            }
+        }
+    }
     name_first_byte(state, token.decoded)
 }
 
-// First UTF-8 byte of `name`, or -1 when empty, without allocating.
+// First UTF-8 byte of `name`, or -1 when empty, without allocating or copying `NameTable`.
+#Inline(Always)
 name_first_byte: fn(state: State, name: names_mod.Name) -> Int {
     if state.tables.len() == 0 { return -1 }
     id: names_mod.name_index(tokens.token_local_name(state.tables[0], name))
-    if id <= 0 { return -1 }
-    names: state.tables[0].names
-    start: names_mod.name_start(names, id)
-    if start >= names.ends[id] { return -1 }
-    Int{names.bytes[start]}
+    if id <= 0 || id >= state.tables[0].names.ends.len() { return -1 }
+    ^out: -1
+    #Raw("state.tables.len() > 0, 0 < id < ends.len(), and start is checked < bytes.len()") {
+        #Unchecked(bounds) {
+            start: state.tables[0].names.ends[id - 1]
+            if start >= 0 && start < state.tables[0].names.ends[id] && start < state.tables[0].names.bytes.len() {
+                out = Int{state.tables[0].names.bytes[start]}
+            }
+        }
+    }
+    out
 }
 
-// UTF-8 byte length of `name` without allocating a `String`.
+// UTF-8 byte length of `name` without allocating a `String` or copying `NameTable`.
+#Inline(Always)
 name_byte_len: fn(state: State, name: names_mod.Name) -> Int {
     if state.tables.len() == 0 { return 0 }
     id: names_mod.name_index(tokens.token_local_name(state.tables[0], name))
-    if id <= 0 { return 0 }
-    names: state.tables[0].names
-    names.ends[id] - names_mod.name_start(names, id)
+    if id <= 0 || id >= state.tables[0].names.ends.len() { return 0 }
+    ^out: 0
+    #Raw("state.tables.len() > 0 and 0 < id < state.tables[0].names.ends.len()") {
+        #Unchecked(bounds) {
+            out = state.tables[0].names.ends[id] - state.tables[0].names.ends[id - 1]
+        }
+    }
+    out
 }
 
 drain_scratch_exprs: fn(state: ^State, mark: Int) -> [foundation.ExprNode] {
-    count: state.scratch_exprs.len() - mark
+    end: state.scratch_exprs.len()
+    count: end - mark
     if count <= 0 { return [foundation.ExprNode]{} }
     ^out: [foundation.ExprNode]{}
     out.try_reserve(count) !! ()
-    loop i in mark..<state.scratch_exprs.len() { out.push(state.scratch_exprs[i]) }
+    if mark >= 0 {
+        #Raw("0 <= mark <= i < end == state.scratch_exprs.len()") {
+            #Unchecked(bounds) {
+                loop i in mark..<end { out.push(state.scratch_exprs[i]) }
+            }
+        }
+    } else {
+        loop i in mark..<end { out.push(state.scratch_exprs[i]) }
+    }
     loop state.scratch_exprs.len() > mark { ^_: state.scratch_exprs.pop() }
     out
 }
 
 drain_scratch_stmts: fn(state: ^State, mark: Int) -> [foundation.StmtNode] {
-    count: state.scratch_stmts.len() - mark
+    end: state.scratch_stmts.len()
+    count: end - mark
     if count <= 0 { return [foundation.StmtNode]{} }
     ^out: [foundation.StmtNode]{}
     out.try_reserve(count) !! ()
-    loop i in mark..<state.scratch_stmts.len() { out.push(state.scratch_stmts[i]) }
+    if mark >= 0 {
+        #Raw("0 <= mark <= i < end == state.scratch_stmts.len()") {
+            #Unchecked(bounds) {
+                loop i in mark..<end { out.push(state.scratch_stmts[i]) }
+            }
+        }
+    } else {
+        loop i in mark..<end { out.push(state.scratch_stmts[i]) }
+    }
     loop state.scratch_stmts.len() > mark { ^_: state.scratch_stmts.pop() }
     out
 }
 
 drain_scratch_fields: fn(state: ^State, mark: Int) -> [foundation.ExprField] {
-    count: state.scratch_fields.len() - mark
+    end: state.scratch_fields.len()
+    count: end - mark
     if count <= 0 { return [foundation.ExprField]{} }
     ^out: [foundation.ExprField]{}
     out.try_reserve(count) !! ()
-    loop i in mark..<state.scratch_fields.len() { out.push(state.scratch_fields[i]) }
+    if mark >= 0 {
+        #Raw("0 <= mark <= i < end == state.scratch_fields.len()") {
+            #Unchecked(bounds) {
+                loop i in mark..<end { out.push(state.scratch_fields[i]) }
+            }
+        }
+    } else {
+        loop i in mark..<end { out.push(state.scratch_fields[i]) }
+    }
     loop state.scratch_fields.len() > mark { ^_: state.scratch_fields.pop() }
     out
 }
@@ -774,6 +834,7 @@ suffix_name: fn(state: State, token: lexer.Token) -> names_mod.Name {
     tokens.token_suffix_name(state.tables[0], token)
 }
 
+#Inline(Always)
 token_name: fn(_state: State, token: lexer.Token) -> names_mod.Name {
     token.decoded
 }
@@ -829,8 +890,11 @@ take_text: fn(state: ^State, head: Bool) -> lexer.Token {
     token: text_reading(state, bumped, head)
     if token.literal < 0 { return token }
     row: token.literal
-    loop diagnostic in payload.text_reading_diagnostics(state.tables[0].literals[row].deferred, state.tables[0].literals[row].escapes) {
-        state.diagnostics.push(^^diagnostic)
+    if state.tables[0].literals[row].deferred.len() > 0 || state.tables[0].literals[row].escapes.len() > 0 {
+        reading_diags: payload.text_reading_diagnostics(state.tables[0].literals[row].deferred, state.tables[0].literals[row].escapes)
+        loop diagnostic in ^^reading_diags {
+            state.diagnostics.push(^^diagnostic)
+        }
     }
     token
 }
@@ -843,14 +907,17 @@ mark_head_body: fn(state: ^State) -> Int {
     saved
 }
 
+#Inline(Always)
 token_text_is_id: fn(token: lexer.Token, id: Int) -> Bool {
     id >= 0 && names_mod.name_index(token.text) == id
 }
 
+#Inline(Always)
 token_decoded_is_id: fn(token: lexer.Token, id: Int) -> Bool {
     id >= 0 && names_mod.name_index(token.decoded) == id
 }
 
+#Inline(Always)
 name_is_id: fn(name: names_mod.Name, id: Int) -> Bool {
     id >= 0 && names_mod.name_index(name) == id
 }
@@ -862,6 +929,7 @@ lend_tables: fn(state: ^State, nested: ^State) {
     nested.node_base = state.node_base
     nested.next_node = state.next_node
     nested.words = state.words
+    nested.has_paste = state.has_paste
     tables: state.tables.pop() ?? return
     nested.tables.push(tables)
     ast: state.ast.pop() ?? return
@@ -878,6 +946,7 @@ return_tables: fn(state: ^State, nested: ^State) {
 }
 
 // The next AST NodeId of the current top-level unit.
+#Inline(Always)
 node_id: fn(state: ^State) -> Int {
     id: state.node_base + state.next_node
     state.next_node += 1
@@ -918,9 +987,25 @@ is_trivia: fn(kind: Int) -> Bool {
     lexer.is_comment_kind(kind)
 }
 
+priv skip_trivia_slow: fn(state: ^State) {
+    ^pos: state.position
+    len: state.tokens.len()
+    loop pos >= 0 && pos < len && is_trivia(state.tokens[pos].kind) {
+        pos += 1
+    }
+    state.position = pos
+}
+
+#Inline(Always)
 skip_trivia: fn(state: ^State) {
-    loop state.position >= 0 && state.position < state.tokens.len() && is_trivia(state.tokens[state.position].kind) {
-        state.position += 1
+    pos: state.position
+    if pos >= 0 && pos < state.tokens.len() {
+        #Raw("0 <= pos < state.tokens.len()") {
+            #Unchecked(bounds) {
+                if !is_trivia(state.tokens[pos].kind) { return }
+            }
+        }
+        skip_trivia_slow(^state)
     }
 }
 
@@ -952,9 +1037,13 @@ current2: fn(state: ^State) -> lexer.Token {
     if !state.pending_type_gt {
         pos: state.position
         if pos >= 0 && pos < state.tokens.len() {
-            kind: state.tokens[pos].kind
-            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
-                return state.tokens[pos]
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    kind: state.tokens[pos].kind
+                    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                        return state.tokens[pos]
+                    }
+                }
             }
         }
     }
@@ -973,7 +1062,7 @@ lookahead_forward: fn(state: State, start: Int, skip: Int) -> lexer.Token {
     synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
 }
 
-lookahead: fn(state: ^State, offset: Int) -> lexer.Token {
+priv lookahead_slow: fn(state: ^State, offset: Int) -> lexer.Token {
     ^seek_offset: offset
     if state.pending_type_gt {
         if seek_offset == 0 { return current2(^state) }
@@ -998,6 +1087,40 @@ lookahead: fn(state: ^State, offset: Int) -> lexer.Token {
         index -= 1
     }
     synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
+}
+
+#Inline(Always)
+lookahead: fn(state: ^State, offset: Int) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        len: state.tokens.len()
+        if offset == 0 && pos >= 0 && pos < len {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    if !is_trivia(state.tokens[pos].kind) { return state.tokens[pos] }
+                }
+            }
+        }
+        if offset == 1 && pos >= 0 && pos + 1 < len {
+            #Raw("0 <= pos and pos + 1 < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    if !is_trivia(state.tokens[pos].kind) && !is_trivia(state.tokens[pos + 1].kind) {
+                        return state.tokens[pos + 1]
+                    }
+                }
+            }
+        }
+        if offset == -1 && pos > 0 && pos < len {
+            #Raw("0 < pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    if !is_trivia(state.tokens[pos].kind) && !is_trivia(state.tokens[pos - 1].kind) {
+                        return state.tokens[pos - 1]
+                    }
+                }
+            }
+        }
+    }
+    lookahead_slow(^state, offset)
 }
 
 // Kind-only reads: the parser asks for the current or a lookahead token's kind
@@ -1041,9 +1164,13 @@ current_kind: fn(state: ^State) -> Int {
     if !state.pending_type_gt {
         pos: state.position
         if pos >= 0 && pos < state.tokens.len() {
-            kind: state.tokens[pos].kind
-            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
-                return kind
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    kind: state.tokens[pos].kind
+                    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                        return kind
+                    }
+                }
             }
         }
     }
@@ -1087,17 +1214,24 @@ priv kind_at_slow: fn(state: ^State, offset: Int) -> Int {
     lexer.TOKEN_EOF
 }
 
+#Inline(Always)
 kind_at: fn(state: ^State, offset: Int) -> Int {
     if offset == 0 { return current_kind(^state) }
     if offset == -1 && !state.pending_type_gt {
         pos: state.position
         // A trivia cursor must still advance, even on backward lookahead.
-        if pos > 0 && pos < state.tokens.len() && !is_trivia(state.tokens[pos].kind) {
-            previous: state.tokens[pos - 1].kind
-            if !is_trivia(previous) { return previous }
+        if pos > 0 && pos < state.tokens.len() {
+            #Raw("0 < pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    if !is_trivia(state.tokens[pos].kind) {
+                        previous: state.tokens[pos - 1].kind
+                        if !is_trivia(previous) { return previous }
+                    }
+                }
+            }
         }
     }
-    if (offset == 1 || offset == 2) && !state.pending_type_gt {
+    if (offset == 1 || offset == 2 || offset == 3) && !state.pending_type_gt {
         pos: state.position
         if pos >= 0 && pos + offset < state.tokens.len() {
             #Raw("pos through pos + offset are in the token stream") {
@@ -1107,7 +1241,11 @@ kind_at: fn(state: ^State, offset: Int) -> Int {
                         if !is_trivia(next_kind) {
                             if offset == 1 { return next_kind }
                             second: state.tokens[pos + 2].kind
-                            if !is_trivia(second) { return second }
+                            if !is_trivia(second) {
+                                if offset == 2 { return second }
+                                third: state.tokens[pos + 3].kind
+                                if !is_trivia(third) { return third }
+                            }
                         }
                     }
                 }
@@ -1144,11 +1282,15 @@ bump: fn(state: ^State) -> lexer.Token {
     if !state.pending_type_gt {
         pos: state.position
         if pos >= 0 && pos < state.tokens.len() {
-            token: state.tokens[pos]
-            kind: token.kind
-            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT && kind != lexer.TOKEN_EOF && (kind != lexer.TOKEN_SEMI || token.span.start >= token.span.end) && (kind != lexer.TOKEN_IDENT || state.tables.len() == 0 || !state.tables[0].has_paste) {
-                state.position = pos + 1
-                return token
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    token: state.tokens[pos]
+                    kind: token.kind
+                    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT && kind != lexer.TOKEN_EOF && (kind != lexer.TOKEN_SEMI || token.span.start >= token.span.end) && (kind != lexer.TOKEN_IDENT || !state.has_paste) {
+                        state.position = pos + 1
+                        return token
+                    }
+                }
             }
         }
     }
@@ -1163,8 +1305,8 @@ bump: fn(state: ^State) -> lexer.Token {
 // `(` or `[`) and deletes it otherwise.
 report_explicit_semicolon: fn(state: ^State, at: foundation.Span, comma: Bool) {
     span: foundation.Span{start: at.start, end: at.start + 1}
-    loop reported in state.diagnostics {
-        if reported.code == "E0373" && reported.span == (Val(span)) {
+    loop i in 0..<state.diagnostics.len() {
+        if state.diagnostics[i].code == "E0373" && state.diagnostics[i].span == (Val(span)) {
             return
         }
     }
@@ -1177,13 +1319,14 @@ report_explicit_semicolon: fn(state: ^State, at: foundation.Span, comma: Bool) {
     state.diagnostics.push(diagnostic_mod.with_edit(diagnostic, edit))
 }
 
+#Inline(Always)
 type_close_here: fn(state: ^State) -> Bool {
     if state.pending_type_gt { return true }
     kind: current_kind(^state)
     kind == lexer.TOKEN_GT || kind == lexer.TOKEN_SHR
 }
 
-take_type_close: fn(state: ^State) -> foundation.Span {
+priv take_type_close_slow: fn(state: ^State) -> foundation.Span {
     token: current2(^state)
     if state.pending_type_gt {
         state.pending_type_gt = false
@@ -1199,6 +1342,26 @@ take_type_close: fn(state: ^State) -> foundation.Span {
     token.span.copy()
 }
 
+#Inline(Always)
+take_type_close: fn(state: ^State) -> foundation.Span {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    if state.tokens[pos].kind == lexer.TOKEN_GT {
+                        span: state.tokens[pos].span
+                        state.position = pos + 1
+                        return span
+                    }
+                }
+            }
+        }
+    }
+    take_type_close_slow(^state)
+}
+
+#Inline(Always)
 cover: fn(left: foundation.Span, right: foundation.Span) -> foundation.Span { foundation.Span{start: left.start, end: right.end} }
 
 add_error_code: fn(state: ^State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
@@ -1246,6 +1409,7 @@ add_error: fn(state: ^State, span: foundation.Span, what: String, why: String, f
     add_fatal_code(^state, "E0003", span, what, why, fix)
 }
 
+#Inline(Always)
 aborting: fn(state: ^State) -> Bool {
     if state.abort_mark == 0 { return false }
     if state.diagnostics.len() < state.abort_mark {
@@ -1320,7 +1484,7 @@ semicolon_as_comma: fn(state: ^State) -> Bool {
     true
 }
 
-expect: fn(state: ^State, kind: Int, context: String) -> lexer.Token {
+priv expect_slow: fn(state: ^State, kind: Int, context: String) -> lexer.Token {
     if current_kind(^state) == kind { return bump(^state) }
     span: current2(^state).span
     if kind == lexer.TOKEN_COMMA && semicolon_as_comma(^state) {
@@ -1329,6 +1493,25 @@ expect: fn(state: ^State, kind: Int, context: String) -> lexer.Token {
     }
     report_expected(^state, context)
     synthetic_token(kind, span)
+}
+
+#Inline(Always)
+expect: fn(state: ^State, kind: Int, context: String) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    tok: state.tokens[pos]
+                    if tok.kind == kind && kind != lexer.TOKEN_SEMI && kind != lexer.TOKEN_IDENT && kind != lexer.TOKEN_EOF && kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                        state.position = pos + 1
+                        return tok
+                    }
+                }
+            }
+        }
+    }
+    expect_slow(^state, kind, context)
 }
 
 // The generic parse error at the current token, naming what belongs there.
@@ -1344,7 +1527,7 @@ report_expected: fn(state: ^State, context: String) {
     )
 }
 
-expect_name: fn(state: ^State, context: String) -> lexer.Token {
+priv expect_name_slow: fn(state: ^State, context: String) -> lexer.Token {
     if current_kind(^state) == lexer.TOKEN_IDENT { return bump(^state) }
     token: current2(^state)
     // `in` is the source-loop keyword, never a name.
@@ -1363,13 +1546,33 @@ expect_name: fn(state: ^State, context: String) -> lexer.Token {
     synthetic_token(lexer.TOKEN_IDENT, token.span)
 }
 
+#Inline(Always)
+expect_name: fn(state: ^State, context: String) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    tok: state.tokens[pos]
+                    if tok.kind == lexer.TOKEN_IDENT && !state.has_paste {
+                        state.position = pos + 1
+                        return tok
+                    }
+                }
+            }
+        }
+    }
+    expect_name_slow(^state, context)
+}
+
 // Callables, arms and lambdas share one arrow, `->`.
+#Inline(Always)
 at_unified_arrow: fn(state: ^State) -> Bool {
     kind: current_kind(^state)
     kind == lexer.TOKEN_UNIFIED_ARROW
 }
 
-expect_unified_arrow: fn(state: ^State, context: String) -> lexer.Token {
+priv expect_unified_arrow_slow: fn(state: ^State, context: String) -> lexer.Token {
     token: current2(^state)
     if !at_unified_arrow(^state) {
         found: describe_token(state, token)
@@ -1380,6 +1583,26 @@ expect_unified_arrow: fn(state: ^State, context: String) -> lexer.Token {
     token
 }
 
+#Inline(Always)
+expect_unified_arrow: fn(state: ^State, context: String) -> lexer.Token {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    tok: state.tokens[pos]
+                    if tok.kind == lexer.TOKEN_UNIFIED_ARROW {
+                        state.position = pos + 1
+                        return tok
+                    }
+                }
+            }
+        }
+    }
+    expect_unified_arrow_slow(^state, context)
+}
+
+#Inline(Always)
 is_closer: fn(kind: Int) -> Bool {
     kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE
 }
@@ -1499,7 +1722,30 @@ line_indent_width: fn(state: State, line_start: Int) -> Int {
     end - line_start
 }
 
-skip_semicolons: fn(state: ^State) {
+priv skip_semicolons_slow: fn(state: ^State) {
+    if !state.pending_type_gt {
+        ^pos: state.position
+        len: state.tokens.len()
+        loop pos >= 0 && pos < len {
+            token: state.tokens[pos]
+            kind: token.kind
+            if kind == lexer.TOKEN_SEMI {
+                if token.span.start < token.span.end {
+                    state.position = pos
+                    report_explicit_semicolon(^state, token.span, false)
+                }
+                pos += 1
+                skip
+            }
+            if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT {
+                pos += 1
+                skip
+            }
+            break
+        }
+        state.position = pos
+        return
+    }
     loop current_kind(^state) == lexer.TOKEN_SEMI {
         // current_kind has already consumed trivia and ruled out a split GT.
         span: state.tokens[state.position].span
@@ -1508,7 +1754,25 @@ skip_semicolons: fn(state: ^State) {
     }
 }
 
-skip_synthetic_semicolons: fn(state: ^State) {
+#Inline(Always)
+skip_semicolons: fn(state: ^State) {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    kind: state.tokens[pos].kind
+                    if kind != lexer.TOKEN_SEMI && kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                        return
+                    }
+                }
+            }
+        }
+    }
+    skip_semicolons_slow(^state)
+}
+
+priv skip_synthetic_semicolons_slow: fn(state: ^State) {
     loop current_kind(^state) == lexer.TOKEN_SEMI {
         span: state.tokens[state.position].span
         if span.start != span.end { break }
@@ -1516,14 +1780,44 @@ skip_synthetic_semicolons: fn(state: ^State) {
     }
 }
 
+#Inline(Always)
+skip_synthetic_semicolons: fn(state: ^State) {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            #Raw("0 <= pos < state.tokens.len()") {
+                #Unchecked(bounds) {
+                    kind: state.tokens[pos].kind
+                    if kind != lexer.TOKEN_SEMI && kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
+                        return
+                    }
+                }
+            }
+        }
+    }
+    skip_synthetic_semicolons_slow(^state)
+}
+
+priv error_since_slow: fn(state: State, mark: Int) -> Bool {
+    loop index in mark..<state.diagnostics.len() {
+        if state.diagnostics[index].severity == 1 && state.diagnostics[index].code != "E0450" && state.diagnostics[index].code != "E0448" { return true }
+    }
+    false
+}
+
 // Did a parse since diagnostic index `mark` report an error (not a lint)?
 // A retired `->` body (E0450) and a `;` after one (E0448) are refused, but
 // the parse read them whole, so they leave a speculative parse standing:
 // the refusal and its fix stay with the form they name.
+#Inline(Always)
 error_since: fn(state: State, mark: Int) -> Bool {
+    if mark >= state.diagnostics.len() { return false }
+    error_since_slow(state, mark)
+}
+
+priv syntax_error_since_slow: fn(state: State, mark: Int) -> Bool {
     loop index in mark..<state.diagnostics.len() {
-        code: state.diagnostics[index].code
-        if state.diagnostics[index].severity == 1 && code != "E0450" && code != "E0448" { return true }
+        if state.diagnostics[index].severity == 1 && state.diagnostics[index].code != "E0391" && state.diagnostics[index].code != "E0450" && state.diagnostics[index].code != "E0448" { return true }
     }
     false
 }
@@ -1533,23 +1827,27 @@ error_since: fn(state: State, mark: Int) -> Bool {
 // holds one stays a record instead of falling back to a DSL body; a retired
 // `->` body (E0450) and a `;` after one (E0448) were read whole, so a typed
 // head's loop that has one keeps its refusal and its fix.
+#Inline(Always)
 syntax_error_since: fn(state: State, mark: Int) -> Bool {
-    loop index in mark..<state.diagnostics.len() {
-        code: state.diagnostics[index].code
-        if state.diagnostics[index].severity == 1 && code != "E0391" && code != "E0450" && code != "E0448" { return true }
-    }
-    false
+    if mark >= state.diagnostics.len() { return false }
+    syntax_error_since_slow(state, mark)
 }
 
 // True when a line ends between token indexes `start` and `end` (the lexer's
 // zero-width terminator marks every authored line break; an authored `;`
 // means one but is not one).
 authored_line_break: fn(state: State, start: Int, end: Int) -> Bool {
-    loop index in start..<end {
-        if index >= 0 && index < state.tokens.len() {
-            token: state.tokens[index]
-            if token.kind == lexer.TOKEN_SEMI && token.span.start == token.span.end && !tokens.token_is_authored_semicolon(token) {
-                return true
+    tlen: state.tokens.len()
+    lo: if start < 0 { 0 } else { start }
+    hi: if end > tlen { tlen } else { end }
+    if lo >= hi { return false }
+    #Raw("0 <= lo <= index < hi <= state.tokens.len()") {
+        #Unchecked(bounds) {
+            loop index in lo..<hi {
+                token: state.tokens[index]
+                if token.kind == lexer.TOKEN_SEMI && token.span.start == token.span.end && !tokens.token_is_authored_semicolon(token) {
+                    return true
+                }
             }
         }
     }
@@ -1587,20 +1885,29 @@ prefer_arm_table: fn(state: ^State, span: foundation.Span, parts: [BranchPart], 
     })
 }
 
+#Inline(Always)
 is_space_byte: fn(byte: Int) -> Bool {
     byte == 32 || byte == 9 || byte == 10 || byte == 13
 }
 
+#Inline(Always)
 source_end_offset: fn(state: State) -> Int {
     if state.sources.len() == 0 { return 0 }
     state.source_offset + state.sources[0].len()
 }
 
+#Inline(Always)
 source_byte: fn(state: State, offset: Int) -> Int {
     if state.sources.len() == 0 { return -1 }
     local: offset - state.source_offset
     if local < 0 || local >= state.sources[0].len() { return -1 }
-    Int{state.sources[0][local]}
+    ^out: -1
+    #Raw("state.sources.len() > 0 and 0 <= local < state.sources[0].len()") {
+        #Unchecked(bounds) {
+            out = Int{state.sources[0][local]}
+        }
+    }
+    out
 }
 
 source_slice: fn(state: State, start: Int, end: Int) -> String {
@@ -1608,7 +1915,18 @@ source_slice: fn(state: State, start: Int, end: Int) -> String {
     lo: start - state.source_offset
     hi: end - state.source_offset
     if lo < 0 || hi < lo || hi > state.sources[0].len() { return "" }
-    String.from_bytes(state.sources[0].slice(lo, hi)) !! panic("parser_source_slice: a span of UTF-8 source is UTF-8")
+    String.from_bytes(state.sources[0][lo..<hi]) !! panic("parser_source_slice: a span of UTF-8 source is UTF-8")
+}
+
+priv source_has_newline: fn(state: State, start: Int, end: Int) -> Bool {
+    if state.sources.len() == 0 { return false }
+    lo: start - state.source_offset
+    hi: end - state.source_offset
+    if lo < 0 || hi <= lo || hi > state.sources[0].len() { return false }
+    loop idx in lo..<hi {
+        if state.sources[0][idx] == (U8{10}) { return true }
+    }
+    false
 }
 
 // E0641: the `else` arm of a dispatch table that opens after `open_end` (just
@@ -1617,13 +1935,13 @@ source_slice: fn(state: State, start: Int, end: Int) -> String {
 else_arm_span: fn(state: State, table: foundation.Span, open_end: Int, last_arm_end: Int, else_start: Int, arm_end: Int) -> items.ElseArmSpan {
     arm: foundation.Span{start: else_start, end: arm_end}
     delete: foundation.Span{start: last_arm_end, end: arm_end}
-    if source_slice(state, last_arm_end, else_start).contains("\n") {
+    if source_has_newline(state, last_arm_end, else_start) {
         return items.ElseArmSpan{table: table, arm: arm, delete: delete, one_line: false, layout: None}
     }
     limit: source_end_offset(state)
     ^close: arm_end
     loop close < limit && is_space_byte(source_byte(state, close)) { close += 1 }
-    if close >= limit || source_byte(state, close) != 125 || source_slice(state, open_end, else_start).contains("\n") {
+    if close >= limit || source_byte(state, close) != 125 || source_has_newline(state, open_end, else_start) {
         return items.ElseArmSpan{table: table, arm: arm, delete: delete, one_line: true, layout: None}
     }
     ^line_start: open_end
@@ -1650,28 +1968,33 @@ else_arm_span: fn(state: State, table: foundation.Span, open_end: Int, last_arm_
 is_keyword_token: fn(state: State, token: lexer.Token) -> Bool {
     if token.kind == lexer.TOKEN_IDENT || state.tables.len() == 0 { return false }
     id: names_mod.name_index(tokens.token_local_name(state.tables[0], token.text))
-    if id <= 0 { return false }
-    names: state.tables[0].names
-    start: names_mod.name_start(names, id)
-    end: names.ends[id]
+    if id <= 0 || id >= state.tables[0].names.ends.len() { return false }
+    start: state.tables[0].names.ends[id - 1]
+    end: state.tables[0].names.ends[id]
     if start >= end { return false }
-    first: Int{names.bytes[start]}
+    first: Int{state.tables[0].names.bytes[start]}
     if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
     loop index in start..<end {
-        if !is_identifier_byte(Int{names.bytes[index]}) { return false }
+        if !is_identifier_byte(Int{state.tables[0].names.bytes[index]}) { return false }
     }
     true
 }
 
 // End of the token before the cursor, trivia and line terminators included.
+#Inline(Always)
 prev_token_end: fn(state: State) -> Int {
-    if state.position <= 0 || state.position > state.tokens.len() { return 0 }
-    state.tokens[state.position - 1].span.end
+    pos: state.position
+    if pos <= 0 || pos > state.tokens.len() { return 0 }
+    ^out: 0
+    #Raw("0 <= pos - 1 < state.tokens.len()") {
+        #Unchecked(bounds) {
+            out = state.tokens[pos - 1].span.end
+        }
+    }
+    out
 }
 
-// Undo a speculative parse: restore the cursor and drop every diagnostic,
-// block span, `else` arm and statement rule it recorded.
-rewind: fn(state: ^State, position: Int, diagnostics: Int, blocks: Int, else_arms: Int) {
+priv rewind_slow: fn(state: ^State, position: Int, diagnostics: Int, blocks: Int, else_arms: Int) {
     state.position = position
     loop state.diagnostics.len() > diagnostics { ^_: state.diagnostics.pop() }
     loop state.block_spans.len() > blocks { ^_: state.block_spans.pop() }
@@ -1686,6 +2009,17 @@ rewind: fn(state: ^State, position: Int, diagnostics: Int, blocks: Int, else_arm
             ^_: state.statement_rules.pop()
         }
     }
+}
+
+// Undo a speculative parse: restore the cursor and drop every diagnostic,
+// block span, `else` arm and statement rule it recorded.
+#Inline(Always)
+rewind: fn(state: ^State, position: Int, diagnostics: Int, blocks: Int, else_arms: Int) {
+    if state.diagnostics.len() == diagnostics && state.block_spans.len() == blocks && state.else_arms.len() == else_arms && state.abort_mark <= diagnostics && state.statement_rules.len() == 0 {
+        state.position = position
+        return
+    }
+    rewind_slow(^state, position, diagnostics, blocks, else_arms)
 }
 
 recover_statement: fn(state: ^State) {

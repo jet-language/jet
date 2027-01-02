@@ -41,6 +41,8 @@ EdgeKind: enum {
     IfFalse,
 }
 
+GEN_LIMIT: 1 << 50
+
 value3: fn(s: ^shared3.Ssa, slot: Int, kind: Kind, at: Int) -> Int {
     id: s.val_slot.len()
     s.val_slot.push(slot)
@@ -50,15 +52,31 @@ value3: fn(s: ^shared3.Ssa, slot: Int, kind: Kind, at: Int) -> Int {
     id
 }
 
-undef: fn(s: ^shared3.Ssa, slot: Int) -> Int {
-    if s.undef[slot] < 0 { s.undef[slot] = value3(^s, slot, .Undef, -1) }
-    s.undef[slot]
+undef: fn(s: ^shared3.Ssa, slot: Int, cur_base: Int) -> Int {
+    raw: s.undef[slot]
+    if raw >= cur_base { return raw - cur_base }
+    id: s.val_slot.len()
+    s.val_slot.push(slot)
+    s.val_kind.push(.Undef)
+    s.val_at.push(-1)
+    s.repl.push(id)
+    s.undef[slot] = cur_base + id
+    id
 }
 
-// The value `slot` holds now (its Undef value before any write).
-read3: fn(s: ^shared3.Ssa, current: [Int], slot: Int) -> Int {
-    if current[slot] >= 0 { return current[slot] }
-    undef(^s, slot)
+priv ssa_new_join: fn(s: ^shared3.Ssa, at: Int) -> Int {
+    join: s.join_opener.len()
+    s.join_opener.push(at)
+    s.tmp_js_head.push(-1)
+    s.tmp_js_tail.push(-1)
+    s.tmp_js_len.push(0)
+    if join >= s.join_edges.len() {
+        s.join_edges.push([Int]{})
+        s.join_phis.push([Int]{})
+    }
+    s.join_block.push(-1)
+    s.join_of[at] = join
+    join
 }
 
 block2: fn(s: ^shared3.Ssa, pred: Int) -> Int {
@@ -69,7 +87,7 @@ block2: fn(s: ^shared3.Ssa, pred: Int) -> Int {
 
 // An edge from `from` into join `join`, carrying the current value of each
 // slot the join merges.
-edge2: fn(s: ^shared3.Ssa, join: Int, kind: EdgeKind, at: Int, from: Int, current: [Int]) {
+edge2: fn(s: ^shared3.Ssa, join: Int, kind: EdgeKind, at: Int, from: Int, cur_base: Int) {
     id: s.edge_kind.len()
     s.edge_kind.push(kind.copy())
     s.edge_at.push(at)
@@ -77,65 +95,125 @@ edge2: fn(s: ^shared3.Ssa, join: Int, kind: EdgeKind, at: Int, from: Int, curren
     s.edge_join.push(join)
     s.edge_start.push(s.edge_vals.len())
     s.edge_pos.push(s.join_edges[join].len())
-    loop k in 0..<s.join_slots[join].len() {
-        slot: s.join_slots[join][k]
-        value: read3(^s, current, slot)
-        s.edge_vals.push(value)
+    n: s.tmp_js_len[join]
+    if n > 0 {
+        lo: s.tmp_flat_start[join]
+        s.edge_vals.try_reserve(n) !! ()
+        loop p in lo..<(lo + n) {
+            slot: s.tmp_flat_slots[p]
+            raw: s.tmp_current[slot]
+            val: if raw >= cur_base { raw - cur_base } else { undef(^s, slot, cur_base) }
+            s.edge_vals.push(val)
+        }
     }
     s.join_edges[join].push(id)
 }
 
 // The phis of join `join` at its block; each merged slot now holds its phi.
-phis2: fn(s: ^shared3.Ssa, join: Int, current: ^[Int]) {
-    loop k in 0..<s.join_slots[join].len() {
-        slot: s.join_slots[join][k]
-        phi: s.phi_join.len()
-        value: value3(^s, slot, .Phi, phi)
+phis2: fn(s: ^shared3.Ssa, join: Int, cur_base: Int) {
+    n: s.tmp_js_len[join]
+    if n == 0 { return }
+    lo: s.tmp_flat_start[join]
+    s.val_slot.try_reserve(n) !! ()
+    s.val_kind.try_reserve(n) !! ()
+    s.val_at.try_reserve(n) !! ()
+    s.repl.try_reserve(n) !! ()
+    s.phi_join.try_reserve(n) !! ()
+    s.phi_index.try_reserve(n) !! ()
+    s.phi_val.try_reserve(n) !! ()
+    s.join_phis[join].try_reserve(n) !! ()
+    ^phi: s.phi_join.len()
+    ^val: s.val_slot.len()
+    loop k in 0..<n {
+        slot: s.tmp_flat_slots[lo + k]
+        s.val_slot.push(slot)
+        s.val_kind.push(.Phi)
+        s.val_at.push(phi)
+        s.repl.push(val)
         s.phi_join.push(join)
         s.phi_index.push(k)
-        s.phi_val.push(value)
-        s.join_phis[join].push(value)
-        current[slot] = value
+        s.phi_val.push(val)
+        s.join_phis[join].push(val)
+        s.tmp_current[slot] = cur_base + val
+        phi += 1
+        val += 1
     }
+}
+
+// Flattens each join's linked list of merged slots into one contiguous CSR
+// slice so `edge2`, `phis2`, and If/Else save/restore scan sequentially.
+priv ssa_flatten_joins: fn(s: ^shared3.Ssa) {
+    jcount: s.join_opener.len()
+    total: s.tmp_js_slot.len()
+    s.tmp_flat_start.clear()
+    s.tmp_flat_slots.clear()
+    s.tmp_flat_start.try_reserve(jcount + 1) !! ()
+    s.tmp_flat_slots.try_reserve(total) !! ()
+    loop j in 0..<jcount {
+        s.tmp_flat_start.push(s.tmp_flat_slots.len())
+        ^cur: s.tmp_js_head[j]
+        loop cur >= 0 {
+            s.tmp_flat_slots.push(s.tmp_js_slot[cur])
+            cur = s.tmp_js_next[cur]
+        }
+    }
+    s.tmp_flat_start.push(s.tmp_flat_slots.len())
 }
 
 // The slots each construct writes that need a phi at its join, in
 // first-write order: those some straight-line run reads before it writes
-// them (ir_ssa_exposed). `depth[slot]` is the depth of the innermost open
+// them (ir_ssa_exposed). `tmp_depth[slot]` is the depth of the innermost open
 // construct known to write it: a construct that writes a slot makes every
 // enclosing open one write it too.
-written2: fn(s: ^shared3.Ssa, f: shared3.Function) {
-    exposed: exposed2(f)
-    ^depth: [Int]{}
-    loop _ in 0..<f.slot_type.len() { depth.push(0) }
-    ^open: [Int]{}
-    loop at in 0..<f.op.len() {
-        op: f.op[at]
-        if op == .Block || op == .Loop || op == .If {
-            join: s.join_opener.len()
-            s.join_opener.push(at)
-            s.join_slots.push([Int]{})
-            s.join_phis.push([Int]{})
-            s.join_edges.push([Int]{})
-            s.join_block.push(-1)
-            s.join_of[at] = join
-            open.push(join)
-            skip
-        }
-        if op == .End {
-            join: shared3.construct_closed(^open)
-            outer: open.len()
-            loop slot in s.join_slots[join] {
-                if depth[slot] > outer { depth[slot] = outer }
+written_into: fn(s: ^shared3.Ssa, f: shared3.Function, exp_gen: Int, until_base: Int) {
+    slots: f.slot_type.len()
+    op_count: f.op.len()
+    s.tmp_open.clear()
+    loop at in 0..<op_count {
+        written: f.dst[at]
+        if written >= 0 {
+            level: s.tmp_open.len()
+            if level > 0 && written < slots && s.tmp_exposed_gen[written] == exp_gen && s.tmp_until[written] == until_base && s.tmp_depth[written] < level {
+                loop k in s.tmp_depth[written]..<level {
+                    j: s.tmp_open[k]
+                    idx: s.tmp_js_slot.len()
+                    s.tmp_js_slot.push(written)
+                    s.tmp_js_next.push(-1)
+                    t: s.tmp_js_tail[j]
+                    if t < 0 { s.tmp_js_head[j] = idx } else { s.tmp_js_next[t] = idx }
+                    s.tmp_js_tail[j] = idx
+                    s.tmp_js_len[j] = s.tmp_js_len[j] + 1
+                }
+                s.tmp_depth[written] = level
             }
             skip
         }
-        written: shared3.x64_write(f, at)
-        if written < 0 || written >= depth.len() || !exposed[written] { skip }
-        level: open.len()
-        if depth[written] >= level { skip }
-        loop k in depth[written]..<level { s.join_slots[open[k]].push(written) }
-        depth[written] = level
+        op: f.op[at]
+        if op == .Block || op == .Loop || op == .If {
+            join: ssa_new_join(^s, at)
+            s.tmp_open.push(join)
+            skip
+        }
+        if op == .End {
+            join: shared3.construct_closed(^s.tmp_open)
+            outer: s.tmp_open.len()
+            ^cur: s.tmp_js_head[join]
+            loop cur >= 0 {
+                slot: s.tmp_js_slot[cur]
+                if s.tmp_depth[slot] > outer { s.tmp_depth[slot] = outer }
+                cur = s.tmp_js_next[cur]
+            }
+        }
+    }
+    loop s.tmp_open.len() > 0 {
+        join: shared3.construct_closed(^s.tmp_open)
+        outer: s.tmp_open.len()
+        ^cur: s.tmp_js_head[join]
+        loop cur >= 0 {
+            slot: s.tmp_js_slot[cur]
+            if s.tmp_depth[slot] > outer { s.tmp_depth[slot] = outer }
+            cur = s.tmp_js_next[cur]
+        }
     }
 }
 
@@ -144,62 +222,269 @@ written2: fn(s: ^shared3.Ssa, f: shared3.Function) {
 // dominates them all: branches only leave constructs or restart a loop,
 // never enter an arm past its write. In particular, reading a temporary
 // on many nested cleanup edges need not put it on every loop back edge.
-// `until` is the exclusive arm end, -1 before the first access, 0 once
-// a read precedes the write, escapes its arm, or a second write occurs.
-exposed2: fn(f: shared3.Function) -> [Bool] {
-    ^exposed: [Bool]{}
-    ^wrote: [Int]{}
-    ^until: [Int]{}
-    ^ends: [Int]{f.op.len()}
-    exposed.try_reserve(f.slot_type.len()) !! ()
-    wrote.try_reserve(f.slot_type.len()) !! ()
-    until.try_reserve(f.slot_type.len()) !! ()
-    loop _ in 0..<f.slot_type.len() {
-        exposed.push(false)
-        wrote.push(-1)
-        until.push(-1)
+// Generation-stamped `tmp_wrote`, `tmp_until` (`until_base + ends_top` for
+// a single dominating write, `until_base` once invalidated), and
+// `tmp_exposed_gen` reset in O(1) across rebuilds with zero dirty lists.
+// Returns whether any slot is exposed across runs.
+exposed_into: fn(s: ^shared3.Ssa, f: shared3.Function, gen: Int, base: Int) -> Bool {
+    slots: f.slot_type.len()
+    op_count: f.op.len()
+    s.tmp_ends.clear()
+    ^ends_val: if op_count > 0 { base + op_count } else { base }
+    s.tmp_ends.push(ends_val)
+    ^run: s.tmp_run_base
+    ^any_exposed: false
+    pcount: if f.param_count < slots { f.param_count } else { slots }
+    loop p in 0..<pcount {
+        s.tmp_wrote[p] = run
+        s.tmp_until[p] = ends_val
     }
-    ^reads: [Int]{}
-    ^run: 0
-    loop at in 0..<f.op.len() {
-        shared3.x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= wrote.len() || wrote[slot] == run { skip }
-            exposed[slot] = true
-            if at >= until[slot] { until[slot] = 0 }
-        }
+    loop at in 0..<op_count {
         if f.op[at] == {
+            .Nop -> {}
             .Block | .Loop -> {
-                ends.push(f.a[at])
+                e: f.a[at]
+                ends_val = if e > 0 { base + e } else { base }
+                s.tmp_ends.push(ends_val)
                 run += 1
             }
             .If -> {
-                ends.push(if f.b[at] >= 0 { f.b[at] } else { f.c[at] })
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base + at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                e: if f.b[at] >= 0 { f.b[at] } else { f.c[at] }
+                ends_val = if e > 0 { base + e } else { base }
+                s.tmp_ends.push(ends_val)
                 run += 1
             }
             .Else -> {
-                top: ends.len() - 1
-                ends[top] = f.a[at]
+                e: f.a[at]
+                ends_val = if e > 0 { base + e } else { base }
+                s.tmp_ends[s.tmp_ends.len() - 1] = ends_val
                 run += 1
             }
             .End -> {
-                ^_: ends.pop()
+                ^_: s.tmp_ends.pop()
+                ends_val = s.tmp_ends[s.tmp_ends.len() - 1]
                 run += 1
             }
-            .Br | .BrIf | .Return | .Unreachable -> run += 1
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> {
-                written: shared3.x64_write(f, at)
-                if written >= 0 && written < wrote.len() {
-                    until[written] = if until[written] < 0 { ends[ends.len() - 1] } else { 0 }
-                    wrote[written] = run
+            .Br | .Unreachable -> run += 1
+            .BrIf | .Return -> {
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base + at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                run += 1
+            }
+            .Drop | .Close -> {
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base + at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+            }
+            .Store | .StreamStore -> {
+                base_at: base + at
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base_at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                c: f.c[at]
+                if c >= 0 && c < slots && s.tmp_wrote[c] != run {
+                    s.tmp_exposed_gen[c] = gen
+                    if s.tmp_until[c] <= base_at {
+                        s.tmp_until[c] = base
+                        any_exposed = true
+                    }
+                }
+            }
+            .CopyBytes -> {
+                base_at: base + at
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base_at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                b: f.b[at]
+                if b >= 0 && b < slots && s.tmp_wrote[b] != run {
+                    s.tmp_exposed_gen[b] = gen
+                    if s.tmp_until[b] <= base_at {
+                        s.tmp_until[b] = base
+                        any_exposed = true
+                    }
+                }
+            }
+            .DropList -> {
+                first: f.b[at]
+                base_at: base + at
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < slots && s.tmp_wrote[slot] != run {
+                        s.tmp_exposed_gen[slot] = gen
+                        if s.tmp_until[slot] <= base_at {
+                            s.tmp_until[slot] = base
+                            any_exposed = true
+                        }
+                    }
+                }
+            }
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    s.tmp_wrote[written] = run
+                    if s.tmp_until[written] < base {
+                        s.tmp_until[written] = ends_val
+                    } else {
+                        s.tmp_until[written] = base
+                        if s.tmp_exposed_gen[written] == gen { any_exposed = true }
+                    }
+                }
+            }
+            .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base + at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    s.tmp_wrote[written] = run
+                    if s.tmp_until[written] < base {
+                        s.tmp_until[written] = ends_val
+                    } else {
+                        s.tmp_until[written] = base
+                        if s.tmp_exposed_gen[written] == gen { any_exposed = true }
+                    }
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                base_at: base + at
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base_at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                b: f.b[at]
+                if b >= 0 && b < slots && s.tmp_wrote[b] != run {
+                    s.tmp_exposed_gen[b] = gen
+                    if s.tmp_until[b] <= base_at {
+                        s.tmp_until[b] = base
+                        any_exposed = true
+                    }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    s.tmp_wrote[written] = run
+                    if s.tmp_until[written] < base {
+                        s.tmp_until[written] = ends_val
+                    } else {
+                        s.tmp_until[written] = base
+                        if s.tmp_exposed_gen[written] == gen { any_exposed = true }
+                    }
+                }
+            }
+            .Call | .CallRuntime -> {
+                first: f.b[at]
+                base_at: base + at
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < slots && s.tmp_wrote[slot] != run {
+                        s.tmp_exposed_gen[slot] = gen
+                        if s.tmp_until[slot] <= base_at {
+                            s.tmp_until[slot] = base
+                            any_exposed = true
+                        }
+                    }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    s.tmp_wrote[written] = run
+                    if s.tmp_until[written] < base {
+                        s.tmp_until[written] = ends_val
+                    } else {
+                        s.tmp_until[written] = base
+                        if s.tmp_exposed_gen[written] == gen { any_exposed = true }
+                    }
+                }
+            }
+            .CallIndirect -> {
+                base_at: base + at
+                a: f.a[at]
+                if a >= 0 && a < slots && s.tmp_wrote[a] != run {
+                    s.tmp_exposed_gen[a] = gen
+                    if s.tmp_until[a] <= base_at {
+                        s.tmp_until[a] = base
+                        any_exposed = true
+                    }
+                }
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < slots && s.tmp_wrote[slot] != run {
+                        s.tmp_exposed_gen[slot] = gen
+                        if s.tmp_until[slot] <= base_at {
+                            s.tmp_until[slot] = base
+                            any_exposed = true
+                        }
+                    }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < slots {
+                    s.tmp_wrote[written] = run
+                    if s.tmp_until[written] < base {
+                        s.tmp_until[written] = ends_val
+                    } else {
+                        s.tmp_until[written] = base
+                        if s.tmp_exposed_gen[written] == gen { any_exposed = true }
+                    }
                 }
             }
         }
     }
-    loop (slot, boundary) in until {
-        if boundary > 0 { exposed[slot] = false }
+    s.tmp_run_base = run + 1
+    s.tmp_until_base = base + op_count + 2
+    any_exposed
+}
+
+priv ssa_grow_neg1: fn(list: ^[Int], n: Int) {
+    prev: list.len()
+    if prev < n {
+        list.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { list.push(-1) }
     }
-    exposed
+}
+
+priv ssa_grow_zero: fn(list: ^[Int], n: Int) {
+    prev: list.len()
+    if prev < n {
+        list.try_reserve(n - prev) !! ()
+        loop _ in prev..<n { list.push(0) }
+    }
 }
 
 // A form belongs to one worker. No value, edge or join survives a rebuild.
@@ -209,23 +494,38 @@ priv ssa_reset: fn(f: shared3.Function, s: ^shared3.Ssa) {
     s.val_kind.clear()
     s.val_at.clear()
     s.repl.clear()
-    s.undef.clear()
-    s.def.clear()
-    s.use_a.clear()
-    s.use_b.clear()
-    s.use_c.clear()
-    s.block.clear()
-    s.use_args.clear()
     s.preds.clear()
     s.idom.clear()
     s.pre.clear()
     s.post.clear()
-    s.join_of.clear()
+    prev_joins: s.join_opener.len()
+    loop j in 0..<prev_joins {
+        if s.join_edges[j].len() > 128 {
+            s.join_edges[j] = [Int]{}
+        } else if !s.join_edges[j].is_empty() {
+            s.join_edges[j].clear()
+        }
+        if s.join_phis[j].len() > 256 {
+            s.join_phis[j] = [Int]{}
+        } else if !s.join_phis[j].is_empty() {
+            s.join_phis[j].clear()
+        }
+    }
+    if s.join_edges.len() > 1024 && prev_joins > 1024 {
+        loop s.join_edges.len() > 1024 {
+            ^_: s.join_edges.pop()
+            ^_: s.join_phis.pop()
+        }
+    }
     s.join_opener.clear()
-    s.join_slots.clear()
-    s.join_phis.clear()
-    s.join_edges.clear()
     s.join_block.clear()
+    s.tmp_js_head.clear()
+    s.tmp_js_tail.clear()
+    s.tmp_js_len.clear()
+    s.tmp_js_slot.clear()
+    s.tmp_js_next.clear()
+    s.tmp_flat_start.clear()
+    s.tmp_flat_slots.clear()
     s.edge_kind.clear()
     s.edge_at.clear()
     s.edge_block.clear()
@@ -236,95 +536,232 @@ priv ssa_reset: fn(f: shared3.Function, s: ^shared3.Ssa) {
     s.phi_join.clear()
     s.phi_index.clear()
     s.phi_val.clear()
-    // Allocate the fixed-size columns once. Most slots have one value;
-    // additional writes and phis can still grow the value columns.
+    if s.tmp_cur_base > GEN_LIMIT {
+        loop i in 0..<s.tmp_current.len() { s.tmp_current[i] = 0 }
+        loop i in 0..<s.undef.len() { s.undef[i] = 0 }
+        s.tmp_cur_base = 1
+    }
     count: f.op.len()
     slots: f.slot_type.len()
-    s.def.try_reserve(count) !! ()
-    s.use_a.try_reserve(count) !! ()
-    s.use_b.try_reserve(count) !! ()
-    s.use_c.try_reserve(count) !! ()
-    s.block.try_reserve(count) !! ()
-    s.join_of.try_reserve(count) !! ()
-    s.use_args.try_reserve(f.args.len()) !! ()
-    s.undef.try_reserve(slots) !! ()
-    s.val_slot.try_reserve(slots) !! ()
-    s.val_kind.try_reserve(slots) !! ()
-    s.val_at.try_reserve(slots) !! ()
-    s.repl.try_reserve(slots) !! ()
-    loop _ in 0..<f.slot_type.len() { s.undef.push(-1) }
-    loop _ in 0..<f.op.len() {
-        s.def.push(-1)
-        s.use_a.push(-1)
-        s.use_b.push(-1)
-        s.use_c.push(-1)
-        s.block.push(-1)
-        s.join_of.push(-1)
-    }
-    loop _ in 0..<f.args.len() { s.use_args.push(-1) }
-}
-
-// Records the values instruction `at`'s slot operands read.
-reads3: fn(s: ^shared3.Ssa, f: shared3.Function, at: Int, current: [Int]) {
-    op: f.op[at]
-    a: f.a[at]
-    if op == {
-        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
-            s.use_a[at] = read3(^s, current, a)
-        }
-        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
-            s.use_a[at] = read3(^s, current, a)
-            s.use_b[at] = read3(^s, current, f.b[at])
-        }
-        .Store | .StreamStore -> {
-            s.use_a[at] = read3(^s, current, a)
-            s.use_c[at] = read3(^s, current, f.c[at])
-        }
-        .Call | .CallRuntime | .CallIndirect | .DropList -> {
-            if op == .CallIndirect { s.use_a[at] = read3(^s, current, a) }
-            loop index in f.b[at]..<(f.b[at] + f.c[at]) {
-                s.use_args[index] = read3(^s, current, f.args[index])
-            }
-        }
-        .Return -> {
-            if a >= 0 { s.use_a[at] = read3(^s, current, a) }
-        }
-        .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
-    }
+    ssa_grow_zero(^s.undef, slots)
+    ssa_grow_zero(^s.tmp_current, slots)
+    ssa_grow_neg1(^s.def, count)
+    ssa_grow_neg1(^s.use_a, count)
+    ssa_grow_neg1(^s.use_b, count)
+    ssa_grow_neg1(^s.use_c, count)
+    ssa_grow_neg1(^s.block, count)
+    ssa_grow_neg1(^s.use_args, f.args.len())
+    est: f.param_count + count
+    s.val_slot.try_reserve(est) !! ()
+    s.val_kind.try_reserve(est) !! ()
+    s.val_at.try_reserve(est) !! ()
+    s.repl.try_reserve(est) !! ()
 }
 
 // Replaces each phi whose arguments are one value (or itself) by that
 // value, until none is left.
-prune: fn(s: ^shared3.Ssa) {
-    ^changed: true
-    loop changed {
-        changed = false
-        loop phi in 0..<s.phi_val.len() {
-            value: s.phi_val[phi]
-            if s.repl[value] != value { skip }
-            ^same: -1
-            ^trivial: true
-            loop k in 0..<s.join_edges[s.phi_join[phi]].len() {
-                arg: shared3.find2(s, shared3.phi_arg(s, phi, k))
-                if arg == value || arg == same { skip }
+prune: fn(s: ^shared3.Ssa, cur_base: Int) {
+    phi_count: s.phi_val.len()
+    if phi_count == 0 { return }
+    s.tmp_active.clear()
+    ^changed: false
+    ^any_pruned: false
+    ^cur_join: -1
+    ^cur_ecount: 0
+    ^cur_s0: 0
+    ^cur_s1: 0
+    loop phi in 0..<phi_count {
+        val: s.phi_val[phi]
+        if s.repl[val] != val { skip }
+        join: s.phi_join[phi]
+        if join != cur_join {
+            cur_join = join
+            cur_ecount = s.join_edges[join].len()
+            if cur_ecount == 2 {
+                cur_s0 = s.edge_start[s.join_edges[join][0]]
+                cur_s1 = s.edge_start[s.join_edges[join][1]]
+            } else if cur_ecount == 1 {
+                cur_s0 = s.edge_start[s.join_edges[join][0]]
+            }
+        }
+        pidx: s.phi_index[phi]
+        ^same: -1
+        ^trivial: true
+        ^permanent: false
+        if cur_ecount == 2 {
+            ^a0: s.edge_vals[cur_s0 + pidx]
+            ^a1: s.edge_vals[cur_s1 + pidx]
+            if a0 >= 0 {
+                nxt: s.repl[a0]
+                if nxt != a0 {
+                    orig: a0
+                    a0 = nxt
+                    loop a0 >= 0 && s.repl[a0] != a0 { a0 = s.repl[a0] }
+                    s.repl[orig] = a0
+                }
+            }
+            if a1 >= 0 {
+                nxt: s.repl[a1]
+                if nxt != a1 {
+                    orig: a1
+                    a1 = nxt
+                    loop a1 >= 0 && s.repl[a1] != a1 { a1 = s.repl[a1] }
+                    s.repl[orig] = a1
+                }
+            }
+            if a0 == val {
+                same = if a1 == val { -1 } else { a1 }
+            } else if a1 == val || a1 == a0 {
+                same = a0
+            } else {
+                trivial = false
+                if a0 >= 0 && a1 >= 0 && s.val_kind[a0] != .Phi && s.val_kind[a1] != .Phi {
+                    permanent = true
+                }
+            }
+        } else if cur_ecount == 1 {
+            ^a0: s.edge_vals[cur_s0 + pidx]
+            if a0 >= 0 {
+                nxt: s.repl[a0]
+                if nxt != a0 {
+                    orig: a0
+                    a0 = nxt
+                    loop a0 >= 0 && s.repl[a0] != a0 { a0 = s.repl[a0] }
+                    s.repl[orig] = a0
+                }
+            }
+            if a0 != val { same = a0 }
+        } else {
+            loop k in 0..<cur_ecount {
+                ed: s.join_edges[join][k]
+                ^arg: s.edge_vals[s.edge_start[ed] + pidx]
+                if arg >= 0 {
+                    nxt: s.repl[arg]
+                    if nxt != arg {
+                        orig: arg
+                        arg = nxt
+                        loop arg >= 0 && s.repl[arg] != arg { arg = s.repl[arg] }
+                        s.repl[orig] = arg
+                    }
+                }
+                if arg == val || arg == same { skip }
                 if same >= 0 {
                     trivial = false
+                    if arg >= 0 && s.val_kind[same] != .Phi && s.val_kind[arg] != .Phi {
+                        permanent = true
+                    }
                     break
                 }
                 same = arg
             }
-            if !trivial { skip }
-            slot: s.val_slot[value]
-            s.repl[value] = if same >= 0 { same } else { undef(^s, slot) }
+        }
+        if !trivial {
+            if !permanent { s.tmp_active.push(phi) }
+            skip
+        }
+        slot: s.val_slot[val]
+        s.repl[val] = if same >= 0 { same } else { undef(^s, slot, cur_base) }
+        changed = true
+        any_pruned = true
+    }
+    loop changed && s.tmp_active.len() > 0 {
+        changed = false
+        ^kept: 0
+        alen: s.tmp_active.len()
+        cur_join = -1
+        loop idx in 0..<alen {
+            phi: s.tmp_active[idx]
+            val: s.phi_val[phi]
+            if s.repl[val] != val { skip }
+            join: s.phi_join[phi]
+            if join != cur_join {
+                cur_join = join
+                cur_ecount = s.join_edges[join].len()
+                if cur_ecount == 2 {
+                    cur_s0 = s.edge_start[s.join_edges[join][0]]
+                    cur_s1 = s.edge_start[s.join_edges[join][1]]
+                }
+            }
+            pidx: s.phi_index[phi]
+            ^same: -1
+            ^trivial: true
+            ^permanent: false
+            if cur_ecount == 2 {
+                ^a0: s.edge_vals[cur_s0 + pidx]
+                ^a1: s.edge_vals[cur_s1 + pidx]
+                if a0 >= 0 {
+                    nxt: s.repl[a0]
+                    if nxt != a0 {
+                        orig: a0
+                        a0 = nxt
+                        loop a0 >= 0 && s.repl[a0] != a0 { a0 = s.repl[a0] }
+                        s.repl[orig] = a0
+                    }
+                }
+                if a1 >= 0 {
+                    nxt: s.repl[a1]
+                    if nxt != a1 {
+                        orig: a1
+                        a1 = nxt
+                        loop a1 >= 0 && s.repl[a1] != a1 { a1 = s.repl[a1] }
+                        s.repl[orig] = a1
+                    }
+                }
+                if a0 == val {
+                    same = if a1 == val { -1 } else { a1 }
+                } else if a1 == val || a1 == a0 {
+                    same = a0
+                } else {
+                    trivial = false
+                    if a0 >= 0 && a1 >= 0 && s.val_kind[a0] != .Phi && s.val_kind[a1] != .Phi {
+                        permanent = true
+                    }
+                }
+            } else {
+                loop k in 0..<cur_ecount {
+                    ed: s.join_edges[join][k]
+                    ^arg: s.edge_vals[s.edge_start[ed] + pidx]
+                    if arg >= 0 {
+                        nxt: s.repl[arg]
+                        if nxt != arg {
+                            orig: arg
+                            arg = nxt
+                            loop arg >= 0 && s.repl[arg] != arg { arg = s.repl[arg] }
+                            s.repl[orig] = arg
+                        }
+                    }
+                    if arg == val || arg == same { skip }
+                    if same >= 0 {
+                        trivial = false
+                        if arg >= 0 && s.val_kind[same] != .Phi && s.val_kind[arg] != .Phi {
+                            permanent = true
+                        }
+                        break
+                    }
+                    same = arg
+                }
+            }
+            if !trivial {
+                if !permanent {
+                    s.tmp_active[kept] = phi
+                    kept += 1
+                }
+                skip
+            }
+            slot: s.val_slot[val]
+            s.repl[val] = if same >= 0 { same } else { undef(^s, slot, cur_base) }
             changed = true
         }
+        loop s.tmp_active.len() > kept { ^_: s.tmp_active.pop() }
     }
-    loop value in 0..<s.repl.len() {
-        next: s.repl[value]
-        if next != value {
+    if !any_pruned { return }
+    loop phi in 0..<phi_count {
+        val: s.phi_val[phi]
+        next: s.repl[val]
+        if next != val {
             ^root: next
             loop root >= 0 && s.repl[root] != root { root = s.repl[root] }
-            s.repl[value] = root
+            s.repl[val] = root
         }
     }
 }
@@ -334,23 +771,51 @@ prune: fn(s: ^shared3.Ssa) {
 // numbered after its header) and the dominator tree's pre/post numbers.
 dominators: fn(s: ^shared3.Ssa) {
     count: s.preds.len()
-    s.idom.try_reserve(count) !! ()
-    s.pre.try_reserve(count) !! ()
-    s.post.try_reserve(count) !! ()
-    loop _ in 0..<count {
-        s.idom.push(-1)
-        s.pre.push(0)
-        s.post.push(0)
-    }
     if count == 0 {
         return
     }
-    s.idom[0] = 0
-    loop block in 1..<count {
+    if count == 1 {
+        s.idom.push(0)
+        s.pre.push(0)
+        s.post.push(1)
+        return
+    }
+    if count == 2 {
+        p1: s.preds[1]
+        if p1 == 0 {
+            s.idom.push(0)
+            s.idom.push(0)
+            s.pre.push(0)
+            s.pre.push(1)
+            s.post.push(3)
+            s.post.push(2)
+            return
+        }
+    }
+    s.idom.try_reserve(count) !! ()
+    s.pre.try_reserve(count) !! ()
+    s.post.try_reserve(count) !! ()
+    s.idom.push(0)
+    s.pre.push(0)
+    s.post.push(0)
+    loop blk in 1..<count {
+        s.pre.push(0)
+        s.post.push(0)
+        p: s.preds[blk]
+        if p >= 0 {
+            s.idom.push(if p < blk && s.idom[p] >= 0 { p } else { -1 })
+            skip
+        }
+        if p == -1 {
+            s.idom.push(-1)
+            skip
+        }
+        join: -2 - p
+        ecount: s.join_edges[join].len()
         ^dom: -1
-        loop index in 0..<shared3.pred_count(s, block) {
-            pred: shared3.pred2(s, block, index)
-            if pred >= block || s.idom[pred] < 0 { skip }
+        loop index in 0..<ecount {
+            pred: s.edge_block[s.join_edges[join][index]]
+            if pred >= blk || s.idom[pred] < 0 { skip }
             if dom < 0 {
                 dom = pred
                 skip
@@ -363,26 +828,28 @@ dominators: fn(s: ^shared3.Ssa) {
             }
             dom = x
         }
-        s.idom[block] = dom
+        s.idom.push(dom)
     }
     // Thread siblings through post until visited. Prepending in reverse
     // preserves block order without a list allocation per parent. The
     // immediate dominator is the return link, so DFS needs no stack.
-    ^first: ([loop _ in 0..<count { -1 }])
+    // Every reachable entry is drained back to -1 by the DFS below, and
+    // unreachable entries never receive children, so `tmp_first` stays -1.
+    ssa_grow_neg1(^s.tmp_first, count)
     ^node: count
     loop node > 1 {
         node -= 1
         parent: s.idom[node]
         if parent < 0 { skip }
-        s.post[node] = first[parent]
-        first[parent] = node
+        s.post[node] = s.tmp_first[parent]
+        s.tmp_first[parent] = node
     }
     node = 0
     ^clock: 1
     loop {
-        child: first[node]
+        child: s.tmp_first[node]
         if child >= 0 {
-            first[node] = s.post[child]
+            s.tmp_first[node] = s.post[child]
             s.pre[child] = clock
             clock += 1
             node = child
@@ -405,18 +872,6 @@ available2: fn(s: shared3.Ssa, value: Int, block: Int, at: Int) -> Bool {
             if home == block { s.val_at[value] < at } else { home >= 0 && shared3.dominates(s, home, block) }
         }
     }
-}
-
-mark2: fn(s: shared3.Ssa, live: ^[Bool], work: ^[Int], used: Int) {
-    if used < 0 {
-        return
-    }
-    value: shared3.find2(s, used)
-    if live[value] {
-        return
-    }
-    live[value] = true
-    if s.val_kind[value] == .Phi { work.push(value) }
 }
 
 check2: fn(f: shared3.Function, s: shared3.Ssa, errors: ^[String], used: Int, slot: Int, block: Int, at: Int) {
@@ -487,6 +942,68 @@ Ssa: struct {
     // Stop points the ranges dropped from the form that no range waits for
     // (OptRange.jet range_rewrite).
     points_gone: Int,
+    // Reusable generation-stamped scratch columns and flat join-slot arena.
+    tmp_current: [Int]{[Int]{}},
+    tmp_cur_base: Int{1},
+    tmp_exposed_gen: [Int]{[Int]{}},
+    tmp_exp_gen: Int{0},
+    tmp_wrote: [Int]{[Int]{}},
+    tmp_run_base: Int{1},
+    tmp_until: [Int]{[Int]{}},
+    tmp_until_base: Int{1},
+    tmp_depth: [Int]{[Int]{}},
+    tmp_ends: [Int]{[Int]{}},
+    tmp_open: [Int]{[Int]{}},
+    tmp_branch: [Int]{[Int]{}},
+    tmp_saved_start: [Int]{[Int]{}},
+    tmp_saved_vals: [Int]{[Int]{}},
+    tmp_active: [Int]{[Int]{}},
+    tmp_first: [Int]{[Int]{}},
+    tmp_js_head: [Int]{[Int]{}},
+    tmp_js_tail: [Int]{[Int]{}},
+    tmp_js_len: [Int]{[Int]{}},
+    tmp_js_slot: [Int]{[Int]{}},
+    tmp_js_next: [Int]{[Int]{}},
+    tmp_flat_start: [Int]{[Int]{}},
+    tmp_flat_slots: [Int]{[Int]{}},
+    // Reusable OptRange scratch buffers and per-module cached route/stop IDs.
+    rng_flags: [Int]{[Int]{}},
+    rng_lo: [Int]{[Int]{}},
+    rng_hi: [Int]{[Int]{}},
+    rng_cond_holds: [Int]{[Int]{}},
+    rng_up: [Int]{[Int]{}},
+    rng_seed_lo: [Int]{[Int]{}},
+    rng_seed_hi: [Int]{[Int]{}},
+    rng_found_lo: [Int]{[Int]{}},
+    rng_found_hi: [Int]{[Int]{}},
+    rng_from: [Int]{[Int]{}},
+    rng_to: [Int]{[Int]{}},
+    rng_put: [Int]{[Int]{}},
+    rng_cmp_start: [Int]{[Int]{}},
+    rng_cmp_rows: [Int]{[Int]{}},
+    rng_rd_start: [Int]{[Int]{}},
+    rng_rd_rows: [Int]{[Int]{}},
+    rng_loads: [Int]{[Int]{}},
+    rng_load_open: [Bool]{[Bool]{}},
+    rng_stored_bases: [Int]{[Int]{}},
+    rng_stored_offsets: [Int]{[Int]{}},
+    rng_load_bases: [Int]{[Int]{}},
+    rng_load_offsets: [Int]{[Int]{}},
+    rng_load_firsts: [Int]{[Int]{}},
+    rng_names_len: Int{-1},
+    rng_frows_len: Int{-1},
+    rng_rt_resolved: Bool{false},
+    rng_stops_resolved: Bool{false},
+    rng_char_len: Int{-2},
+    rng_string_bytes: Int{-2},
+    rng_to_i64: Int{-2},
+    rng_from_i64: Int{-2},
+    rng_clone: Int{-2},
+    rng_fixed: Int{-2},
+    rng_native: Int{-2},
+    rng_poll: Int{-2},
+    rng_trap: Int{-2},
+    rng_turn: Int{-2},
 }
 
 find2: fn(s: Ssa, value: Int) -> Int {
@@ -560,119 +1077,503 @@ build4: fn(f: Function) -> Ssa {
     s
 }
 
-rebuild: fn(f: Function, s: ^Ssa) {
+rebuild: fn(f: Function, s: ^Ssa, need_dom: Bool{true}) {
     ssa_reset(f, ^s)
-    written2(^s, f)
-    ^current: [Int]{}
-    loop _ in 0..<f.slot_type.len() { current.push(-1) }
-    loop slot in 0..<f.param_count { current[slot] = value3(^s, slot, .Param, slot) }
-    ^block: block2(^s, -1)
+    op_count: f.op.len()
+    slot_count: f.slot_type.len()
+    cur_base: s.tmp_cur_base
+    ^has_ctrl: false
+    loop ci in 0..<op_count {
+        op: f.op[ci]
+        if op == .Block || op == .Loop || op == .If {
+            has_ctrl = true
+            break
+        }
+    }
+    loop slot in 0..<f.param_count {
+        val: s.val_slot.len()
+        s.val_slot.push(slot)
+        s.val_kind.push(.Param)
+        s.val_at.push(slot)
+        s.repl.push(val)
+        s.tmp_current[slot] = cur_base + val
+    }
+    if !has_ctrl {
+        ^_: block2(^s, -1)
+        loop at in 0..<op_count {
+            op: f.op[at]
+            s.block[at] = 0
+            if op == {
+                .Return | .Unreachable -> {
+                    s.def[at] = -1
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    if op == .Return && f.a[at] >= 0 {
+                        a: f.a[at]
+                        raw: s.tmp_current[a]
+                        s.use_a[at] = if raw >= cur_base { raw - cur_base } else { undef(^s, a, cur_base) }
+                    } else {
+                        s.use_a[at] = -1
+                    }
+                    loop k in (at + 1)..<op_count {
+                        s.block[k] = -1
+                        s.def[k] = -1
+                        s.use_a[k] = -1
+                        s.use_b[k] = -1
+                        s.use_c[k] = -1
+                    }
+                    break
+                }
+                .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                    s.use_a[at] = -1
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    written: f.dst[at]
+                    if written >= 0 {
+                        val: s.val_slot.len()
+                        s.val_slot.push(written)
+                        s.val_kind.push(.Def)
+                        s.val_at.push(at)
+                        s.repl.push(val)
+                        s.def[at] = val
+                        s.tmp_current[written] = cur_base + val
+                    } else {
+                        s.def[at] = -1
+                    }
+                }
+                .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                    a: f.a[at]
+                    raw: s.tmp_current[a]
+                    s.use_a[at] = if raw >= cur_base { raw - cur_base } else { undef(^s, a, cur_base) }
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    written: f.dst[at]
+                    if written >= 0 {
+                        val: s.val_slot.len()
+                        s.val_slot.push(written)
+                        s.val_kind.push(.Def)
+                        s.val_at.push(at)
+                        s.repl.push(val)
+                        s.def[at] = val
+                        s.tmp_current[written] = cur_base + val
+                    } else {
+                        s.def[at] = -1
+                    }
+                }
+                .Drop | .Close -> {
+                    a: f.a[at]
+                    raw: s.tmp_current[a]
+                    s.use_a[at] = if raw >= cur_base { raw - cur_base } else { undef(^s, a, cur_base) }
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    s.def[at] = -1
+                }
+                .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                    b: f.b[at]
+                    rawb: s.tmp_current[b]
+                    s.use_b[at] = if rawb >= cur_base { rawb - cur_base } else { undef(^s, b, cur_base) }
+                    s.use_c[at] = -1
+                    written: f.dst[at]
+                    if written >= 0 {
+                        val: s.val_slot.len()
+                        s.val_slot.push(written)
+                        s.val_kind.push(.Def)
+                        s.val_at.push(at)
+                        s.repl.push(val)
+                        s.def[at] = val
+                        s.tmp_current[written] = cur_base + val
+                    } else {
+                        s.def[at] = -1
+                    }
+                }
+                .CopyBytes -> {
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                    b: f.b[at]
+                    rawb: s.tmp_current[b]
+                    s.use_b[at] = if rawb >= cur_base { rawb - cur_base } else { undef(^s, b, cur_base) }
+                    s.use_c[at] = -1
+                    s.def[at] = -1
+                }
+                .Store | .StreamStore -> {
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                    s.use_b[at] = -1
+                    c: f.c[at]
+                    rawc: s.tmp_current[c]
+                    s.use_c[at] = if rawc >= cur_base { rawc - cur_base } else { undef(^s, c, cur_base) }
+                    s.def[at] = -1
+                }
+                .Call | .CallRuntime | .CallIndirect | .DropList -> {
+                    if op == .CallIndirect {
+                        a: f.a[at]
+                        rawa: s.tmp_current[a]
+                        s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                    } else {
+                        s.use_a[at] = -1
+                    }
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    first: f.b[at]
+                    loop index in first..<(first + f.c[at]) {
+                        slot: f.args[index]
+                        raws: s.tmp_current[slot]
+                        s.use_args[index] = if raws >= cur_base { raws - cur_base } else { undef(^s, slot, cur_base) }
+                    }
+                    written: f.dst[at]
+                    if written >= 0 {
+                        val: s.val_slot.len()
+                        s.val_slot.push(written)
+                        s.val_kind.push(.Def)
+                        s.val_at.push(at)
+                        s.repl.push(val)
+                        s.def[at] = val
+                        s.tmp_current[written] = cur_base + val
+                    } else {
+                        s.def[at] = -1
+                    }
+                }
+                .Block | .Loop | .If | .Else | .End | .Br | .BrIf -> {
+                    s.use_a[at] = -1
+                    s.use_b[at] = -1
+                    s.use_c[at] = -1
+                    s.def[at] = -1
+                }
+            }
+        }
+        s.tmp_cur_base = cur_base + s.val_slot.len() + 1
+        s.idom.push(0)
+        s.pre.push(0)
+        s.post.push(1)
+        return
+    }
+    ssa_grow_neg1(^s.join_of, op_count)
+    if s.tmp_exp_gen > GEN_LIMIT {
+        loop i in 0..<s.tmp_exposed_gen.len() { s.tmp_exposed_gen[i] = 0 }
+        s.tmp_exp_gen = 0
+    }
+    if s.tmp_run_base > GEN_LIMIT {
+        loop i in 0..<s.tmp_wrote.len() { s.tmp_wrote[i] = 0 }
+        s.tmp_run_base = 1
+    }
+    if s.tmp_until_base > GEN_LIMIT {
+        loop i in 0..<s.tmp_until.len() { s.tmp_until[i] = 0 }
+        s.tmp_until_base = 1
+    }
+    ssa_grow_zero(^s.tmp_exposed_gen, slot_count)
+    ssa_grow_zero(^s.tmp_wrote, slot_count)
+    ssa_grow_zero(^s.tmp_until, slot_count)
+    ssa_grow_zero(^s.tmp_depth, slot_count)
+    s.tmp_exp_gen += 1
+    exp_gen: s.tmp_exp_gen
+    until_base: s.tmp_until_base
+    any_exposed: exposed_into(^s, f, exp_gen, until_base)
+    if any_exposed { written_into(^s, f, exp_gen, until_base) }
+    has_merged: any_exposed && s.tmp_js_slot.len() > 0
+    if has_merged { ssa_flatten_joins(^s) }
+    ^blk: block2(^s, -1)
     ^live: true
     // Per open construct: its opener, the block an If branches from (-1
-    // when unreachable or not an If), and an If's merged slots' values at
-    // the If (restored at its Else).
-    ^open: [Int]{}
-    ^branch: [Int]{}
-    ^saved: [[Int]]{}
-    loop at in 0..<f.op.len() {
+    // when unreachable or not an If), and a flat stack slice of an If's
+    // merged slots' values at the If (populated only when an Else exists).
+    s.tmp_open.clear()
+    s.tmp_branch.clear()
+    s.tmp_saved_start.clear()
+    s.tmp_saved_vals.clear()
+    loop at in 0..<op_count {
         op: f.op[at]
-        if live { s.block[at] = block }
+        if !live && op != .Block && op != .Loop && op != .If && op != .Else && op != .End {
+            s.block[at] = -1
+            s.def[at] = -1
+            s.use_a[at] = -1
+            s.use_b[at] = -1
+            s.use_c[at] = -1
+            skip
+        }
+        s.block[at] = if live { blk } else { -1 }
         if op == {
             .Block -> {
-                open.push(at)
-                branch.push(-1)
-                saved.push([Int]{})
-                if live { block = block2(^s, block) }
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                if !any_exposed { ^_: ssa_new_join(^s, at) }
+                s.tmp_open.push(at)
+                s.tmp_branch.push(-1)
+                s.tmp_saved_start.push(s.tmp_saved_vals.len())
+                if live { blk = block2(^s, blk) }
             }
             .Loop -> {
-                join: s.join_of[at]
-                open.push(at)
-                branch.push(-1)
-                saved.push([Int]{})
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                join: if any_exposed { s.join_of[at] } else { ssa_new_join(^s, at) }
+                s.tmp_open.push(at)
+                s.tmp_branch.push(-1)
+                s.tmp_saved_start.push(s.tmp_saved_vals.len())
                 if live {
-                    edge2(^s, join, .Fall, at, block, current)
-                    block = block2(^s, -2 - join)
-                    s.join_block[join] = block
-                    phis2(^s, join, ^current)
+                    edge2(^s, join, .Fall, at, blk, cur_base)
+                    blk = block2(^s, -2 - join)
+                    s.join_block[join] = blk
+                    if has_merged { phis2(^s, join, cur_base) }
                 }
             }
             .If -> {
-                join: s.join_of[at]
-                ^values: [Int]{}
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                join: if any_exposed { s.join_of[at] } else { ssa_new_join(^s, at) }
+                s.tmp_saved_start.push(s.tmp_saved_vals.len())
                 if live {
-                    reads3(^s, f, at, current)
-                    loop slot in s.join_slots[join] { values.push(current[slot]) }
-                    if f.b[at] < 0 { edge2(^s, join, .IfFalse, f.c[at], block, current) }
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                    if f.b[at] >= 0 {
+                        if has_merged {
+                            n: s.tmp_js_len[join]
+                            if n > 0 {
+                                lo: s.tmp_flat_start[join]
+                                s.tmp_saved_vals.try_reserve(n) !! ()
+                                loop p in lo..<(lo + n) {
+                                    s.tmp_saved_vals.push(s.tmp_current[s.tmp_flat_slots[p]])
+                                }
+                            }
+                        }
+                    } else {
+                        edge2(^s, join, .IfFalse, f.c[at], blk, cur_base)
+                    }
+                } else {
+                    s.use_a[at] = -1
                 }
-                open.push(at)
-                branch.push(if live { block } else { -1 })
-                saved.push(values)
-                if live { block = block2(^s, block) }
+                s.tmp_open.push(at)
+                s.tmp_branch.push(if live { blk } else { -1 })
+                if live { blk = block2(^s, blk) }
             }
             .Else -> {
-                top: open.len() - 1
-                join: s.join_of[open[top]]
-                if live { edge2(^s, join, .Fall, at, block, current) }
-                if branch[top] >= 0 {
-                    loop (k, slot) in s.join_slots[join] { current[slot] = saved[top][k] }
-                    block = block2(^s, branch[top])
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                top: s.tmp_open.len() - 1
+                join: s.join_of[s.tmp_open[top]]
+                if live { edge2(^s, join, .Fall, at, blk, cur_base) }
+                if s.tmp_branch[top] >= 0 {
+                    if has_merged {
+                        n: s.tmp_js_len[join]
+                        if n > 0 {
+                            lo: s.tmp_flat_start[join]
+                            saved: s.tmp_saved_start[top]
+                            loop k in 0..<n {
+                                s.tmp_current[s.tmp_flat_slots[lo + k]] = s.tmp_saved_vals[saved + k]
+                            }
+                        }
+                    }
+                    blk = block2(^s, s.tmp_branch[top])
                     live = true
                 } else { live = false }
             }
             .End -> {
-                opener: construct_closed(^open)
-                ^_: branch.pop()
-                ^_: saved.pop()
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                opener: construct_closed(^s.tmp_open)
+                ^_: s.tmp_branch.pop()
+                cut: s.tmp_saved_start.pop() ?? 0
+                loop s.tmp_saved_vals.len() > cut { ^_: s.tmp_saved_vals.pop() }
                 join: s.join_of[opener]
                 if f.op[opener] == .Loop {
-                    if live { block = block2(^s, block) }
+                    if live { blk = block2(^s, blk) }
                     skip
                 }
-                if live { edge2(^s, join, .Fall, at, block, current) }
-                if s.join_edges[join].len() == 0 {
+                if live { edge2(^s, join, .Fall, at, blk, cur_base) }
+                ecount: s.join_edges[join].len()
+                if ecount == 0 {
                     live = false
                     skip
                 }
-                block = block2(^s, -2 - join)
-                s.join_block[join] = block
-                phis2(^s, join, ^current)
+                if ecount == 1 {
+                    ed: s.join_edges[join][0]
+                    blk = block2(^s, s.edge_block[ed])
+                    s.join_block[join] = blk
+                    if has_merged {
+                        n: s.tmp_js_len[join]
+                        if n > 0 {
+                            lo: s.tmp_flat_start[join]
+                            estart: s.edge_start[ed]
+                            loop k in 0..<n {
+                                s.tmp_current[s.tmp_flat_slots[lo + k]] = cur_base + s.edge_vals[estart + k]
+                            }
+                        }
+                    }
+                    live = true
+                    skip
+                }
+                blk = block2(^s, -2 - join)
+                s.join_block[join] = blk
+                if has_merged { phis2(^s, join, cur_base) }
                 live = true
             }
             .Br -> {
-                if live {
-                    target: open[open.len() - 1 - f.a[at]]
-                    join: s.join_of[target]
-                    edge2(^s, join, .Br, at, block, current)
-                }
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                target: s.tmp_open[s.tmp_open.len() - 1 - f.a[at]]
+                join: s.join_of[target]
+                edge2(^s, join, .Br, at, blk, cur_base)
                 live = false
             }
             .BrIf -> {
-                if live {
-                    reads3(^s, f, at, current)
-                    target: open[open.len() - 1 - f.b[at]]
-                    join: s.join_of[target]
-                    edge2(^s, join, .BrIf, at, block, current)
-                    block = block2(^s, block)
-                }
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                target: s.tmp_open[s.tmp_open.len() - 1 - f.b[at]]
+                join: s.join_of[target]
+                edge2(^s, join, .BrIf, at, blk, cur_base)
+                blk = block2(^s, blk)
             }
             .Return | .Unreachable -> {
-                if live { reads3(^s, f, at, current) }
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                s.def[at] = -1
+                if op == .Return && f.a[at] >= 0 {
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                } else {
+                    s.use_a[at] = -1
+                }
                 live = false
             }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> {
-                if !live { skip }
-                reads3(^s, f, at, current)
-                written: x64_write(f, at)
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                s.use_a[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                written: f.dst[at]
                 if written >= 0 {
-                    value: value3(^s, written, .Def, at)
-                    s.def[at] = value
-                    current[written] = value
+                    val: s.val_slot.len()
+                    s.val_slot.push(written)
+                    s.val_kind.push(.Def)
+                    s.val_at.push(at)
+                    s.repl.push(val)
+                    s.def[at] = val
+                    s.tmp_current[written] = cur_base + val
+                } else {
+                    s.def[at] = -1
+                }
+            }
+            .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                written: f.dst[at]
+                if written >= 0 {
+                    val: s.val_slot.len()
+                    s.val_slot.push(written)
+                    s.val_kind.push(.Def)
+                    s.val_at.push(at)
+                    s.repl.push(val)
+                    s.def[at] = val
+                    s.tmp_current[written] = cur_base + val
+                } else {
+                    s.def[at] = -1
+                }
+            }
+            .Drop | .Close -> {
+                s.def[at] = -1
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                b: f.b[at]
+                rawb: s.tmp_current[b]
+                s.use_b[at] = if rawb >= cur_base { rawb - cur_base } else { undef(^s, b, cur_base) }
+                s.use_c[at] = -1
+                written: f.dst[at]
+                if written >= 0 {
+                    val: s.val_slot.len()
+                    s.val_slot.push(written)
+                    s.val_kind.push(.Def)
+                    s.val_at.push(at)
+                    s.repl.push(val)
+                    s.def[at] = val
+                    s.tmp_current[written] = cur_base + val
+                } else {
+                    s.def[at] = -1
+                }
+            }
+            .CopyBytes -> {
+                s.def[at] = -1
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                b: f.b[at]
+                rawb: s.tmp_current[b]
+                s.use_b[at] = if rawb >= cur_base { rawb - cur_base } else { undef(^s, b, cur_base) }
+                s.use_c[at] = -1
+            }
+            .Store | .StreamStore -> {
+                s.def[at] = -1
+                a: f.a[at]
+                rawa: s.tmp_current[a]
+                s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                s.use_b[at] = -1
+                c: f.c[at]
+                rawc: s.tmp_current[c]
+                s.use_c[at] = if rawc >= cur_base { rawc - cur_base } else { undef(^s, c, cur_base) }
+            }
+            .Call | .CallRuntime | .CallIndirect | .DropList -> {
+                if op == .CallIndirect {
+                    a: f.a[at]
+                    rawa: s.tmp_current[a]
+                    s.use_a[at] = if rawa >= cur_base { rawa - cur_base } else { undef(^s, a, cur_base) }
+                } else {
+                    s.use_a[at] = -1
+                }
+                s.use_b[at] = -1
+                s.use_c[at] = -1
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    raws: s.tmp_current[slot]
+                    s.use_args[index] = if raws >= cur_base { raws - cur_base } else { undef(^s, slot, cur_base) }
+                }
+                written: f.dst[at]
+                if written >= 0 {
+                    val: s.val_slot.len()
+                    s.val_slot.push(written)
+                    s.val_kind.push(.Def)
+                    s.val_at.push(at)
+                    s.repl.push(val)
+                    s.def[at] = val
+                    s.tmp_current[written] = cur_base + val
+                } else {
+                    s.def[at] = -1
                 }
             }
         }
     }
-    prune(^s)
-    dominators(^s)
+    if has_merged { prune(^s, cur_base) }
+    s.tmp_cur_base = cur_base + s.val_slot.len() + 1
+    if need_dom { dominators(^s) }
 }
 
 // Whether block `a` dominates block `b`.
@@ -683,26 +1584,93 @@ dominates: fn(s: Ssa, a: Int, b: Int) -> Bool {
 // Every value a reachable instruction reads, and every argument of a phi
 // that is read, transitively (a phi read by nothing is dead).
 live3: fn(s: Ssa, f: Function) -> [Bool] {
+    vcount: s.val_slot.len()
     ^live: [Bool]{}
-    loop _ in 0..<s.val_slot.len() { live.push(false) }
+    live.try_reserve(vcount) !! ()
+    loop _ in 0..<vcount { live.push(false) }
     ^work: [Int]{}
     loop at in 0..<f.op.len() {
         if s.block[at] < 0 { skip }
-        mark2(s, ^live, ^work, s.use_a[at])
-        mark2(s, ^live, ^work, s.use_b[at])
-        mark2(s, ^live, ^work, s.use_c[at])
+        ua: s.use_a[at]
+        if ua >= 0 {
+            ^v: ua
+            nxt: s.repl[v]
+            if nxt != v {
+                v = nxt
+                loop v >= 0 && s.repl[v] != v { v = s.repl[v] }
+            }
+            if !live[v] {
+                live[v] = true
+                if s.val_kind[v] == .Phi { work.push(v) }
+            }
+        }
+        ub: s.use_b[at]
+        if ub >= 0 {
+            ^v: ub
+            nxt: s.repl[v]
+            if nxt != v {
+                v = nxt
+                loop v >= 0 && s.repl[v] != v { v = s.repl[v] }
+            }
+            if !live[v] {
+                live[v] = true
+                if s.val_kind[v] == .Phi { work.push(v) }
+            }
+        }
+        uc: s.use_c[at]
+        if uc >= 0 {
+            ^v: uc
+            nxt: s.repl[v]
+            if nxt != v {
+                v = nxt
+                loop v >= 0 && s.repl[v] != v { v = s.repl[v] }
+            }
+            if !live[v] {
+                live[v] = true
+                if s.val_kind[v] == .Phi { work.push(v) }
+            }
+        }
         op: f.op[at]
         if op == .Call || op == .CallRuntime || op == .CallIndirect || op == .DropList {
-            loop index in f.b[at]..<(f.b[at] + f.c[at]) {
-                mark2(s, ^live, ^work, s.use_args[index])
+            first: f.b[at]
+            loop index in first..<(first + f.c[at]) {
+                uarg: s.use_args[index]
+                if uarg >= 0 {
+                    ^v: uarg
+                    nxt: s.repl[v]
+                    if nxt != v {
+                        v = nxt
+                        loop v >= 0 && s.repl[v] != v { v = s.repl[v] }
+                    }
+                    if !live[v] {
+                        live[v] = true
+                        if s.val_kind[v] == .Phi { work.push(v) }
+                    }
+                }
             }
         }
     }
     loop work.len() > 0 {
-        value: work.pop() ?? break
-        phi: s.val_at[value]
-        loop k in 0..<s.join_edges[s.phi_join[phi]].len() {
-            mark2(s, ^live, ^work, phi_arg(s, phi, k))
+        val: work.pop() ?? break
+        phi: s.val_at[val]
+        join: s.phi_join[phi]
+        pidx: s.phi_index[phi]
+        ecount: s.join_edges[join].len()
+        loop k in 0..<ecount {
+            ed: s.join_edges[join][k]
+            raw: s.edge_vals[s.edge_start[ed] + pidx]
+            if raw >= 0 {
+                ^v: raw
+                nxt: s.repl[v]
+                if nxt != v {
+                    v = nxt
+                    loop v >= 0 && s.repl[v] != v { v = s.repl[v] }
+                }
+                if !live[v] {
+                    live[v] = true
+                    if s.val_kind[v] == .Phi { work.push(v) }
+                }
+            }
         }
     }
     live

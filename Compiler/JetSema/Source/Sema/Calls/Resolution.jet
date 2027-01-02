@@ -110,14 +110,13 @@ call_not_callable_value: fn(type_delta: [foundation.InternerDelta], name: String
     }
     described: if nominal { shown.copy() } else { shared3.type_show(program.registration_graph.interner, type_delta, ty) }
     ^methods: [String]{}
-    graph: program.registration_graph
     if nominal {
         base_name: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? ""
-        loop nominal_row in shared3.registration_nominal_rows_named(graph, shared3.expr_operator_row_name(base_name)) {
-            loop function in graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods {
-                receiver: function.parameters.len() > 0 && function.parameters[0].name == "self"
-                if receiver && !function.declaration.compiler_generated && !methods.contains(function.symbol.name) {
-                    methods.push(function.symbol.name.copy())
+        loop nominal_row in shared3.registration_nominal_rows_named(program.registration_graph, shared3.expr_operator_row_name(base_name)) {
+            loop fi in 0..<program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods.len() {
+                receiver: program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods[fi].parameters.len() > 0 && program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods[fi].parameters[0].name == "self"
+                if receiver && !program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods[fi].declaration.compiler_generated && !methods.contains(program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods[fi].symbol.name) {
+                    methods.push(program.registration_graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods[fi].symbol.name.copy())
                 }
             }
         }
@@ -183,19 +182,17 @@ call_never_type_args_valid: fn(type_table: foundation.Interner, type_delta: [fou
 }
 
 priv call_direct_bound_module: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, symbol: types.Symbol) -> names_mod.ModuleID {
-    graph: program.registration_graph
     if shared3.scope_declaration_site(environment, program, symbol.id) == .Val(site) {
         if site == {
             .Function(module_index, function_row) -> {
-                if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
-                    def_mod: graph.modules[module_index].functions[function_row].declaration.definition_module
-                    return shared3.definition_module_id(graph, def_mod, graph.modules[module_index].module_identity)
+                if module_index >= 0 && module_index < program.registration_graph.modules.len() && function_row >= 0 && function_row < program.registration_graph.modules[module_index].functions.len() {
+                    return shared3.definition_module_id(program.registration_graph, program.registration_graph.modules[module_index].functions[function_row].declaration.definition_module, program.registration_graph.modules[module_index].module_identity)
                 }
             }
             .Local(decl_index) -> {
                 if decl_index >= 0 && decl_index < environment.declarations.len() {
                     if environment.declarations[decl_index].item == .Func(func) {
-                        return shared3.definition_module_id(graph, func.definition_module, symbol.module_identity)
+                        return shared3.definition_module_id(program.registration_graph, func.definition_module, symbol.module_identity)
                     }
                 }
             }
@@ -209,20 +206,19 @@ priv call_direct_bound_module: fn(program: shared3.ProgramTables, environment: s
 // nothing in its own module (sema_type_names_nothing), or a generic bound that
 // names no trait (sema_type_bound_names_nothing): its header already failed,
 // and every use of it is poisoned.
-call_header_poisoned: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, id: foundation.SymbolID, signature: foundation.TypeID) -> Bool {
-    graph: program.registration_graph
+call_header_poisoned_with_params: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, id: foundation.SymbolID, signature: foundation.TypeID, type_params: [foundation.TypeParam]) -> Bool {
     site: shared3.scope_declaration_site(environment, program, id) ?? return false
     ^row: -1
     ^has_def_mod: false
     if site == .Function(module_index, _) { row = module_index }
-    if site == .Local(_) { row = shared3.scope_caller_row(environment, graph) }
-    if row < 0 || row >= graph.modules.len() { return false }
-    ^bound_mod: graph.modules[row].module_identity
+    if site == .Local(_) { row = shared3.scope_caller_row(environment, program.registration_graph) }
+    if row < 0 || row >= program.registration_graph.modules.len() { return false }
+    ^bound_mod: program.registration_graph.modules[row].module_identity
     if site == .Function(module_index, function_row) {
-        if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
-            if graph.modules[module_index].functions[function_row].declaration.definition_module != "" {
+        if module_index >= 0 && module_index < program.registration_graph.modules.len() && function_row >= 0 && function_row < program.registration_graph.modules[module_index].functions.len() {
+            if program.registration_graph.modules[module_index].functions[function_row].declaration.definition_module != "" {
                 has_def_mod = true
-                bound_mod = shared3.definition_module_id(graph, graph.modules[module_index].functions[function_row].declaration.definition_module, bound_mod)
+                bound_mod = shared3.definition_module_id(program.registration_graph, program.registration_graph.modules[module_index].functions[function_row].declaration.definition_module, bound_mod)
             }
         }
     }
@@ -230,19 +226,26 @@ call_header_poisoned: fn(type_delta: ^[foundation.InternerDelta], program: share
         if decl_index >= 0 && decl_index < environment.declarations.len() {
             if environment.declarations[decl_index].item == .Func(func) && func.definition_module != "" {
                 has_def_mod = true
-                bound_mod = shared3.definition_module_id(graph, func.definition_module, bound_mod)
+                bound_mod = shared3.definition_module_id(program.registration_graph, func.definition_module, bound_mod)
             }
         }
     }
-    type_params: shared3.scope_declaration_function_type_params(program, environment, check, id)
-    loop param in type_params {
-        loop bound in param.bounds {
-            if shared3.type_bound_names_nothing(^type_delta, graph, bound_mod, bound) { return true }
+    loop pi in 0..<type_params.len() {
+        loop bi in 0..<type_params[pi].bounds.len() {
+            if shared3.type_bound_names_nothing(^type_delta, program.registration_graph, bound_mod, type_params[pi].bounds[bi]) { return true }
         }
     }
     if has_def_mod { return false }
-    generic_names: [loop param in type_params { param.name.copy() }]
-    shared3.type_names_nothing(^type_delta, graph, row, signature, [loop _n in generic_names { shared3.name_text2(program, check.context, _n) }])
+    if type_params.len() == 0 {
+        return shared3.type_names_nothing(^type_delta, program.registration_graph, row, signature, [String]{})
+    }
+    generic_names: [loop pi in 0..<type_params.len() { shared3.name_text2(program, check.context, type_params[pi].name) }]
+    shared3.type_names_nothing(^type_delta, program.registration_graph, row, signature, generic_names)
+}
+
+call_header_poisoned: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, id: foundation.SymbolID, signature: foundation.TypeID) -> Bool {
+    type_params: shared3.scope_declaration_function_type_params(program, environment, check, id)
+    call_header_poisoned_with_params(^type_delta, program, environment, check, id, signature, type_params)
 }
 
 call_direct_target_with_inference: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], caller: Int, lexical_generic_params: [foundation.TGenericParam], target: shared3.CallDirectTarget, result: shared3.InferenceResult) -> shared3.CallDirectTarget? {
@@ -308,7 +311,7 @@ call_trait_method_candidate_from_registration: fn(type_delta: ^[foundation.Inter
     // each associated type the trait writes (`Item`) the parameter's
     // projection (sema_call_bound_receiver_names). A trait object keeps `Self`.
     // copy: the trait keeps its registered signature; the candidate owns this one.
-    own: if foundation.types_view(graph.interner, type_delta, receiver_type) == .TraitObject(_) { method.signature.copy() } else {
+    own: if foundation.types_kind(graph.interner, type_delta, receiver_type) == .TraitObject { method.signature.copy() } else {
         bound: shared3.call_bound_receiver_names(^type_delta, graph, receiver_type, shared3.call_trait_associated_names(graph, trait_nominal))
         shared3.inference_substitute_type(graph.interner, ^type_delta, method.signature, bound.names, bound.actuals)
     }
@@ -431,30 +434,33 @@ call_owned_trait_method_candidate: fn(type_delta: ^[foundation.InternerDelta], g
 call_block_trait_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, blocks: [foundation.TraitImplBlock], owner: names_mod.ModuleID, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[shared3.CallMethodCandidate]) {
     if blocks.len() == 0 { return }
     method_id: names_mod.name_find(graph.interner.names, method) ?? return
-    loop block in blocks {
-        written: loop function in block.methods {
-            if function.name == method_id { break true }
+    loop bi in 0..<blocks.len() {
+        written: loop fi in 0..<blocks[bi].methods.len() {
+            if blocks[bi].methods[fi].name == method_id { break true }
         } ?? false
         if written { skip }
-        trait_row: shared3.trait_nominal_row(^type_delta, graph, owner, shared3.graph_name_text(graph, block.trait_name)) ?? skip
-        call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, block.delegation_field != names_mod.name_empty(), receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+        trait_row: shared3.trait_nominal_row(^type_delta, graph, owner, shared3.graph_name_text(graph, blocks[bi].trait_name)) ?? skip
+        call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, blocks[bi].delegation_field != names_mod.name_empty(), receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
     }
 }
 
 // The trait's `method` for an impl that doesn't write it: its default body,
 // or any method when the impl delegates.
 call_unwritten_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, trait_row: shared3.RegistrationRowRef, delegated: Bool, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[shared3.CallMethodCandidate]) {
-    trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
+    call_unwritten_trait_method_candidates_at(^type_delta, graph, graph.modules[trait_row.module_index].nominals[trait_row.row], delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+}
+
+priv call_unwritten_trait_method_candidates_at: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, trait_nominal: shared3.RegistrationNominal, delegated: Bool, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[shared3.CallMethodCandidate]) {
     if !shared3.call_trait_visible(graph, trait_nominal, caller_module, caller_package) {
         return
     }
     method_id: names_mod.name_find(graph.interner.names, method) ?? return
-    loop trait_method in trait_nominal.trait_methods {
-        if trait_method.declaration.name != method_id { skip }
-        if !delegated && trait_method.declaration.default_body == .None { skip }
-        candidate: call_trait_method_candidate_from_registration(^type_delta, graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
-        duplicate: loop existing in candidates {
-            if existing.method.symbol == candidate.method.symbol {
+    loop mi in 0..<trait_nominal.trait_methods.len() {
+        if trait_nominal.trait_methods[mi].declaration.name != method_id { skip }
+        if !delegated && trait_nominal.trait_methods[mi].declaration.default_body == .None { skip }
+        candidate: call_trait_method_candidate_from_registration(^type_delta, graph, trait_nominal, trait_nominal.trait_methods[mi], receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
+        duplicate: loop ei in 0..<candidates.len() {
+            if candidates[ei].method.symbol == candidate.method.symbol {
                 break true
             }
         } ?? false
@@ -596,9 +602,13 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         check.diagnostics.push(call_unknown_function_in(name, span, check.scopes, module_no_prelude(environment, program)))
         return None
     }
+    call_resolve_direct_at(^type_delta, name, nearest, type_args, program, environment, ^check, span)
+}
+
+call_resolve_direct_at: fn(type_delta: ^[foundation.InternerDelta], name: String, nearest: Int, type_args: [foundation.TypeID], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span) -> CallDirectTarget? {
     if check.scopes.bindings[nearest].symbol.kind != types.SymbolKind.Function {
-        symbol: check.scopes.bindings[nearest].symbol
-        if foundation.type_is_none(symbol.ty) {
+        sym_ty: check.scopes.bindings[nearest].symbol.ty
+        if foundation.type_is_none(sym_ty) {
             // A binding whose type was already lost to a reported error is
             // poisoned: calling it adds no second report. Nor does calling one
             // whose value waits for a rule's answer.
@@ -610,12 +620,14 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         }
         // A distinct type is not a conversion function: its destination-owned
         // conversion names the base, `UserID.from_int(value)`.
-        if symbol.kind == types.SymbolKind.Type && scope_declaration_distinct(program, environment, check, symbol.id) == .Val(definition) {
-            interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, definition.base)
-            check.diagnostics.push(error2("E0753", span, "`{name}(value)` is not a distinct conversion", "explicit conversions are owned by the destination type and name their source", "write `{name}.{call_distinct_base_method(program.registration_graph.interner, type_delta, interned_ty)}(value)`"))
-            return None
+        if check.scopes.bindings[nearest].symbol.kind == types.SymbolKind.Type {
+            if scope_declaration_distinct(program, environment, check, check.scopes.bindings[nearest].symbol.id) == .Val(definition) {
+                interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, definition.base)
+                check.diagnostics.push(error2("E0753", span, "`{name}(value)` is not a distinct conversion", "explicit conversions are owned by the destination type and name their source", "write `{name}.{call_distinct_base_method(program.registration_graph.interner, type_delta, interned_ty)}(value)`"))
+                return None
+            }
         }
-        check.diagnostics.push(call_not_callable_value(type_delta, name, symbol.ty, program, span))
+        check.diagnostics.push(call_not_callable_value(type_delta, name, sym_ty, program, span))
         return None
     }
     written_signature: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, nearest)
@@ -632,15 +644,15 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         return None
     }
     symbol: call_target_identity(check.scopes.bindings[nearest].symbol)
+    // Only the callee's type parameters: its declaration is never copied.
+    generic_params_source: scope_declaration_function_type_params(program, environment, check, symbol.id)
     // I47: a header whose written type names nothing already failed with its
     // one E0119 at the declaration. A call to it checks to nothing, so the
     // bindings it feeds stay poisoned instead of cascading into mismatches.
-    if call_header_poisoned(^type_delta, program, environment, check, symbol.id, signature_id) { return None }
+    if call_header_poisoned_with_params(^type_delta, program, environment, check, symbol.id, signature_id, generic_params_source) { return None }
 
-    // Only the callee's type parameters: its declaration is never copied.
-    generic_params_source: scope_declaration_function_type_params(program, environment, check, symbol.id)
     if generic_params_source.len() == 0 {
-        plugin_load: core_symbol_role(program.registration_graph, symbol) == CORE_ROLE_PLUGIN_LOAD
+        plugin_load: names_mod.module_is_core(symbol.module_identity) && core_symbol_role(program.registration_graph, symbol) == CORE_ROLE_PLUGIN_LOAD
         ^kept_type_args: [foundation.TypeID]{}
         if type_args.len() > 0 {
             if !plugin_load {
@@ -669,8 +681,7 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         return None
     }
     caller_module: check.scopes.module_identity
-    caller_package: program.registration_graph.package_identity
-    ^context: inference_context2(caller_module, caller_package, generic_params, environment.generic_params, foundation.type_none())
+    ^context: inference_context2(caller_module, program.registration_graph.package_identity, generic_params, environment.generic_params, foundation.type_none())
     result: infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
     specialized: projection_substitute_and_normalize(^type_delta, program.registration_graph, type_module_row(program.registration_graph, caller_module), signature_id, result.substitutions, environment.generic_params)
     CallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
@@ -683,11 +694,10 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
 call_direct_type_arg_mismatch_signature: fn(type_delta: ^[foundation.InternerDelta], name: String, type_args: [foundation.TypeID], program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
     if type_args.len() == 0 { return foundation.type_none() }
     nearest: scope_resolve_index(check.scopes, name) ?? return foundation.type_none()
-    symbol: check.scopes.bindings[nearest].symbol
-    if symbol.kind != types.SymbolKind.Function { return foundation.type_none() }
-    generic_params: inference_type_params(program.registration_graph.interner.names, scope_declaration_function_type_params(program, environment, check, symbol.id), call_direct_bound_module(program, environment, symbol))
+    if check.scopes.bindings[nearest].symbol.kind != types.SymbolKind.Function { return foundation.type_none() }
+    generic_params: inference_type_params(program.registration_graph.interner.names, scope_declaration_function_type_params(program, environment, check, check.scopes.bindings[nearest].symbol.id), call_direct_bound_module(program, environment, check.scopes.bindings[nearest].symbol))
     if generic_params.len() == 0 || generic_params.len() == type_args.len() { return foundation.type_none() }
-    symbol.ty
+    check.scopes.bindings[nearest].symbol.ty
 }
 
 call_direct_target_generic_ready: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], target: CallDirectTarget, diagnostics: ^[foundation.Diagnostic], span: foundation.Span) -> Bool {
@@ -709,8 +719,7 @@ call_infer_direct_target_from_types: fn(type_delta: ^[foundation.InternerDelta],
     return_type: call_signature_return(program.registration_graph.interner, type_delta, target.signature)
     if foundation.type_is_none(return_type) { return None }
     caller_module: scopes.module_identity
-    caller_package: program.registration_graph.package_identity
-    ^context: inference_context2(caller_module, caller_package, target.generic_params, environment.generic_params, expected)
+    ^context: inference_context2(caller_module, program.registration_graph.package_identity, target.generic_params, environment.generic_params, expected)
     result: infer_callable(^type_delta, program.registration_graph, ^context, parameter_types, return_type, arg_types, target.type_args, span, ^diagnostics) ?? return None
     call_direct_target_with_inference(program.registration_graph, ^type_delta, type_module_row(program.registration_graph, caller_module), environment.generic_params, target, result)
 }
@@ -814,9 +823,9 @@ call_method_shape_matches_in: fn(type_table: foundation.Interner, type_delta: [f
 call_resolve_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], span: foundation.Span, candidates: [CallMethodCandidate], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> CallMethodCandidate? {
     ^first: -1
     ^receiver_matches: [Int]{}
-    loop (index, candidate) in candidates {
-        if candidate.method.name == method {
-            expected: call_method_receiver_candidate_type(program.registration_graph.interner, type_delta, candidate)
+    loop index in 0..<candidates.len() {
+        if candidates[index].method.name == method {
+            expected: call_method_receiver_candidate_type(program.registration_graph.interner, type_delta, candidates[index])
             if !foundation.type_is_none(expected) {
                 compatible: call_type_assignable(^type_delta, expected, receiver_type, program, environment, check) ?? false
                 if compatible {
@@ -833,10 +842,9 @@ call_resolve_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
         return None
     }
     if receiver_matches.len() == 0 { return Val(candidates[first].copy()) }
-    ^probe_context: check_context_init()
     ^matched: -1
     loop index in receiver_matches {
-        if !call_method_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^probe_context, tables, check.tables_own, candidates[index], method, args, span) { skip }
+        if !call_method_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, candidates[index], method, args, span) { skip }
         if matched >= 0 {
             check.diagnostics.push(error2("E0772", span, "this call to `{method}` matches more than one callable body", "overload resolution requires one candidate after receiver and argument shape filtering", "add an explicit type argument or make the argument labels/types select one method"))
             return None
@@ -866,17 +874,16 @@ call_trait_row_for_bound: fn(graph: RegistrationGraph, bound: String) -> Registr
     if graph.canonical_nominals == .Val(index) {
         slot: registration_canonical_nominal_row(index, bound, names_mod.name_text_hash(bound)) ?? return None
         if index.resolved[slot] == .Val(found) && found.nominal_row == .Val(row) {
-            nominal: graph.modules[row.module_index].nominals[row.row]
-            if nominal.kind == RegistrationNominalKind.Trait && index.names[row.module_index][row.row] == bound {
+            if graph.modules[row.module_index].nominals[row.row].kind == RegistrationNominalKind.Trait && index.names[row.module_index][row.row] == bound {
                 return Val(row)
             }
         }
     }
     // Before the index is published, or for an unresolved declaration.
-    loop (module_index, graph_module) in graph.modules {
-        loop (row, nominal) in graph_module.nominals {
-            if nominal.kind != RegistrationNominalKind.Trait { skip }
-            canonical: "{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+    loop module_index in 0..<graph.modules.len() {
+        loop row in 0..<graph.modules[module_index].nominals.len() {
+            if graph.modules[module_index].nominals[row].kind != RegistrationNominalKind.Trait { skip }
+            canonical: "{names_mod.module_text(graph.module_table, graph.modules[module_index].nominals[row].symbol.module_identity)}.{graph.modules[module_index].nominals[row].symbol.name}"
             if bound == canonical {
                 return Val(RegistrationRowRef{module_index: module_index, row: row})
             }
@@ -940,6 +947,17 @@ call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph:
     if head != .Named && head != .Apply && head != .TraitObject && head != .Never {
         return [CallMethodCandidate]{}
     }
+    if generic_params.len() == 0 {
+        if head == .Never { return [CallMethodCandidate]{} }
+        if head == .Named || head == .Apply {
+            if type_resolve_nominal_row_at(^type_delta, graph, receiver_type, type_module_row(graph, caller_module)) == .Val(row) {
+                row_kind: graph.modules[row.module_index].nominals[row.row].kind
+                if row_kind != RegistrationNominalKind.TypeAlias && row_kind != RegistrationNominalKind.Trait {
+                    return [CallMethodCandidate]{}
+                }
+            }
+        }
+    }
     resolved_receiver: type_resolve_declared_with_generics(^type_delta, graph, receiver_type, caller_module, generic_params)
     ^trait_rows: [RegistrationRowRef]{}
     // Bounds naming a bare-bound compiler-owned trait, which has no row.
@@ -961,19 +979,19 @@ call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph:
         generic_params.len() == 0 -> return [CallMethodCandidate]{}
         else -> {
             receiver_name: call_generic_receiver_name(graph.interner, type_delta, resolved_receiver) ?? return [CallMethodCandidate]{}
-            ^parameter: foundation.TGenericParam?{None}
+            ^param_index: -1
             ^index: generic_params.len()
             loop index > 0 {
                 index -= 1
-                candidate: generic_params[index]
-                if candidate.name == receiver_name {
-                    parameter = Val(candidate.copy())
+                if generic_params[index].name == receiver_name {
+                    param_index = index
                     break
                 }
             }
-            if parameter == .Val(current) {
+            if param_index >= 0 {
                 first_match = true
-                loop bound in current.bounds {
+                loop bi in 0..<generic_params[param_index].bounds.len() {
+                    bound: generic_params[param_index].bounds[bi]
                     if call_trait_row_for_symbol(graph, bound) == .Val(row) {
                         call_trait_rows_push(graph, ^trait_rows, row)
                     } else { owned_bounds.push(bound.copy()) }
@@ -1008,18 +1026,7 @@ call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph:
     ^candidates: [CallMethodCandidate]{}
     method_id: names_mod.name_find(graph.interner.names, method) ?? names_mod.name_empty()
     loop trait_row in trait_rows {
-        nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
-        if !call_trait_visible(graph, nominal, caller_module, caller_package) { skip }
-        loop trait_method in nominal.trait_methods {
-            if trait_method.declaration.name != method_id { skip }
-            candidate: call_trait_method_candidate_from_registration(^type_delta, graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
-            duplicate: loop existing in candidates {
-                if existing.method.symbol == candidate.method.symbol {
-                    break true
-                }
-            } ?? false
-            if !duplicate { candidates.push(candidate) }
-        }
+        call_trait_row_collect(^type_delta, graph, graph.modules[trait_row.module_index].nominals[trait_row.row], method_id, resolved_receiver, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         if first_match && candidates.len() > 0 { break }
     }
     if candidates.len() > 0 { return candidates }
@@ -1031,6 +1038,20 @@ call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph:
     candidates
 }
 
+priv call_trait_row_collect: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, nominal: RegistrationNominal, method_id: names_mod.Name, resolved_receiver: foundation.TypeID, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[CallMethodCandidate]) {
+    if !call_trait_visible(graph, nominal, caller_module, caller_package) { return }
+    loop mi in 0..<nominal.trait_methods.len() {
+        if nominal.trait_methods[mi].declaration.name != method_id { skip }
+        candidate: call_trait_method_candidate_from_registration(^type_delta, graph, nominal, nominal.trait_methods[mi], resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
+        duplicate: loop ei in 0..<candidates.len() {
+            if candidates[ei].method.symbol == candidate.method.symbol {
+                break true
+            }
+        } ?? false
+        if !duplicate { candidates.push(candidate) }
+    }
+}
+
 // A nominal's trait impl answers a method it doesn't write with the trait's
 // default body, and a delegating impl answers every trait method. The call
 // dispatches through the trait, whose emitted form carries the default body and
@@ -1039,15 +1060,7 @@ call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph:
 call_implemented_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, nominal: RegistrationNominal, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> [CallMethodCandidate] {
     ^candidates: [CallMethodCandidate]{}
     loop reference in registration_impl_rows_for_identity(graph, nominal.identity_key) {
-        implementation: graph.modules[reference.module_index].impls[reference.row]
-        trait_symbol: implementation.trait_symbol ?? skip
-        written: loop function in implementation.methods {
-            if function.symbol.name == method { break true }
-        } ?? false
-        if written { skip }
-        trait_row: call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
-        delegated: implementation.delegation_field != .None
-        call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+        call_impl_unwritten_collect(^type_delta, graph, graph.modules[reference.module_index].impls[reference.row], receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
     }
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
@@ -1057,5 +1070,16 @@ call_implemented_trait_method_candidates: fn(type_delta: ^[foundation.InternerDe
         }
     }
     candidates
+}
+
+priv call_impl_unwritten_collect: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, implementation: RegistrationImpl, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[CallMethodCandidate]) {
+    trait_symbol: implementation.trait_symbol ?? return
+    written: loop fi in 0..<implementation.methods.len() {
+        if implementation.methods[fi].symbol.name == method { break true }
+    } ?? false
+    if written { return }
+    trait_row: call_trait_row_for_symbol(graph, trait_symbol.id) ?? return
+    delegated: implementation.delegation_field != .None
+    call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
 }
 }

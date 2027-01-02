@@ -351,7 +351,7 @@ copy_long: fn(w: ^Work, to: I64, from: I64, size: I64) {
     // values that live in rsi and rdi come back after it
     loop r_at in 6..<Int{8} {
         r: I64{r_at}
-        if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_store(^w, r, temp + (r - 6) * 8) }
+        if ((w.now >> r) & 1) == 1 && w.live.contains(r) { frame_store(^w, r, temp + (r - 6) * 8) }
     }
     mov(^w, RDX, from)
     mov(^w, 7, to)
@@ -361,7 +361,7 @@ copy_long: fn(w: ^Work, to: I64, from: I64, size: I64) {
     b1(^w, 164)
     loop r_at in 6..<Int{8} {
         r: I64{r_at}
-        if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_load(^w, r, temp + (r - 6) * 8) }
+        if ((w.now >> r) & 1) == 1 && w.live.contains(r) { frame_load(^w, r, temp + (r - 6) * 8) }
     }
 }
 
@@ -812,19 +812,21 @@ read_lane: fn(w: ^Work, reg: I64, size: I64, off: I64) {
 pack_arguments: fn(w: ^Work, id: Int, receive: Bool) {
     if id < 0 || id >= w.reg_args.len() { return }
     loop index in 0..<w.reg_args[id].len() {
-        arg: w.reg_args[id][index].copy()
-        first: I64{arg.first}
+        first: I64{w.reg_args[id][index].first}
+        lane: w.reg_args[id][index].lane
+        arg_size: w.reg_args[id][index].size
+        arg_extra: w.reg_args[id][index].extra
         area: home(w, w.reg_area + 32 * index)
         if !receive { mov(^w, R11, first) }
-        if receive && arg.lane == 4 && arg.size == 12 { store_imm(^w, RBP, area + 12, 4, 0) }
-        step: if arg.lane > 0 { arg.lane } else { 8 }
-        loop k in 0..<((arg.size + step - 1) /% step) {
+        if receive && lane == 4 && arg_size == 12 { store_imm(^w, RBP, area + 12, 4, 0) }
+        step: if lane > 0 { lane } else { 8 }
+        loop k in 0..<((arg_size + step - 1) /% step) {
             off: I64{k * step}
-            if arg.lane > 0 {
-                sse_mem(^w, if step == 4 { 243 } else { 242 }, if receive { 17 } else { 16 }, I64{arg.extra + k}, if receive { RBP } else { R11 }, if receive { area + off } else { off })
+            if lane > 0 {
+                sse_mem(^w, if step == 4 { 243 } else { 242 }, if receive { 17 } else { 16 }, I64{arg_extra + k}, if receive { RBP } else { R11 }, if receive { area + off } else { off })
             } else {
-                reg: if k == 0 { first } else { ARGUMENTS[arg.extra + k - 1] }
-                if receive { store_mem(^w, reg, RBP, area + off, 8) } else { read_lane(^w, reg, I64{arg.size}, off) }
+                reg: if k == 0 { first } else { ARGUMENTS[arg_extra + k - 1] }
+                if receive { store_mem(^w, reg, RBP, area + off, 8) } else { read_lane(^w, reg, I64{arg_size}, off) }
             }
         }
         if receive { lea(^w, first, RBP, area) }
@@ -1042,11 +1044,22 @@ turns_left: fn(w: ^Work, q: I64) {
 quiet_tests: fn(w: ^Work, turn: Bool) -> I64 {
     still: label(^w)
     enter: label(^w)
-    loop v in [I64]{101, 72, 139, 4, 37, 0, 0, 0, 0} { b1(^w, v) }
+    w.code.push(U8{101})
+    w.code.push(U8{72})
+    w.code.push(U8{139})
+    w.code.push(U8{4})
+    w.code.push(U8{37})
+    b4(^w, 0)
     test(^w, RAX)
     jcc(^w, 4, still)
     // cmp qword gs:[448], 0: the scheduler wants this turn
-    loop v in [I64]{101, 72, 131, 60, 37, 192, 1, 0, 0, 0} { b1(^w, v) }
+    w.code.push(U8{101})
+    w.code.push(U8{72})
+    w.code.push(U8{131})
+    w.code.push(U8{60})
+    w.code.push(U8{37})
+    b4(^w, 448)
+    w.code.push(U8{0})
     jcc(^w, 5, enter)
     mem(^w, 139, RAX, RAX, 16)
     test(^w, RAX)

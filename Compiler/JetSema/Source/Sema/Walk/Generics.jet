@@ -27,32 +27,40 @@ tuple_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     srow: if expected_struct { Int{program.type_row[Int{into}]} } else { -1 }
     sfirst: if expected_struct { Int{program.struct_start[srow]} } else { 0 }
     scount: if expected_struct { Int{program.struct_start[srow + 1]} - sfirst } else { 0 }
+    ^same_expected: expected_struct && scount == count
     loop index in 0..<count {
-        tf: tables.list_tuple_field[first + index]
         field_want: if expected_struct && scount == count { program.field_type[sfirst + index] } else { TYPE_NONE }
-        value: expr(^body, ^program, file, names, tables, tf.value.id, field_want)
+        value: expr(^body, ^program, file, names, tables, tables.list_tuple_field[first + index].value.id, field_want)
         if value < 0 { return -1 }
         if field_want != TYPE_NONE && !fits(program, ^body, tables, value, field_want) { return refuse(^body, 596) }
         takes(^body, value, 119)
         body.list[start + index] = U32{value}
-        label_id: if tf.name.id != U32{0} {
-            tf.name.id
+        raw_name_id: tables.list_tuple_field[first + index].name.id
+        label_id: if raw_name_id != U32{0} {
+            raw_name_id
         } else if expected_struct && scount == count {
             program.field_name[sfirst + index]
         } else {
             found: names_mod.name_find(names, "{index}") ?? return refuse(^body, 596)
             found.id
         }
-        labels.push(label_id)
-        parts.push(body.node_type[value])
-    }
-    if expected_struct && scount == count {
-        ^same: true
-        loop index in 0..<count {
-            if program.field_name[sfirst + index] != labels[index] || program.field_type[sfirst + index] != parts[index] { same = false }
+        val_ty: body.node_type[value]
+        if same_expected {
+            if program.field_name[sfirst + index] != label_id || program.field_type[sfirst + index] != val_ty {
+                same_expected = false
+                loop prev in 0..<index {
+                    labels.push(program.field_name[sfirst + prev])
+                    parts.push(program.field_type[sfirst + prev])
+                }
+                labels.push(label_id)
+                parts.push(val_ty)
+            }
+        } else {
+            labels.push(label_id)
+            parts.push(val_ty)
         }
-        if same { return node_add(^body, NODE_VALUE, into, U32{start}, U32{count}, node) }
     }
+    if same_expected { return node_add(^body, NODE_VALUE, into, U32{start}, U32{count}, node) }
     made: type_record(^program, labels, parts)
     if made == TYPE_NONE { return refuse(^body, 593) }
     node_add(^body, NODE_VALUE, made, U32{start}, U32{count}, node)
@@ -68,7 +76,7 @@ record_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     into: if want != TYPE_NONE && program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { want }
     start: body.list.len()
     if into != TYPE_NONE {
-        made: struct_fields(^body, ^program, file, names, tables, node, into, tables.list_expr_field[first..<(first + count)])
+        made: struct_fields_range(^body, ^program, file, names, tables, node, into, tables.list_expr_field, first, count)
         if made < 0 { return -1 }
         return node_add(^body, NODE_VALUE, into, U32{start}, U32{made}, node)
     }
@@ -138,16 +146,20 @@ generic_signature: fn(program: ^Program, file: File, names: names_mod.NameTable,
 // The type arguments a call writes, by parameter; None when the function
 // doesn't take just those.
 generic_given: fn(program: ^Program, file: File, names: names_mod.NameTable, function: Int, types: [foundation.Type]) -> [U32:U32]? {
+    generic_given_range(^program, file, names, function, types, 0, types.len())
+}
+
+generic_given_range: fn(program: ^Program, file: File, names: names_mod.NameTable, function: Int, types: [foundation.Type], first: Int, count: Int) -> [U32:U32]? {
     ^bound: [U32:U32]{}
-    if types.len() == 0 { return Val(bound) }
+    if count == 0 { return Val(bound) }
     result: program.func_pattern.get(U32{function}) ?? TYPE_NONE
     if result == TYPE_NONE { return None }
     ^met: [U32:Bool]{}
     generic_met(program, result, ^met)
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} { generic_met(program, program.param_type[at] & PARAM_TYPE, ^met) }
-    if met.len() != types.len() { return None }
-    loop (at, written) in types {
-        ty: type_written(^program, file, names, written)
+    if met.len() != count { return None }
+    loop at in 0..<count {
+        ty: type_written(^program, file, names, types[first + at])
         if !generic_bind(program, program.param_types[at], ty, ^bound) { return None }
     }
     Val(bound)

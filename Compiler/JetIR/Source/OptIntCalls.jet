@@ -6,7 +6,11 @@ use {
     ranges: "OptRange.jet"
     names: jet_foundation.names
     foundation: jet_foundation.common
+    threads_mod: jet_foundation.threads
 }
+
+priv EXPOSED_CHUNK: 256
+priv INT_CALLS_CHUNK: 64
 
 IntRule: struct {
     dst: Int,
@@ -20,41 +24,210 @@ IntGraph: struct {
     rules: [IntRule]{[IntRule]{}},
 }
 
-exposed: fn(m: shared3.Module, functions: [shared3.Function], retained_addresses_known: Bool{false}) -> [Bool] {
+priv ExposedPart: struct {
+    has_retained: Bool,
+    exposed_ids: [Int],
+    opaque_callees: [Int],
+}
+
+priv CollectChunk: struct {
+    chunk_idx: Int,
+    values: [ranges.Range2],
+    rules: [IntRule],
+    poisoned: [Int],
+}
+
+priv CollectScratch: struct {
+    ssa: shared3.Ssa,
+    slot_is_int: [Bool],
+    cur_node: [Int],
+    nodes: [Int],
+    fn_vals: [ranges.Range2],
+    fn_rules: [IntRule],
+    fn_def_head: [Int],
+    fn_def_next: [Int],
+    fn_use_head: [Int],
+    fn_use_next: [Int],
+    fn_use_rule: [Int],
+    fn_top: [Bool],
+    fn_used: [Bool],
+    fn_queue: [Int],
+    fn_remap: [Int],
+}
+
+priv collect_scratch_new: fn() -> CollectScratch {
+    CollectScratch{
+        ssa: shared3.empty2(),
+        slot_is_int: [Bool]{},
+        cur_node: [Int]{},
+        nodes: [Int]{},
+        fn_vals: [ranges.Range2]{},
+        fn_rules: [IntRule]{},
+        fn_def_head: [Int]{},
+        fn_def_next: [Int]{},
+        fn_use_head: [Int]{},
+        fn_use_next: [Int]{},
+        fn_use_rule: [Int]{},
+        fn_top: [Bool]{},
+        fn_used: [Bool]{},
+        fn_queue: [Int]{},
+        fn_remap: [Int]{},
+    }
+}
+
+priv exposed_scan_range: fn(functions: [shared3.Function], entry: Int, retained_addresses_known: Bool, collect_opaque: Bool, start: Int, end: Int, part: ^ExposedPart) {
+    fn_count: functions.len()
+    empty_name: names.name_empty()
+    loop id in start..<end {
+        if !retained_addresses_known && functions[id].retained_walk {
+            part.has_retained = true
+        }
+        if id == entry || functions[id].address_taken || functions[id].asm || functions[id].toolchain_entry || functions[id].host_symbol != empty_name || shared3.marked2(functions[id]) || functions[id].frame_bound >= 0 {
+            part.exposed_ids.push(id)
+        }
+        op_count: functions[id].op.len()
+        opaque_calls: collect_opaque && op_count > 0 && (functions[id].asm || functions[id].host_symbol != empty_name || functions[id].unsafe_fn || functions[id].unsafe_ranges.len() > 0)
+        loop at in 0..<op_count {
+            op: functions[id].op[at]
+            if op != .FunctionAddress && op != .Call { skip }
+            target: functions[id].a[at]
+            if target < 0 || target >= fn_count { skip }
+            if op == .FunctionAddress || functions[id].c[at] != functions[target].param_count {
+                part.exposed_ids.push(target)
+            }
+            if opaque_calls && op == .Call {
+                part.opaque_callees.push(target)
+            }
+        }
+    }
+}
+
+priv exposed_worker: fn(functions: [shared3.Function], entry: Int, retained_addresses_known: Bool, collect_opaque: Bool, cursor: Atomic<Int>) -> ExposedPart {
+    ^part: ExposedPart{has_retained: false, exposed_ids: [Int]{}, opaque_callees: [Int]{}}
+    fn_count: functions.len()
+    loop {
+        start: cursor.add(EXPOSED_CHUNK)
+        if start >= fn_count { break }
+        end: if start + EXPOSED_CHUNK < fn_count { start + EXPOSED_CHUNK } else { fn_count }
+        exposed_scan_range(functions, entry, retained_addresses_known, collect_opaque, start, end, ^part)
+    }
+    part
+}
+
+priv exposed_threads: fn(functions: [shared3.Function], entry: Int, retained_addresses_known: Bool, collect_opaque: Bool, cursor: Atomic<Int>, workers: Int) -> [ExposedPart] {
+    ^done: [ExposedPart]{}
+    if workers <= 1 {
+        done.push(exposed_worker(functions, entry, retained_addresses_known, collect_opaque, cursor))
+        return done
+    }
+    left: workers /% 2
+    right: workers - left
+    ir_opt_int_calls_exposed_group: #Task(.Group) {
+        head: #Task exposed_threads(functions, entry, retained_addresses_known, collect_opaque, cursor, left)
+        rest: exposed_threads(functions, entry, retained_addresses_known, collect_opaque, cursor, right)
+        ^left_parts: threads_mod.compiler_threads_joined(head)
+        left_parts.try_reserve(rest.len()) !! ()
+        left_parts.extend(^^rest)
+        done = ^^left_parts
+    }
+    done
+}
+
+priv exposed_meta_ids: fn(m: shared3.Module, count: Int) -> [Int] {
+    ^ids: [Int]{}
+    loop ki in 0..<m.kept.len() {
+        id: m.kept[ki]
+        if id >= 0 && id < count { ids.push(id) }
+    }
+    loop hi in 0..<m.hooks.len() {
+        ids.push(m.hooks[hi].function)
+    }
+    loop ri in 0..<m.relocs.len() {
+        if m.relocs[ri].kind == .Function && m.relocs[ri].target >= 0 && m.relocs[ri].target < count {
+            ids.push(m.relocs[ri].target)
+        }
+    }
+    empty_name: names.name_empty()
+    loop ti in 0..<m.types.len() {
+        if m.types[ti].drop != empty_name && shared3.named_function(m, m.types[ti].drop) == .Val(drop_id) { ids.push(drop_id) }
+        if m.types[ti].clone != empty_name && shared3.named_function(m, m.types[ti].clone) == .Val(clone_id) { ids.push(clone_id) }
+    }
+    ids
+}
+
+priv exposed_with_opaque: fn(m: shared3.Module, functions: [shared3.Function], retained_addresses_known: Bool, collect_opaque: Bool, threads: threads_mod.CompilerThreads, opaque_callees: ^[Int]) -> [Bool] {
     // A retained walk has no call instructions in this module. It may
     // supply arbitrary arguments, just like a separately linked caller.
     // A step-counted comptime module publishes resident helpers that later
     // comptime batches link externally over the standard System V ABI.
-    ^hidden: m.entry < 0 || m.step_count
-    loop f in functions { if f.retained_walk && !retained_addresses_known { hidden = true } }
-    ^open: [Bool]{}
-    loop (id, f) in functions {
-        open.push(hidden || id == m.entry || f.address_taken || f.asm || f.toolchain_entry || f.host_symbol != names.name_empty() || shared3.marked2(f) || f.frame_bound >= 0)
+    count: functions.len()
+    if m.entry < 0 || m.step_count {
+        ^all_open: [Bool]{}
+        all_open.try_reserve(count) !! ()
+        loop _ in 0..<count { all_open.push(true) }
+        return all_open
     }
-    loop id in m.kept { if id >= 0 && id < open.len() { open[id] = true } }
-    loop hook in m.hooks { open[hook.function] = true }
-    loop reloc in m.relocs {
-        if reloc.kind == .Function && reloc.target >= 0 && reloc.target < open.len() { open[reloc.target] = true }
-    }
-    loop ty in m.types {
-        if ty.drop != names.name_empty() && shared3.named_function(m, ty.drop) == .Val(drop_id) { open[drop_id] = true }
-        if ty.clone != names.name_empty() && shared3.named_function(m, ty.clone) == .Val(clone_id) { open[clone_id] = true }
-    }
-    loop f in functions {
-        loop (at, op) in f.op {
-            id: f.a[at]
-            if id < 0 || id >= open.len() { skip }
-            if op == .FunctionAddress || (op == .Call && f.c[at] != functions[id].param_count) { open[id] = true }
+    workers: if count >= 512 {
+        chunks: (count + EXPOSED_CHUNK - 1) /% EXPOSED_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, count * 16, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else { 1 }
+    ^parts: [ExposedPart]{}
+    ^meta_ids: [Int]{}
+    if workers <= 1 {
+        ^one: ExposedPart{has_retained: false, exposed_ids: [Int]{}, opaque_callees: [Int]{}}
+        exposed_scan_range(functions, m.entry, retained_addresses_known, collect_opaque, 0, count, ^one)
+        parts.push(^^one)
+        meta_ids = exposed_meta_ids(m, count)
+    } else {
+        cursor: Atomic<Int>.new(0)
+        ir_opt_int_calls_exposed_top: #Task(.Group) {
+            meta_task: #Task exposed_meta_ids(m, count)
+            parts = exposed_threads(functions, m.entry, retained_addresses_known, collect_opaque, cursor, workers)
+            meta_ids = threads_mod.compiler_threads_joined(meta_task)
         }
+    }
+    ^total_opaque: 0
+    loop p in 0..<parts.len() {
+        if parts[p].has_retained {
+            ^all_open: [Bool]{}
+            all_open.try_reserve(count) !! ()
+            loop _ in 0..<count { all_open.push(true) }
+            return all_open
+        }
+        if collect_opaque { total_opaque += parts[p].opaque_callees.len() }
+    }
+    ^open: [Bool]{}
+    open.try_reserve(count) !! ()
+    loop _ in 0..<count { open.push(false) }
+    if collect_opaque && total_opaque > 0 {
+        opaque_callees.try_reserve(total_opaque) !! ()
+    }
+    loop p in 0..<parts.len() {
+        loop ei in 0..<parts[p].exposed_ids.len() { open[parts[p].exposed_ids[ei]] = true }
+        if collect_opaque {
+            loop oi in 0..<parts[p].opaque_callees.len() {
+                opaque_callees.push(parts[p].opaque_callees[oi])
+            }
+        }
+    }
+    loop mi in 0..<meta_ids.len() {
+        open[meta_ids[mi]] = true
     }
     open
 }
 
+exposed: fn(m: shared3.Module, functions: [shared3.Function], retained_addresses_known: Bool{false}, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [Bool] {
+    ^unused_opaque: [Int]{}
+    exposed_with_opaque(m, functions, retained_addresses_known, false, threads, ^unused_opaque)
+}
+
 // Node zero is top, including a read with no SSA value, an unmodelled
 // conversion, or a non-Int slot. Bottom is reserved for pending inputs.
+#Inline(Always)
 priv source_node: fn(s: shared3.Ssa, nodes: [Int], use_id: Int) -> Int {
     if use_id < 0 { return 0 }
-    root: shared3.find2(s, use_id)
+    next: s.repl[use_id]
+    root: if next == use_id || s.repl[next] == next { next } else { shared3.find2(s, next) }
     if root < 0 { 0 } else { nodes[root] }
 }
 
@@ -62,121 +235,514 @@ priv include_node: fn(g: ^IntGraph, dst: Int, src: Int) {
     if dst > 0 && dst != src { g.rules.push(IntRule{dst: dst, left: src}) }
 }
 
-priv collect_body: fn(m: shared3.Module, functions: [shared3.Function], id: Int, g: ^IntGraph) {
-    f: functions[id]
-    base: g.bounds.start[id]
-    opaque: f.asm || f.host_symbol != names.name_empty() || f.unsafe_fn || f.unsafe_ranges.len() > 0 || f.op.len() == 0
+priv include_rule: fn(rules: ^[IntRule], dst: Int, src: Int) {
+    if dst > 0 && dst != src { rules.push(IntRule{dst: dst, left: src}) }
+}
+
+// Collects exact-Int inclusion constraints for non-opaque function `id` using
+// reusable per-worker SSA, straight-line bypass, local top-collapsing, and
+// backward-pruning scratch buffers. Only local SSA nodes/rules that can reach
+// a global summary node (< `count`) and are not locally poisoned to top are
+// emitted, shrinking the global fixpoint graph without changing any summary.
+priv collect_body_into: fn(
+    m: shared3.Module,
+    functions: [shared3.Function],
+    start_table: [Int],
+    global_known: [Bool],
+    callee_has_open_param: [Bool],
+    count: Int,
+    out_base: Int,
+    id: Int,
+    scratch: ^CollectScratch,
+    out_values: ^[ranges.Range2],
+    out_rules: ^[IntRule],
+    out_poisoned: ^[Int],
+) {
+    empty_name: names.name_empty()
+    op_count: functions[id].op.len()
+    if op_count == 0 || functions[id].asm || functions[id].host_symbol != empty_name || functions[id].unsafe_fn || functions[id].unsafe_ranges.len() > 0 {
+        return
+    }
+    fn_count: functions.len()
+    base: start_table[id]
+    base_open: !global_known[base]
     // A body with no outgoing exact arguments and no exact return cannot
-    // affect a summary. It can still consume proofs in the rewrite pass.
-    ^needed: !g.bounds.values[base].known
-    if !needed {
-        loop (at, op) in f.op {
-            target: f.a[at]
-            if op != .Call || target < 0 || target >= functions.len() { skip }
-            loop k in 0..<functions[target].param_count {
-                if !g.bounds.values[g.bounds.start[target] + 1 + k].known {
+    // affect a summary. Detect control-flow in the same pass so straight-line
+    // bodies bypass full SSA construction completely.
+    ^needed: base_open
+    ^has_ctrl: false
+    loop at in 0..<op_count {
+        op: functions[id].op[at]
+        if op == .Call {
+            if !needed {
+                target: functions[id].a[at]
+                if target >= 0 && target < fn_count && callee_has_open_param[target] && functions[id].c[at] == functions[target].param_count {
                     needed = true
-                    break
+                    if has_ctrl { break }
                 }
             }
+            skip
+        }
+        if !has_ctrl && (op == .Block || op == .Loop || op == .If || op == .Else || op == .End || op == .Br || op == .BrIf) {
+            has_ctrl = true
             if needed { break }
         }
     }
     if !needed { return }
-    if opaque {
-        g.bounds.values[base] = ranges.range_top()
-        loop (at, op) in f.op {
-            target: f.a[at]
-            if op != .Call || target < 0 || target >= functions.len() { skip }
-            loop k in 0..<functions[target].param_count { g.bounds.values[g.bounds.start[target] + 1 + k] = ranges.range_top() }
+    slots: functions[id].slot_type.len()
+    scratch.slot_is_int.clear()
+    scratch.slot_is_int.try_reserve(slots) !! ()
+    loop s in 0..<slots {
+        scratch.slot_is_int.push(m.types[functions[id].slot_type[s]].kind == .Int)
+    }
+    scratch.fn_vals.clear()
+    scratch.fn_rules.clear()
+    ^has_global_rule: false
+    if !has_ctrl {
+        pcount: functions[id].param_count
+        scratch.cur_node.clear()
+        scratch.cur_node.try_reserve(slots) !! ()
+        loop s in 0..<slots {
+            if s < pcount && scratch.slot_is_int[s] {
+                pnode: base + 1 + s
+                scratch.cur_node.push(if global_known[pnode] { 0 } else { pnode })
+            } else {
+                scratch.cur_node.push(0)
+            }
+        }
+        loop at in 0..<op_count {
+            op: functions[id].op[at]
+            if op == .Return {
+                if base_open {
+                    a: functions[id].a[at]
+                    src: if a >= 0 && a < slots && scratch.slot_is_int[a] { scratch.cur_node[a] } else { 0 }
+                    if src == 0 {
+                        out_poisoned.push(base)
+                    } else if base != src {
+                        scratch.fn_rules.push(IntRule{dst: base, left: src})
+                        has_global_rule = true
+                    }
+                }
+                break
+            }
+            if op == .Unreachable { break }
+            if op == .Call {
+                target: functions[id].a[at]
+                if target >= 0 && target < fn_count {
+                    if callee_has_open_param[target] && functions[id].c[at] == functions[target].param_count {
+                        tbase: start_table[target] + 1
+                        arg_base: functions[id].b[at]
+                        loop k in 0..<functions[id].c[at] {
+                            param: tbase + k
+                            if global_known[param] { skip }
+                            arg: functions[id].args[arg_base + k]
+                            src: if arg >= 0 && arg < slots && scratch.slot_is_int[arg] { scratch.cur_node[arg] } else { 0 }
+                            if src == 0 {
+                                out_poisoned.push(param)
+                            } else if param != src {
+                                scratch.fn_rules.push(IntRule{dst: param, left: src})
+                                has_global_rule = true
+                            }
+                        }
+                    }
+                    dst: functions[id].dst[at]
+                    if dst >= 0 && dst < slots && scratch.slot_is_int[dst] {
+                        res_node: start_table[target]
+                        scratch.cur_node[dst] = if global_known[res_node] { 0 } else { res_node }
+                    }
+                } else {
+                    dst: functions[id].dst[at]
+                    if dst >= 0 && dst < slots && scratch.slot_is_int[dst] { scratch.cur_node[dst] = 0 }
+                }
+                skip
+            }
+            dst: functions[id].dst[at]
+            if dst < 0 || dst >= slots || !scratch.slot_is_int[dst] { skip }
+            if op == .Const {
+                node: count + scratch.fn_vals.len()
+                scratch.fn_vals.push(ranges.range_make(functions[id].a[at], functions[id].a[at]))
+                scratch.cur_node[dst] = node
+            } else if op == .Copy || op == .Move {
+                a: functions[id].a[at]
+                scratch.cur_node[dst] = if a >= 0 && a < slots && scratch.slot_is_int[a] { scratch.cur_node[a] } else { 0 }
+            } else if op == .Add || op == .Sub || op == .Mul {
+                a: functions[id].a[at]
+                b: functions[id].b[at]
+                la: if a >= 0 && a < slots && scratch.slot_is_int[a] { scratch.cur_node[a] } else { 0 }
+                rb: if b >= 0 && b < slots && scratch.slot_is_int[b] { scratch.cur_node[b] } else { 0 }
+                if la == 0 || rb == 0 {
+                    scratch.cur_node[dst] = 0
+                } else {
+                    node: count + scratch.fn_vals.len()
+                    scratch.fn_vals.push(ranges.range_none())
+                    scratch.fn_rules.push(IntRule{dst: node, left: la, right: rb, op: op.copy()})
+                    scratch.cur_node[dst] = node
+                }
+            } else {
+                scratch.cur_node[dst] = 0
+            }
+        }
+    } else {
+        shared3.rebuild(functions[id], ^scratch.ssa, false)
+        vcount: scratch.ssa.val_slot.len()
+        scratch.nodes.clear()
+        scratch.nodes.try_reserve(vcount) !! ()
+        loop v in 0..<vcount {
+            slot: scratch.ssa.val_slot[v]
+            if !scratch.slot_is_int[slot] || scratch.ssa.repl[v] != v {
+                scratch.nodes.push(0)
+            } else if scratch.ssa.val_kind[v] == .Param {
+                pnode: base + 1 + slot
+                scratch.nodes.push(if global_known[pnode] { 0 } else { pnode })
+            } else if scratch.ssa.val_kind[v] == .Phi {
+                scratch.nodes.push(count + scratch.fn_vals.len())
+                scratch.fn_vals.push(ranges.range_none())
+            } else if scratch.ssa.val_kind[v] == .Def {
+                at: scratch.ssa.val_at[v]
+                op: functions[id].op[at]
+                if op == .Const {
+                    scratch.nodes.push(count + scratch.fn_vals.len())
+                    scratch.fn_vals.push(ranges.range_make(functions[id].a[at], functions[id].a[at]))
+                } else if op == .Copy || op == .Move || op == .Add || op == .Sub || op == .Mul {
+                    scratch.nodes.push(count + scratch.fn_vals.len())
+                    scratch.fn_vals.push(ranges.range_none())
+                } else if op == .Call && functions[id].a[at] >= 0 && functions[id].a[at] < fn_count {
+                    res_node: start_table[functions[id].a[at]]
+                    scratch.nodes.push(if global_known[res_node] { 0 } else { res_node })
+                } else {
+                    scratch.nodes.push(0)
+                }
+            } else {
+                scratch.nodes.push(0)
+            }
+        }
+        loop v in 0..<vcount {
+            dst: scratch.nodes[v]
+            if dst < count { skip }
+            at: scratch.ssa.val_at[v]
+            if scratch.ssa.val_kind[v] == .Phi {
+                ecount: scratch.ssa.join_edges[scratch.ssa.phi_join[at]].len()
+                loop k in 0..<ecount {
+                    include_rule(^scratch.fn_rules, dst, source_node(scratch.ssa, scratch.nodes, shared3.phi_arg(scratch.ssa, at, k)))
+                }
+                skip
+            }
+            op: functions[id].op[at]
+            if op == .Copy || op == .Move {
+                include_rule(^scratch.fn_rules, dst, source_node(scratch.ssa, scratch.nodes, scratch.ssa.use_a[at]))
+            } else if op == .Add || op == .Sub || op == .Mul {
+                la: source_node(scratch.ssa, scratch.nodes, scratch.ssa.use_a[at])
+                rb: source_node(scratch.ssa, scratch.nodes, scratch.ssa.use_b[at])
+                if la == 0 || rb == 0 {
+                    include_rule(^scratch.fn_rules, dst, 0)
+                } else {
+                    scratch.fn_rules.push(IntRule{
+                        dst: dst,
+                        left: la,
+                        right: rb,
+                        op: op.copy(),
+                    })
+                }
+            }
+        }
+        loop at in 0..<op_count {
+            if scratch.ssa.block[at] < 0 { skip }
+            op: functions[id].op[at]
+            if op == .Return {
+                if base_open {
+                    src: source_node(scratch.ssa, scratch.nodes, scratch.ssa.use_a[at])
+                    if src == 0 {
+                        out_poisoned.push(base)
+                    } else if base != src {
+                        scratch.fn_rules.push(IntRule{dst: base, left: src})
+                        has_global_rule = true
+                    }
+                }
+                skip
+            }
+            if op != .Call { skip }
+            target: functions[id].a[at]
+            if target < 0 || target >= fn_count || !callee_has_open_param[target] || functions[id].c[at] != functions[target].param_count { skip }
+            tbase: start_table[target] + 1
+            arg_base: functions[id].b[at]
+            loop k in 0..<functions[id].c[at] {
+                param: tbase + k
+                if global_known[param] { skip }
+                src: source_node(scratch.ssa, scratch.nodes, scratch.ssa.use_args[arg_base + k])
+                if src == 0 {
+                    out_poisoned.push(param)
+                } else if param != src {
+                    scratch.fn_rules.push(IntRule{dst: param, left: src})
+                    has_global_rule = true
+                }
+            }
+        }
+    }
+    if !has_global_rule { return }
+    lv: scratch.fn_vals.len()
+    rc: scratch.fn_rules.len()
+    if lv == 0 {
+        loop r in 0..<rc {
+            out_rules.push(scratch.fn_rules[r].copy())
         }
         return
     }
-    s: shared3.build4(f)
-    ^nodes: [Int]{}
-    loop (v, slot) in s.val_slot {
-        if m.types[f.slot_type[slot]].kind != .Int || s.repl[v] != v {
-            nodes.push(0)
-        } else if s.val_kind[v] == .Param {
-            nodes.push(base + 1 + slot)
-        } else {
-            nodes.push(g.bounds.values.len())
-            g.bounds.values.push(ranges.range_none())
-        }
+    // Collapse local SSA nodes poisoned by node 0 (top) before backward
+    // pruning so top-dependent local subgraphs never reach the global solver.
+    scratch.fn_top.clear()
+    scratch.fn_use_head.clear()
+    scratch.fn_def_head.clear()
+    scratch.fn_used.clear()
+    scratch.fn_remap.clear()
+    scratch.fn_top.try_reserve(lv) !! ()
+    scratch.fn_use_head.try_reserve(lv) !! ()
+    scratch.fn_def_head.try_reserve(lv) !! ()
+    scratch.fn_used.try_reserve(lv) !! ()
+    scratch.fn_remap.try_reserve(lv) !! ()
+    loop _ in 0..<lv {
+        scratch.fn_top.push(false)
+        scratch.fn_use_head.push(-1)
+        scratch.fn_def_head.push(-1)
+        scratch.fn_used.push(false)
+        scratch.fn_remap.push(0)
     }
-    loop (v, dst) in nodes {
-        if dst == 0 || s.val_kind[v] == .Param { skip }
-        at: s.val_at[v]
-        if s.val_kind[v] == .Phi {
-            loop k in 0..<s.join_edges[s.phi_join[at]].len() {
-                include_node(^g, dst, source_node(s, nodes, shared3.phi_arg(s, at, k)))
+    scratch.fn_use_next.clear()
+    scratch.fn_use_rule.clear()
+    scratch.fn_queue.clear()
+    loop r in 0..<rc {
+        dst: scratch.fn_rules[r].dst
+        if dst < count { skip }
+        didx: dst - count
+        l: scratch.fn_rules[r].left
+        rr: scratch.fn_rules[r].right
+        if l == 0 || rr == 0 {
+            if !scratch.fn_top[didx] {
+                scratch.fn_top[didx] = true
+                scratch.fn_queue.push(didx)
             }
             skip
         }
-        if s.val_kind[v] != .Def {
-            g.bounds.values[dst] = ranges.range_top()
+        if l >= count {
+            lidx: l - count
+            scratch.fn_use_next.push(scratch.fn_use_head[lidx])
+            scratch.fn_use_head[lidx] = scratch.fn_use_rule.len()
+            scratch.fn_use_rule.push(didx)
+        }
+        if rr >= count {
+            ridx: rr - count
+            scratch.fn_use_next.push(scratch.fn_use_head[ridx])
+            scratch.fn_use_head[ridx] = scratch.fn_use_rule.len()
+            scratch.fn_use_rule.push(didx)
+        }
+    }
+    loop scratch.fn_queue.len() > 0 {
+        lidx: scratch.fn_queue.pop() ?? break
+        ^e: scratch.fn_use_head[lidx]
+        loop e >= 0 {
+            didx: scratch.fn_use_rule[e]
+            e = scratch.fn_use_next[e]
+            if !scratch.fn_top[didx] {
+                scratch.fn_top[didx] = true
+                scratch.fn_queue.push(didx)
+            }
+        }
+    }
+    scratch.fn_def_next.clear()
+    scratch.fn_def_next.try_reserve(rc) !! ()
+    scratch.fn_queue.clear()
+    loop r in 0..<rc {
+        dst: scratch.fn_rules[r].dst
+        if dst >= count {
+            didx: dst - count
+            if scratch.fn_top[didx] {
+                scratch.fn_def_next.push(-1)
+            } else {
+                scratch.fn_def_next.push(scratch.fn_def_head[didx])
+                scratch.fn_def_head[didx] = r
+            }
+        } else {
+            scratch.fn_def_next.push(-1)
+            l: scratch.fn_rules[r].left
+            if l >= count && !scratch.fn_top[l - count] && !scratch.fn_used[l - count] {
+                scratch.fn_used[l - count] = true
+                scratch.fn_queue.push(l - count)
+            }
+            rr: scratch.fn_rules[r].right
+            if rr >= count && !scratch.fn_top[rr - count] && !scratch.fn_used[rr - count] {
+                scratch.fn_used[rr - count] = true
+                scratch.fn_queue.push(rr - count)
+            }
+        }
+    }
+    loop scratch.fn_queue.len() > 0 {
+        lidx: scratch.fn_queue.pop() ?? break
+        ^r: scratch.fn_def_head[lidx]
+        loop r >= 0 {
+            l: scratch.fn_rules[r].left
+            if l >= count && !scratch.fn_top[l - count] && !scratch.fn_used[l - count] {
+                scratch.fn_used[l - count] = true
+                scratch.fn_queue.push(l - count)
+            }
+            rr: scratch.fn_rules[r].right
+            if rr >= count && !scratch.fn_top[rr - count] && !scratch.fn_used[rr - count] {
+                scratch.fn_used[rr - count] = true
+                scratch.fn_queue.push(rr - count)
+            }
+            r = scratch.fn_def_next[r]
+        }
+    }
+    loop lidx in 0..<lv {
+        if scratch.fn_used[lidx] {
+            scratch.fn_remap[lidx] = out_base + out_values.len()
+            out_values.push(scratch.fn_vals[lidx].copy())
+        }
+    }
+    loop r in 0..<rc {
+        dst: scratch.fn_rules[r].dst
+        if dst >= count && !scratch.fn_used[dst - count] { skip }
+        ndst: if dst >= count { scratch.fn_remap[dst - count] } else { dst }
+        l: scratch.fn_rules[r].left
+        nl: if l >= count { if scratch.fn_top[l - count] { 0 } else { scratch.fn_remap[l - count] } } else { l }
+        rr: scratch.fn_rules[r].right
+        nrr: if rr >= count { if scratch.fn_top[rr - count] { 0 } else { scratch.fn_remap[rr - count] } } else { rr }
+        if ndst < count && nl == 0 {
+            out_poisoned.push(ndst)
             skip
         }
-        op: f.op[at]
-        if op == .Const {
-            g.bounds.values[dst] = ranges.range_make(f.a[at], f.a[at])
-        } else if op == .Copy || op == .Move {
-            include_node(^g, dst, source_node(s, nodes, s.use_a[at]))
-        } else if op == .Add || op == .Sub || op == .Mul {
-            g.rules.push(IntRule{dst: dst, left: source_node(s, nodes, s.use_a[at]), right: source_node(s, nodes, s.use_b[at]), op: op.copy()})
-        } else if op == .Call && f.a[at] >= 0 && f.a[at] < functions.len() {
-            result: g.bounds.start[f.a[at]]
-            include_node(^g, dst, result)
-        } else {
-            g.bounds.values[dst] = ranges.range_top()
+        out_rules.push(IntRule{dst: ndst, left: nl, right: nrr, op: scratch.fn_rules[r].op.copy()})
+    }
+}
+
+priv collect_worker: fn(
+    m: shared3.Module,
+    functions: [shared3.Function],
+    start_table: [Int],
+    global_known: [Bool],
+    callee_has_open_param: [Bool],
+    count: Int,
+    cursor: Atomic<Int>,
+) -> [CollectChunk] {
+    ^out: [CollectChunk]{}
+    ^scratch: collect_scratch_new()
+    fn_count: functions.len()
+    num_chunks: (fn_count + INT_CALLS_CHUNK - 1) /% INT_CALLS_CHUNK
+    loop {
+        c: cursor.add(1)
+        if c >= num_chunks { break }
+        start: c * INT_CALLS_CHUNK
+        end: if start + INT_CALLS_CHUNK < fn_count { start + INT_CALLS_CHUNK } else { fn_count }
+        ^chunk_vals: [ranges.Range2]{}
+        ^chunk_rules: [IntRule]{}
+        ^chunk_poisoned: [Int]{}
+        loop id in start..<end {
+            collect_body_into(m, functions, start_table, global_known, callee_has_open_param, count, count, id, ^scratch, ^chunk_vals, ^chunk_rules, ^chunk_poisoned)
+        }
+        if !chunk_vals.is_empty() || !chunk_rules.is_empty() || !chunk_poisoned.is_empty() {
+            out.push(CollectChunk{chunk_idx: c, values: ^^chunk_vals, rules: ^^chunk_rules, poisoned: ^^chunk_poisoned})
         }
     }
-    loop (at, op) in f.op {
-        if s.block[at] < 0 { skip }
-        if op == .Return { include_node(^g, base, source_node(s, nodes, s.use_a[at])) }
-        target: f.a[at]
-        if op != .Call || target < 0 || target >= functions.len() || f.c[at] != functions[target].param_count { skip }
-        loop k in 0..<f.c[at] {
-            if m.types[functions[target].slot_type[k]].kind != .Int { skip }
-            param: g.bounds.start[target] + 1 + k
-            include_node(^g, param, source_node(s, nodes, s.use_args[f.b[at] + k]))
-        }
+    out
+}
+
+priv collect_threads: fn(
+    m: shared3.Module,
+    functions: [shared3.Function],
+    start_table: [Int],
+    global_known: [Bool],
+    callee_has_open_param: [Bool],
+    count: Int,
+    cursor: Atomic<Int>,
+    workers: Int,
+) -> [[CollectChunk]] {
+    ^done: [[CollectChunk]]{}
+    if workers <= 1 {
+        done.push(collect_worker(m, functions, start_table, global_known, callee_has_open_param, count, cursor))
+        return done
     }
+    left: workers /% 2
+    right: workers - left
+    ir_opt_int_calls_collect_group: #Task(.Group) {
+        head: #Task collect_threads(m, functions, start_table, global_known, callee_has_open_param, count, cursor, left)
+        rest: collect_threads(m, functions, start_table, global_known, callee_has_open_param, count, cursor, right)
+        ^left_parts: threads_mod.compiler_threads_joined(head)
+        left_parts.try_reserve(rest.len()) !! ()
+        left_parts.extend(^^rest)
+        done = ^^left_parts
+    }
+    done
 }
 
 priv settle: fn(g: ^IntGraph) {
     // Index readers once. A widening is local to a growing node, so a
     // long acyclic chain does not exhaust a module-wide round budget.
+    vcount: g.bounds.values.len()
+    rcount: g.rules.len()
     ^head: [Int]{}
     ^next: [Int]{}
     ^reader: [Int]{}
     ^pending: [Int]{}
     ^queued: [Bool]{}
+    ^is_top: [Bool]{}
     ^growth: [Int]{}
-    loop (id, value) in g.bounds.values {
+    head.try_reserve(vcount) !! ()
+    queued.try_reserve(vcount) !! ()
+    is_top.try_reserve(vcount) !! ()
+    growth.try_reserve(vcount) !! ()
+    next.try_reserve(rcount * 2) !! ()
+    reader.try_reserve(rcount * 2) !! ()
+    loop id in 0..<vcount {
         head.push(-1)
-        queued.push(value.known)
+        queued.push(false)
+        is_top.push(g.bounds.values[id].known && !g.bounds.values[id].inline && g.bounds.values[id].lo == ranges.RANGE_LOW && g.bounds.values[id].hi == shared3.RANGE_HIGH)
         growth.push(0)
-        if value.known { pending.push(id) }
     }
-    loop (index, rule) in g.rules {
-        loop operand in 0..<2 {
-            src: if operand == 0 { rule.left } else { rule.right }
-            if src < 0 { skip }
-            next.push(head[src])
-            head[src] = reader.len()
+    loop index in 0..<rcount {
+        dst: g.rules[index].dst
+        if is_top[dst] { skip }
+        left: g.rules[index].left
+        right: g.rules[index].right
+        if (left >= 0 && is_top[left]) || (right >= 0 && is_top[right]) {
+            g.bounds.values[dst] = ranges.range_top()
+            is_top[dst] = true
+            skip
+        }
+        if left >= 0 {
+            next.push(head[left])
+            head[left] = reader.len()
             reader.push(index)
+        }
+        if right >= 0 {
+            next.push(head[right])
+            head[right] = reader.len()
+            reader.push(index)
+        }
+    }
+    // Push non-top known nodes first and top nodes (starting with node 0) last
+    // so LIFO pops propagate top immediately and short-circuit dead work.
+    loop id in 1..<vcount {
+        if g.bounds.values[id].known && !is_top[id] && head[id] >= 0 {
+            queued[id] = true
+            pending.push(id)
+        }
+    }
+    loop id in 0..<vcount {
+        if is_top[id] && head[id] >= 0 {
+            queued[id] = true
+            pending.push(id)
         }
     }
     loop phase in 0..<2 {
         // A source-free cycle is no proof. Before publishing, propagate
         // top from every remaining bottom through all its consumers.
         if phase == 1 {
-            loop id in 0..<g.bounds.values.len() {
+            loop id in 0..<vcount {
                 if g.bounds.values[id].known { skip }
                 g.bounds.values[id] = ranges.range_top()
-                pending.push(id)
-                queued[id] = true
+                is_top[id] = true
+                if head[id] >= 0 {
+                    pending.push(id)
+                    queued[id] = true
+                }
             }
         }
         loop pending.len() > 0 {
@@ -184,20 +750,35 @@ priv settle: fn(g: ^IntGraph) {
             queued[id] = false
             ^edge: head[id]
             loop edge >= 0 {
-                rule: g.rules[reader[edge]]
+                ridx: reader[edge]
                 edge = next[edge]
-                a: g.bounds.values[rule.left]
-                if !a.known || (rule.right >= 0 && !g.bounds.values[rule.right].known) { skip }
-                got: if rule.right < 0 { a.copy() } else { ranges.range_binary(rule.op, a, g.bounds.values[rule.right], true) }
-                dst: rule.dst
+                dst: g.rules[ridx].dst
+                if is_top[dst] { skip }
+                left: g.rules[ridx].left
+                right: g.rules[ridx].right
+                if is_top[left] || (right >= 0 && is_top[right]) {
+                    g.bounds.values[dst] = ranges.range_top()
+                    is_top[dst] = true
+                    if !queued[dst] && head[dst] >= 0 {
+                        queued[dst] = true
+                        pending.push(dst)
+                    }
+                    skip
+                }
+                a: g.bounds.values[left]
+                if !a.known || (right >= 0 && !g.bounds.values[right].known) { skip }
                 old: g.bounds.values[dst]
+                got: if right < 0 { a.copy() } else { ranges.range_binary(g.rules[ridx].op, a, g.bounds.values[right], true) }
                 // Copies, phis and arbitrary numbers of direct callers
                 // cannot generate new endpoints. Only widen arithmetic.
-                joined: ranges.range_union(old, got, rule.right >= 0 && growth[dst] >= ranges.RANGE_WIDEN)
+                joined: ranges.range_union(old, got, right >= 0 && growth[dst] >= ranges.RANGE_WIDEN)
                 if old.known && old.lo == joined.lo && old.hi == joined.hi && old.inline == joined.inline { skip }
+                if joined.known && !joined.inline && joined.lo == ranges.RANGE_LOW && joined.hi == shared3.RANGE_HIGH {
+                    is_top[dst] = true
+                }
                 g.bounds.values[dst] = joined
                 growth[dst] += 1
-                if !queued[dst] {
+                if !queued[dst] && head[dst] >= 0 {
                     queued[dst] = true
                     pending.push(dst)
                 }
@@ -206,26 +787,133 @@ priv settle: fn(g: ^IntGraph) {
     }
 }
 
-solve: fn(m: shared3.Module, functions: [shared3.Function]) -> ranges.CallBounds {
-    open: exposed(m, functions)
+solve: fn(m: shared3.Module, functions: [shared3.Function], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> ranges.CallBounds {
+    fn_count: functions.len()
+    ^opaque_callees: [Int]{}
+    open: exposed_with_opaque(m, functions, false, true, threads, ^opaque_callees)
     ^g: IntGraph{}
+    g.bounds.start.try_reserve(fn_count) !! ()
+    g.bounds.values.try_reserve(fn_count * 3 + 1) !! ()
     g.bounds.values.push(ranges.range_top())
-    loop (id, f) in functions {
+    ^global_known: [Bool]{}
+    global_known.try_reserve(fn_count * 3 + 1) !! ()
+    global_known.push(true)
+    ^callee_has_open_param: [Bool]{}
+    callee_has_open_param.try_reserve(fn_count) !! ()
+    empty_name: names.name_empty()
+    loop id in 0..<fn_count {
         g.bounds.start.push(g.bounds.values.len())
-        result: f.result >= 0 && m.types[f.result].kind == .Int
+        op_count: functions[id].op.len()
+        opaque: op_count == 0 || functions[id].asm || functions[id].host_symbol != empty_name || functions[id].unsafe_fn || functions[id].unsafe_ranges.len() > 0
+        res: functions[id].result
+        result: !opaque && res >= 0 && m.types[res].kind == .Int
         g.bounds.values.push(if result { ranges.range_none() } else { ranges.range_top() })
-        loop k in 0..<f.param_count {
-            exact: m.types[f.slot_type[k]].kind == .Int
-            g.bounds.values.push(if exact && !open[id] { ranges.range_none() } else { ranges.range_top() })
+        global_known.push(!result)
+        is_open: open[id]
+        pcount: functions[id].param_count
+        ^has_open: false
+        if is_open {
+            loop _ in 0..<pcount {
+                g.bounds.values.push(ranges.range_top())
+                global_known.push(true)
+            }
+        } else {
+            loop k in 0..<pcount {
+                if m.types[functions[id].slot_type[k]].kind == .Int {
+                    g.bounds.values.push(ranges.range_none())
+                    global_known.push(false)
+                    has_open = true
+                } else {
+                    g.bounds.values.push(ranges.range_top())
+                    global_known.push(true)
+                }
+            }
         }
+        callee_has_open_param.push(has_open)
     }
     count: g.bounds.values.len()
-    loop id in 0..<functions.len() { collect_body(m, functions, id, ^g) }
+    // Pre-mark all callees of opaque bodies collected in parallel during
+    // `exposed_with_opaque`, avoiding a serial scan of opaque instruction lists.
+    loop oi in 0..<opaque_callees.len() {
+        target: opaque_callees[oi]
+        if !callee_has_open_param[target] { skip }
+        callee_has_open_param[target] = false
+        tbase: g.bounds.start[target] + 1
+        loop k in 0..<functions[target].param_count {
+            g.bounds.values[tbase + k] = ranges.range_top()
+            global_known[tbase + k] = true
+        }
+    }
+    workers: if fn_count >= 512 {
+        chunks: (fn_count + INT_CALLS_CHUNK - 1) /% INT_CALLS_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, fn_count * 16, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else { 1 }
+    if workers <= 1 {
+        ^scratch: collect_scratch_new()
+        ^poisoned: [Int]{}
+        loop id in 0..<fn_count {
+            collect_body_into(m, functions, g.bounds.start, global_known, callee_has_open_param, count, 0, id, ^scratch, ^g.bounds.values, ^g.rules, ^poisoned)
+        }
+        loop pi in 0..<poisoned.len() {
+            g.bounds.values[poisoned[pi]] = ranges.range_top()
+        }
+    } else {
+        num_chunks: (fn_count + INT_CALLS_CHUNK - 1) /% INT_CALLS_CHUNK
+        cursor: Atomic<Int>.new(0)
+        worker_parts: collect_threads(m, functions, g.bounds.start, global_known, callee_has_open_param, count, cursor, workers)
+        ^chunk_w: ([loop _ in 0..<num_chunks { -1 }])
+        ^chunk_i: ([loop _ in 0..<num_chunks { -1 }])
+        ^extra_vals: 0
+        ^total_rules: 0
+        loop w in 0..<worker_parts.len() {
+            loop i in 0..<worker_parts[w].len() {
+                c: worker_parts[w][i].chunk_idx
+                chunk_w[c] = w
+                chunk_i[c] = i
+                extra_vals += worker_parts[w][i].values.len()
+                total_rules += worker_parts[w][i].rules.len()
+                loop pi in 0..<worker_parts[w][i].poisoned.len() {
+                    pnode: worker_parts[w][i].poisoned[pi]
+                    g.bounds.values[pnode] = ranges.range_top()
+                    global_known[pnode] = true
+                }
+            }
+        }
+        g.bounds.values.try_reserve(extra_vals) !! ()
+        g.rules.try_reserve(total_rules) !! ()
+        loop c in 0..<num_chunks {
+            w: chunk_w[c]
+            if w < 0 { skip }
+            i: chunk_i[c]
+            offset: g.bounds.values.len() - count
+            loop vi in 0..<worker_parts[w][i].values.len() {
+                g.bounds.values.push(worker_parts[w][i].values[vi].copy())
+            }
+            loop ri in 0..<worker_parts[w][i].rules.len() {
+                rdst: worker_parts[w][i].rules[ri].dst
+                if rdst < count && global_known[rdst] { skip }
+                rl: worker_parts[w][i].rules[ri].left
+                rr: worker_parts[w][i].rules[ri].right
+                g.rules.push(IntRule{
+                    dst: if rdst >= count { rdst + offset } else { rdst },
+                    left: if rl >= count { rl + offset } else { rl },
+                    right: if rr >= count { rr + offset } else { rr },
+                    op: worker_parts[w][i].rules[ri].op.copy(),
+                })
+            }
+        }
+    }
     settle(^g)
-    // Do not retain the capacity of every temporary SSA node through
-    // entry versioning.
-    values: [loop index in 0..<count { g.bounds.values[index].copy() }]
-    ranges.CallBounds{start: ^^g.bounds.start, values: values}
+    // Do not retain excess capacity of temporary SSA nodes through entry
+    // versioning; reuse `g.bounds.values` in place when overhead is small.
+    if g.bounds.values.len() <= count + count /% 2 {
+        loop g.bounds.values.len() > count { ^_: g.bounds.values.pop() }
+        return ranges.CallBounds{start: ^^g.bounds.start, values: ^^g.bounds.values}
+    }
+    ^values: [ranges.Range2]{}
+    values.try_reserve(count) !! ()
+    loop index in 0..<count { values.push(g.bounds.values[index].copy()) }
+    ranges.CallBounds{start: ^^g.bounds.start, values: ^^values}
 }
 
 wanted: fn(m: shared3.Module, f: shared3.Function, bounds: ranges.CallBounds, id: Int) -> Bool {
@@ -233,9 +921,9 @@ wanted: fn(m: shared3.Module, f: shared3.Function, bounds: ranges.CallBounds, id
     loop k in 0..<f.param_count {
         if ranges.range_inline(bounds.values[bounds.start[id] + 1 + k]) { return shared3.range_wanted(m, f) }
     }
-    loop (at, op) in f.op {
+    loop at in 0..<f.op.len() {
         target: f.a[at]
-        if op == .Call && target >= 0 && target < bounds.start.len() && ranges.range_inline(bounds.values[bounds.start[target]]) {
+        if f.op[at] == .Call && target >= 0 && target < bounds.start.len() && ranges.range_inline(bounds.values[bounds.start[target]]) {
             return shared3.range_wanted(m, f)
         }
     }

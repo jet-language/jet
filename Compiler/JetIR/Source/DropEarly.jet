@@ -32,6 +32,7 @@
 // lives until its block ends.
 use threads_mod: jet_foundation.threads
 use foundation: jet_foundation.common
+use names_mod: jet_foundation.names
 
 // One function's moved Drops: per Drop the slot, the instruction it now goes
 // before and its line; and per instruction whether it goes (a moved Drop at
@@ -47,38 +48,582 @@ DropPlan: struct {
 // instruction on one thread (timed as x64 selection admission's costs are).
 NS_PER_INSTRUCTION: 30
 
+priv DROP_MIN_OPS_PER_THREAD: 4096
+
+priv DROP_HEAVY_OPS: 1024
+
 DropBuilt: struct {
     id: Int,
     code: shared3.OptCode,
 }
 
-drop_plan_range: fn(m: shared3.Module, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [DropBuilt] {
-    ^built: [DropBuilt]{}
+priv DropJob: struct {
+    id: Int,
+    weight: Int,
+}
+
+priv DropModuleCtx: struct {
+    cleanup_enter: Int,
+    cleanup_leave: Int,
+    type_is_str_drop: [Bool],
+    type_is_plain_dst: [Bool],
+    type_is_word: [Bool],
+    type_size: [Int],
+}
+
+priv DropCursor: struct {
+    heavy: Atomic<Int>{Atomic<Int>.new(0)},
+    light: Atomic<Int>{Atomic<Int>.new(0)},
+}
+
+priv drop_early_claim: fn(cursor: DropCursor, total: Int, heavy_end: Int) -> {start: Int, end: Int} {
+    if cursor.heavy.load() < heavy_end {
+        h: cursor.heavy.add(1)
+        if h < heavy_end { return {start: h, end: h + 1} }
+    }
+    off: cursor.light.add(64)
+    start: heavy_end + off
+    if start >= total { return {start: total, end: total} }
+    end: if start + 64 < total { start + 64 } else { total }
+    {start: start, end: end}
+}
+
+// Zero-allocation suffix check for `"_frame_into"` directly on `NameTable.bytes`.
+priv drop_sym_is_frame_into: fn(nt: names_mod.NameTable, sym: Int) -> Bool {
+    if sym < 0 { return false }
+    if sym < nt.ends.len() {
+        end: nt.ends[sym]
+        start: if sym > 0 { nt.ends[sym - 1] } else { 0 }
+        if end - start < 11 { return false }
+        return nt.bytes[end - 1] == U8{111}
+            && nt.bytes[end - 2] == U8{116}
+            && nt.bytes[end - 3] == U8{110}
+            && nt.bytes[end - 4] == U8{105}
+            && nt.bytes[end - 5] == U8{95}
+            && nt.bytes[end - 6] == U8{101}
+            && nt.bytes[end - 7] == U8{109}
+            && nt.bytes[end - 8] == U8{97}
+            && nt.bytes[end - 9] == U8{114}
+            && nt.bytes[end - 10] == U8{102}
+            && nt.bytes[end - 11] == U8{95}
+    }
+    sym < nt.texts.len() && nt.texts[sym].ends_with("_frame_into")
+}
+
+priv drop_module_ctx: fn(m: shared3.Module, text_drop: Int) -> DropModuleCtx {
+    tcount: m.types.len()
+    ^type_is_str_drop: [Bool]{}
+    ^type_is_plain_dst: [Bool]{}
+    ^type_is_word: [Bool]{}
+    ^type_size: [Int]{}
+    type_is_str_drop.try_reserve(tcount) !! ()
+    type_is_plain_dst.try_reserve(tcount) !! ()
+    type_is_word.try_reserve(tcount) !! ()
+    type_size.try_reserve(tcount) !! ()
+    loop i in 0..<tcount {
+        type_is_str_drop.push(Int{m.types[i].drop.id} == text_drop)
+        kind: m.types[i].kind
+        plain: if kind == {
+            .Unit | .Bool | .Int | .Float | .Float32 | .Char -> true
+            .Word | .Pointer | .Aggregate -> false
+        }
+        word: if kind == {
+            .Bool | .Int | .Word | .Pointer -> true
+            .Unit | .Float | .Float32 | .Char | .Aggregate -> false
+        }
+        type_is_plain_dst.push(plain)
+        type_is_word.push(word)
+        type_size.push(m.types[i].size)
+    }
+    DropModuleCtx{
+        cleanup_enter: shared3.interned_name(m, "jet_rt_cleanup_enter") ?? -1,
+        cleanup_leave: shared3.interned_name(m, "jet_rt_cleanup_leave") ?? -1,
+        type_is_str_drop: ^^type_is_str_drop,
+        type_is_plain_dst: ^^type_is_plain_dst,
+        type_is_word: ^^type_is_word,
+        type_size: ^^type_size,
+    }
+}
+
+priv drop_stop_edge_ctx: fn(ctx: DropModuleCtx, f: shared3.Function, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
+    if !drop_poll_branch(f, opener, poll, trap, turn) { return false }
+    end: f.c[opener]
+    if end - 1 <= opener { return false }
+    last: end - 1
+    if f.op[last] != .Br && (f.op[last] != .Return || f.a[last] >= 0) { return false }
+    sc: f.slot_type.len()
+    loop at in (opener + 1)..<last {
+        op: f.op[at]
+        if op == .Drop { skip }
+        if op == .CallRuntime {
+            sym: f.a[at]
+            if sym >= 0 && (sym == ctx.cleanup_enter || sym == ctx.cleanup_leave) { skip }
+        }
+        if op == .Move {
+            d: f.dst[at]
+            a: f.a[at]
+            if d >= 0 && d < sc && a >= 0 && a < sc && ctx.type_is_word[f.slot_type[d]] && ctx.type_is_word[f.slot_type[a]] { skip }
+        }
+        return false
+    }
+    true
+}
+
+priv drop_plan_early_into: fn(s: ^shared3.DropScratch, nt: names_mod.NameTable, ctx: DropModuleCtx, f: shared3.Function, poll: Int, trap: Int, turn: Int) -> Int {
+    n: f.op.len()
+    count: f.slot_type.len()
+    s.has_moves = false
+    if n < 2 || count == 0 { return 0 }
+    // Scan backward: scope-end String Drops sit near the end of the body, and
+    // Pass 4 never needs to inspect instructions past the last String Drop.
+    ^last_str_drop: -1
+    ^scan_at: n - 1
+    loop scan_at >= 0 {
+        if f.op[scan_at] == .Drop {
+            slot: f.a[scan_at]
+            if slot >= 0 && slot < count && ctx.type_is_str_drop[f.slot_type[slot]] {
+                last_str_drop = scan_at
+                break
+            }
+        }
+        scan_at -= 1
+    }
+    if last_str_drop < 0 { return 0 }
+    pass4_end: last_str_drop + 1
+    if s.stop.len() < pass4_end {
+        s.stop.try_reserve(pass4_end) !! ()
+        s.blocked.try_reserve(pass4_end) !! ()
+        s.kill.try_reserve(pass4_end) !! ()
+        s.head.try_reserve(pass4_end) !! ()
+        s.chain.try_reserve(pass4_end) !! ()
+        loop s.stop.len() < pass4_end {
+            s.stop.push(-1)
+            s.blocked.push(false)
+            s.kill.push(false)
+            s.head.push(-1)
+            s.chain.push(-1)
+        }
+    }
+    if s.eligible.len() < count {
+        s.eligible.try_reserve(count) !! ()
+        s.dropped.try_reserve(count) !! ()
+        s.last_ref.try_reserve(count) !! ()
+        s.cleanup.try_reserve(count) !! ()
+        loop s.eligible.len() < count {
+            s.eligible.push(false)
+            s.dropped.push(false)
+            s.last_ref.push(-1)
+            s.cleanup.push(-1)
+        }
+    }
+    ^eligible_count: 0
+    loop slot in 0..<count {
+        elig: ctx.type_is_str_drop[f.slot_type[slot]]
+        s.eligible[slot] = elig
+        if elig {
+            s.dropped[slot] = false
+            s.last_ref[slot] = -1
+            s.cleanup[slot] = -1
+            eligible_count += 1
+        }
+    }
+    has_polls: poll >= 0 || trap >= 0 || turn >= 0
+    ^poll_end: -1
+    ^stop_end: -1
+    ^stop_start: -1
+    ^last_branch: -1
+    ^any: false
+    loop at in 0..<n {
+        op: f.op[at]
+        in_prefix: at < pass4_end
+        if in_prefix { s.kill[at] = false }
+        if has_polls && op == .If && drop_poll_branch(f, at, poll, trap, turn) {
+            if drop_stop_edge_ctx(ctx, f, at, poll, trap, turn) {
+                stop_start = at
+                stop_end = f.c[at]
+            } else if f.c[at] > poll_end { poll_end = f.c[at] }
+        }
+        st: if at <= stop_end { stop_start } else if at <= poll_end { -2 } else { -1 }
+        if in_prefix {
+            s.stop[at] = st
+            if op == .End {
+                opener: f.a[at]
+                s.blocked[opener] = last_branch > opener
+                skip
+            }
+            if st < 0 && (op == .Br || op == .BrIf || op == .Return || op == .Unreachable) {
+                last_branch = at
+            }
+        }
+        if st >= 0 { skip }
+        if op == .Drop {
+            slot: f.a[at]
+            if slot >= 0 && slot < count && s.eligible[slot] {
+                s.dropped[slot] = true
+                any = true
+            }
+            skip
+        }
+        if op == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable | .If | .BrIf | .Close | .Drop -> {}
+            .Copy | .Move | .Load | .Offset | .Return -> {
+                slot: f.a[at]
+                if slot >= 0 && slot < count && s.eligible[slot] {
+                    s.eligible[slot] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+            }
+            .Store | .StreamStore -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+                sc: f.c[at]
+                if sc >= 0 && sc < count && s.eligible[sc] {
+                    s.eligible[sc] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+            }
+            .CopyBytes -> {
+                sa: f.a[at]
+                sb: f.b[at]
+                if sa >= 0 && sa < count && s.eligible[sa] && (sb == sa || f.c[at] != ctx.type_size[f.slot_type[sa]]) {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+                if sb >= 0 && sb < count && s.eligible[sb] {
+                    s.eligible[sb] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+            }
+            .CallIndirect -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return 0 }
+                }
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] {
+                        s.eligible[slot] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return 0 }
+                    }
+                }
+            }
+            .CallRuntime -> {
+                ac: f.c[at]
+                if ac > 0 {
+                    dst: f.dst[at]
+                    if (dst >= 0 && !ctx.type_is_plain_dst[f.slot_type[dst]]) || drop_sym_is_frame_into(nt, f.a[at]) {
+                        b: f.b[at]
+                        loop idx in b..<(b + ac) {
+                            slot: f.args[idx]
+                            if slot >= 0 && slot < count && s.eligible[slot] {
+                                s.eligible[slot] = false
+                                eligible_count -= 1
+                                if eligible_count == 0 { return 0 }
+                            }
+                        }
+                    }
+                }
+            }
+            .Call | .DropList -> {
+                ac: f.c[at]
+                if ac > 0 {
+                    dst: f.dst[at]
+                    if dst >= 0 && !ctx.type_is_plain_dst[f.slot_type[dst]] {
+                        b: f.b[at]
+                        loop idx in b..<(b + ac) {
+                            slot: f.args[idx]
+                            if slot >= 0 && slot < count && s.eligible[slot] {
+                                s.eligible[slot] = false
+                                eligible_count -= 1
+                                if eligible_count == 0 { return 0 }
+                            }
+                        }
+                    }
+                }
+            }
+            .Neg | .Not | .Sqrt | .IntBig | .Convert -> {
+                dst: f.dst[at]
+                if dst >= 0 && !ctx.type_is_plain_dst[f.slot_type[dst]] {
+                    sa: f.a[at]
+                    if sa >= 0 && sa < count && s.eligible[sa] {
+                        s.eligible[sa] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return 0 }
+                    }
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                dst: f.dst[at]
+                if dst >= 0 && !ctx.type_is_plain_dst[f.slot_type[dst]] {
+                    sa: f.a[at]
+                    if sa >= 0 && sa < count && s.eligible[sa] {
+                        s.eligible[sa] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return 0 }
+                    }
+                    sb: f.b[at]
+                    if sb >= 0 && sb < count && s.eligible[sb] {
+                        s.eligible[sb] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return 0 }
+                    }
+                }
+            }
+        }
+    }
+    if !any { return 0 }
+    ^any_live: false
+    loop slot in 0..<count {
+        live: s.eligible[slot] && s.dropped[slot]
+        s.eligible[slot] = live
+        if live { any_live = true }
+    }
+    if !any_live { return 0 }
+    if s.slots.len() > 0 { s.slots.clear() }
+    if s.to.len() > 0 { s.to.clear() }
+    if s.lines.len() > 0 { s.lines.clear() }
+    ^barrier: 0
+    loop at in 0..<pass4_end {
+        op: f.op[at]
+        s.head[at] = at
+        if op == .Block || op == .Loop || op == .If {
+            s.chain[at] = barrier
+            barrier = at + 1
+        } else if op == .End {
+            opener: f.a[at]
+            barrier = if s.blocked[opener] { at + 1 } else { s.chain[opener] }
+            s.head[opener] = at
+            ^child: at - 1
+            loop child > opener {
+                s.head[child] = at
+                child = if f.op[child] == .End { f.a[child] - 1 } else { child - 1 }
+            }
+        } else if op == .Else || op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
+            barrier = at + 1
+        }
+        if s.stop[at] >= 0 {
+            if op == .Drop {
+                slot: f.a[at]
+                if slot >= 0 && slot < count && s.eligible[slot] {
+                    s.chain[at] = s.cleanup[slot]
+                    s.cleanup[slot] = at
+                }
+            }
+            skip
+        }
+        if op == .Drop {
+            slot: f.a[at]
+            if slot >= 0 && slot < count && s.eligible[slot] {
+                if s.stop[at] != -2 {
+                    previous: s.last_ref[slot]
+                    ^last: previous
+                    loop last >= 0 && s.head[last] != last {
+                        parent: s.head[last]
+                        s.head[last] = s.head[parent]
+                        last = s.head[last]
+                    }
+                    reached: if last < barrier { barrier } else { last + 1 }
+                    ^to: reached
+                    if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < pass4_end && s.stop[to + 1] == to + 1 {
+                        to = f.c[to + 1] + 1
+                    }
+                    if to < at {
+                        s.slots.push(slot)
+                        s.to.push(to)
+                        s.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
+                        s.kill[at] = true
+                        ^inner: s.cleanup[slot]
+                        loop inner >= to {
+                            s.kill[inner] = true
+                            inner = s.chain[inner]
+                        }
+                    }
+                }
+                s.cleanup[slot] = -1
+                s.last_ref[slot] = at
+            }
+            skip
+        }
+        if op == {
+            .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable | .Drop -> skip
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {}
+            .Copy | .Move | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                sb: f.b[at]
+                if sb >= 0 && sb < count && s.eligible[sb] { s.last_ref[sb] = at }
+            }
+            .Store | .StreamStore -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                sc: f.c[at]
+                if sc >= 0 && sc < count && s.eligible[sc] { s.last_ref[sc] = at }
+            }
+            .Call | .CallRuntime | .DropList -> {
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] { s.last_ref[slot] = at }
+                }
+            }
+            .CallIndirect -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] { s.last_ref[slot] = at }
+                }
+            }
+        }
+        written: f.dst[at]
+        if written >= 0 && written < count && s.eligible[written] {
+            s.last_ref[written] = at
+        }
+    }
+    if s.slots.len() == 0 { return 0 }
+    s.has_moves = true
+    loop i in 0..<pass4_end { s.head[i] = -1 }
+    loop k in 0..<s.to.len() {
+        target: s.to[k]
+        s.chain[k] = s.head[target]
+        s.head[target] = k
+    }
+    pass4_end
+}
+
+priv DropScanPart: struct {
+    heavy: [DropJob]{[DropJob]{}},
+    light: [Int]{[Int]{}},
+    total: Int{0},
+}
+
+priv drop_fn_has_str_slot: fn(f: shared3.Function, type_is_str_drop: [Bool]) -> Bool {
+    if f.asm || f.op.len() < 2 || f.slot_type.len() == 0 { return false }
+    loop tr in f.slot_type {
+        if type_is_str_drop[tr] { return true }
+    }
+    false
+}
+
+priv drop_job_merge: fn(left: [DropJob], right: [DropJob]) -> [DropJob] {
+    ^jobs: [DropJob]{}
+    jobs.try_reserve(left.len() + right.len()) !! ()
+    ^i: 0
+    ^j: 0
+    loop i < left.len() && j < right.len() {
+        if left[i].weight > right[j].weight || (left[i].weight == right[j].weight && left[i].id <= right[j].id) {
+            jobs.push(left[i].copy())
+            i += 1
+        } else {
+            jobs.push(right[j].copy())
+            j += 1
+        }
+    }
+    loop k in i..<left.len() { jobs.push(left[k].copy()) }
+    loop k in j..<right.len() { jobs.push(right[k].copy()) }
+    jobs
+}
+
+priv drop_scan_range: fn(functions: [shared3.Function], type_is_str_drop: [Bool], start: Int, end: Int, workers: Int) -> DropScanPart {
+    ^part: DropScanPart{}
+    if workers > 1 && end - start >= 1024 {
+        left: workers /% 2
+        right: workers - left
+        mid_l: start + (end - start) * left /% workers
+        mid_r: mid_l
+        drop_scan_group: #Task(.Group) {
+            head: #Task drop_scan_range(functions, type_is_str_drop, start, mid_l, left)
+            tail: drop_scan_range(functions, type_is_str_drop, mid_r, end, right)
+            part = threads_mod.compiler_threads_joined(head)
+            part.light.extend(^^tail.light)
+            if part.heavy.is_empty() {
+                part.heavy = ^^tail.heavy
+            } else if !tail.heavy.is_empty() {
+                part.heavy = drop_job_merge(part.heavy, tail.heavy)
+            }
+            part.total += tail.total
+        }
+        return part
+    }
     loop id in start..<end {
-        if m.functions[id].asm { skip }
-        plan: shared3.drop_plan(m, m.functions[id], poll, trap, turn)
-        if plan.slots.len() > 0 {
-            built.push(DropBuilt{id: id, code: drop_build_code(m.functions[id], plan)})
+        if !drop_fn_has_str_slot(functions[id], type_is_str_drop) { skip }
+        w: 1 + functions[id].op.len()
+        part.total += w
+        if w >= DROP_HEAVY_OPS {
+            part.heavy.push(DropJob{id: id, weight: w})
+        } else {
+            part.light.push(id)
+        }
+    }
+    if part.heavy.len() > 1 {
+        part.heavy.sort_by(fn(left: DropJob, right: DropJob) {
+            (right.weight <=> left.weight).then(left.id <=> right.id)
+        })
+    }
+    part
+}
+
+priv drop_early_worker: fn(functions: [shared3.Function], nt: names_mod.NameTable, ctx: DropModuleCtx, work_ids: [Int], heavy_end: Int, cursor: DropCursor, poll: Int, trap: Int, turn: Int) -> [DropBuilt] {
+    ^built: [DropBuilt]{}
+    ^scratch: shared3.drop_scratch_new()
+    total: work_ids.len()
+    loop {
+        claim: drop_early_claim(cursor, total, heavy_end)
+        if claim.start >= total { break }
+        loop pos in claim.start..<claim.end {
+            id: work_ids[pos]
+            limit: drop_plan_early_into(^scratch, nt, ctx, functions[id], poll, trap, turn)
+            if scratch.has_moves {
+                built.push(DropBuilt{id: id, code: drop_emit_code(functions[id], scratch.slots, scratch.lines, scratch.kill, scratch.head, scratch.chain, ^scratch.constructs, limit)})
+            }
         }
     }
     built
 }
 
-drop_plan_ranges: fn(m: shared3.Module, bounds: [Int], poll: Int, trap: Int, turn: Int, at: Int) -> [[DropBuilt]] {
+priv drop_early_workers: fn(functions: [shared3.Function], nt: names_mod.NameTable, ctx: DropModuleCtx, work_ids: [Int], heavy_end: Int, cursor: DropCursor, poll: Int, trap: Int, turn: Int, workers: Int) -> [[DropBuilt]] {
     ^done: [[DropBuilt]]{}
-    last: bounds.len() - 2
-    if at > last { return done }
-    if at == last {
-        done.push(drop_plan_range(m, bounds[at], bounds[at + 1], poll, trap, turn))
+    if workers <= 1 {
+        done.push(drop_early_worker(functions, nt, ctx, work_ids, heavy_end, cursor, poll, trap, turn))
         return done
     }
+    left: workers /% 2
+    right: workers - left
     ir_drop_early_group: #Task(.Group) {
-        head: #Task drop_plan_range(m, bounds[at], bounds[at + 1], poll, trap, turn)
-        rest: drop_plan_ranges(m, bounds, poll, trap, turn, at + 1)
-        done.push(threads_mod.compiler_threads_joined(head))
+        head: #Task drop_early_workers(functions, nt, ctx, work_ids, heavy_end, cursor, poll, trap, turn, left)
+        rest: drop_early_workers(functions, nt, ctx, work_ids, heavy_end, cursor, poll, trap, turn, right)
+        done.extend(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
+}
+
+priv drop_early_scan_read: fn(m: shared3.Module, ctx: DropModuleCtx, threads: threads_mod.CompilerThreads) -> DropScanPart {
+    count: m.functions.len()
+    scan_workers: threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, 0)
+    drop_scan_range(m.functions, ctx.type_is_str_drop, 0, count, scan_workers)
+}
+
+priv drop_early_run_parallel: fn(m: shared3.Module, ctx: DropModuleCtx, work_ids: [Int], heavy_end: Int, poll: Int, trap: Int, turn: Int, workers: Int) -> [[DropBuilt]] {
+    cursor: DropCursor{}
+    drop_early_workers(m.functions, m.names, ctx, work_ids, heavy_end, cursor, poll, trap, turn, workers)
 }
 
 // Whether instruction `at` writes a whole new value over String `slot`
@@ -97,7 +642,7 @@ drop_overwrites: fn(m: shared3.Module, f: shared3.Function, at: Int, slot: Int) 
 drop_borrows_only: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
     if f.op[at] == {
         .Copy | .Move | .Store | .StreamStore | .Return | .Load | .Offset | .CopyBytes | .CallIndirect -> return false
-        .CallRuntime -> if shared3.name_at(m, f.a[at]).ends_with("_frame_into") { return false }
+        .CallRuntime -> if drop_sym_is_frame_into(m.names, f.a[at]) { return false }
         .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> {}
     }
     dst: f.dst[at]
@@ -132,8 +677,11 @@ drop_stop_edge: fn(m: shared3.Module, f: shared3.Function, opener: Int, poll: In
     if f.op[last] != .Br && (f.op[last] != .Return || f.a[last] >= 0) { return false }
     loop at in (opener + 1)..<last {
         if f.op[at] == .Drop { skip }
-        if f.op[at] == .CallRuntime && (shared3.name_at(m, f.a[at]) == "jet_rt_cleanup_enter" || shared3.name_at(m, f.a[at]) == "jet_rt_cleanup_leave") {
-            skip
+        if f.op[at] == .CallRuntime {
+            sym: f.a[at]
+            if sym >= 0 && sym < m.names.texts.len() && (m.names.texts[sym] == "jet_rt_cleanup_enter" || m.names.texts[sym] == "jet_rt_cleanup_leave") {
+                skip
+            }
         }
         if f.op[at] == .Move && drop_word(m, f, f.dst[at]) && drop_word(m, f, f.a[at]) { skip }
         return false
@@ -188,8 +736,9 @@ drop_build_code: fn(f: shared3.Function, plan: DropPlan) -> shared3.OptCode {
     drop_emit_code(f, plan.slots, plan.lines, plan.kill, head, chain, ^open)
 }
 
-drop_emit_code: fn(f: shared3.Function, slots: [Int], lines: [Int], kill: [Bool], head: [Int], chain: [Int], open: ^[I64]) -> shared3.OptCode {
+drop_emit_code: fn(f: shared3.Function, slots: [Int], lines: [Int], kill: [Bool], head: [Int], chain: [Int], open: ^[I64], limit: Int{-1}) -> shared3.OptCode {
     n: f.op.len()
+    lim: if limit >= 0 { limit } else { n }
     ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     code.op.try_reserve(n) !! ()
     code.dst.try_reserve(n) !! ()
@@ -199,26 +748,44 @@ drop_emit_code: fn(f: shared3.Function, slots: [Int], lines: [Int], kill: [Bool]
     code.line.try_reserve(n) !! ()
     open.clear()
     loop at in 0..<n {
-        ^k: head[at]
-        loop k >= 0 {
-            shared3.opt_code_put(^code, .Drop, -1, slots[k], -1, -1, lines[k])
-            k = chain[k]
+        if at < lim {
+            ^k: head[at]
+            loop k >= 0 {
+                code.op.push(.Drop)
+                code.dst.push(-1)
+                code.a.push(slots[k])
+                code.b.push(-1)
+                code.c.push(-1)
+                code.line.push(lines[k])
+                k = chain[k]
+            }
+            if kill[at] { skip }
         }
-        if kill[at] { skip }
         op: f.op[at]
         if op == .Nop { skip }
         kept: code.op.len()
-        shared3.opt_code_put(^code, op, f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
-        if op == .Block || op == .Loop { open.push(I64{kept}) } else if op == .If {
-            code.b[kept] = -1
-            open.push(I64{kept})
-        } else if op == .Else { code.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{shared3.construct_closed(^open)}
-            code.a[kept] = opener
-            if code.op[opener] == .If {
-                code.c[opener] = kept
-                if code.b[opener] >= 0 { code.a[code.b[opener]] = kept }
-            } else { code.a[opener] = kept }
+        code.op.push(op.copy())
+        code.dst.push(f.dst[at])
+        code.a.push(f.a[at])
+        code.b.push(f.b[at])
+        code.c.push(f.c[at])
+        code.line.push(f.code_line[at])
+        if op == {
+            .Block | .Loop -> open.push(I64{kept})
+            .If -> {
+                code.b[kept] = -1
+                open.push(I64{kept})
+            }
+            .Else -> { code.b[Int{open[open.len() - 1]}] = kept }
+            .End -> {
+                opener: Int{open.pop() ?? panic("an IR End closed no open construct")}
+                code.a[kept] = opener
+                if code.op[opener] == .If {
+                    code.c[opener] = kept
+                    if code.b[opener] >= 0 { code.a[code.b[opener]] = kept }
+                } else { code.a[opener] = kept }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
     code
@@ -243,7 +810,7 @@ drop_emit_code: fn(f: shared3.Function, slots: [Int], lines: [Int], kill: [Bool]
     ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, s0, -1, -1, 8)
     ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 9)
     ^flags: [Bool]{}
-    loop t in m.types { flags.push(shared3.name2(m, t.drop) == shared3.TEXT_DROP) }
+    loop ti in 0..<m.types.len() { flags.push(shared3.name2(m, m.types[ti].drop) == shared3.TEXT_DROP) }
     expected: shared3.drop_plan(m, f, -1, -1, -1)
     fast: shared3.x64_fast_module_new(m, false)
     assert_eq(fast.type_is_str_drop, flags)
@@ -336,32 +903,45 @@ drop_early: fn(m: ^Module, threads: threads_mod.CompilerThreads) {
         return
     }
     m.dropped_early = true
+    text_drop: interned_name(m, TEXT_DROP) ?? return
     poll: keyed_function(m, STOP_POLL_KEY) ?? -1
     trap: keyed_function(m, STOP_TRAP_KEY) ?? -1
     turn: keyed_function(m, STOP_TURN_KEY) ?? -1
-    count: m.functions.len()
-    ^weights: [Int]{}
-    ^total: 0
-    loop f in m.functions {
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
-    }
-    workers: x64_admit(threads, count, total, NS_PER_INSTRUCTION)
+    ctx: drop_module_ctx(m, text_drop)
+    scanned: drop_early_scan_read(m, ctx, threads)
+    work_count: scanned.heavy.len() + scanned.light.len()
+    if work_count == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, work_count, scanned.total, DROP_MIN_OPS_PER_THREAD, 0, 0)
     if workers <= 1 {
-        loop id in 0..<count {
-            if m.functions[id].asm { skip }
-            plan: drop_plan(m, m.functions[id], poll, trap, turn)
-            if plan.slots.len() > 0 { drop_apply(^m.functions[id], plan) }
+        ^scratch: drop_scratch_new()
+        loop i in 0..<scanned.heavy.len() {
+            id: scanned.heavy[i].id
+            limit: drop_plan_early_into(^scratch, m.names, ctx, m.functions[id], poll, trap, turn)
+            if scratch.has_moves { drop_apply_scratch_limit(^m.functions[id], ^scratch, limit) }
+        }
+        loop id in scanned.light {
+            limit: drop_plan_early_into(^scratch, m.names, ctx, m.functions[id], poll, trap, turn)
+            if scratch.has_moves { drop_apply_scratch_limit(^m.functions[id], ^scratch, limit) }
         }
         return
     }
-    bounds: threads_mod.compiler_threads_partition(weights, workers)
-    built: drop_plan_ranges(m, bounds, poll, trap, turn, 0)
+    ^work_ids: [Int]{}
+    work_ids.try_reserve(work_count) !! ()
+    heavy_end: scanned.heavy.len()
+    loop i in 0..<heavy_end { work_ids.push(scanned.heavy[i].id) }
+    work_ids.extend(^^scanned.light)
+    actual_workers: if work_count < workers { work_count } else { workers }
+    ^built: drop_early_run_parallel(m, ctx, work_ids, heavy_end, poll, trap, turn, actual_workers)
+    ^moved_count: 0
+    loop i in 0..<built.len() { moved_count += built[i].len() }
+    if moved_count == 0 { return }
     // The rows these replace drop on a detached task, which owns them alone.
     ^spent: [shared3.OptCode]{}
-    spent.try_reserve(count) !! ()
-    loop part in ^^built {
-        loop item in ^^part {
+    spent.try_reserve(moved_count) !! ()
+    loop built.len() > 0 {
+        ^part: built.pop() ?? break
+        loop part.len() > 0 {
+            item: part.pop() ?? break
             id: item.id
             spent.push(shared3.OptCode{
                 op: replace(^m.functions[id].op, ^^item.code.op),
@@ -381,45 +961,80 @@ drop_plan: fn(m: Module, f: Function, poll: Int, trap: Int, turn: Int) -> DropPl
     n: f.op.len()
     ^plan: DropPlan{slots: [Int]{}, to: [Int]{}, lines: [Int]{}, kill: [Bool]{}}
     count: f.slot_type.len()
+    if n < 2 || count == 0 { return plan }
     // A String's drop routine by name id (none: no String drop to move).
     text_drop: interned_name(m, TEXT_DROP) ?? return plan
+    ^has_str_slot: false
+    loop tr in f.slot_type {
+        if Int{m.types[tr].drop.id} == text_drop {
+            has_str_slot = true
+            break
+        }
+    }
+    if !has_str_slot { return plan }
     ^has_string_drop: false
     loop at in 0..<n {
         if f.op[at] == .Drop {
             slot: f.a[at]
-            if slot >= 0 && slot < count {
-                type_row: f.slot_type[slot]
-                if Int{m.types[type_row].drop.id} == text_drop {
-                    has_string_drop = true
-                    break
-                }
+            if slot >= 0 && slot < count && Int{m.types[f.slot_type[slot]].drop.id} == text_drop {
+                has_string_drop = true
+                break
             }
         }
     }
     if !has_string_drop { return plan }
-    // Per instruction: the If of the stop poll holding it, -1 for none, and
-    // -2 in a stop poll's branch that is no stop edge (ir_drop_poll_branch).
     ^stop: [Int]{}
-    loop _ in 0..<n { stop.push(-1) }
+    ^blocked: [Bool]{}
+    ^head: [Int]{}
+    ^chain: [Int]{}
+    stop.try_reserve(n) !! ()
+    blocked.try_reserve(n) !! ()
+    head.try_reserve(n) !! ()
+    chain.try_reserve(n) !! ()
+    plan.kill.try_reserve(n) !! ()
+    ^poll_end: -1
+    ^stop_end: -1
+    ^stop_start: -1
     loop at in 0..<n {
-        if f.op[at] != .If || stop[at] >= 0 || !drop_poll_branch(f, at, poll, trap, turn) {
-            skip
+        blocked.push(false)
+        plan.kill.push(false)
+        head.push(at)
+        chain.push(-1)
+        if f.op[at] == .If && drop_poll_branch(f, at, poll, trap, turn) {
+            if drop_stop_edge(m, f, at, poll, trap, turn) {
+                stop_start = at
+                stop_end = f.c[at]
+            } else if f.c[at] > poll_end { poll_end = f.c[at] }
         }
-        edge: if drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
-        loop inner in at..<(f.c[at] + 1) { stop[inner] = edge }
+        stop.push(if at <= stop_end { stop_start } else if at <= poll_end { -2 } else { -1 })
     }
     ^eligible: [Bool]{}
     ^dropped: [Bool]{}
+    ^last_ref: [Int]{}
+    ^cleanup: [Int]{}
+    eligible.try_reserve(count) !! ()
+    dropped.try_reserve(count) !! ()
+    last_ref.try_reserve(count) !! ()
+    cleanup.try_reserve(count) !! ()
     loop slot in 0..<count {
-        type_row: f.slot_type[slot]
-        eligible.push(Int{m.types[type_row].drop.id} == text_drop)
+        eligible.push(Int{m.types[f.slot_type[slot]].drop.id} == text_drop)
         dropped.push(false)
+        last_ref.push(-1)
+        cleanup.push(-1)
     }
     ^reads: [Int]{}
+    ^last_branch: -1
     ^any: false
     loop at in 0..<n {
+        op: f.op[at]
+        if op == .End {
+            opener: f.a[at]
+            blocked[opener] = last_branch > opener
+        } else if stop[at] < 0 && (op == .Br || op == .BrIf || op == .Return || op == .Unreachable) {
+            last_branch = at
+        }
         if stop[at] >= 0 { skip }
-        if f.op[at] == .Drop {
+        if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && eligible[slot] {
                 dropped[slot] = true
@@ -427,69 +1042,86 @@ drop_plan: fn(m: Module, f: Function, poll: Int, trap: Int, turn: Int) -> DropPl
             }
             skip
         }
-        x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count || !eligible[slot] { skip }
-            if drop_overwrites(m, f, at, slot) { skip }
-            if !drop_borrows_only(m, f, at) { eligible[slot] = false }
+        if !drop_borrows_only(m, f, at) {
+            x64_reads_into(f, at, ^reads)
+            loop slot in reads {
+                if slot < 0 || slot >= count || !eligible[slot] { skip }
+                if drop_overwrites(m, f, at, slot) { skip }
+                eligible[slot] = false
+            }
         }
     }
     if !any { return plan }
-    // Per slot that may move, its references outside stop polls, in order.
-    ^refs: [[Int]]{}
-    loop _ in 0..<count { refs.push([Int]{}) }
+    ^barrier: 0
     loop at in 0..<n {
-        if stop[at] >= 0 { skip }
+        op: f.op[at]
+        if op == .Block || op == .Loop || op == .If {
+            chain[at] = barrier
+            barrier = at + 1
+        } else if op == .End {
+            opener: f.a[at]
+            barrier = if blocked[opener] { at + 1 } else { chain[opener] }
+            head[opener] = at
+            ^child: at - 1
+            loop child > opener {
+                head[child] = at
+                child = if f.op[child] == .End { f.a[child] - 1 } else { child - 1 }
+            }
+        } else if op == .Else || op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
+            barrier = at + 1
+        }
+        if stop[at] >= 0 {
+            if op == .Drop {
+                slot: f.a[at]
+                if slot >= 0 && slot < count {
+                    chain[at] = cleanup[slot]
+                    cleanup[slot] = at
+                }
+            }
+            skip
+        }
+        if op == .Drop {
+            slot: f.a[at]
+            if slot >= 0 && slot < count && eligible[slot] {
+                if stop[at] != -2 {
+                    previous: last_ref[slot]
+                    ^last: previous
+                    loop last >= 0 && head[last] != last {
+                        parent: head[last]
+                        head[last] = head[parent]
+                        last = head[last]
+                    }
+                    reached: if last < barrier { barrier } else { last + 1 }
+                    ^to: reached
+                    if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && stop[to + 1] == to + 1 {
+                        to = f.c[to + 1] + 1
+                    }
+                    if to < at {
+                        plan.slots.push(slot)
+                        plan.to.push(to)
+                        plan.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
+                        plan.kill[at] = true
+                        ^inner: cleanup[slot]
+                        loop inner >= to {
+                            plan.kill[inner] = true
+                            inner = chain[inner]
+                        }
+                    }
+                }
+                cleanup[slot] = -1
+                if dropped[slot] { last_ref[slot] = at }
+            }
+            skip
+        }
         x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot >= 0 && slot < count && eligible[slot] && dropped[slot] { refs[slot].push(at) }
+            if slot >= 0 && slot < count && eligible[slot] && dropped[slot] {
+                last_ref[slot] = at
+            }
         }
         written: x64_write(f, at)
         if written >= 0 && written < count && eligible[written] && dropped[written] {
-            refs[written].push(at)
-        }
-    }
-    // Per construct opener: whether the construct branches or returns
-    // (outside its stop polls).
-    ^blocked: [Bool]{}
-    loop _ in 0..<n { blocked.push(false) }
-    ^open: [Int]{}
-    loop at in 0..<n {
-        if f.op[at] == {
-            .Block | .Loop | .If -> { open.push(at) }
-            .End -> { _: open.pop() }
-            .Br | .BrIf | .Return | .Unreachable -> {
-                if stop[at] < 0 {
-                    loop opener in open { blocked[opener] = true }
-                }
-            }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .Sqrt | .IntBig | .StreamStore -> {}
-        }
-    }
-    loop _ in 0..<n { plan.kill.push(false) }
-    loop at in 0..<n {
-        if f.op[at] != .Drop || stop[at] != -1 { skip }
-        slot: f.a[at]
-        if slot < 0 || slot >= count || !eligible[slot] { skip }
-        ^previous: -1
-        loop reference in refs[slot] {
-            if reference < at { previous = reference }
-        }
-        reached: drop_target(f, stop, blocked, previous, at)
-        // After the stop poll of the last reference, not between them.
-        ^to: reached
-        if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && stop[to + 1] == to + 1 {
-            to = f.c[to + 1] + 1
-        }
-        if to >= at { skip }
-        plan.slots.push(slot)
-        plan.to.push(to)
-        plan.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
-        plan.kill[at] = true
-        loop inner in to..<at {
-            if stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
-                plan.kill[inner] = true
-            }
+            last_ref[written] = at
         }
     }
     plan
@@ -507,15 +1139,19 @@ drop_apply: fn(f: ^Function, plan: DropPlan) {
     f.code_line = ^^code.line
 }
 
-drop_apply_scratch: fn(f: ^Function, scratch: ^DropScratch) {
+priv drop_apply_scratch_limit: fn(f: ^Function, scratch: ^DropScratch, limit: Int) {
     if !scratch.has_moves { return }
-    code: drop_emit_code(f, scratch.slots, scratch.lines, scratch.kill, scratch.head, scratch.chain, ^scratch.constructs)
+    code: drop_emit_code(f, scratch.slots, scratch.lines, scratch.kill, scratch.head, scratch.chain, ^scratch.constructs, limit)
     f.op = ^^code.op
     f.dst = ^^code.dst
     f.a = ^^code.a
     f.b = ^^code.b
     f.c = ^^code.c
     f.code_line = ^^code.line
+}
+
+drop_apply_scratch: fn(f: ^Function, scratch: ^DropScratch) {
+    drop_apply_scratch_limit(^f, ^scratch, -1)
 }
 
 // Reusable per-worker scratch for zero-allocation O0 early-drop planning.
@@ -583,17 +1219,17 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
     count: f.slot_type.len()
     s.has_moves = false
     s.frame_bytes = 0
-    ^has_string_drop: false
+    ^last_str_drop: -1
     loop at in 0..<n {
         op: f.op[at]
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && fast.type_is_str_drop[f.slot_type[slot]] {
-                has_string_drop = true
+                last_str_drop = at
             }
         } else { s.frame_bytes += drop_frame_bytes(fast, f, at, op) }
     }
-    if !has_string_drop {
+    if last_str_drop < 0 {
         return
     }
     if s.stop.len() < n {
@@ -622,38 +1258,44 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
             s.cleanup.push(-1)
         }
     }
+    ^eligible_count: 0
+    loop slot in 0..<count {
+        elig: fast.type_is_str_drop[f.slot_type[slot]]
+        s.eligible[slot] = elig
+        if elig {
+            s.dropped[slot] = false
+            s.last_ref[slot] = -1
+            s.cleanup[slot] = -1
+            eligible_count += 1
+        }
+    }
     // Structured poll spans nest. A valid stop edge contains no nested If.
+    has_polls: poll >= 0 || trap >= 0 || turn >= 0
     ^poll_end: -1
     ^stop_end: -1
     ^stop_start: -1
+    ^last_branch: -1
+    ^any: false
     loop at in 0..<n {
-        s.blocked[at] = false
+        op: f.op[at]
         s.kill[at] = false
-        if f.op[at] == .If && drop_poll_branch(f, at, poll, trap, turn) {
+        if has_polls && op == .If && drop_poll_branch(f, at, poll, trap, turn) {
             if drop_stop_edge(m, f, at, poll, trap, turn) {
                 stop_start = at
                 stop_end = f.c[at]
             } else if f.c[at] > poll_end { poll_end = f.c[at] }
         }
-        s.stop[at] = if at <= stop_end { stop_start } else if at <= poll_end { -2 } else { -1 }
-    }
-    loop slot in 0..<count {
-        s.eligible[slot] = fast.type_is_str_drop[f.slot_type[slot]]
-        s.dropped[slot] = false
-        s.last_ref[slot] = -1
-        s.cleanup[slot] = -1
-    }
-    ^last_branch: -1
-    ^any: false
-    loop at in 0..<n {
-        op: f.op[at]
+        st: if at <= stop_end { stop_start } else if at <= poll_end { -2 } else { -1 }
+        s.stop[at] = st
         if op == .End {
             opener: f.a[at]
             s.blocked[opener] = last_branch > opener
-        } else if s.stop[at] < 0 && (op == .Br || op == .BrIf || op == .Return || op == .Unreachable) {
+            skip
+        }
+        if st < 0 && (op == .Br || op == .BrIf || op == .Return || op == .Unreachable) {
             last_branch = at
         }
-        if s.stop[at] >= 0 { skip }
+        if st >= 0 { skip }
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
@@ -662,16 +1304,125 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
             }
             skip
         }
-        x64_reads_into(f, at, ^s.reads)
-        loop slot in s.reads {
-            if slot < 0 || slot >= count || !s.eligible[slot] { skip }
-            if drop_overwrites(m, f, at, slot) { skip }
-            if !drop_borrows_only(m, f, at) { s.eligible[slot] = false }
+        if op == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable | .If | .BrIf | .Close | .Drop -> {}
+            .Copy | .Move | .Load | .Offset | .Return -> {
+                slot: f.a[at]
+                if slot >= 0 && slot < count && s.eligible[slot] {
+                    s.eligible[slot] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+            }
+            .Store | .StreamStore -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+                sc: f.c[at]
+                if sc >= 0 && sc < count && s.eligible[sc] {
+                    s.eligible[sc] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+            }
+            .CopyBytes -> {
+                sa: f.a[at]
+                sb: f.b[at]
+                if sa >= 0 && sa < count && s.eligible[sa] && (sb == sa || f.c[at] != fast.type_size[f.slot_type[sa]]) {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+                if sb >= 0 && sb < count && s.eligible[sb] {
+                    s.eligible[sb] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+            }
+            .CallIndirect -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] {
+                    s.eligible[sa] = false
+                    eligible_count -= 1
+                    if eligible_count == 0 { return }
+                }
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] {
+                        s.eligible[slot] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return }
+                    }
+                }
+            }
+            .CallRuntime -> {
+                if !drop_borrows_only(m, f, at) {
+                    b: f.b[at]
+                    loop idx in b..<(b + f.c[at]) {
+                        slot: f.args[idx]
+                        if slot >= 0 && slot < count && s.eligible[slot] {
+                            s.eligible[slot] = false
+                            eligible_count -= 1
+                            if eligible_count == 0 { return }
+                        }
+                    }
+                }
+            }
+            .Call | .DropList -> {
+                if !drop_borrows_only(m, f, at) {
+                    b: f.b[at]
+                    loop idx in b..<(b + f.c[at]) {
+                        slot: f.args[idx]
+                        if slot >= 0 && slot < count && s.eligible[slot] {
+                            s.eligible[slot] = false
+                            eligible_count -= 1
+                            if eligible_count == 0 { return }
+                        }
+                    }
+                }
+            }
+            .Neg | .Not | .Sqrt | .IntBig | .Convert -> {
+                if !drop_borrows_only(m, f, at) {
+                    sa: f.a[at]
+                    if sa >= 0 && sa < count && s.eligible[sa] {
+                        s.eligible[sa] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return }
+                    }
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                if !drop_borrows_only(m, f, at) {
+                    sa: f.a[at]
+                    if sa >= 0 && sa < count && s.eligible[sa] {
+                        s.eligible[sa] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return }
+                    }
+                    sb: f.b[at]
+                    if sb >= 0 && sb < count && s.eligible[sb] {
+                        s.eligible[sb] = false
+                        eligible_count -= 1
+                        if eligible_count == 0 { return }
+                    }
+                }
+            }
         }
     }
     if !any {
         return
     }
+    ^any_live: false
+    loop slot in 0..<count {
+        live: s.eligible[slot] && s.dropped[slot]
+        s.eligible[slot] = live
+        if live { any_live = true }
+    }
+    if !any_live { return }
     if s.slots.len() > 0 { s.slots.clear() }
     if s.to.len() > 0 { s.to.clear() }
     if s.lines.len() > 0 { s.lines.clear() }
@@ -679,7 +1430,8 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
     // its outermost completed construct. Chain saves the incoming barrier
     // at openers and links cleanup Drops by slot at stop edges.
     ^barrier: 0
-    loop at in 0..<n {
+    pass4_end: last_str_drop + 1
+    loop at in 0..<pass4_end {
         op: f.op[at]
         s.head[at] = at
         if op == .Block || op == .Loop || op == .If {
@@ -701,7 +1453,7 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
         if s.stop[at] >= 0 {
             if op == .Drop {
                 slot: f.a[at]
-                if slot >= 0 && slot < count {
+                if slot >= 0 && slot < count && s.eligible[slot] {
                     s.chain[at] = s.cleanup[slot]
                     s.cleanup[slot] = at
                 }
@@ -738,18 +1490,48 @@ drop_plan_into: fn(s: ^DropScratch, m: Module, fast: IRX64FastModule, f: Functio
                     }
                 }
                 s.cleanup[slot] = -1
-                if s.dropped[slot] { s.last_ref[slot] = at }
+                s.last_ref[slot] = at
             }
             skip
         }
-        x64_reads_into(f, at, ^s.reads)
-        loop slot in s.reads {
-            if slot >= 0 && slot < count && s.eligible[slot] && s.dropped[slot] {
-                s.last_ref[slot] = at
+        if op == {
+            .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable | .Drop -> skip
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {}
+            .Copy | .Move | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                sb: f.b[at]
+                if sb >= 0 && sb < count && s.eligible[sb] { s.last_ref[sb] = at }
+            }
+            .Store | .StreamStore -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                sc: f.c[at]
+                if sc >= 0 && sc < count && s.eligible[sc] { s.last_ref[sc] = at }
+            }
+            .Call | .CallRuntime | .DropList -> {
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] { s.last_ref[slot] = at }
+                }
+            }
+            .CallIndirect -> {
+                sa: f.a[at]
+                if sa >= 0 && sa < count && s.eligible[sa] { s.last_ref[sa] = at }
+                b: f.b[at]
+                loop idx in b..<(b + f.c[at]) {
+                    slot: f.args[idx]
+                    if slot >= 0 && slot < count && s.eligible[slot] { s.last_ref[slot] = at }
+                }
             }
         }
-        written: x64_write(f, at)
-        if written >= 0 && written < count && s.eligible[written] && s.dropped[written] {
+        written: f.dst[at]
+        if written >= 0 && written < count && s.eligible[written] {
             s.last_ref[written] = at
         }
     }

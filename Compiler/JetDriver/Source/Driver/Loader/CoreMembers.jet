@@ -54,6 +54,7 @@ member_import: fn(ast_names: ^names.NameTable, declaration: foundation.ImportDec
     }
     if declaration.kind == .Module(name, span) {
         name_text: names.ast_name_text(ast_names, name)
+        if !name_text.contains(".") { return None }
         parts: name_text.split(".").to_list()
         if parts.len() < 2 { return None }
         member: parts[parts.len() - 1]
@@ -213,6 +214,110 @@ owner_import: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], a
     None
 }
 
+member_rows_in_place_indexed: fn(lookup: shared4.ModuleLookupIndex, ast_names: ^names.NameTable, imports: ^[foundation.ImportDecl], items: [foundation.Item], request: shared4.CompileRequest, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) {
+    ^indices: [Int]{}
+    ^members: [foundation.ImportDecl]{}
+    loop (row_index, declaration) in imports {
+        if member_import_indexed(lookup, ^ast_names, declaration, imports, imports, items, items, request, source_units, unit, packages, index) == .Val(member) {
+            indices.push(row_index)
+            members.push(member)
+        }
+    }
+    ^pos: indices.len()
+    loop pos > 0 {
+        pos -= 1
+        if members.pop() == .Val(member) { imports[indices[pos]] = member }
+    }
+}
+
+member_import_indexed: fn(lookup: shared4.ModuleLookupIndex, ast_names: ^names.NameTable, declaration: foundation.ImportDecl, imports: [foundation.ImportDecl], outer_imports: [foundation.ImportDecl], scope: [foundation.Item], outer: [foundation.Item], request: shared4.CompileRequest, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) -> foundation.ImportDecl? {
+    if declaration.kind == .Unqualified(owner_name, _, _, _, _) {
+        owner: names.ast_name_text(ast_names, owner_name)
+        if owner_in_scope(ast_names, imports, scope, owner) || owner_in_scope(ast_names, outer_imports, outer, owner) { return None }
+        return folder_import_indexed(lookup, ^ast_names, declaration, owner, source_units, unit, packages, index)
+    }
+    if declaration.kind == .Module(name, span) {
+        name_text: names.ast_name_text(ast_names, name)
+        if !name_text.contains(".") { return None }
+        parts: name_text.split(".").to_list()
+        if parts.len() < 2 { return None }
+        member: parts[parts.len() - 1]
+        owner: name_text.slice(0, name_text.len() - member.len() - 1)
+        ^names_member: false
+        if parts[0] == "core" {
+            if parts.len() == 2 || core_module_named(request.core_sources, name_text) || shared4.core_private_unit(request.core_sources, name_text, span) != None {
+                return None
+            }
+            names_member = core_modules.core_module_has_member(owner, member) || core_modules.core_module_has_type(owner, member)
+        } else if shared4.find_dependency_index_indexed(lookup, unit.root_index, parts[0]) >= 0 {
+            names_member = true
+        } else if parts.len() == 2 {
+            if shared4.path_names_module_indexed(lookup, ast_names, declaration, name_text, source_units, unit, packages, index) { return None }
+            names_member = inline_module_declares(ast_names, scope, owner, member) || inline_module_declares(ast_names, outer, owner, member) || file_module_declares_indexed(lookup, ast_names, outer, owner, member, request, source_units, unit) || imported_owner_declares_indexed(lookup, ast_names, declaration, imports, outer_imports, owner, member, request, source_units, unit, packages, index)
+        }
+        if !names_member { return None }
+        owner_span: foundation.Span{start: span.start, end: span.start + owner.count_bytes()}
+        member_span: foundation.Span{start: owner_span.end + 1, end: span.end}
+        local: if names.ast_name_text(ast_names, declaration.alias) != member { declaration.alias } else { names.name_empty() }
+        local_span: declaration.alias_span
+        owner_name: names.name_intern(^ast_names, owner)
+        member_name: names.name_intern(^ast_names, member)
+        kind: foundation.ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [foundation.ImportedItem]{foundation.ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}
+        return Val(import_read_as(declaration, kind, owner_name, owner_span, [foundation.Span]{member_span}, [foundation.Span]{local_span}))
+    }
+    None
+}
+
+folder_import_indexed: fn(lookup: shared4.ModuleLookupIndex, ast_names: ^names.NameTable, declaration: foundation.ImportDecl, owner: String, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) -> foundation.ImportDecl? {
+    if declaration.kind == .Unqualified(_, owner_span, items, items_span, _) {
+        if items.len() != 1 || declaration.item_spans.len() != 1 || items_span.start != declaration.item_spans[0].start { return None }
+        if owner == "core" || shared4.is_foreign_provider_import(ast_names, declaration) { return None }
+        path: "{owner}.{names.ast_name_text(ast_names, items[0].original)}"
+        if !shared4.path_names_module_indexed(lookup, ast_names, declaration, path, source_units, unit, packages, index) { return None }
+        if shared4.path_names_module_indexed(lookup, ast_names, declaration, owner, source_units, unit, packages, index) { return None }
+        path_name: names.name_intern(^ast_names, path)
+        kind: foundation.ImportKind.Module{name: path_name, span: foundation.Span{start: owner_span.start, end: items_span.end}}
+        return Val(import_read_as(declaration, kind, items[0].original, items_span, [foundation.Span]{}, [foundation.Span]{}))
+    }
+    None
+}
+
+file_module_declares_indexed: fn(lookup: shared4.ModuleLookupIndex, ast_names: names.NameTable, items: [foundation.Item], owner: String, member: String, request: shared4.CompileRequest, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit) -> Bool {
+    loop item in items {
+        if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) && names.ast_name_text(ast_names, code_module.name) == owner && code_module.body == None {
+            ^unresolved: [foundation.Diagnostic]{}
+            target: shared4.code_module_file_indexed(lookup, source_units, unit, owner, code_module.name_span, ^unresolved) ?? return false
+            return unit_text_declares(request, source_units[target], member)
+        }
+    }
+    false
+}
+
+imported_owner_declares_indexed: fn(lookup: shared4.ModuleLookupIndex, ast_names: names.NameTable, declaration: foundation.ImportDecl, imports: [foundation.ImportDecl], outer_imports: [foundation.ImportDecl], owner: String, member: String, request: shared4.CompileRequest, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) -> Bool {
+    ^unresolved: [foundation.Diagnostic]{}
+    ^target: Int?{None}
+    ^owner_row: owner_import(ast_names, imports, owner)
+    if owner_row == None { owner_row = owner_import(ast_names, outer_imports, owner) }
+    if owner_row == .Val(row) {
+        if row.kind == {
+            .File(path, path_span) -> target = shared4.lookup_file_target(source_units, unit, names.ast_name_text(ast_names, path), path_span, ^unresolved)
+            .Module(module_name, module_span) -> {
+                if shared4.core_import_module(ast_names, row) == .Val(core_name) {
+                    return core_modules.core_module_has_member(core_name, member) || core_modules.core_module_has_type(core_name, member)
+                }
+                target = shared4.find_module_import_target_indexed(lookup, ast_names, unit, names.ast_name_text(ast_names, module_name), row.inline_version, packages, source_units, index, module_span, ^unresolved)
+            }
+            .Unqualified(_, _, _, _, _) -> return false
+        }
+    } else {
+        if shared4.find_dependency_index_indexed(lookup, unit.root_index, owner) < 0 { return false }
+        target = shared4.find_module_import_target_indexed(lookup, ast_names, unit, owner, None, packages, source_units, index, declaration.span, ^unresolved)
+    }
+    target_index: target ?? return false
+    target_unit: source_units[target_index]
+    unit_text_declares(request, target_unit, member)
+}
+
 // Whether the source of `unit` declares `member` at its top level. The file
 // is parsed here only for this question; the loader still parses and loads
 // it through its own import.
@@ -284,6 +389,33 @@ member_imports: fn(ast_names: ^names.NameTable, program: ^foundation.Program, re
     }
 }
 
+member_imports_indexed: fn(lookup: ModuleLookupIndex, ast_names: ^names.NameTable, program: ^foundation.Program, request: CompileRequest, source_units: [SourceUnit], unit: SourceUnit, packages: [PackageInfo], index: SourceIndex, has_code_module: Bool{true}) {
+    if program.imports.len() > 0 {
+        member_rows_in_place_indexed(lookup, ^ast_names, ^program.imports, program.items, request, source_units, unit, packages, index)
+    }
+    if !has_code_module { return }
+    loop item_index in 0..<program.items.len() {
+        if program.items[item_index] == .Module(code_module) && items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
+            ^indices: [Int]{}
+            ^members: [foundation.ImportDecl]{}
+            loop (row_index, declaration) in code_module.imports {
+                if member_import_indexed(lookup, ^ast_names, declaration, code_module.imports, program.imports, body, program.items, request, source_units, unit, packages, index) == .Val(member) {
+                    indices.push(row_index)
+                    members.push(member)
+                }
+            }
+            if indices.len() == 0 { skip }
+            ^module_value: code_module.copy()
+            ^pos: indices.len()
+            loop pos > 0 {
+                pos -= 1
+                if members.pop() == .Val(member) { module_value.imports[indices[pos]] = member }
+            }
+            program.items[item_index] = foundation.Item.Module{value: module_value}
+        }
+    }
+}
+
 // Whether the import path `module_name` names a module of this package: one
 // file, or several, whose import keeps its own ambiguity error (E0606).
 path_names_module: fn(ast_names: names.NameTable, declaration: foundation.ImportDecl, module_name: String, source_units: [SourceUnit], unit: SourceUnit, packages: [PackageInfo], index: SourceIndex) -> Bool {
@@ -295,6 +427,29 @@ path_names_module: fn(ast_names: names.NameTable, declaration: foundation.Import
         if diagnostic.code == "E0606" || diagnostic.code == "E0105" { return true }
     }
     false
+}
+
+path_names_module_indexed: fn(lookup: ModuleLookupIndex, ast_names: names.NameTable, declaration: foundation.ImportDecl, module_name: String, source_units: [SourceUnit], unit: SourceUnit, packages: [PackageInfo], index: SourceIndex) -> Bool {
+    if unit.root_index < 0 || unit.root_index >= lookup.pkg_by_root.len() {
+        return path_names_module(ast_names, declaration, module_name, source_units, unit, packages, index)
+    }
+    pkg_idx: lookup.pkg_by_root[unit.root_index]
+    if pkg_idx < 0 || module_name.len() == 0 { return false }
+    dep_idx: find_dependency_index_indexed(lookup, unit.root_index, module_name)
+    if dep_idx >= 0 {
+        if declaration.inline_version == None {
+            target_root: packages[pkg_idx].dependencies[dep_idx].target_root_index
+            if target_root >= 0 && target_root < lookup.roots.len() && lookup.roots[target_root].dep_root_fast {
+                return true
+            }
+        }
+        return path_names_module(ast_names, declaration, module_name, source_units, unit, packages, index)
+    }
+    if declaration.inline_version != None || module_name == "." || module_name == ".." || module_name.contains("/") || module_name.contains("\\") {
+        return false
+    }
+    found: module_files_indexed(lookup, source_units, unit, module_name)
+    found.len() > 0
 }
 
 // The runtime unit row a source file is when it sits at that unit's

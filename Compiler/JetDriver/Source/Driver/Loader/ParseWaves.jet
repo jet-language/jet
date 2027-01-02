@@ -85,10 +85,18 @@ parse_volume_add: fn(volume: ^ParseVolume, load: ParseLoad, unit: shared4.Parsed
 LateMerge: struct {
     unit: shared4.ParsedUnit,
     remap: [names_mod.Name],
+    word_hashes: [Int]{[Int]{}},
+    word_cids: [Int]{[Int]{}},
+    word_extra: [String]{[String]{}},
+    word_extra_hashes: [Int]{[Int]{}},
+    dsl_dotted_mask: Int{0},
+    words_compacted: Bool{false},
+    spells_program: Bool{false},
     nested_imports: [shared4.ScopedImport]{[shared4.ScopedImport]{}},
     has_code_module: Bool{false},
     has_inline_module: Bool{false},
     has_bodyless_module: Bool{false},
+    has_test: Bool{false},
 }
 
 // Pending positions never move. Keep only small handles in the dense
@@ -98,16 +106,33 @@ ParseSlot: struct {
     parsed: [shared4.ParsedUnit]{[shared4.ParsedUnit]{}},
     // The hash of each late spelling of `parsed` (reused from NameTable.hashes).
     late_hashes: [Int]{[Int]{}},
+    // Worker pre-resolved `compilation_names` ids against `name_snap` (0 = unresolved).
+    pre_remap: [names_mod.Name]{[names_mod.Name]{}},
+    // Packed UTF-8 bytes of unresolved late spellings so misses avoid per-name `[U8]` allocs.
+    late_bytes: [U8]{[U8]{}},
+    late_miss_ends: [Int]{[Int]{}},
+    // Pre-computed 30-bit hashes of `unit.words.words` from the parse worker.
+    word_hashes: [Int]{[Int]{}},
+    // Worker-compacted user words: local/global compilation name ids + rare extra spellings.
+    word_cids: [Int]{[Int]{}},
+    word_extra: [String]{[String]{}},
+    word_extra_hashes: [Int]{[Int]{}},
+    dsl_dotted_mask: Int{0},
+    words_compacted: Bool{false},
+    spells_program: Bool{false},
     // Pre-extracted nested code-module imports from the parallel parse worker.
     nested_imports: [shared4.ScopedImport]{[shared4.ScopedImport]{}},
     has_code_module: Bool{false},
     has_inline_module: Bool{false},
     has_bodyless_module: Bool{false},
+    has_test: Bool{false},
     // An unissued worker job may precede an issued one in pending order.
     local: Bool{false},
     source: [shared4.ParseJob]{[shared4.ParseJob]{}},
     weight: Int{0},
-    // Issued before its window (PARSE_LONG_BYTES).
+    // Intra-file threads granted when this slot was issued (0 when unissued/done).
+    lex_threads: Int{0},
+    // Issued before its window (PARSE_LONG_BYTES) or via urgent merge prefix.
     early: Bool{false},
 }
 
@@ -141,7 +166,11 @@ ParseStream: struct {
     compiler_identity: String{""},
     threads: Int,
     snapshot_borrowed: Bool{false},
+    compact_user_words: Bool{false},
+    snap_names_count: Int{0},
+    snap_published: Bool{false},
     parse_outstanding: Int{0},
+    extra_threads: Int{0},
     remap_outstanding: Int{0},
     loads: [ParseLoad],
     pending_bytes: Int{0},
@@ -151,24 +180,39 @@ ParseStream: struct {
     // compilation_names or volume until claimed by a real `pending` slot).
     // Jobs are materialized lazily at issue time so ms-0 avoids copying
     // all cataloged source bytes serially on the coordinator thread.
-    spec_slots: [Int:Int]{[Int:Int]{}},
+    spec_slot_by_unit: [Int]{[Int]{}},
     spec_pending_units: [Int]{[Int]{}},
     spec_remaining: Int{0},
     spec_roots: [Int]{[Int]{}},
     spec_files: [Int]{[Int]{}},
     spec_issued: [Bool]{[Bool]{}},
     spec_weights: [Int]{[Int]{}},
+    spec_lex_threads: [Int]{[Int]{}},
     spec_results: [[shared4.ParsedUnit]]{[[shared4.ParsedUnit]]{}},
     spec_hashes: [[Int]]{[[Int]]{}},
+    spec_pre_remap: [[names_mod.Name]]{[[names_mod.Name]]{}},
+    spec_late_bytes: [[U8]]{[[U8]]{}},
+    spec_late_miss_ends: [[Int]]{[[Int]]{}},
+    spec_word_hashes: [[Int]]{[[Int]]{}},
+    spec_word_cids: [[Int]]{[[Int]]{}},
+    spec_word_extra: [[String]]{[[String]]{}},
+    spec_word_extra_hashes: [[Int]]{[[Int]]{}},
+    spec_dsl_dotted_mask: [Int]{[Int]{}},
+    spec_words_compacted: [Bool]{[Bool]{}},
+    spec_spells_program: [Bool]{[Bool]{}},
     spec_nested: [[shared4.ScopedImport]]{[[shared4.ScopedImport]]{}},
     spec_has_cm: [Bool]{[Bool]{}},
     spec_has_inline: [Bool]{[Bool]{}},
     spec_has_bodyless: [Bool]{[Bool]{}},
+    spec_has_test: [Bool]{[Bool]{}},
     spec_done: [Bool]{[Bool]{}},
     spec_to_pending: [Int]{[Int]{}},
-    // Priority queue for `LateMerge` remap jobs so remaps jump ahead of queued
-    // parses without blocking the coordinator thread on serial AST remaps.
+    // Priority queue for `LateMerge` remap jobs and head-of-line prefix parses
+    // so neither remaps nor imminent pending files stall behind queued parses.
     remaps: Shared<shared4.ParseRemaps>,
+    // Append-only snapshot of `compilation_names` (texts + slots + mask) so
+    // workers pre-resolve repeated late spellings off the coordinator thread.
+    name_snap: Shared<names_mod.NameTable>,
 }
 
 priv parse_stream_push_remap: fn(remaps: Shared<shared4.ParseRemaps>, job: ^^shared4.ParseStreamJob) {
@@ -176,12 +220,18 @@ priv parse_stream_push_remap: fn(remaps: Shared<shared4.ParseRemaps>, job: ^^sha
     guard.value.jobs.push(^^job)
 }
 
+priv parse_stream_push_urgent: fn(remaps: Shared<shared4.ParseRemaps>, job: ^^shared4.ParseStreamJob) {
+    ^guard: remaps.guard_edit()
+    guard.value.urgent_jobs.push(^^job)
+}
+
 // Only the merge cursor enqueues, in increasing position order. A FIFO
 // gives the blocked slot priority without moving AST packets under the lock.
-priv parse_stream_pop_remap: fn(remaps: Shared<shared4.ParseRemaps>, position: Int{-1}) -> shared4.ParseStreamJob? {
+priv parse_stream_pop_remap: fn(remaps: Shared<shared4.ParseRemaps>, position: Int{-1}, max_exprs: Int{-1}) -> shared4.ParseStreamJob? {
     ^guard: remaps.guard_edit()
     head: guard.value.head
     if head == guard.value.jobs.len() || (position >= 0 && guard.value.jobs[head].position != position) { return None }
+    if max_exprs >= 0 && guard.value.jobs[head].expr_count >= max_exprs { return None }
     job: replace(^guard.value.jobs[head], shared4.ParseStreamJob{position: -1})
     guard.value.head += 1
     if guard.value.head == guard.value.jobs.len() {
@@ -191,20 +241,103 @@ priv parse_stream_pop_remap: fn(remaps: Shared<shared4.ParseRemaps>, position: I
     Val(^^job)
 }
 
+priv PriorityPop: struct {
+    job: shared4.ParseStreamJob?{None},
+    stopped: Bool{false},
+}
+
+priv parse_stream_is_stopped: fn(remaps: Shared<shared4.ParseRemaps>) -> Bool {
+    guard: remaps.guard_read()
+    guard.value.stopped
+}
+
+// Workers drain priority `LateMerge` remaps first, then urgent head-of-line
+// prefix parses, before pulling background heavy/speculative parses from the
+// FIFO channel. Eliminates head-of-line blocking behind multi-MB parses.
+priv parse_stream_pop_priority: fn(remaps: Shared<shared4.ParseRemaps>) -> PriorityPop {
+    ^guard: remaps.guard_edit()
+    if guard.value.stopped { return PriorityPop{stopped: true} }
+    head: guard.value.head
+    if head < guard.value.jobs.len() {
+        job: replace(^guard.value.jobs[head], shared4.ParseStreamJob{position: -1})
+        guard.value.head += 1
+        if guard.value.head == guard.value.jobs.len() {
+            guard.value.jobs.clear()
+            guard.value.head = 0
+        }
+        return PriorityPop{job: Val(^^job)}
+    }
+    uhead: guard.value.urgent_head
+    if uhead < guard.value.urgent_jobs.len() {
+        job: replace(^guard.value.urgent_jobs[uhead], shared4.ParseStreamJob{position: -1})
+        guard.value.urgent_head += 1
+        if guard.value.urgent_head == guard.value.urgent_jobs.len() {
+            guard.value.urgent_jobs.clear()
+            guard.value.urgent_head = 0
+        }
+        return PriorityPop{job: Val(^^job)}
+    }
+    PriorityPop{}
+}
+
+priv remap_word_cids: fn(word_cids: ^[Int], base: Int, remap: [names_mod.Name]) {
+    wlen: word_cids.len()
+    if wlen == 0 || remap_mod.ast_remap_is_identity(base, remap) { return }
+    remap_len: remap.len()
+    #Raw("i iterates 0..<wlen == word_cids.len() and offset is checked 0 <= offset < remap_len == remap.len()") {
+        #Unchecked(bounds) {
+            loop i in 0..<wlen {
+                id: word_cids[i]
+                if id >= base {
+                    offset: id - base
+                    if offset < remap_len {
+                        word_cids[i] = Int{remap[offset].id}
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv parse_stream_apply_remap: fn(claimed: ^^shared4.ParseStreamJob) -> shared4.ParseStreamed {
     // Taken out of its slot: a pattern binding would copy the program.
     late: threads.compiler_threads_slot_taken(^^claimed.late)
     ^parsed: ^^late.unit
     ^nested: ^^late.nested_imports
+    word_hashes: ^^late.word_hashes
+    ^word_cids: ^^late.word_cids
+    word_extra: ^^late.word_extra
+    word_extra_hashes: ^^late.word_extra_hashes
+    dsl_dotted_mask: late.dsl_dotted_mask
+    words_compacted: late.words_compacted
+    spells_program: late.spells_program
     has_cm: late.has_code_module
     has_inline: late.has_inline_module
     has_bodyless: late.has_bodyless_module
+    has_test: late.has_test
     base: parsed.parsed.late_name_base
     parsed.ready_held = shared4.core_ready_remap(^^parsed.ready_held, base, late.remap)
     parsed.ready_regions = shared4.core_ready_remap(^^parsed.ready_regions, base, late.remap)
     parsed.parsed = remap_mod.ast_apply_late_names_with_items(^^parsed.parsed, late.remap, ^parsed.dropped)
     remap_scoped_imports(^nested, base, late.remap)
-    shared4.ParseStreamed{position: claimed.position, unit: Val(^^parsed), late_hashes: [Int]{}, nested_imports: ^^nested, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless}
+    remap_word_cids(^word_cids, base, late.remap)
+    shared4.ParseStreamed{
+        position: claimed.position,
+        unit: Val(^^parsed),
+        late_hashes: [Int]{},
+        word_hashes: ^^word_hashes,
+        word_cids: ^^word_cids,
+        word_extra: ^^word_extra,
+        word_extra_hashes: ^^word_extra_hashes,
+        dsl_dotted_mask: dsl_dotted_mask,
+        words_compacted: words_compacted,
+        spells_program: spells_program,
+        nested_imports: ^^nested,
+        has_code_module: has_cm,
+        has_inline_module: has_inline,
+        has_bodyless_module: has_bodyless,
+        has_test: has_test,
+    }
 }
 
 priv parse_stream_inc_dir: fn(stream: ^ParseStream, request: shared4.CompileRequest) -> String {
@@ -216,7 +349,11 @@ priv parse_stream_inc_dir: fn(stream: ^ParseStream, request: shared4.CompileRequ
 }
 
 priv parse_stream_queue_cap: fn(stream: ParseStream) -> Int {
-    if stream.threads > 4 { stream.threads * 2 } else { stream.threads + stream.threads }
+    if stream.threads > 4 { stream.threads * 2 + 8 } else { stream.threads * 2 }
+}
+
+priv parse_stream_extra_cap: fn(stream: ParseStream) -> Int {
+    if stream.threads >= 12 { stream.threads + 4 } else if stream.threads >= 8 { stream.threads + 1 } else if stream.threads > 4 { (stream.threads * 3) /% 4 } else { 2 }
 }
 
 priv parse_stream_spec_job: fn(request: shared4.CompileRequest, root_index: Int, file_index: Int, want_bytes_only: Bool, borrow_snapshot: Bool) -> shared4.ParseJob {
@@ -247,29 +384,57 @@ priv parse_stream_lex_threads: fn(stream: ParseStream, weight: Int) -> Int {
         share: stream.threads /% active
         return if share > 1 { share } else { 1 }
     }
-    // Giant straggler files (e.g. PreludeRows.jet at 4.25 MB, Effects/Checks.jet
-    // at 1.52 MB) would otherwise dominate the entire load wall-clock; grant
-    // tightly bounded intra-file chunk parallelism during steady-state so
-    // concurrent heavy parses never oversubscribe all 20 cores.
+    // Giant multi-MB and near-MB stragglers (e.g. PreludeRows.jet 3.77 MB,
+    // Effects/Checks.jet 1.65 MB, Pipeline.jet 1.29 MB, Registration/Items.jet
+    // 1.09 MB, Diagnostics.jet 0.98 MB, BuildExpr.jet 0.88 MB) would otherwise
+    // dominate load wall-clock; balance intra-file chunk shares so all top
+    // stragglers get 2-8 threads instead of letting the first 2-3 exhaust the
+    // budget and starving 1 MB files to 1 thread.
+    avail: parse_stream_extra_cap(stream) - stream.extra_threads
+    if avail <= 0 { return 1 }
     if weight >= PARSE_MEGA_BYTES {
-        cap: stream.threads * 2 /% 5
-        want: if cap > 8 { 8 } else if cap < 2 { 2 } else { cap }
+        cap: (stream.threads * 4) /% 9
+        ^want: if cap > 8 { 8 } else if cap < 2 { 2 } else { cap }
+        if want > avail + 1 { want = avail + 1 }
         return if want <= stream.threads { want } else { stream.threads }
     }
     if weight >= PARSE_HUGE_BYTES {
-        cap: stream.threads /% 5
-        want: if cap > 4 { 4 } else if cap < 2 { 2 } else { cap }
+        cap: stream.threads /% 4
+        ^want: if cap > 5 { 5 } else if cap < 2 { 2 } else { cap }
+        if want > avail + 1 { want = avail + 1 }
         return if want <= stream.threads { want } else { stream.threads }
     }
     if weight >= PARSE_BIG_BYTES {
-        return if stream.threads >= 2 { 2 } else { 1 }
+        cap: stream.threads /% 5
+        ^want: if cap > 4 { 4 } else if cap < 2 { 2 } else { cap }
+        if want > avail + 1 { want = avail + 1 }
+        return if want <= stream.threads { want } else { stream.threads }
+    }
+    if weight >= PARSE_LONG_BYTES {
+        ^want: 2
+        if want > avail + 1 { want = avail + 1 }
+        return if want <= stream.threads { want } else { stream.threads }
     }
     1
+}
+
+priv parse_stream_issue_spec_urgent: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, inc_dir: String, spec_id: Int) {
+    if stream.spec_issued[spec_id] { return }
+    stream.spec_issued[spec_id] = true
+    stream.spec_remaining -= 1
+    job: parse_stream_spec_job(request, stream.spec_roots[spec_id], stream.spec_files[spec_id], inc_dir == "", stream.snapshot_borrowed)
+    lex_threads: parse_stream_lex_threads(stream, stream.spec_weights[spec_id])
+    stream.spec_lex_threads[spec_id] = lex_threads
+    if lex_threads > 1 { stream.extra_threads += lex_threads - 1 }
+    parse_stream_push_urgent(stream.remaps, shared4.ParseStreamJob{position: -(spec_id + 2), job: Val(^^job), compact_user_words: stream.compact_user_words, use_name_snap: stream.snap_published, incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads})
+    jobs.send(shared4.ParseStreamJob{position: -1}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.parse_outstanding += 1
 }
 
 priv parse_stream_issue_spec: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, inc_dir: String, limit: Int) {
     want_bytes_only: inc_dir == ""
     borrow: stream.snapshot_borrowed
+    compact: stream.compact_user_words
     loop stream.spec_pending_units.len() > 0 && stream.parse_outstanding < limit {
         spec_id: stream.spec_pending_units.pop() ?? break
         if stream.spec_issued[spec_id] { skip }
@@ -277,18 +442,19 @@ priv parse_stream_issue_spec: fn(stream: ^ParseStream, jobs: Sender<shared4.Pars
         stream.spec_remaining -= 1
         job: parse_stream_spec_job(request, stream.spec_roots[spec_id], stream.spec_files[spec_id], want_bytes_only, borrow)
         lex_threads: parse_stream_lex_threads(stream, stream.spec_weights[spec_id])
-        jobs.send(shared4.ParseStreamJob{position: -(spec_id + 2), job: Val(^^job), incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
+        stream.spec_lex_threads[spec_id] = lex_threads
+        if lex_threads > 1 { stream.extra_threads += lex_threads - 1 }
+        jobs.send(shared4.ParseStreamJob{position: -(spec_id + 2), job: Val(^^job), compact_user_words: compact, use_name_snap: stream.snap_published, incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
         stream.parse_outstanding += 1
     }
 }
 
-priv parse_stream_issue_prefix: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String) {
-    // A borrowed snapshot can rank the entire frontier immediately.
-    // Reserve only the blocked file and its successor ahead of that order.
-    width: if stream.threads <= 8 { 4 } else if stream.snapshot_borrowed { 2 } else { stream.threads /% 2 }
-    // Keep a small head-of-line lookahead issued ahead of heaviest-first /
-    // speculative files so the coordinator never stalls waiting on upcoming
-    // sequential merges while multi-MB files occupy the worker pool.
+priv parse_stream_issue_prefix: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, max_width: Int{0}) {
+    // Keep a bounded merge frontier in the high-priority urgent queue so the
+    // coordinator never stalls waiting for imminent files without starving
+    // multi-MB speculative monsters.
+    base_width: if stream.threads <= 4 { 8 } else if stream.threads <= 8 { 12 } else { stream.threads }
+    width: if max_width > 0 && max_width < base_width { max_width } else { base_width }
     ^hol_end: stream.next_merge + width
     if hol_end > stream.slots.len() { hol_end = stream.slots.len() }
     // Slots never gain a source after publication. Only inspect the newly
@@ -296,19 +462,37 @@ priv parse_stream_issue_prefix: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
     start: if stream.prefix_issued > stream.next_merge { stream.prefix_issued } else { stream.next_merge }
     if start >= hol_end { return }
     stream.prefix_issued = hol_end
-    loop hol in start..<hol_end {
+    // Issue the immediate 6 slots in strict pending order so `next_merge`
+    // advances immediately, then prioritize heavy (>= 131 KB) files in the
+    // rest of the urgent window before smaller files.
+    near_end: if start + 6 < hol_end { start + 6 } else { hol_end }
+    loop hol in start..<near_end {
         if !stream.slots[hol].early && !stream.slots[hol].local && stream.slots[hol].source.len() > 0 {
             stream.slots[hol].early = true
-            parse_stream_issue(^stream, jobs, inc_dir, hol)
+            parse_stream_issue_urgent(^stream, jobs, inc_dir, hol)
+        }
+    }
+    if near_end < hol_end {
+        loop hol in near_end..<hol_end {
+            if !stream.slots[hol].early && !stream.slots[hol].local && stream.slots[hol].weight >= PARSE_LONG_BYTES && stream.slots[hol].source.len() > 0 {
+                stream.slots[hol].early = true
+                parse_stream_issue_urgent(^stream, jobs, inc_dir, hol)
+            }
+        }
+        loop hol in near_end..<hol_end {
+            if !stream.slots[hol].early && !stream.slots[hol].local && stream.slots[hol].source.len() > 0 {
+                stream.slots[hol].early = true
+                parse_stream_issue_urgent(^stream, jobs, inc_dir, hol)
+            }
         }
     }
 }
 
 // The merge prefix has priority over weight. Rank all published snapshot
-// slots together, but keep only a bounded number in the worker FIFO.
+// slots together, but keep extra intra-file threads bounded near core count.
 priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, inc_dir: String) {
     cap: parse_stream_queue_cap(stream)
-    if stream.next_issue < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
+    if stream.prefix_issued < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
     loop stream.next_issue < stream.slots.len() && stream.parse_outstanding < cap {
         // Already issued slots include completed speculative parses. Skip an
         // entire ready prefix before allocating and ranking the next window.
@@ -323,8 +507,9 @@ priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
             if end > stream.slots.len() { end = stream.slots.len() }
             weights: [loop pos in first..<end { stream.slots[pos].weight }]
             stream.issue_order.try_reserve(end - first) !! ()
-            loop rank in threads.compiler_threads_heaviest_first(weights) {
-                stream.issue_order.push(first + rank)
+            ranked: threads.compiler_threads_heaviest_first(weights)
+            loop ri in 0..<ranked.len() {
+                stream.issue_order.push(first + ranked[ri])
             }
             stream.issue_order.reverse()
         }
@@ -333,34 +518,46 @@ priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
         if stream.slots[position].early { skip }
         parse_stream_issue(^stream, jobs, inc_dir, position)
     }
-    // Replies are consumed by the coordinator. While it interns a ready
-    // prefix, keep a half wave queued behind the active speculative files.
-    // Leave the other half of the window for newly discovered imports.
-    spec_limit: stream.threads + stream.threads /% 2
+    spec_limit: if stream.threads > 4 { stream.threads * 2 } else { stream.threads + 2 }
     if stream.spec_pending_units.len() > 0 && stream.parse_outstanding < spec_limit {
         parse_stream_issue_spec(^stream, jobs, request, inc_dir, spec_limit)
     }
 }
 
+priv parse_stream_issue_urgent: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, position: Int) {
+    job: stream.slots[position].source.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.slots[position].source = [shared4.ParseJob]{}
+    compact: stream.compact_user_words && job.kind == .Source
+    lex_threads: parse_stream_lex_threads(stream, stream.slots[position].weight)
+    stream.slots[position].lex_threads = lex_threads
+    if lex_threads > 1 { stream.extra_threads += lex_threads - 1 }
+    parse_stream_push_urgent(stream.remaps, shared4.ParseStreamJob{position: position, job: Val(^^job), compact_user_words: compact, use_name_snap: stream.snap_published, incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads})
+    jobs.send(shared4.ParseStreamJob{position: -1}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.parse_outstanding += 1
+}
+
 priv parse_stream_issue: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, position: Int) {
     job: stream.slots[position].source.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     stream.slots[position].source = [shared4.ParseJob]{}
+    compact: stream.compact_user_words && job.kind == .Source
     lex_threads: parse_stream_lex_threads(stream, stream.slots[position].weight)
-    jobs.send(shared4.ParseStreamJob{position: position, job: Val(^^job), incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.slots[position].lex_threads = lex_threads
+    if lex_threads > 1 { stream.extra_threads += lex_threads - 1 }
+    jobs.send(shared4.ParseStreamJob{position: position, job: Val(^^job), compact_user_words: compact, use_name_snap: stream.snap_published, incremental_dir: inc_dir.copy(), compiler_identity: stream.compiler_identity.copy(), lex_threads: lex_threads}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
     stream.parse_outstanding += 1
 }
 
 // Starts `count` more worker threads of the load in its `group`.
-parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<shared4.ParseStreamJob>, done: Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>) Err! {
-    loop _ in 0..<count { #Task parse_stream_thread(claims.copy(), done.copy(), remaps.copy())! }
+parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<shared4.ParseStreamJob>, done: Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>, name_snap: Shared<names_mod.NameTable>) Err! {
+    loop _ in 0..<count { #Task parse_stream_thread(claims.copy(), done.copy(), remaps.copy(), name_snap.copy())! }
 }
 
 // One worker thread of the load. Its work runs on a task of its own
 // (jet_driver_parse_stream_parse), so a failure reaches the load as an answer,
 // and the load does not wait forever.
-parse_stream_thread: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>) Err! {
+parse_stream_thread: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>, name_snap: Shared<names_mod.NameTable>) Err! {
     jet_driver_parse_stream_guard: #Task(.Group) {
-        parses: #Task parse_stream_parse(^^claims, done.copy(), remaps.copy())!
+        parses: #Task parse_stream_parse(^^claims, done.copy(), remaps.copy(), name_snap.copy())!
         // A refused answer means the load is gone, with no one left to tell.
         parses.join() !! parse_stream_answer(done, shared4.ParseStreamed{position: -1, failure: Val(err)}) !! ()
     }
@@ -377,30 +574,287 @@ priv remap_scoped_imports: fn(rows: ^[shared4.ScopedImport], base: Int, remap: [
 // fragment pools but never the shared compilation table.
 // Always drains priority `remaps` before claiming the next parse job so
 // late-name remaps never wait behind queued parses.
-parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>) Err! {
+parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sender<shared4.ParseStreamed>, remaps: Shared<shared4.ParseRemaps>, name_snap: Shared<names_mod.NameTable>) Err! {
     empty_snapshot: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""}
     catalog: shared4.build_core_demand_catalog()
-    parse_stream_parse_borrowed(^^claims, ^^done, remaps, empty_snapshot, catalog)!
+    parse_stream_parse_borrowed(^^claims, ^^done, remaps, name_snap, empty_snapshot, catalog)!
+}
+
+priv parse_unit_word_hashes: fn(words_slot: ^shared4.UnitWords?) -> [Int] {
+    raw: replace(^words_slot, None)
+    if ^^raw == .Val(w) {
+        ^hashes: [Int]{}
+        if w.items.len() == 0 && w.held.len() == 0 && w.words.len() > 0 {
+            hashes.try_reserve(w.words.len()) !! ()
+            loop wi in 0..<w.words.len() { hashes.push(names_mod.name_text_hash(w.words[wi])) }
+        }
+        words_slot = Val(^^w)
+        return ^^hashes
+    }
+    [Int]{}
+}
+
+priv parse_stream_dsl_bit: fn(word: String) -> Int {
+    n: word.count_bytes()
+    if n < 5 || n > 9 { return 0 }
+    if word == {
+        "parse" -> 1
+        "grammar" -> 2
+        "scan_end" -> 4
+        "highlight" -> 8
+        "format" -> 16
+        "accepts" -> 32
+        "build" -> 64
+        else -> 0
+    }
+}
+
+priv CompactedWords: struct {
+    compacted: Bool{false},
+    spells_program: Bool{false},
+    dsl_dotted_mask: Int{0},
+    word_cids: [Int]{[Int]{}},
+    word_extra: [String]{[String]{}},
+    word_extra_hashes: [Int]{[Int]{}},
+}
+
+// Compact an open user module's `UnitWords` on the parse worker thread:
+// collapses `words.spells[last]` into a 7-bit DSL dotted mask plus a list of
+// local/global `compilation_names` ids (matching `seed_names` and the file's
+// own `late_names`), freeing all duplicate word Strings off the main thread.
+priv parse_stream_compact_user_words: fn(
+    words_slot: ^shared4.UnitWords?,
+    seed_names: names_mod.NameTable,
+    late_names: [String],
+    late_hashes: [Int],
+    late_base: Int,
+) -> CompactedWords {
+    raw: replace(^words_slot, None)
+    if ^^raw == .Val(w_in) {
+        ^w: ^^w_in
+        if w.items.len() != 0 || w.held.len() != 0 {
+            words_slot = Val(^^w)
+            return CompactedWords{}
+        }
+        w_len: w.words.len()
+        ^word_flags: [U8]{}
+        word_flags.try_reserve(w_len) !! ()
+        loop _ in 0..<w_len { word_flags.push(U8{0}) }
+        if w.spells.len() > 0 {
+            last: w.spells.len() - 1
+            slen: w.spells[last].len()
+            loop si in 0..<slen {
+                spell: w.spells[last][si]
+                idx: spell >> 2
+                if idx >= 0 && idx < w_len {
+                    fl: if (spell & 1) == 1 { U8{3} } else { U8{1} }
+                    word_flags[idx] = word_flags[idx] | fl
+                }
+            }
+        }
+        use_late: late_names.len() > 0 && late_hashes.len() == late_names.len() && late_base >= names_mod.NAME_WELL_KNOWN_COUNT
+        ^late_slots: [Int]{}
+        ^late_mask: 0
+        if use_late {
+            ^cap: 8
+            need: late_names.len() * 2 + 2
+            loop cap < need { cap *= 2 }
+            late_mask = cap - 1
+            late_slots.try_reserve(cap) !! ()
+            loop _ in 0..<cap { late_slots.push(0) }
+            mask_i64: I64{late_mask}
+            loop k in 0..<late_names.len() {
+                htag: I64{late_hashes[k] & 0x3fffffff}
+                ^s: htag & mask_i64
+                loop late_slots[Int{s}] != 0 { s = wrapping(s + I64{1}) & mask_i64 }
+                late_slots[Int{s}] = Int{(htag << I64{32}) | wrapping(I64{k} + I64{1})}
+            }
+        }
+        ^spells_program: false
+        ^dsl_mask: 0
+        ^word_cids: [Int]{}
+        word_cids.try_reserve(w_len) !! ()
+        ^word_extra: [String]{}
+        ^word_extra_hashes: [Int]{}
+        seed_limit: if late_names.len() == 0 || late_base >= names_mod.NAME_WELL_KNOWN_COUNT { names_mod.NAME_WELL_KNOWN_COUNT } else { late_base }
+        late_mask_i64: I64{late_mask}
+        loop i in 0..<w_len {
+            if !spells_program && (w.words[i] == "program" || w.words[i] == "compiler") {
+                spells_program = true
+            }
+            fl: word_flags[i]
+            if fl == U8{0} { skip }
+            if (fl & U8{2}) != U8{0} {
+                dsl_mask = dsl_mask | parse_stream_dsl_bit(w.words[i])
+            }
+            h: names_mod.name_text_hash(w.words[i])
+            sid: names_mod.name_slot_text(seed_names, h, w.words[i])
+            if sid >= 0 && sid < seed_limit {
+                word_cids.push(sid)
+                skip
+            }
+            if use_late {
+                htag: I64{h & 0x3fffffff}
+                ^s: htag & late_mask_i64
+                ^found_k: -1
+                loop {
+                    entry: I64{late_slots[Int{s}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == htag {
+                        k: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+                        if late_names[k] == w.words[i] {
+                            found_k = k
+                            break
+                        }
+                    }
+                    s = wrapping(s + I64{1}) & late_mask_i64
+                }
+                if found_k >= 0 {
+                    word_cids.push(late_base + found_k)
+                    skip
+                }
+            }
+            text: replace(^w.words[i], "")
+            word_extra.push(^^text)
+            word_extra_hashes.push(h)
+        }
+        words_slot = Val(shared4.unit_no_words())
+        return CompactedWords{compacted: true, spells_program: spells_program, dsl_dotted_mask: dsl_mask, word_cids: ^^word_cids, word_extra: ^^word_extra, word_extra_hashes: ^^word_extra_hashes}
+    }
+    CompactedWords{}
+}
+
+priv parse_stream_preresolve_table: fn(
+    snap_table: names_mod.NameTable,
+    late_names: ^[String],
+    late_hashes: [Int],
+    pre_remap: ^[names_mod.Name],
+    late_bytes: ^[U8],
+    late_miss_ends: ^[Int],
+) -> Bool {
+    if snap_table.texts.len() <= names_mod.NAME_WELL_KNOWN_COUNT { return false }
+    n: late_names.len()
+    pre_remap.try_reserve(n) !! ()
+    late_bytes.try_reserve(n * 4) !! ()
+    loop i in 0..<n {
+        sid: names_mod.name_slot_text(snap_table, late_hashes[i], late_names[i])
+        if sid >= 0 {
+            pre_remap.push(names_mod.Name{id: U32{sid}})
+            late_miss_ends.push(late_bytes.len())
+            late_names[i] = ""
+        } else {
+            pre_remap.push(names_mod.name_empty())
+            b: late_names[i].bytes()
+            b_len: b.len()
+            #Raw("bi iterates 0..<b_len == b.len()") {
+                #Unchecked(bounds) {
+                    loop bi in 0..<b_len { late_bytes.push(b[bi]) }
+                }
+            }
+            late_miss_ends.push(late_bytes.len())
+        }
+    }
+    true
+}
+
+// Pre-resolve late spellings against the append-only `name_snap` under one
+// read guard, packing UTF-8 bytes of misses and freeing hit Strings on the worker.
+priv parse_stream_preresolve_late: fn(
+    name_snap: Shared<names_mod.NameTable>,
+    late_names: ^[String],
+    late_hashes: [Int],
+    pre_remap: ^[names_mod.Name],
+    late_bytes: ^[U8],
+    late_miss_ends: ^[Int],
+) -> Bool {
+    snap: name_snap.guard_read()
+    parse_stream_preresolve_table(snap.value, ^late_names, late_hashes, ^pre_remap, ^late_bytes, ^late_miss_ends)
+}
+
+priv parse_stream_finish_worker: fn(
+    position: Int,
+    compact_user_words: Bool,
+    use_name_snap: Bool,
+    res_in: ^^shared4.ParseLocalResult,
+    seed_names: names_mod.NameTable,
+    name_snap: Shared<names_mod.NameTable>,
+) -> shared4.ParseStreamed {
+    ^res: ^^res_in
+    ^compacted: CompactedWords{}
+    ^wh: [Int]{}
+    if compact_user_words {
+        compacted = parse_stream_compact_user_words(^res.unit.words, seed_names, res.unit.parsed.late_names, res.late_hashes, res.unit.parsed.late_name_base)
+    }
+    if !compacted.compacted {
+        wh = parse_unit_word_hashes(^res.unit.words)
+    }
+    ^pre_remap: [names_mod.Name]{}
+    ^late_bytes: [U8]{}
+    ^late_miss_ends: [Int]{}
+    n_late: res.unit.parsed.late_names.len()
+    if n_late > 0 && res.late_hashes.len() == n_late {
+        late_miss_ends.try_reserve(n_late) !! ()
+        preresolved: use_name_snap && parse_stream_preresolve_late(name_snap, ^res.unit.parsed.late_names, res.late_hashes, ^pre_remap, ^late_bytes, ^late_miss_ends)
+        if !preresolved {
+            late_bytes.try_reserve(n_late * 8) !! ()
+            loop i in 0..<n_late {
+                b: res.unit.parsed.late_names[i].bytes()
+                b_len: b.len()
+                #Raw("bi iterates 0..<b_len == b.len()") {
+                    #Unchecked(bounds) {
+                        loop bi in 0..<b_len { late_bytes.push(b[bi]) }
+                    }
+                }
+                late_miss_ends.push(late_bytes.len())
+            }
+        }
+    }
+    shared4.ParseStreamed{
+        position: position,
+        unit: Val(^^res.unit),
+        late_hashes: ^^res.late_hashes,
+        pre_remap: ^^pre_remap,
+        late_bytes: ^^late_bytes,
+        late_miss_ends: ^^late_miss_ends,
+        word_hashes: ^^wh,
+        word_cids: ^^compacted.word_cids,
+        word_extra: ^^compacted.word_extra,
+        word_extra_hashes: ^^compacted.word_extra_hashes,
+        dsl_dotted_mask: compacted.dsl_dotted_mask,
+        words_compacted: compacted.compacted,
+        spells_program: compacted.spells_program,
+        nested_imports: ^^res.nested_imports,
+        has_code_module: res.has_code_module,
+        has_inline_module: res.has_inline_module,
+        has_bodyless_module: res.has_bodyless_module,
+        has_test: res.has_test,
+    }
 }
 
 priv parse_stream_parse_borrowed: fn(
     claims: ^^Receiver<shared4.ParseStreamJob>,
     done: ^^Sender<shared4.ParseStreamed>,
     remaps: Shared<shared4.ParseRemaps>,
+    name_snap: Shared<names_mod.NameTable>,
     snapshot: shared4.AuthorizedSourceSnapshot,
     catalog: shared4.CoreDemandCatalog,
 ) Err! {
     seed_names: names_mod.name_table_compilation()
     loop {
-        ^next_job: parse_stream_pop_remap(remaps)
+        popped: parse_stream_pop_priority(remaps)
+        if popped.stopped { break }
+        ^next_job: ^^popped.job
         if next_job == None {
             received: claims.receive() !! {
-                next_job = parse_stream_pop_remap(remaps)
+                again: parse_stream_pop_priority(remaps)
+                if again.stopped { break }
+                next_job = ^^again.job
                 if next_job == None { break }
                 shared4.ParseStreamJob{position: -1}
             }
             if next_job == None {
                 if received.late == None && received.job == None { skip }
+                if parse_stream_is_stopped(remaps) { break }
                 next_job = Val(^^received)
             }
         }
@@ -417,7 +871,7 @@ priv parse_stream_parse_borrowed: fn(
                     source_bytes: snapshot.roots[job.root_index].files[job.file_index].source.bytes()
                     if claimed.lex_threads > 1 && source_bytes.len() >= PARSE_LONG_BYTES {
                         res: shared4.parse_user_direct_chunks(^^source_bytes, job.has_package_word, lex_threads, seed_names, catalog)!
-                        parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(^^res.unit), late_hashes: ^^res.late_hashes, nested_imports: ^^res.nested_imports, has_code_module: res.has_code_module, has_inline_module: res.has_inline_module, has_bodyless_module: res.has_bodyless_module}) !! break
+                        parse_stream_answer(done, parse_stream_finish_worker(claimed.position, claimed.compact_user_words, claimed.use_name_snap, ^^res, seed_names, name_snap)) !! break
                         skip
                     }
                     job = shared4.ParseJob{kind: .Source, source_bytes: ^^source_bytes, has_package_word: job.has_package_word}
@@ -427,13 +881,13 @@ priv parse_stream_parse_borrowed: fn(
             } else if job.kind == .Source && claimed.incremental_dir == "" && claimed.lex_threads > 1 && job_bytes >= PARSE_LONG_BYTES {
                 source_bytes: if job.source_bytes.len() > 0 { ^^job.source_bytes } else { job.text.bytes() }
                 res: shared4.parse_user_direct_chunks(^^source_bytes, job.has_package_word, lex_threads, seed_names, catalog)!
-                parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(^^res.unit), late_hashes: ^^res.late_hashes, nested_imports: ^^res.nested_imports, has_code_module: res.has_code_module, has_inline_module: res.has_inline_module, has_bodyless_module: res.has_bodyless_module}) !! break
+                parse_stream_answer(done, parse_stream_finish_worker(claimed.position, claimed.compact_user_words, claimed.use_name_snap, ^^res, seed_names, name_snap)) !! break
                 skip
             }
             parse_threads: if claimed.lex_threads > 1 && job_bytes >= PARSE_LONG_BYTES { lex_threads.copy() } else { threads.compiler_threads_single() }
             lexed: shared4.lex_unit_inc_catalog(^^job, lex_threads, seed_names, catalog, false, claimed.incremental_dir, claimed.compiler_identity)!
             res: shared4.parse_local_with_meta(^^lexed, parse_threads)!
-            parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(^^res.unit), late_hashes: ^^res.late_hashes, nested_imports: ^^res.nested_imports, has_code_module: res.has_code_module, has_inline_module: res.has_inline_module, has_bodyless_module: res.has_bodyless_module}) !! break
+            parse_stream_answer(done, parse_stream_finish_worker(claimed.position, claimed.compact_user_words, claimed.use_name_snap, ^^res, seed_names, name_snap)) !! break
         }
     }
 }
@@ -443,42 +897,131 @@ parse_stream_answer: fn(done: Sender<shared4.ParseStreamed>, streamed: ^^shared4
     done.send(^^streamed)!
 }
 
-priv parse_stream_intern_names: fn(table: ^names_mod.NameTable, spellings: ^[String], hashes: [Int]) -> [names_mod.Name] {
+priv parse_stream_intern_names: fn(
+    table: ^names_mod.NameTable,
+    spellings: ^[String],
+    hashes: [Int],
+    pre_remap: [names_mod.Name],
+    late_bytes: [U8],
+    late_miss_ends: [Int],
+) -> [names_mod.Name] {
     // The rewrite needs only the length of the late-name list. Transfer
     // new spellings into the compilation table in pending order.
+    n: spellings.len()
     ^ids: [names_mod.Name]{}
-    ids.try_reserve(spellings.len()) !! ()
-    loop i in 0..<spellings.len() {
-        hash: hashes[i]
-        id: names_mod.name_slot_text(table, hash, spellings[i])
-        if id >= 0 {
-            ids.push(names_mod.Name{id: U32{id}})
-        } else {
-            text: replace(^spellings[i], "")
-            bytes: text.bytes()
-            ids.push(names_mod.name_insert(^table, -id - 1, hash, bytes, 0, bytes.len(), ^^text))
+    ids.try_reserve(n) !! ()
+    has_pre: pre_remap.len() == n
+    has_bytes: late_miss_ends.len() == n
+    has_hashes: hashes.len() == n
+    if has_hashes {
+        #Raw("i iterates 0..<n == spellings.len() == hashes.len(); pre_remap and late_miss_ends are checked to have len == n before indexing") {
+            #Unchecked(bounds) {
+                loop i in 0..<n {
+                    if has_pre && pre_remap[i].id != U32{0} {
+                        ids.push(pre_remap[i])
+                        skip
+                    }
+                    hash: hashes[i]
+                    id: names_mod.name_slot_text(table, hash, spellings[i])
+                    if id >= 0 {
+                        ids.push(names_mod.Name{id: U32{id}})
+                    } else {
+                        text: replace(^spellings[i], "")
+                        if has_bytes {
+                            b_start: if i == 0 { 0 } else { late_miss_ends[i - 1] }
+                            b_end: late_miss_ends[i]
+                            ids.push(names_mod.name_insert(^table, -id - 1, hash, late_bytes, b_start, b_end, ^^text))
+                        } else {
+                            bytes: text.bytes()
+                            ids.push(names_mod.name_insert(^table, -id - 1, hash, bytes, 0, bytes.len(), ^^text))
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        loop i in 0..<n {
+            if has_pre && pre_remap[i].id != U32{0} {
+                ids.push(pre_remap[i])
+                skip
+            }
+            hash: names_mod.name_text_hash(spellings[i])
+            id: names_mod.name_slot_text(table, hash, spellings[i])
+            if id >= 0 {
+                ids.push(names_mod.Name{id: U32{id}})
+            } else {
+                text: replace(^spellings[i], "")
+                bytes: text.bytes()
+                ids.push(names_mod.name_insert(^table, -id - 1, hash, bytes, 0, bytes.len(), ^^text))
+            }
         }
     }
     ids
 }
 
+priv parse_stream_swap_snap: fn(name_snap: Shared<names_mod.NameTable>, snap: ^^names_mod.NameTable) -> names_mod.NameTable {
+    ^guard: name_snap.guard_edit()
+    replace(^guard.value, ^^snap)
+}
+
+priv parse_stream_maybe_publish_snap: fn(stream: ^ParseStream, compilation_names: names_mod.NameTable) {
+    if stream.threads <= 1 { return }
+    n: compilation_names.texts.len()
+    prev: stream.snap_names_count
+    remaining: stream.parse_outstanding + (stream.slots.len() - stream.next_issue) + stream.spec_remaining
+    should_publish: if {
+        prev == 0 -> n >= 2048 && remaining >= 64
+        prev < 8192 -> n >= 8192 && remaining >= 160
+        else -> false
+    }
+    if !should_publish { return }
+    ^snap_texts: [String]{}
+    snap_texts.try_reserve(n) !! ()
+    loop i in 0..<n {
+        snap_texts.push(compilation_names.texts[i].copy())
+    }
+    snap: names_mod.NameTable{
+        texts: ^^snap_texts,
+        bytes: [U8]{},
+        ends: [Int]{},
+        hashes: [Int]{},
+        slots: compilation_names.slots.copy(),
+        mask: compilation_names.mask,
+    }
+    old_snap: parse_stream_swap_snap(stream.name_snap, ^^snap)
+    if old_snap.texts.len() >= 1024 {
+        drop_task: #Task ^^old_snap { old_snap.texts.len() }
+        drop_task.detach()
+    }
+    stream.snap_names_count = n
+    stream.snap_published = true
+}
+
 // Merge a contiguous prefix only. Even parser-created ids are assigned in
 // file order, independent of worker completion and rewrite order.
 // When `remap` is identity (or late_names is empty), skip `LateMerge` and
-// AST traversal completely. When `inline_pos` is the exact slot the
-// coordinator is currently blocked on, apply its late-name remap inline so
-// `load_walk` never stalls behind queued parse jobs in the worker channel.
+// AST traversal completely. Push non-trivial remaps to workers so the
+// coordinator never stalls flushing subsequent slots or accepting parses.
 priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, compilation_names: ^names_mod.NameTable, inline_pos: Int{-1}) {
+    ^merged_any: false
     loop stream.next_merge < stream.slots.len() {
         pos: stream.next_merge
         if stream.slots[pos].parsed.len() == 0 { break }
         stream.next_merge += 1
+        merged_any = true
         if stream.slots[pos].parsed[0].parsed.late_names.len() == 0 {
+            stream.slots[pos].late_hashes = [Int]{}
+            stream.slots[pos].pre_remap = [names_mod.Name]{}
+            stream.slots[pos].late_bytes = [U8]{}
+            stream.slots[pos].late_miss_ends = [Int]{}
             parse_stream_uncharge(^stream, pos)
             skip
         }
         hashes: replace(^stream.slots[pos].late_hashes, [Int]{})
-        remap: parse_stream_intern_names(^compilation_names, ^stream.slots[pos].parsed[0].parsed.late_names, hashes)
+        pre_remap: replace(^stream.slots[pos].pre_remap, [names_mod.Name]{})
+        late_bytes: replace(^stream.slots[pos].late_bytes, [U8]{})
+        late_miss_ends: replace(^stream.slots[pos].late_miss_ends, [Int]{})
+        remap: parse_stream_intern_names(^compilation_names, ^stream.slots[pos].parsed[0].parsed.late_names, hashes, pre_remap, late_bytes, late_miss_ends)
         base: stream.slots[pos].parsed[0].parsed.late_name_base
         if remap_mod.ast_remap_is_identity(base, remap) {
             stream.slots[pos].parsed[0].parsed.late_names = [String]{}
@@ -487,22 +1030,52 @@ priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
         }
         ^unit: stream.slots[pos].parsed.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
         expr_count: unit.parsed.program.tables.expr_tag.len()
-        // Future files can remap while the coordinator walks earlier imports.
-        // Keep tiny jobs local and avoid a round trip for the blocked slot.
-        ready_next: pos + 1 < stream.slots.len() && stream.slots[pos + 1].parsed.len() > 0
-        if stream.threads <= 1 || expr_count < 64 || (inline_pos == pos && !ready_next && expr_count < 2048) {
+        // Keep tiny jobs local; only inline a small blocked slot when no next
+        // slot is ready to flush and all workers are already saturated.
+        next_empty: stream.next_merge >= stream.slots.len() || stream.slots[stream.next_merge].parsed.len() == 0
+        if stream.threads <= 1 || expr_count < 64 || (inline_pos == pos && expr_count < 512 && next_empty && stream.parse_outstanding >= stream.threads) {
             unit.ready_held = shared4.core_ready_remap(^^unit.ready_held, base, remap)
             unit.ready_regions = shared4.core_ready_remap(^^unit.ready_regions, base, remap)
             unit.parsed = remap_mod.ast_apply_late_names_with_items(^^unit.parsed, remap, ^unit.dropped)
             remap_scoped_imports(^stream.slots[pos].nested_imports, base, remap)
+            remap_word_cids(^stream.slots[pos].word_cids, base, remap)
             stream.slots[pos].parsed.push(^^unit)
             parse_stream_uncharge(^stream, pos)
             skip
         }
         nested: replace(^stream.slots[pos].nested_imports, [shared4.ScopedImport]{})
-        parse_stream_push_remap(stream.remaps, shared4.ParseStreamJob{position: pos, late: Val(LateMerge{unit: ^^unit, remap: remap, nested_imports: ^^nested, has_code_module: stream.slots[pos].has_code_module, has_inline_module: stream.slots[pos].has_inline_module, has_bodyless_module: stream.slots[pos].has_bodyless_module})})
+        word_hashes: replace(^stream.slots[pos].word_hashes, [Int]{})
+        word_cids: replace(^stream.slots[pos].word_cids, [Int]{})
+        word_extra: replace(^stream.slots[pos].word_extra, [String]{})
+        word_extra_hashes: replace(^stream.slots[pos].word_extra_hashes, [Int]{})
+        parse_stream_push_remap(
+            stream.remaps,
+            shared4.ParseStreamJob{
+                position: pos,
+                expr_count: expr_count,
+                late: Val(LateMerge{
+                    unit: ^^unit,
+                    remap: ^^remap,
+                    word_hashes: ^^word_hashes,
+                    word_cids: ^^word_cids,
+                    word_extra: ^^word_extra,
+                    word_extra_hashes: ^^word_extra_hashes,
+                    dsl_dotted_mask: stream.slots[pos].dsl_dotted_mask,
+                    words_compacted: stream.slots[pos].words_compacted,
+                    spells_program: stream.slots[pos].spells_program,
+                    nested_imports: ^^nested,
+                    has_code_module: stream.slots[pos].has_code_module,
+                    has_inline_module: stream.slots[pos].has_inline_module,
+                    has_bodyless_module: stream.slots[pos].has_bodyless_module,
+                    has_test: stream.slots[pos].has_test,
+                }),
+            },
+        )
         jobs.send(shared4.ParseStreamJob{position: -1}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
         stream.remap_outstanding += 1
+    }
+    if merged_any {
+        parse_stream_maybe_publish_snap(^stream, compilation_names)
     }
 }
 
@@ -511,16 +1084,49 @@ parse_stream_uncharge: fn(stream: ^ParseStream, position: Int) {
     stream.pending_bytes -= bytes
 }
 
+priv parse_stream_store_slot: fn(slot: ^ParseSlot, unit: ^^shared4.ParsedUnit, streamed_in: ^^shared4.ParseStreamed, store_late: Bool) {
+    streamed: ^^streamed_in
+    slot.parsed.push(^^unit)
+    if store_late {
+        slot.late_hashes = ^^streamed.late_hashes
+        slot.pre_remap = ^^streamed.pre_remap
+        slot.late_bytes = ^^streamed.late_bytes
+        slot.late_miss_ends = ^^streamed.late_miss_ends
+    }
+    slot.word_hashes = ^^streamed.word_hashes
+    slot.word_cids = ^^streamed.word_cids
+    slot.word_extra = ^^streamed.word_extra
+    slot.word_extra_hashes = ^^streamed.word_extra_hashes
+    slot.dsl_dotted_mask = streamed.dsl_dotted_mask
+    slot.words_compacted = streamed.words_compacted
+    slot.spells_program = streamed.spells_program
+    slot.nested_imports = ^^streamed.nested_imports
+    slot.has_code_module = streamed.has_code_module
+    slot.has_inline_module = streamed.has_inline_module
+    slot.has_bodyless_module = streamed.has_bodyless_module
+    slot.has_test = streamed.has_test
+}
+
 // A reply below the cursor is a completed rewrite, never a second parse;
 // a position <= -2 is a speculative pre-parse reply.
 priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, compilation_names: ^names_mod.NameTable, answer: ^^shared4.ParseStreamed, inc_dir: String, inline_pos: Int{-1}) {
-    streamed: ^^answer
+    ^streamed: ^^answer
     if streamed.failure == .Val(failure) { threads.compiler_threads_failed(failure) }
     position: streamed.position
-    unit: ^^streamed.unit ?? threads.compiler_threads_failed(TaskFailure.Canceled)
+    unit: replace(^streamed.unit, None) ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     // Return the parse lane before interning a potentially long ready prefix.
     // Remap replies own no parse lane. Only the cursor publishes names.
-    if position <= -2 || position >= stream.next_merge {
+    if position <= -2 {
+        spec_id: -position - 2
+        if stream.spec_lex_threads[spec_id] > 1 { stream.extra_threads -= stream.spec_lex_threads[spec_id] - 1 }
+        stream.spec_lex_threads[spec_id] = 0
+        if stream.extra_threads < 0 { stream.extra_threads = 0 }
+        stream.parse_outstanding -= 1
+        parse_stream_refill(^stream, jobs, request, inc_dir)
+    } else if position >= stream.next_merge {
+        if stream.slots[position].lex_threads > 1 { stream.extra_threads -= stream.slots[position].lex_threads - 1 }
+        stream.slots[position].lex_threads = 0
+        if stream.extra_threads < 0 { stream.extra_threads = 0 }
         stream.parse_outstanding -= 1
         parse_stream_refill(^stream, jobs, request, inc_dir)
     }
@@ -529,41 +1135,38 @@ priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
         stream.spec_done[spec_id] = true
         real_pos: stream.spec_to_pending[spec_id]
         if real_pos >= 0 {
-            stream.slots[real_pos].parsed.push(^^unit)
-            stream.slots[real_pos].late_hashes = ^^streamed.late_hashes
-            stream.slots[real_pos].nested_imports = ^^streamed.nested_imports
-            stream.slots[real_pos].has_code_module = streamed.has_code_module
-            stream.slots[real_pos].has_inline_module = streamed.has_inline_module
-            stream.slots[real_pos].has_bodyless_module = streamed.has_bodyless_module
+            parse_stream_store_slot(^stream.slots[real_pos], ^^unit, ^^streamed, true)
             parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: inline_pos)
         } else {
             stream.spec_results[spec_id].push(^^unit)
             stream.spec_hashes[spec_id] = ^^streamed.late_hashes
+            stream.spec_pre_remap[spec_id] = ^^streamed.pre_remap
+            stream.spec_late_bytes[spec_id] = ^^streamed.late_bytes
+            stream.spec_late_miss_ends[spec_id] = ^^streamed.late_miss_ends
+            stream.spec_word_hashes[spec_id] = ^^streamed.word_hashes
+            stream.spec_word_cids[spec_id] = ^^streamed.word_cids
+            stream.spec_word_extra[spec_id] = ^^streamed.word_extra
+            stream.spec_word_extra_hashes[spec_id] = ^^streamed.word_extra_hashes
+            stream.spec_dsl_dotted_mask[spec_id] = streamed.dsl_dotted_mask
+            stream.spec_words_compacted[spec_id] = streamed.words_compacted
+            stream.spec_spells_program[spec_id] = streamed.spells_program
             stream.spec_nested[spec_id] = ^^streamed.nested_imports
             stream.spec_has_cm[spec_id] = streamed.has_code_module
             stream.spec_has_inline[spec_id] = streamed.has_inline_module
             stream.spec_has_bodyless[spec_id] = streamed.has_bodyless_module
+            stream.spec_has_test[spec_id] = streamed.has_test
         }
     } else if position < stream.next_merge {
         stream.remap_outstanding -= 1
-        stream.slots[position].parsed.push(^^unit)
-        stream.slots[position].nested_imports = ^^streamed.nested_imports
-        stream.slots[position].has_code_module = streamed.has_code_module
-        stream.slots[position].has_inline_module = streamed.has_inline_module
-        stream.slots[position].has_bodyless_module = streamed.has_bodyless_module
+        parse_stream_store_slot(^stream.slots[position], ^^unit, ^^streamed, false)
         parse_stream_uncharge(^stream, position)
         // A remap consumes no parse slot and cannot advance next_merge.
         return
     } else {
-        stream.slots[position].parsed.push(^^unit)
-        stream.slots[position].late_hashes = ^^streamed.late_hashes
-        stream.slots[position].nested_imports = ^^streamed.nested_imports
-        stream.slots[position].has_code_module = streamed.has_code_module
-        stream.slots[position].has_inline_module = streamed.has_inline_module
-        stream.slots[position].has_bodyless_module = streamed.has_bodyless_module
+        parse_stream_store_slot(^stream.slots[position], ^^unit, ^^streamed, true)
         parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: inline_pos)
     }
-    if stream.next_issue < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
+    if stream.prefix_issued < stream.slots.len() { parse_stream_issue_prefix(^stream, jobs, inc_dir) }
 }
 
 shared4: module {
@@ -590,7 +1193,8 @@ parse_wave: fn(request: CompileRequest, source_units: [SourceUnit], pending: [In
     ^results: [ParsedUnit]{}
     ^names: ^^compilation_names
     wave: #Task(.Group) {
-        loop (position, index) in queue {
+        loop position in 0..<queue.len() {
+            index: queue[position]
             parse_stream_send(wave, ^stream, jobs, claims, done, request, source_units, [source_file.SourceFile]{}, queue, runtime_entry, prelude_entry, ^interface)!
             unit: parse_stream_take(^stream, jobs, finished, request, source_units[index], position, queue.len(), ^names)!
             results.push(^^unit)
@@ -626,6 +1230,9 @@ ParseStreamJob: struct {
     position: Int,
     job: ParseJob?{None},
     late: LateMerge?{None},
+    expr_count: Int{0},
+    compact_user_words: Bool{false},
+    use_name_snap: Bool{false},
     incremental_dir: String{""},
     compiler_identity: String{""},
     lex_threads: Int{1},
@@ -634,6 +1241,18 @@ ParseStreamJob: struct {
 ParseRemaps: struct {
     head: Int{0},
     jobs: [ParseStreamJob]{[ParseStreamJob]{}},
+    urgent_head: Int{0},
+    urgent_jobs: [ParseStreamJob]{[ParseStreamJob]{}},
+    stopped: Bool{false},
+}
+
+parse_stream_stop: fn(remaps: Shared<ParseRemaps>) {
+    ^guard: remaps.guard_edit()
+    guard.value.stopped = true
+    guard.value.jobs.clear()
+    guard.value.head = 0
+    guard.value.urgent_jobs.clear()
+    guard.value.urgent_head = 0
 }
 
 // Local parse, remapped parse, or the failure that stopped the worker.
@@ -641,10 +1260,21 @@ ParseStreamed: struct {
     position: Int,
     unit: ParsedUnit?{None},
     late_hashes: [Int]{[Int]{}},
+    pre_remap: [names_mod.Name]{[names_mod.Name]{}},
+    late_bytes: [U8]{[U8]{}},
+    late_miss_ends: [Int]{[Int]{}},
+    word_hashes: [Int]{[Int]{}},
+    word_cids: [Int]{[Int]{}},
+    word_extra: [String]{[String]{}},
+    word_extra_hashes: [Int]{[Int]{}},
+    dsl_dotted_mask: Int{0},
+    words_compacted: Bool{false},
+    spells_program: Bool{false},
     nested_imports: [ScopedImport]{[ScopedImport]{}},
     has_code_module: Bool{false},
     has_inline_module: Bool{false},
     has_bodyless_module: Bool{false},
+    has_test: Bool{false},
     failure: TaskFailure?{None},
 }
 
@@ -653,32 +1283,41 @@ ParseStreamed: struct {
 // `program.items` serially.
 ParseTaken: struct {
     unit: ParsedUnit,
+    word_hashes: [Int]{[Int]{}},
+    word_cids: [Int]{[Int]{}},
+    word_extra: [String]{[String]{}},
+    word_extra_hashes: [Int]{[Int]{}},
+    dsl_dotted_mask: Int{0},
+    words_compacted: Bool{false},
+    spells_program: Bool{false},
     nested_imports: [ScopedImport],
     has_code_module: Bool,
     has_inline_module: Bool{false},
     has_bodyless_module: Bool{false},
+    has_test: Bool{false},
 }
 
 parse_stream_thread_borrowed: fn(
     claims: ^^Receiver<ParseStreamJob>,
     done: ^^Sender<ParseStreamed>,
     remaps: Shared<ParseRemaps>,
+    name_snap: Shared<names_mod.NameTable>,
     snapshot: AuthorizedSourceSnapshot,
     catalog: CoreDemandCatalog,
 ) Err! {
     jet_driver_parse_stream_guard: #Task(.Group) {
-        parses: #Task parse_stream_parse_borrowed(^^claims, done.copy(), remaps.copy(), snapshot, catalog)!
+        parses: #Task parse_stream_parse_borrowed(^^claims, done.copy(), remaps.copy(), name_snap.copy(), snapshot, catalog)!
         // A refused answer means the load is gone, with no one left to tell.
         parses.join() !! parse_stream_answer(done, ParseStreamed{position: -1, failure: Val(err)}) !! ()
     }
 }
 
 parse_stream: fn() -> ParseStream {
-    ParseStream{slots: [ParseSlot]{}, next_merge: 0, threads: 0, loads: [ParseLoad]{}, volume: parse_volume(), remaps: Shared{ParseRemaps{}}}
+    ParseStream{slots: [ParseSlot]{}, next_merge: 0, threads: 0, loads: [ParseLoad]{}, volume: parse_volume(), remaps: Shared{ParseRemaps{}}, name_snap: Shared{names_mod.name_table_sized(4)}}
 }
 
-parse_stream_with_pool: fn(pre_spawn: Int, remaps: Shared<ParseRemaps>) -> ParseStream {
-    ParseStream{slots: [ParseSlot]{}, next_merge: 0, threads: pre_spawn, snapshot_borrowed: pre_spawn > 0, loads: [ParseLoad]{}, volume: parse_volume(), remaps: remaps.copy()}
+parse_stream_with_pool: fn(pre_spawn: Int, remaps: Shared<ParseRemaps>, name_snap: Shared<names_mod.NameTable>, compact_user_words: Bool{false}) -> ParseStream {
+    ParseStream{slots: [ParseSlot]{}, next_merge: 0, threads: pre_spawn, snapshot_borrowed: pre_spawn > 0, compact_user_words: compact_user_words, loads: [ParseLoad]{}, volume: parse_volume(), remaps: remaps.copy(), name_snap: name_snap.copy()}
 }
 
 // Speculatively pre-enqueue unqueued package namespace files onto the worker
@@ -710,8 +1349,12 @@ parse_stream_speculate: fn(
     ^total_bytes: 0
     ^largest: 0
     root_count: request.authorized_sources.roots.len()
+    if stream.spec_slot_by_unit.len() < source_units.len() {
+        stream.spec_slot_by_unit.try_reserve(source_units.len() - stream.spec_slot_by_unit.len()) !! ()
+        loop stream.spec_slot_by_unit.len() < source_units.len() { stream.spec_slot_by_unit.push(-1) }
+    }
     loop index in 0..<source_units.len() {
-        if queued[index] || stream.spec_slots.has_key(index) { skip }
+        if queued[index] || stream.spec_slot_by_unit[index] >= 0 { skip }
         if !unit_is_namespace_member(source_units[index]) || unit_is_embedded(source_units[index]) || source_units[index].source_origin != shared3.SourceOrigin.Snapshot {
             skip
         }
@@ -738,15 +1381,27 @@ parse_stream_speculate: fn(
     cand_count: cand_units.len()
     stream.spec_remaining += cand_count
     stream.spec_weights.try_reserve(cand_count) !! ()
+    stream.spec_lex_threads.try_reserve(cand_count) !! ()
     stream.spec_roots.try_reserve(cand_count) !! ()
     stream.spec_files.try_reserve(cand_count) !! ()
     stream.spec_issued.try_reserve(cand_count) !! ()
     stream.spec_results.try_reserve(cand_count) !! ()
     stream.spec_hashes.try_reserve(cand_count) !! ()
+    stream.spec_pre_remap.try_reserve(cand_count) !! ()
+    stream.spec_late_bytes.try_reserve(cand_count) !! ()
+    stream.spec_late_miss_ends.try_reserve(cand_count) !! ()
+    stream.spec_word_hashes.try_reserve(cand_count) !! ()
+    stream.spec_word_cids.try_reserve(cand_count) !! ()
+    stream.spec_word_extra.try_reserve(cand_count) !! ()
+    stream.spec_word_extra_hashes.try_reserve(cand_count) !! ()
+    stream.spec_dsl_dotted_mask.try_reserve(cand_count) !! ()
+    stream.spec_words_compacted.try_reserve(cand_count) !! ()
+    stream.spec_spells_program.try_reserve(cand_count) !! ()
     stream.spec_nested.try_reserve(cand_count) !! ()
     stream.spec_has_cm.try_reserve(cand_count) !! ()
     stream.spec_has_inline.try_reserve(cand_count) !! ()
     stream.spec_has_bodyless.try_reserve(cand_count) !! ()
+    stream.spec_has_test.try_reserve(cand_count) !! ()
     stream.spec_done.try_reserve(cand_count) !! ()
     stream.spec_to_pending.try_reserve(cand_count) !! ()
     stream.spec_pending_units.try_reserve(cand_count) !! ()
@@ -754,39 +1409,71 @@ parse_stream_speculate: fn(
     runnable: stream.parse_outstanding + stream.remap_outstanding + (stream.slots.len() - stream.next_issue) + stream.spec_remaining
     beside: threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), runnable, stream.pending_bytes + total_bytes, PARSE_MIN_BYTES_PER_THREAD, stream.largest * PARSE_SCRATCH_PER_BYTE, 0)
     if !stream.snapshot_borrowed && beside > stream.threads {
-        parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps)!
+        parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps, stream.name_snap)!
         stream.threads = beside
     }
     // Speculative IDs are private to this stream. Assign them in weight
-    // order and start the first workers while publishing the remaining
-    // slots. Only the coordinator can accept a reply, after publication.
+    // order, promote the largest multi-MB stragglers straight into the urgent
+    // queue so they start on ms 0 instead of starving behind prefix files,
+    // and enqueue remaining heavy candidates into the background FIFO.
+    extra_cap: parse_stream_extra_cap(stream)
+    cap: parse_stream_queue_cap(stream)
     ^issued: 0
-    loop (rank, i) in order {
+    ^urgent_issued: 0
+    loop rank in 0..<order.len() {
+        i: order[rank]
         spec_id: base_id + rank
-        stream.spec_slots[cand_units[i]] = spec_id
+        stream.spec_slot_by_unit[cand_units[i]] = spec_id
         stream.spec_weights.push(cand_weights[i])
+        stream.spec_lex_threads.push(0)
         stream.spec_roots.push(cand_roots[i])
         stream.spec_files.push(cand_files[i])
         stream.spec_issued.push(false)
         stream.spec_results.push([ParsedUnit]{})
         stream.spec_hashes.push([Int]{})
+        stream.spec_pre_remap.push([names_mod.Name]{})
+        stream.spec_late_bytes.push([U8]{})
+        stream.spec_late_miss_ends.push([Int]{})
+        stream.spec_word_hashes.push([Int]{})
+        stream.spec_word_cids.push([Int]{})
+        stream.spec_word_extra.push([String]{})
+        stream.spec_word_extra_hashes.push([Int]{})
+        stream.spec_dsl_dotted_mask.push(0)
+        stream.spec_words_compacted.push(false)
+        stream.spec_spells_program.push(false)
         stream.spec_nested.push([ScopedImport]{})
         stream.spec_has_cm.push(false)
         stream.spec_has_inline.push(false)
         stream.spec_has_bodyless.push(false)
+        stream.spec_has_test.push(false)
         stream.spec_done.push(false)
         stream.spec_to_pending.push(-1)
-        if stream.parse_outstanding < stream.threads {
+        weight: cand_weights[i]
+        is_monster: weight >= PARSE_HUGE_BYTES || (urgent_issued < 8 && weight >= 262144)
+        if is_monster && issued < stream.threads && stream.parse_outstanding < cap && (stream.extra_threads < extra_cap || weight >= PARSE_HUGE_BYTES) {
+            parse_stream_issue_spec_urgent(^stream, jobs, request, inc_dir, spec_id)
+            issued += 1
+            urgent_issued += 1
+        } else if issued < stream.threads && stream.parse_outstanding < cap {
             stream.spec_pending_units.push(spec_id)
             parse_stream_issue_spec(^stream, jobs, request, inc_dir, stream.parse_outstanding + 1)
             issued += 1
         }
     }
     ^remaining: cand_count
-    loop remaining > issued {
+    loop remaining > 0 {
         remaining -= 1
-        stream.spec_pending_units.push(base_id + remaining)
+        spec_id: base_id + remaining
+        if !stream.spec_issued[spec_id] {
+            stream.spec_pending_units.push(spec_id)
+        }
     }
+}
+
+parse_stream_kick: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, request: CompileRequest) {
+    if stream.threads <= 0 { return }
+    inc_dir: parse_stream_inc_dir(^stream, request)
+    parse_stream_refill(^stream, jobs, request, inc_dir)
 }
 
 // Start the first weighted window immediately and acquire more work while
@@ -804,6 +1491,7 @@ parse_stream_send: fn(
     runtime_entry: Int,
     prelude_entry: Int,
     interface: ^Index2,
+    defer_refill: Bool{false},
 ) Err! {
     first: stream.slots.len()
     if first >= pending.len() { return }
@@ -822,7 +1510,8 @@ parse_stream_send: fn(
     ^checkpoint: lookahead
     loop position in first..<pending.len() {
         index: pending[position]
-        if stream.spec_slots.get(index) == .Val(spec_id) {
+        if index >= 0 && index < stream.spec_slot_by_unit.len() && stream.spec_slot_by_unit[index] >= 0 {
+            spec_id: stream.spec_slot_by_unit[index]
             parallel = true
             bytes: stream.spec_weights[spec_id]
             if request.trace_sink == .Val(_) {
@@ -831,11 +1520,42 @@ parse_stream_send: fn(
             if stream.spec_done[spec_id] {
                 unit: stream.spec_results[spec_id].pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
                 hashes: replace(^stream.spec_hashes[spec_id], [Int]{})
+                pre_remap: replace(^stream.spec_pre_remap[spec_id], [names_mod.Name]{})
+                late_bytes: replace(^stream.spec_late_bytes[spec_id], [U8]{})
+                late_miss_ends: replace(^stream.spec_late_miss_ends[spec_id], [Int]{})
+                word_hashes: replace(^stream.spec_word_hashes[spec_id], [Int]{})
+                word_cids: replace(^stream.spec_word_cids[spec_id], [Int]{})
+                word_extra: replace(^stream.spec_word_extra[spec_id], [String]{})
+                word_extra_hashes: replace(^stream.spec_word_extra_hashes[spec_id], [Int]{})
+                dsl_mask: stream.spec_dsl_dotted_mask[spec_id]
+                words_compacted: stream.spec_words_compacted[spec_id]
+                spells_program: stream.spec_spells_program[spec_id]
                 nested: replace(^stream.spec_nested[spec_id], [ScopedImport]{})
                 has_cm: stream.spec_has_cm[spec_id]
                 has_inline: stream.spec_has_inline[spec_id]
                 has_bodyless: stream.spec_has_bodyless[spec_id]
-                stream.slots.push(ParseSlot{parsed: [ParsedUnit]{^^unit}, late_hashes: ^^hashes, nested_imports: ^^nested, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless, weight: 0, early: true})
+                has_test: stream.spec_has_test[spec_id]
+                stream.slots.push(ParseSlot{
+                    parsed: [ParsedUnit]{^^unit},
+                    late_hashes: ^^hashes,
+                    pre_remap: ^^pre_remap,
+                    late_bytes: ^^late_bytes,
+                    late_miss_ends: ^^late_miss_ends,
+                    word_hashes: ^^word_hashes,
+                    word_cids: ^^word_cids,
+                    word_extra: ^^word_extra,
+                    word_extra_hashes: ^^word_extra_hashes,
+                    dsl_dotted_mask: dsl_mask,
+                    words_compacted: words_compacted,
+                    spells_program: spells_program,
+                    nested_imports: ^^nested,
+                    has_code_module: has_cm,
+                    has_inline_module: has_inline,
+                    has_bodyless_module: has_bodyless,
+                    has_test: has_test,
+                    weight: 0,
+                    early: true,
+                })
             } else if stream.spec_issued[spec_id] {
                 // Currently in flight on a worker; route its reply here.
                 stream.spec_to_pending[spec_id] = position
@@ -875,17 +1595,46 @@ parse_stream_send: fn(
         runnable: stream.parse_outstanding + stream.remap_outstanding + stream.slots.len() - stream.next_issue
         beside: threads.compiler_threads_admit(threads.compiler_threads_beside(request.compiler_threads, 1), runnable, stream.pending_bytes, PARSE_MIN_BYTES_PER_THREAD, stream.largest * PARSE_SCRATCH_PER_BYTE, 0)
         if !stream.snapshot_borrowed && beside > stream.threads {
-            parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps)!
+            parse_stream_spawn(group, beside - stream.threads, claims, done, stream.remaps, stream.name_snap)!
             stream.threads = beside
         }
         // Issue the ordered merge frontier before the large-file burst
-        // enters the FIFO. Refill alone would place all but one behind it.
-        parse_stream_issue_prefix(^stream, jobs, inc_dir)
+        // enters the FIFO. When `defer_refill` is set (before speculation),
+        // seed only the immediate head slots so speculative multi-MB monsters
+        // claim free cores immediately on ms 0.
+        if defer_refill {
+            parse_stream_issue_prefix(^stream, jobs, inc_dir, max_width: if stream.threads > 8 { 12 } else { 6 })
+        } else {
+            parse_stream_issue_prefix(^stream, jobs, inc_dir)
+        }
         // Snapshot slots borrow source metadata. Publish this whole batch
         // before filling the remaining lanes so a late heavy file can run
         // in the first wave. The prefix above is already parsing.
         if stream.snapshot_borrowed {
-            if position + 1 == pending.len() { parse_stream_refill(^stream, jobs, request, inc_dir) }
+            if position + 1 == pending.len() {
+                if defer_refill {
+                    ^entry_longs: [Int]{}
+                    ^entry_weights: [Int]{}
+                    loop slot in first..<stream.slots.len() {
+                        if stream.slots[slot].early || stream.slots[slot].weight < PARSE_LONG_BYTES || stream.slots[slot].source.len() == 0 { skip }
+                        entry_longs.push(slot)
+                        entry_weights.push(stream.slots[slot].weight)
+                    }
+                    if entry_longs.len() > 0 {
+                        ranked: threads.compiler_threads_heaviest_first(entry_weights)
+                        ^issued_longs: 0
+                        loop ri in 0..<ranked.len() {
+                            if issued_longs >= 4 { break }
+                            long: entry_longs[ranked[ri]]
+                            stream.slots[long].early = true
+                            parse_stream_issue_urgent(^stream, jobs, inc_dir, long)
+                            issued_longs += 1
+                        }
+                    }
+                } else {
+                    parse_stream_refill(^stream, jobs, request, inc_dir)
+                }
+            }
             skip
         }
         ^longs: [Int]{}
@@ -899,8 +1648,9 @@ parse_stream_send: fn(
         }
         long_start = stream.slots.len()
         if longs.len() > 0 {
-            loop rank in threads.compiler_threads_heaviest_first(long_weights) {
-                long: longs[rank]
+            ranked: threads.compiler_threads_heaviest_first(long_weights)
+            loop ri in 0..<ranked.len() {
+                long: longs[ranked[ri]]
                 stream.slots[long].early = true
                 parse_stream_issue(^stream, jobs, inc_dir, long)
             }
@@ -919,15 +1669,18 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
 }
 
 parse_stream_take_with_imports: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finished: Receiver<ParseStreamed>, request: CompileRequest, unit: SourceUnit, position: Int, queued: Int, compilation_names: ^names_mod.NameTable) -> ParseTaken Err! {
+    inc_dir: parse_stream_inc_dir(^stream, request)
     // Newly claimed speculative results can extend the ready prefix even
     // while the walk is still consuming previously merged slots.
     if stream.next_merge < stream.slots.len() && stream.slots[stream.next_merge].parsed.len() > 0 {
         parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: position)
+        if stream.threads > 0 && stream.prefix_issued < stream.slots.len() {
+            parse_stream_issue_prefix(^stream, jobs, inc_dir)
+        }
     }
     ^parsed: ParsedUnit?{None}
     if position < stream.next_merge { parsed = stream.slots[position].parsed.pop() }
     waited: parsed == None
-    inc_dir: parse_stream_inc_dir(^stream, request)
     if waited {
         if request.trace_sink == .Val(sink) {
             sink.begin("parse", unit.relative_path, position, queued)
@@ -955,24 +1708,22 @@ parse_stream_take_with_imports: fn(stream: ^ParseStream, jobs: Sender<ParseStrea
             })
         } else if !stream.slots[position].early && stream.slots[position].source.len() > 0 {
             stream.slots[position].early = true
-            parse_stream_issue(^stream, jobs, inc_dir, position)
+            parse_stream_issue_urgent(^stream, jobs, inc_dir, position)
         }
     }
     if parsed == None {
         ^checked_queue: false
         loop stream.slots[position].parsed.len() == 0 || position >= stream.next_merge {
-            // Once the merge cursor passes this slot its rewrite is either
-            // queued or already owned by a worker. A miss is final.
-            ^waiting: ParseStreamJob?{None}
-            if position < stream.next_merge && !checked_queue {
+            // Drain any already-buffered replies first so workers keep getting
+            // new remaps and refills before we consider stealing a small remap.
+            ^streamed_opt: finished.try_receive()
+            if streamed_opt == None && position < stream.next_merge && !checked_queue && stream.parse_outstanding >= stream.threads {
                 checked_queue = true
-                waiting = parse_stream_pop_remap(stream.remaps, position)
+                if parse_stream_pop_remap(stream.remaps, position, max_exprs: 1024) == .Val(job) {
+                    streamed_opt = Val(parse_stream_apply_remap(^^job))
+                }
             }
-            streamed: if ^^waiting == .Val(job) {
-                parse_stream_apply_remap(^^job)
-            } else {
-                finished.receive() !! threads.compiler_threads_failed(TaskFailure.Canceled)
-            }
+            streamed: ^^streamed_opt ?? (finished.receive() !! threads.compiler_threads_failed(TaskFailure.Canceled))
             parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed, inc_dir, inline_pos: position)
         }
         parsed = stream.slots[position].parsed.pop()
@@ -980,22 +1731,39 @@ parse_stream_take_with_imports: fn(stream: ^ParseStream, jobs: Sender<ParseStrea
     stream.slots[position].parsed = [ParsedUnit]{}
     ^taken: ^^parsed ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     ^nested_imports: [ScopedImport]{}
+    ^word_hashes: [Int]{}
+    ^word_cids: [Int]{}
+    ^word_extra: [String]{}
+    ^word_extra_hashes: [Int]{}
+    ^dsl_dotted_mask: 0
+    ^words_compacted: false
+    ^spells_program: false
     ^has_cm: false
     ^has_inline: false
     ^has_bodyless: false
+    ^has_test: false
     if stream.slots[position].local {
         taken.parsed = remap_mod.ast_merge_late_names_with_items(^compilation_names, ^^taken.parsed, ^taken.dropped)
-        ext: extract_nested_scoped_imports(compilation_names, taken.parsed.program.items)
+        ext: extract_nested_scoped_imports(compilation_names, ^taken.parsed.program.items)
         nested_imports = ^^ext.nested
         has_cm = ext.has_code_module
         has_inline = ext.has_inline_module
         has_bodyless = ext.has_bodyless_module
-        parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: position + 1)
+        has_test = ext.has_test
+        parse_stream_flush_merges(^stream, jobs, ^compilation_names, inline_pos: -1)
     } else {
         nested_imports = replace(^stream.slots[position].nested_imports, [ScopedImport]{})
+        word_hashes = replace(^stream.slots[position].word_hashes, [Int]{})
+        word_cids = replace(^stream.slots[position].word_cids, [Int]{})
+        word_extra = replace(^stream.slots[position].word_extra, [String]{})
+        word_extra_hashes = replace(^stream.slots[position].word_extra_hashes, [Int]{})
+        dsl_dotted_mask = stream.slots[position].dsl_dotted_mask
+        words_compacted = stream.slots[position].words_compacted
+        spells_program = stream.slots[position].spells_program
         has_cm = stream.slots[position].has_code_module
         has_inline = stream.slots[position].has_inline_module
         has_bodyless = stream.slots[position].has_bodyless_module
+        has_test = stream.slots[position].has_test
     }
     if taken.inc_parse_key != "" {
         owned_names: replace(^compilation_names, names_mod.name_table_compilation())
@@ -1009,7 +1777,7 @@ parse_stream_take_with_imports: fn(stream: ^ParseStream, jobs: Sender<ParseStrea
         limit: total_outstanding
         loop _ in 0..<limit {
             streamed: finished.try_receive() ?? break
-            parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed, inc_dir, inline_pos: position + 1)
+            parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed, inc_dir, inline_pos: -1)
         }
     }
     if request.trace_sink == .Val(sink) {
@@ -1017,6 +1785,20 @@ parse_stream_take_with_imports: fn(stream: ^ParseStream, jobs: Sender<ParseStrea
         load: stream.loads[position]
         parse_volume_add(^stream.volume, load, taken)
     }
-    ParseTaken{unit: ^^taken, nested_imports: ^^nested_imports, has_code_module: has_cm, has_inline_module: has_inline, has_bodyless_module: has_bodyless}
+    ParseTaken{
+        unit: ^^taken,
+        word_hashes: ^^word_hashes,
+        word_cids: ^^word_cids,
+        word_extra: ^^word_extra,
+        word_extra_hashes: ^^word_extra_hashes,
+        dsl_dotted_mask: dsl_dotted_mask,
+        words_compacted: words_compacted,
+        spells_program: spells_program,
+        nested_imports: ^^nested_imports,
+        has_code_module: has_cm,
+        has_inline_module: has_inline,
+        has_bodyless_module: has_bodyless,
+        has_test: has_test,
+    }
 }
 }

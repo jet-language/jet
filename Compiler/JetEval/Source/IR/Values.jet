@@ -139,20 +139,84 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
     }
     ^values: [foundation.TComptimeValue]{}
     if length > 0 {
-        if length > 16 { values.try_reserve(length) !! return None }
+        if length > 4 { values.try_reserve(length) !! return None }
         data: shared.ir_read(^s, word + 16, 8) ?? return None
         stride: shared3.list_stride(m, element_row)
         total_bytes: length * stride
         if total_bytes > 4096 { shared.ir_prefetch(^s, data, total_bytes) }
         ^next_prefetch: data + 65536
-        loop index in 0..<length {
-            off: index * stride
-            if total_bytes > 65536 && data + off >= next_prefetch {
-                shared.ir_prefetch(^s, data + off, total_bytes - off)
-                next_prefetch = data + off + 65536
+        elem_kind: m.types[element_row].kind
+        if elem_kind == .Int {
+            loop index in 0..<length {
+                off: index * stride
+                if total_bytes > 65536 && data + off >= next_prefetch {
+                    shared.ir_prefetch(^s, data + off, total_bytes - off)
+                    next_prefetch = data + off + 65536
+                }
+                w: shared.ir_read_as(^s, data + off, 8, true) ?? return None
+                if w >= -4611686018427387904 && w <= 4611686018427387903 {
+                    values.push(foundation.TComptimeValue.Int{value: w})
+                } else {
+                    values.push(shared.ir_data(^m, p, ^s, w, element_row) ?? return None)
+                }
             }
-            item: ir_member_word(m, ^s, data, off, element_row) ?? return None
-            values.push(shared.ir_data(^m, p, ^s, item, element_row) ?? return None)
+        } else if elem_kind == .Bool {
+            loop index in 0..<length {
+                off: index * stride
+                if total_bytes > 65536 && data + off >= next_prefetch {
+                    shared.ir_prefetch(^s, data + off, total_bytes - off)
+                    next_prefetch = data + off + 65536
+                }
+                b: shared.ir_read(^s, data + off, 1) ?? return None
+                values.push(foundation.TComptimeValue.Bool{value: b != 0})
+            }
+        } else if elem_kind == .Aggregate && shared3.text_row2(m, element_row) {
+            loop index in 0..<length {
+                off: index * stride
+                if total_bytes > 65536 && data + off >= next_prefetch {
+                    shared.ir_prefetch(^s, data + off, total_bytes - off)
+                    next_prefetch = data + off + 65536
+                }
+                text: shared.ir_text(^s, data + off) ?? return None
+                values.push(foundation.TComptimeValue.String{value: ^^text})
+            }
+        } else if elem_kind == .Aggregate && !m.types[element_row].result_inline {
+            ^struct_slot: s.struct_row_index.get(element_row) ?? -1
+            ^start_idx: 0
+            if struct_slot < 0 {
+                values.push(shared.ir_data(^m, p, ^s, data, element_row) ?? return None)
+                start_idx = 1
+                struct_slot = s.struct_row_index.get(element_row) ?? -1
+            }
+            if struct_slot >= 0 {
+                loop index in start_idx..<length {
+                    off: index * stride
+                    if total_bytes > 65536 && data + off >= next_prefetch {
+                        shared.ir_prefetch(^s, data + off, total_bytes - off)
+                        next_prefetch = data + off + 65536
+                    }
+                    values.push(ir_cached_struct(^m, p, ^s, data + off, struct_slot) ?? return None)
+                }
+            } else {
+                loop index in start_idx..<length {
+                    off: index * stride
+                    if total_bytes > 65536 && data + off >= next_prefetch {
+                        shared.ir_prefetch(^s, data + off, total_bytes - off)
+                        next_prefetch = data + off + 65536
+                    }
+                    values.push(shared.ir_data(^m, p, ^s, data + off, element_row) ?? return None)
+                }
+            }
+        } else {
+            loop index in 0..<length {
+                off: index * stride
+                if total_bytes > 65536 && data + off >= next_prefetch {
+                    shared.ir_prefetch(^s, data + off, total_bytes - off)
+                    next_prefetch = data + off + 65536
+                }
+                item: ir_member_word(m, ^s, data, off, element_row) ?? return None
+                values.push(shared.ir_data(^m, p, ^s, item, element_row) ?? return None)
+            }
         }
     }
     Val(foundation.TComptimeValue.List{values: ^^values})
@@ -497,7 +561,7 @@ ir_cached_fields: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState,
     validating: s.paste_validate
     span_only: s.paste_spans && !validating && s.struct_name_cache[slot] == "ExprInfo"
     ^output: [comptime_mod.TComptimeField]{}
-    if !validating && !span_only && count > 4 { output.try_reserve(count) !! () }
+    if !validating && !span_only && count > 0 { output.try_reserve(count) !! () }
     loop index in 0..<count {
         member: s.struct_members_cache[slot][index]
         field_name: s.struct_field_names_cache[slot][index]
@@ -529,8 +593,10 @@ ir_member_value: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, 
 
 // The word is the tag itself or the address of tag + active members.
 // Inline aggregate addresses already point at the tag, just like box data.
-ir_enum_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, definition: Int, row: Int, word: Int) -> foundation.TComptimeValue? {
-    stored: if s.enum_info_cache.get(row) == .Val(info) {
+ir_enum_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, definition: Int, row: Int, word: Int, known_stored: Int{-1}) -> foundation.TComptimeValue? {
+    stored: if known_stored >= 0 {
+        known_stored == 1
+    } else if s.enum_info_cache.get(row) == .Val(info) {
         info.stored
     } else {
         has: shared3.enum_has_storage(m, p, row)
@@ -568,6 +634,7 @@ ir_enum_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, def
                 }
                 return Val(foundation.TComptimeValue.Unit)
             }
+            if members.len() > 0 { args.try_reserve(members.len()) !! () }
             loop (position, member) in members {
                 value: ir_member_value(^m, p, ^s, word, member) ?? return None
                 unnamed: single && position == members.len() - 1
@@ -827,12 +894,40 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
         }
         .Aggregate -> {
             if m.types[row].result_inline {
+                if s.pointer_rows.get(row) == .Val(res_info) && res_info.kind == 4 {
+                    tag: ir_read(^s, word, 1) ?? return None
+                    if tag != 0 && tag != 1 {
+                        return ir_transport_fail(m, p, ^s, shared3.untag2(m, p, shared3.row_ty2(m, p, row)))
+                    }
+                    ^arm: if tag == 1 { res_info.inner_row } else { res_info.err_row }
+                    if arm < 0 {
+                        carrier: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                        if shared3.type_view2(m, p, carrier) == .Result(ok_ty, err_ty) {
+                            arm = shared3.value_type2(^m, p, if tag == 1 { ok_ty } else { err_ty }) ?? return ir_transport_fail(m, p, ^s, carrier)
+                            ^updated: res_info.copy()
+                            if tag == 1 { updated.inner_row = arm } else { updated.err_row = arm }
+                            s.pointer_rows[row] = updated
+                        } else {
+                            return ir_transport_fail(m, p, ^s, carrier)
+                        }
+                    }
+                    payload: ir_member_word(m, ^s, word, res_info.definition, arm) ?? return None
+                    value: ir_data(^m, p, ^s, payload, arm) ?? return None
+                    if tag == 1 { return Val(foundation.TComptimeValue.Present{value: value}) }
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: value}})
+                }
                 carrier: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
                 if shared3.type_view2(m, p, carrier) == .Result(ok_ty, err_ty) {
                     tag: ir_read(^s, word, 1) ?? return None
                     if tag != 0 && tag != 1 { return ir_transport_fail(m, p, ^s, carrier) }
                     arm: shared3.value_type2(^m, p, if tag == 1 { ok_ty } else { err_ty }) ?? return ir_transport_fail(m, p, ^s, carrier)
-                    payload: ir_member_word(m, ^s, word, shared3.result_row_offset(m, row), arm) ?? return None
+                    offset: shared3.result_row_offset(m, row)
+                    s.pointer_rows[row] = if tag == 1 {
+                        IRPointerRow{kind: 4, inner_row: arm, definition: offset}
+                    } else {
+                        IRPointerRow{kind: 4, err_row: arm, definition: offset}
+                    }
+                    payload: ir_member_word(m, ^s, word, offset, arm) ?? return None
                     value: ir_data(^m, p, ^s, payload, arm) ?? return None
                     if tag == 1 { return Val(foundation.TComptimeValue.Present{value: value}) }
                     return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: value}})
@@ -853,7 +948,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 return ir_list_data(^m, p, ^s, word, element_row)
             }
             if s.enum_info_cache.get(row) == .Val(enum_info) {
-                return ir_enum_data(^m, p, ^s, enum_info.definition, row, word)
+                return ir_enum_data(^m, p, ^s, enum_info.definition, row, word, if enum_info.stored { 1 } else { 0 })
             }
             if shared3.enum_def(m, p, row) == .Val(definition) {
                 return ir_enum_data(^m, p, ^s, definition, row, word)

@@ -83,9 +83,9 @@ licm_dominates: fn(f: shared3.Function, def: Int, target: Int) -> Bool {
     true
 }
 
-licm_route_safe: fn(safe: [Int], id: Int) -> Bool {
-    loop known in safe {
-        if known == id { return true }
+#Inline(Always) licm_route_safe: fn(safe: [Int], id: Int) -> Bool {
+    loop si in 0..<safe.len() {
+        if safe[si] == id { return true }
     }
     false
 }
@@ -146,6 +146,7 @@ licm_frame_words: fn(f: shared3.Function, writes: [Int]) -> FrameWords {
     ^disp: [loop _ in 0..<slots { 0 }]
     ^shared_at: [loop _ in 0..<slots { count }]
     ^reads: [Int]{}
+    ^any_root: false
     ^at: 0
     loop at < count {
         exit: shared3.opt_dead_end(f, at)
@@ -157,12 +158,24 @@ licm_frame_words: fn(f: shared3.Function, writes: [Int]) -> FrameWords {
         dst: f.dst[at]
         tracked: dst >= f.param_count && dst < slots && writes[dst] == 1
         if op == .StackAddress {
-            if tracked { root[dst] = dst }
+            if tracked {
+                root[dst] = dst
+                any_root = true
+            }
+            at += 1
+            skip
+        }
+        if !any_root {
+            at += 1
+            skip
+        }
+        if op == .Nop || op == .Const || op == .ConstText || op == .ConstBigInt || op == .FunctionAddress || op == .DataAddress || op == .Block || op == .Loop || op == .Else || op == .End || op == .Br || op == .Unreachable {
             at += 1
             skip
         }
         shared3.x64_reads_into(f, at, ^reads)
-        loop slot in reads {
+        loop ri in 0..<reads.len() {
+            slot: reads[ri]
             if slot < 0 || slot >= slots || root[slot] < 0 { skip }
             keeps: if op == {
                 .Load -> f.a[at] == slot
@@ -619,8 +632,8 @@ licm_safe_routes: fn(m: Module) -> [Int] {
         "jet_string_bytes",
     }
     ^ids: [Int]{}
-    loop name in names {
-        id: interned_name(m, name) ?? -2
+    loop ni in 0..<names.len() {
+        id: interned_name(m, names[ni]) ?? -2
         if id >= 0 { ids.push(id) }
     }
     ids
@@ -629,78 +642,111 @@ licm_safe_routes: fn(m: Module) -> [Int] {
 with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f: ^Function) -> Int {
     count: f.op.len()
     if count < 4 { return 0 }
-    ^has_loop: false
+    ^first_loop: -1
     loop at in 0..<count {
         if f.op[at] == .Loop {
-            has_loop = true
+            first_loop = at
             break
         }
     }
-    if !has_loop { return 0 }
+    if first_loop < 0 { return 0 }
 
     slots: f.slot_type.len()
+    pcount: f.param_count
+    empty_name: names_mod.name_empty()
     ^writes: [loop _ in 0..<slots { 0 }]
     ^write_at: [loop _ in 0..<slots { -1 }]
     ^dropped: [loop _ in 0..<slots { false }]
+    ^loops: [Int]{}
+    ^loop_nest_end: [Int]{}
+    ^nest: -1
     ^has_find: false
+    ^has_stack_addr: false
     loop at in 0..<count {
-        w: x64_write(f, at)
+        op: f.op[at]
+        w: f.dst[at]
         if w >= 0 {
             writes[w] = writes[w] + 1
             write_at[w] = at
         }
-        if f.op[at] == .Drop || f.op[at] == .Close {
+        if op == .Loop {
+            if f.a[at] > nest { nest = f.a[at] }
+            loops.push(at)
+            loop_nest_end.push(nest)
+        } else if op == .Drop || op == .Close {
             s: f.a[at]
             if s >= 0 && s < slots { dropped[s] = true }
+        } else if op == .StackAddress {
+            has_stack_addr = true
+        } else if op == .CallRuntime && f.a[at] == routes.ctx_find {
+            has_find = true
         }
-        if f.op[at] == .CallRuntime && f.a[at] == routes.ctx_find { has_find = true }
     }
+    if loops.is_empty() { return 0 }
 
-    // The End of the outermost Loop around each Loop.
-    ^nest_end: [loop _ in 0..<count { -1 }]
-    ^nest: -1
-    loop at in 0..<count {
-        if f.op[at] != .Loop { skip }
-        if f.a[at] > nest { nest = f.a[at] }
-        nest_end[at] = nest
-    }
-    words: licm_frame_words(f, writes)
+    // Lazy frame-word analysis: computed only if a non-mem-pure loop (or a
+    // conditional Load failing base_size) actually needs it.
+    ^words: FrameWords{root: [Int]{}, disp: [Int]{}, shared_at: [Int]{}}
+    ^words_ready: false
 
-    // Collect loops innermost-first (reverse order of Loop opener index).
-    ^loops: [Int]{}
-    ^idx: count - 1
-    loop idx >= 0 {
-        if f.op[idx] == .Loop { loops.push(idx) }
-        idx -= 1
-    }
-
+    // Generation-stamped per-slot loop-write table (O(1) reset per loop).
+    ^in_loop_gen: [loop _ in 0..<slots { 0 }]
+    ^cur_gen: 0
     // For each instruction, which Loop header it is hoisted before (-1: stays).
     ^hoist_to: [loop _ in 0..<count { -1 }]
     ^total_hoisted: 0
-    ^reads: [Int]{}
+    ^cands: [Int]{}
+    ^cand_always: [Bool]{}
+    stop_len: stop_keys.len()
 
-    loop loop_at in loops {
+    // Process loops innermost-first (reverse order of Loop opener index).
+    ^li: loops.len()
+    loop li > 0 {
+        li -= 1
+        loop_at: loops[li]
         loop_end: f.a[loop_at]
         if loop_end <= loop_at + 1 || loop_end >= count { skip }
-        mem_pure: licm_memory_pure(m, stop_keys, f, safe_routes, loop_at, loop_end)
-        ctx_stable: has_find && licm_context_stable(f, routes, loop_at, loop_end)
+        nest_end: loop_nest_end[li]
 
-        // Track which slots are currently written inside this loop (and not yet hoisted out).
-        ^in_loop: [loop _ in 0..<slots { false }]
-        loop k in (loop_at + 1)..<loop_end {
-            if hoist_to[k] >= 0 && hoist_to[k] <= loop_at { skip }
-            w: x64_write(f, k)
-            if w >= 0 { in_loop[w] = true }
-        }
-
-        // Compute top-level positions (not inside any If or nested Loop) and
-        // unconditional prefix before the first branch/exit/call.
-        ^top_level: [loop _ in 0..<(loop_end - loop_at) { false }]
-        ^always_runs: [loop _ in 0..<(loop_end - loop_at) { false }]
+        cur_gen += 1
+        gen: cur_gen
+        cands.clear()
+        cand_always.clear()
+        ^mem_pure: true
+        ^ctx_stable: has_find
         ^if_or_loop_depth: 0
         ^prefix_open: true
+
+        // Single fused pass over the loop body: memory purity, context
+        // stability, written slots, top-level prefix, and static candidates.
         loop k in (loop_at + 1)..<loop_end {
             op: f.op[k]
+            already_above: hoist_to[k] >= 0 && hoist_to[k] <= loop_at
+            if !already_above {
+                w: f.dst[k]
+                if w >= 0 { in_loop_gen[w] = gen }
+            }
+            if mem_pure {
+                if op == .Store || op == .StreamStore || op == .CopyBytes || op == .CallIndirect || op == .Close {
+                    mem_pure = false
+                } else if op == .Drop {
+                    s: f.a[k]
+                    if s < 0 || s >= slots {
+                        mem_pure = false
+                    } else {
+                        dk: m.types[f.slot_type[s]].kind
+                        if dk != .Int && dk != .Word { mem_pure = false }
+                    }
+                } else if op == .Call {
+                    callee: f.a[k]
+                    if callee < 0 || callee >= stop_len || !stop_keys[callee] { mem_pure = false }
+                } else if op == .CallRuntime {
+                    if !licm_route_safe(safe_routes, f.a[k]) { mem_pure = false }
+                }
+            }
+            if ctx_stable && op == .CallRuntime && (f.a[k] == routes.ctx_push || f.a[k] == routes.ctx_pop) {
+                ctx_stable = false
+            }
             if op == .End {
                 opener: f.a[k]
                 if opener > loop_at && (f.op[opener] == .If || f.op[opener] == .Loop) {
@@ -718,39 +764,58 @@ with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f
                 if op == .Br || op == .BrIf || op == .Return || op == .Unreachable || op == .Call || op == .CallRuntime || op == .CallIndirect {
                     prefix_open = false
                 }
-                if op != .Block {
-                    top_level[k - loop_at] = true
-                    always_runs[k - loop_at] = prefix_open
+                if op != .Block && !already_above {
+                    dst: f.dst[k]
+                    if dst >= pcount && writes[dst] == 1 && !dropped[dst] {
+                        dst_row: f.slot_type[dst]
+                        if m.types[dst_row].drop == empty_name || m.types[dst_row].kind == .Int {
+                            cand_ok: if op == .Load {
+                                true
+                            } else if op == .CallRuntime {
+                                f.c[k] == 1 && ((routes.char_len >= 0 && f.a[k] == routes.char_len) || (has_find && f.a[k] == routes.ctx_find))
+                            } else {
+                                licm_pure_op(m, f, k)
+                            }
+                            if cand_ok {
+                                cands.push(k)
+                                cand_always.push(prefix_open)
+                            }
+                        }
+                    }
                 }
-            } else if op == .If || op == .Loop { if_or_loop_depth += 1 }
+            } else if op == .If || op == .Loop {
+                if_or_loop_depth += 1
+            }
         }
 
-        // Fixed-point hoisting for this loop (up to 4 rounds).
+        if cands.is_empty() { skip }
+
+        // Fixed-point hoisting over only the static top-level candidates (up to 4 rounds).
         ^round: 0
         loop round < 4 {
             ^gained: 0
-            loop k in (loop_at + 1)..<loop_end {
-                if !top_level[k - loop_at] { skip }
-                // If already hoisted to an inner loop inside this loop, we can hoist it
-                // further out to this enclosing loop if its operands are invariant here.
+            loop ci in 0..<cands.len() {
+                k: cands[ci]
                 if hoist_to[k] >= 0 && hoist_to[k] <= loop_at { skip }
                 op: f.op[k]
-                is_char_len: op == .CallRuntime && routes.char_len >= 0 && f.a[k] == routes.char_len && f.c[k] == 1
-                is_ctx_find: op == .CallRuntime && ctx_stable && f.a[k] == routes.ctx_find && f.c[k] == 1
-                if op != .Load && !is_char_len && !is_ctx_find && !licm_pure_op(m, f, k) { skip }
-                dst: x64_write(f, k)
-                if dst < f.param_count || writes[dst] != 1 || dropped[dst] { skip }
-                dst_row: f.slot_type[dst]
-                if m.types[dst_row].drop != names_mod.name_empty() && m.types[dst_row].kind != .Int { skip }
+                is_char_len: op == .CallRuntime && routes.char_len >= 0 && f.a[k] == routes.char_len
+                is_ctx_find: op == .CallRuntime && f.a[k] == routes.ctx_find
+                if is_ctx_find && !ctx_stable { skip }
+                dst: f.dst[k]
 
-                // Check all slot operands are invariant in this loop.
-                x64_reads_into(f, k, ^reads)
-                ^invariant: true
-                loop r in reads {
-                    if r >= 0 && in_loop[r] {
-                        invariant = false
-                        break
-                    }
+                // Check operand invariance inline without `x64_reads_into`.
+                invariant: if op == .Const {
+                    true
+                } else if op == .Load || op == .Offset || op == .Convert || op == .Neg || op == .Not {
+                    ra: f.a[k]
+                    ra < 0 || in_loop_gen[ra] != gen
+                } else if op == .CallRuntime {
+                    rarg: f.args[f.b[k]]
+                    rarg < 0 || in_loop_gen[rarg] != gen
+                } else {
+                    ra: f.a[k]
+                    rb: f.b[k]
+                    (ra < 0 || in_loop_gen[ra] != gen) && (rb < 0 || in_loop_gen[rb] != gen)
                 }
                 if !invariant { skip }
 
@@ -758,37 +823,48 @@ with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f
                     if !mem_pure { skip }
                     arg: f.args[f.b[k]]
                     if arg < 0 { skip }
-                    if arg >= f.param_count && !(writes[arg] == 1 && licm_dominates(f, write_at[arg], loop_at)) {
+                    if arg >= pcount && !(writes[arg] == 1 && licm_dominates(f, write_at[arg], loop_at)) {
                         skip
                     }
                 }
 
                 if is_ctx_find {
                     key: f.args[f.b[k]]
-                    if key < f.param_count || writes[key] != 1 { skip }
+                    if key < pcount || writes[key] != 1 { skip }
                     key_def: write_at[key]
                     if f.op[key_def] != .Const || f.a[key_def] <= CONTEXT_RUNTIME_KEY_MAX { skip }
                 }
 
                 if op == .Load {
-                    own: licm_frame_load(m, f, words, write_at, k, loop_at, loop_end, nest_end[loop_at])
-                    if !mem_pure && !own { skip }
-                    if m.types[dst_row].drop != names_mod.name_empty() && !(m.types[dst_row].kind == .Int && f.c[k] == LOAD_LENGTH) {
+                    dst_row: f.slot_type[dst]
+                    if m.types[dst_row].drop != empty_name && !(m.types[dst_row].kind == .Int && f.c[k] == LOAD_LENGTH) {
                         skip
                     }
-                    if !own && !always_runs[k - loop_at] {
+                    if !mem_pure {
+                        if !has_stack_addr { skip }
+                        if !words_ready {
+                            words = licm_frame_words(f, writes)
+                            words_ready = true
+                        }
+                        if !licm_frame_load(m, f, words, write_at, k, loop_at, loop_end, nest_end) { skip }
+                    } else if !cand_always[ci] {
                         base: f.a[k]
                         offset: f.b[k]
                         base_size: licm_base_size(m, f, write_at, base)
                         if base_size <= 0 || offset < 0 || offset + m.types[dst_row].size > base_size {
-                            skip
+                            if !has_stack_addr { skip }
+                            if !words_ready {
+                                words = licm_frame_words(f, writes)
+                                words_ready = true
+                            }
+                            if !licm_frame_load(m, f, words, write_at, k, loop_at, loop_end, nest_end) { skip }
                         }
                     }
                 }
 
                 if hoist_to[k] < 0 { total_hoisted += 1 }
                 hoist_to[k] = loop_at
-                in_loop[dst] = false
+                in_loop_gen[dst] = 0
                 gained += 1
             }
             if gained == 0 { break }
@@ -809,9 +885,16 @@ with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f
     }
 
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(count) !! ()
+    code.dst.try_reserve(count) !! ()
+    code.a.try_reserve(count) !! ()
+    code.b.try_reserve(count) !! ()
+    code.c.try_reserve(count) !! ()
+    code.line.try_reserve(count) !! ()
     loop at in 0..<count {
-        if buckets.get(at) == .Val(items) {
-            loop k in items {
+        if f.op[at] == .Loop && buckets.get(at) == .Val(items) {
+            loop ii in 0..<items.len() {
+                k: items[ii]
                 opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
             }
         }

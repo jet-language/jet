@@ -83,9 +83,7 @@ type_id_map_spanned: fn(table: ^common.Interner, key: common.TypeID, key_span: c
 }
 
 type_id_apply_id: fn(table: ^common.Interner, name: names_mod.Name, args: [common.TypeID]) -> common.TypeID {
-    ^children: [U32]{}
-    loop arg in args { children.push(arg.id) }
-    common.type_intern(^table, common.TypeKind.Apply, name.id, U32{0}, U32{0}, children)
+    common.type_intern(^table, common.TypeKind.Apply, name.id, U32{0}, U32{0}, [U32]{}, args)
 }
 
 type_id_apply: fn(table: ^common.Interner, name: String, args: [common.TypeID]) -> common.TypeID {
@@ -95,15 +93,17 @@ type_id_apply: fn(table: ^common.Interner, name: String, args: [common.TypeID]) 
 
 type_id_trait_object: fn(table: ^common.Interner, bounds: [String]) -> common.TypeID {
     ^children: [U32]{}
-    loop bound in bounds { children.push(names_mod.name_intern(^table.names, bound).id) }
+    if bounds.len() > 0 { children.try_reserve(bounds.len()) !! () }
+    loop i in 0..<bounds.len() { children.push(names_mod.name_intern(^table.names, bounds[i]).id) }
     common.type_intern(^table, common.TypeKind.TraitObject, U32{0}, U32{0}, U32{0}, children)
 }
 
 type_id_tuple: fn(table: ^common.Interner, field_names: [String], field_types: [common.TypeID]) -> common.TypeID {
     ^children: [U32]{}
+    if field_types.len() > 0 { children.try_reserve(field_types.len() * 2) !! () }
     loop i in 0..<field_types.len() {
-        fname: if i < field_names.len() { field_names[i].copy() } else { "" }
-        children.push(names_mod.name_intern(^table.names, fname).id)
+        name_word: if i < field_names.len() { names_mod.name_intern(^table.names, field_names[i]).id } else { names_mod.name_empty().id }
+        children.push(name_word)
         children.push(field_types[i].id)
     }
     common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
@@ -125,9 +125,7 @@ type_id_tagged: fn(table: ^common.Interner, marker: common.TagMarker, inner: com
 }
 
 type_id_union: fn(table: ^common.Interner, members: [common.TypeID]) -> common.TypeID {
-    ^children: [U32]{}
-    loop member in members { children.push(member.id) }
-    common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
+    common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, [U32]{}, members)
 }
 
 type_id_case: fn(table: ^common.Interner, name: String, payload: common.TypeID) -> common.TypeID {
@@ -161,9 +159,7 @@ type_id_fn_plain: fn(table: ^common.Interner, params: [common.TypeID], ret: comm
 // Fn type `params` -> `ret` carrying the metadata of FN node `side` (0 for
 // none), as another of the interner's Fn types names it.
 type_id_fn_with_side: fn(table: ^common.Interner, params: [common.TypeID], ret: common.TypeID, side: U32) -> common.TypeID {
-    ^children: [U32]{}
-    loop param in params { children.push(param.id) }
-    common.type_intern(^table, common.TypeKind.Fn, ret.id, U32{0}, side, children)
+    common.type_intern(^table, common.TypeKind.Fn, ret.id, U32{0}, side, [U32]{}, params)
 }
 
 type_id_fn_meta: fn(
@@ -229,7 +225,7 @@ type_id_trait_bound: fn(table: common.Interner, id: common.TypeID, index: Int) -
 
 type_id_is_named_text: fn(table: common.Interner, id: common.TypeID, expected: String) -> Bool {
     if common.type_kind(table, id) != common.TypeKind.Named { return false }
-    type_id_named_text(table, id) == expected
+    table.names.texts[Int{common.type_a(table, id)}] == expected
 }
 
 type_id_number_argument_value: fn(table: common.Interner, id: common.TypeID) -> Int? {
@@ -267,8 +263,9 @@ type_id_compute_shape_measures: fn(table: common.Interner, id: common.TypeID) ->
 type_id_compute_shape_dimensions: fn(table: common.Interner, id: common.TypeID) -> [Int]? {
     measures: type_id_compute_shape_measures(table, id) ?? return None
     ^dimensions: [Int]{}
-    loop m in measures {
-        value: common.measure_literal_value(m) ?? return None
+    if measures.len() > 0 { dimensions.try_reserve(measures.len()) !! () }
+    loop i in 0..<measures.len() {
+        value: common.measure_literal_value(measures[i]) ?? return None
         dimensions.push(value)
     }
     Val(dimensions)
@@ -616,16 +613,12 @@ type_id_union_sort: fn(table: common.Interner, members: ^[common.TypeID]) {
     ^keys: [loop m in members { type_id_union_order_key(table, m) }]
     ^index: 1
     loop index < members.len() {
-        current: members[index]
-        current_key: keys[index]
-        ^insertion: index - 1
-        loop insertion >= 0 && (keys[insertion] > current_key || (keys[insertion] == current_key && type_id_name(table, members[insertion]) > type_id_name(table, current))) {
-            members[insertion + 1] = members[insertion]
-            keys[insertion + 1] = keys[insertion].copy()
+        ^insertion: index
+        loop insertion > 0 && (keys[insertion - 1] > keys[insertion] || (keys[insertion - 1] == keys[insertion] && type_id_name(table, members[insertion - 1]) > type_id_name(table, members[insertion]))) {
+            members.swap(insertion - 1, insertion)
+            keys.swap(insertion - 1, insertion)
             insertion -= 1
         }
-        members[insertion + 1] = current
-        keys[insertion + 1] = current_key.copy()
         index += 1
     }
 }
@@ -641,6 +634,8 @@ type_id_identity_unqualified_nominals: fn(table: ^common.Interner, id: common.Ty
 }
 
 type_id_nominals_unqualified: fn(table: ^common.Interner, id: common.TypeID, identities_only: Bool) -> common.TypeID {
+    row: Int{id.id}
+    if row > 0 && row <= 17 { return common.TypeID{id: id.id} }
     if common.type_kind(table, id) == {
         .Named | .Never -> {
             old: type_id_named_text(table, id)
@@ -651,16 +646,26 @@ type_id_nominals_unqualified: fn(table: ^common.Interner, id: common.TypeID, ide
         .Apply -> {
             old: type_id_named_text(table, id)
             next_name: common.type_unqualified_text(old, identities_only)
-            ^changed: next_name != old
+            head_changed: next_name != old
             count: common.type_child_count(table, id)
             ^args: [common.TypeID]{}
             loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-                if mapped.id != orig.id { changed = true }
+                if args.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    args.try_reserve(count) !! ()
+                    loop prior in 0..<i { args.push(common.type_child_type(table, id, prior)) }
+                }
                 args.push(mapped)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if args.len() == 0 {
+                if !head_changed { return common.TypeID{id: id.id} }
+                if count > 0 {
+                    args.try_reserve(count) !! ()
+                    loop i in 0..<count { args.push(common.type_child_type(table, id, i)) }
+                }
+            }
             type_id_apply(^table, next_name, args)
         }
         .List -> {
@@ -713,15 +718,19 @@ type_id_nominals_unqualified: fn(table: ^common.Interner, id: common.TypeID, ide
             common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
         }
         .Union -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^members: [common.TypeID]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_nominals_unqualified(^table, orig, identities_only)
-                if mapped.id != orig.id { changed = true }
+                if members.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    members.try_reserve(count) !! ()
+                    loop prior in 0..<i { members.push(common.type_child_type(table, id, prior)) }
+                }
                 members.push(mapped)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if members.len() == 0 { return common.TypeID{id: id.id} }
             type_id_union(^table, members)
         }
         .Case -> {
@@ -732,21 +741,25 @@ type_id_nominals_unqualified: fn(table: ^common.Interner, id: common.TypeID, ide
             common.type_intern_scalar(^table, common.TypeKind.Case, name_word, mapped.id, U32{0})
         }
         .Tuple -> {
-            ^changed: false
             count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<count {
-                word: common.type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_nominals_unqualified(^table, common.TypeID{id: word}, identities_only)
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
+            ^i: 0
+            loop i + 1 < count {
+                field_type_word: common.type_child(table, id, i + 1)
+                mapped: type_id_nominals_unqualified(^table, common.TypeID{id: field_type_word}, identities_only)
+                if children.len() == 0 {
+                    if mapped.id == field_type_word {
+                        i += 2
+                        skip
                     }
-                    else -> { children.push(word) }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
                 }
+                children.push(common.type_child(table, id, i))
+                children.push(mapped.id)
+                i += 2
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
         }
         .Int | .Float | .Bool | .String | .Char | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> common.TypeID{id: id.id}
@@ -761,26 +774,43 @@ type_id_effective_callable_return: fn(table: ^common.Interner, id: common.TypeID
 }
 
 type_id_with_effective_parameter_fn_return: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    row: Int{id.id}
+    if row > 0 && row <= 17 { return common.TypeID{id: id.id} }
     if common.type_kind(table, id) == {
         .Fn -> {
+            count: common.type_child_count(table, id)
             ^params: [common.TypeID]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 child: common.type_child_type(table, id, i)
-                params.push(type_id_with_effective_parameter_fn_return(^table, child))
+                mapped: type_id_with_effective_parameter_fn_return(^table, child)
+                if params.len() == 0 {
+                    if mapped.id == child.id { skip }
+                    params.try_reserve(count) !! ()
+                    loop prior in 0..<i { params.push(common.type_child_type(table, id, prior)) }
+                }
+                params.push(mapped)
             }
             ret: common.type_a_type(table, id)
             norm_ret: if common.type_is_none(ret) { common.type_none() } else { type_id_effective_callable_return(^table, ret) }
+            if params.len() == 0 {
+                if norm_ret.id == ret.id { return common.TypeID{id: id.id} }
+                if count > 0 {
+                    params.try_reserve(count) !! ()
+                    loop i in 0..<count { params.push(common.type_child_type(table, id, i)) }
+                }
+            }
             side: common.type_side(table, id)
             type_id_fn_with_side(^table, params, norm_ret, side)
         }
         .Tagged -> {
-            if type_id_tag(table, id) == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) {
-                return common.TypeID{id: id.id}
+            side: common.type_side(table, id)
+            if side != U32{0} {
+                node: table.nodes.rows[Int{side} - 1]
+                if node.form == U8{8} && node.value == 5 { return common.TypeID{id: id.id} }
             }
             inner: common.type_a_type(table, id)
             mapped: type_id_with_effective_parameter_fn_return(^table, inner)
             if mapped.id == inner.id { return common.TypeID{id: id.id} }
-            side: common.type_side(table, id)
             common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
         }
         .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> common.TypeID{id: id.id}
@@ -788,6 +818,8 @@ type_id_with_effective_parameter_fn_return: fn(table: ^common.Interner, id: comm
 }
 
 type_id_with_effective_fn_returns: fn(table: ^common.Interner, id: common.TypeID) -> common.TypeID {
+    row: Int{id.id}
+    if row > 0 && row <= 17 { return common.TypeID{id: id.id} }
     if common.type_kind(table, id) == {
         .List -> {
             orig: common.type_a_type(table, id)
@@ -825,48 +857,72 @@ type_id_with_effective_fn_returns: fn(table: ^common.Interner, id: common.TypeID
             common.type_id_result(^table, mok, merr)
         }
         .Fn -> {
+            count: common.type_child_count(table, id)
             ^params: [common.TypeID]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 child: common.type_child_type(table, id, i)
-                params.push(type_id_with_effective_fn_returns(^table, child))
+                mapped: type_id_with_effective_fn_returns(^table, child)
+                if params.len() == 0 {
+                    if mapped.id == child.id { skip }
+                    params.try_reserve(count) !! ()
+                    loop prior in 0..<i { params.push(common.type_child_type(table, id, prior)) }
+                }
+                params.push(mapped)
             }
             ret: common.type_a_type(table, id)
-            ^norm_ret: common.type_none()
-            if !common.type_is_none(ret) {
-                mapped_ret: type_id_with_effective_fn_returns(^table, ret)
-                norm_ret = type_id_effective_callable_return(^table, mapped_ret)
+            norm_ret: if common.type_is_none(ret) {
+                common.type_none()
+            } else {
+                inner_ret: type_id_with_effective_fn_returns(^table, ret)
+                type_id_effective_callable_return(^table, inner_ret)
+            }
+            if params.len() == 0 {
+                if norm_ret.id == ret.id { return common.TypeID{id: id.id} }
+                if count > 0 {
+                    params.try_reserve(count) !! ()
+                    loop i in 0..<count { params.push(common.type_child_type(table, id, i)) }
+                }
             }
             side: common.type_side(table, id)
             type_id_fn_with_side(^table, params, norm_ret, side)
         }
         .Apply -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_with_effective_fn_returns(^table, orig)
-                if mapped.id != orig.id { changed = true }
+                if children.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
+                }
                 children.push(mapped.id)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             name_word: common.type_a(table, id)
             common.type_intern(^table, common.TypeKind.Apply, name_word, U32{0}, U32{0}, children)
         }
         .Tuple -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<common.type_child_count(table, id) {
-                word: common.type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_with_effective_fn_returns(^table, common.TypeID{id: word})
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
+            ^i: 0
+            loop i + 1 < count {
+                field_type_word: common.type_child(table, id, i + 1)
+                mapped: type_id_with_effective_fn_returns(^table, common.TypeID{id: field_type_word})
+                if children.len() == 0 {
+                    if mapped.id == field_type_word {
+                        i += 2
+                        skip
                     }
-                    else -> { children.push(word) }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
                 }
+                children.push(common.type_child(table, id, i))
+                children.push(mapped.id)
+                i += 2
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
         }
         .FixedList | .InlineRange | .Quantity -> {
@@ -878,25 +934,30 @@ type_id_with_effective_fn_returns: fn(table: ^common.Interner, id: common.TypeID
             common.type_intern_scalar(^table, k, mapped.id, U32{0}, side)
         }
         .Tagged -> {
-            if type_id_tag(table, id) == (common.TagMarker.Internal{internal_tag: common.InternalTag.CppCallbackABI}) {
-                return common.TypeID{id: id.id}
+            side: common.type_side(table, id)
+            if side != U32{0} {
+                node: table.nodes.rows[Int{side} - 1]
+                if node.form == U8{8} && node.value == 5 { return common.TypeID{id: id.id} }
             }
             orig: common.type_a_type(table, id)
             mapped: type_id_with_effective_fn_returns(^table, orig)
             if mapped.id == orig.id { return common.TypeID{id: id.id} }
-            side: common.type_side(table, id)
             common.type_intern_scalar(^table, common.TypeKind.Tagged, mapped.id, U32{0}, side)
         }
         .Union -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_with_effective_fn_returns(^table, orig)
-                if mapped.id != orig.id { changed = true }
+                if children.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
+                }
                 children.push(mapped.id)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
         }
         .Case -> {
@@ -943,12 +1004,14 @@ type_id_failure_union_canonical: fn(table: ^common.Interner, members: [common.Ty
 
 type_id_substitute: fn(table: ^common.Interner, id: common.TypeID, names: [String], actuals: [common.TypeID]) -> common.TypeID {
     if names.len() == 0 || actuals.len() == 0 || common.type_is_none(id) { return common.TypeID{id: id.id} }
+    row: Int{id.id}
+    if (row >= 1 && row <= 6) || (row >= 9 && row <= 16) { return common.TypeID{id: id.id} }
     limit: if names.len() < actuals.len() { names.len() } else { actuals.len() }
     if common.type_kind(table, id) == {
         .Named | .Never -> {
-            n: type_id_named_text(table, id)
+            name_idx: Int{common.type_a(table, id)}
             loop i in 0..<limit {
-                if names[i] == n { return actuals[i] }
+                if names[i] == table.names.texts[name_idx] { return actuals[i] }
             }
             common.TypeID{id: id.id}
         }
@@ -995,33 +1058,42 @@ type_id_substitute: fn(table: ^common.Interner, id: common.TypeID, names: [Strin
             common.type_intern_scalar(^table, common.TypeKind.Case, name_word, mapped.id, U32{0})
         }
         .Apply -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id { changed = true }
+                if children.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
+                }
                 children.push(mapped.id)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             name_word: common.type_a(table, id)
             common.type_intern(^table, common.TypeKind.Apply, name_word, U32{0}, U32{0}, children)
         }
         .Tuple -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^children: [U32]{}
-            loop i in 0..<common.type_child_count(table, id) {
-                word: common.type_child(table, id, i)
-                if {
-                    i % 2 == 1 -> {
-                        mapped: type_id_substitute(^table, common.TypeID{id: word}, names, actuals)
-                        if mapped.id != word { changed = true }
-                        children.push(mapped.id)
+            ^i: 0
+            loop i + 1 < count {
+                field_type_word: common.type_child(table, id, i + 1)
+                mapped: type_id_substitute(^table, common.TypeID{id: field_type_word}, names, actuals)
+                if children.len() == 0 {
+                    if mapped.id == field_type_word {
+                        i += 2
+                        skip
                     }
-                    else -> { children.push(word) }
+                    children.try_reserve(count) !! ()
+                    loop prior in 0..<i { children.push(common.type_child(table, id, prior)) }
                 }
+                children.push(common.type_child(table, id, i))
+                children.push(mapped.id)
+                i += 2
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if children.len() == 0 { return common.TypeID{id: id.id} }
             common.type_intern(^table, common.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
         }
         .FixedList -> {
@@ -1057,39 +1129,50 @@ type_id_substitute: fn(table: ^common.Interner, id: common.TypeID, names: [Strin
             common.type_intern_scalar(^table, k, mapped.id, U32{0}, side)
         }
         .Union -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^bound_param: false
             ^mapped_members: [common.TypeID]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id {
-                    changed = true
-                    if common.type_kind(table, orig) == common.TypeKind.Named && !common.type_id_identity_equal(table, orig, mapped) {
-                        bound_param = true
-                    }
+                if mapped_members.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    mapped_members.try_reserve(count) !! ()
+                    loop prior in 0..<i { mapped_members.push(common.type_child_type(table, id, prior)) }
+                }
+                if mapped.id != orig.id && common.type_kind(table, orig) == common.TypeKind.Named && !common.type_id_identity_equal(table, orig, mapped) {
+                    bound_param = true
                 }
                 mapped_members.push(mapped)
             }
-            if !changed { return common.TypeID{id: id.id} }
+            if mapped_members.len() == 0 { return common.TypeID{id: id.id} }
             if bound_param { return type_id_failure_union_canonical(^table, mapped_members) }
-            type_id_union(^table, mapped_members)
+            common.type_intern(^table, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, [U32]{}, mapped_members)
         }
         .Fn -> {
-            ^changed: false
+            count: common.type_child_count(table, id)
             ^params: [common.TypeID]{}
-            loop i in 0..<common.type_child_count(table, id) {
+            loop i in 0..<count {
                 orig: common.type_child_type(table, id, i)
                 mapped: type_id_substitute(^table, orig, names, actuals)
-                if mapped.id != orig.id { changed = true }
+                if params.len() == 0 {
+                    if mapped.id == orig.id { skip }
+                    params.try_reserve(count) !! ()
+                    loop prior in 0..<i { params.push(common.type_child_type(table, id, prior)) }
+                }
                 params.push(mapped)
             }
             orig_ret: common.type_a_type(table, id)
             mapped_ret: if common.type_is_none(orig_ret) { common.type_none() } else { type_id_substitute(^table, orig_ret, names, actuals) }
-            if mapped_ret.id != orig_ret.id { changed = true }
-            if !changed { return common.TypeID{id: id.id} }
+            if params.len() == 0 {
+                if mapped_ret.id == orig_ret.id { return common.TypeID{id: id.id} }
+                if count > 0 {
+                    params.try_reserve(count) !! ()
+                    loop i in 0..<count { params.push(common.type_child_type(table, id, i)) }
+                }
+            }
             side: common.type_side(table, id)
-            type_id_fn_with_side(^table, params, mapped_ret, side)
+            common.type_intern(^table, common.TypeKind.Fn, mapped_ret.id, U32{0}, side, [U32]{}, params)
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> common.TypeID{id: id.id}
     }
@@ -1146,6 +1229,7 @@ delta_type_id_named: fn(shared: common.Interner, delta: ^common.InternerDelta, n
     if name == {
         "Unit" -> return common.TYPE_ID_UNIT
         "Never" -> return common.TYPE_ID_NEVER
+        "Pointer" -> return common.TYPE_ID_POINTER
         else -> {}
     }
     name_id: common.delta_name_intern(shared, ^delta, name)
@@ -1154,15 +1238,11 @@ delta_type_id_named: fn(shared: common.Interner, delta: ^common.InternerDelta, n
 
 delta_type_id_apply: fn(shared: common.Interner, delta: ^common.InternerDelta, name: String, args: [common.TypeID]) -> common.TypeID {
     name_id: common.delta_name_intern(shared, ^delta, name)
-    ^children: [U32]{}
-    loop arg in args { children.push(arg.id) }
-    common.delta_type_intern(shared, ^delta, common.TypeKind.Apply, name_id.id, U32{0}, U32{0}, children)
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Apply, name_id.id, U32{0}, U32{0}, [U32]{}, args)
 }
 
 delta_type_id_union: fn(shared: common.Interner, delta: ^common.InternerDelta, members: [common.TypeID]) -> common.TypeID {
-    ^children: [U32]{}
-    loop member in members { children.push(member.id) }
-    common.delta_type_intern(shared, ^delta, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, children)
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Union, U32{0}, U32{0}, U32{0}, [U32]{}, members)
 }
 
 delta_type_id_case: fn(shared: common.Interner, delta: ^common.InternerDelta, name: String, payload: common.TypeID) -> common.TypeID {
@@ -1176,20 +1256,22 @@ delta_type_id_tagged: fn(shared: common.Interner, delta: ^common.InternerDelta, 
 }
 
 delta_type_id_fn_plain: fn(shared: common.Interner, delta: ^common.InternerDelta, params: [common.TypeID], ret: common.TypeID) -> common.TypeID {
-    ^children: [U32]{}
-    loop param in params { children.push(param.id) }
-    common.delta_type_intern(shared, ^delta, common.TypeKind.Fn, ret.id, U32{0}, U32{0}, children)
+    common.delta_type_intern(shared, ^delta, common.TypeKind.Fn, ret.id, U32{0}, U32{0}, [U32]{}, params)
 }
 
 // Moves `from`'s own side rows into `into` (both forked from `shared`),
 // returning each own row's 1-based side index in `(shared, into)`.
 delta_sides_merge: fn<T: Equatable>(shared: common.TypeSides<T>, into: ^common.TypeSides<T>, from: ^common.TypeSides<T>, base_mark: Int) -> [U32] {
+    count: from.rows.len()
+    if count == 0 { return [U32]{} }
     ^own: [T]{}
+    own.try_reserve(count) !! ()
     loop {
         value: from.rows.pop() ?? break
         own.push(value)
     }
     ^rows: [U32]{}
+    rows.try_reserve(count) !! ()
     loop {
         value: own.pop() ?? break
         hash: from.hashes[rows.len()]
@@ -1211,19 +1293,36 @@ delta_sides_merge: fn<T: Equatable>(shared: common.TypeSides<T>, into: ^common.T
 // where both deltas share the same immutable base `shared`.
 delta_merge_delta: fn(shared: common.Interner, into: ^common.InternerDelta, from: ^common.InternerDelta) -> common.InternerRemap {
     marks: from.base
-    ^_: names_mod.name_table_merge(^into.places, from.places, 1)
-    remapped_names: [loop idx in 1..<from.names.texts.len() { common.delta_name_intern(shared, ^into, from.names.texts[idx]) }]
-    ^remap: common.InternerRemap{marks: marks, names: remapped_names, types: [common.TypeID]{}}
+    if from.places.texts.len() > 1 { ^_: names_mod.name_table_merge(^into.places, from.places, 1) }
+    name_count: from.names.texts.len() - 1
+    ^remapped_names: [names_mod.Name]{}
+    if name_count > 0 {
+        remapped_names.try_reserve(name_count) !! ()
+        loop idx in 1..<from.names.texts.len() {
+            remapped_names.push(common.delta_name_intern_hashed(shared, ^into, from.names.texts[idx], from.names.hashes[idx]))
+        }
+    }
+    ^remap: common.InternerRemap{marks: marks, names: ^^remapped_names, types: [common.TypeID]{}}
     key_spans: delta_sides_merge(shared.key_spans, ^into.key_spans, ^from.key_spans, marks.key_spans)
     ranges: delta_sides_merge(shared.ranges, ^into.ranges, ^from.ranges, marks.ranges)
-    nodes: common.delta_nodes_merge(shared, ^into, from.nodes, marks.nodes, remap)
-    loop row in 0..<from.types.kind.len() {
-        kind: common.type_kind_of_code(from.types.kind[row])
-        a: common.type_merged_a(remap, kind, from.types.a[row])
+    nodes: if from.nodes.rows.len() > 0 { common.delta_nodes_merge(shared, ^into, from.nodes, marks.nodes, remap) } else { [U32]{} }
+    from_type_count: from.types.kind.len()
+    if from_type_count == 0 { return remap }
+    remap.types.try_reserve(from_type_count) !! ()
+    common.delta_ensure_type_room(^into, from_type_count, from.types.children.len())
+    ^children: [U32]{}
+    if from.types.children.len() > 0 { children.try_reserve(16) !! () }
+    loop row in 0..<from_type_count {
+        kind_code: from.types.kind[row]
+        kind: common.type_kind_of_code(kind_code)
+        a_orig: from.types.a[row]
+        a: common.type_merged_a(remap, kind, a_orig)
         b_word: from.types.b[row]
         b: if common.type_b_is_type(kind) { common.type_merged_type(remap, b_word) } else { b_word }
         side: from.types.side[row]
-        merged_side: if kind == {
+        merged_side: if side == U32{0} {
+            side
+        } else if kind == {
             .Map -> common.type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> common.type_remap_side(side, marks.ranges, ranges)
             .FixedList | .Measure | .Quantity | .Tagged | .Fn -> common.type_remap_side(side, marks.nodes, nodes)
@@ -1232,16 +1331,27 @@ delta_merge_delta: fn(shared: common.Interner, into: ^common.InternerDelta, from
         count: from.types.count[row]
         if {
             count == 0 -> {
-                remap.types.push(common.delta_type_intern_scalar(shared, ^into, kind, a, b, merged_side))
+                if a == a_orig && b == b_word && merged_side == side {
+                    remap.types.push(common.delta_type_intern_scalar_code_hashed(shared, ^into, kind, kind_code, from.types.hashes[row], a, b, merged_side))
+                } else {
+                    remap.types.push(common.delta_type_intern_scalar(shared, ^into, kind, a, b, merged_side))
+                }
             }
             else -> {
-                ^children: [U32]{}
+                children.clear()
                 first: from.types.first[row]
+                ^unchanged: a == a_orig && b == b_word && merged_side == side
                 loop index in 0..<count {
                     child: from.types.children[first + index]
-                    children.push(if common.type_child_is_type(kind, index) { common.type_merged_type(remap, child) } else { common.type_merged_name(remap, child) })
+                    mapped: if common.type_child_is_type(kind, index) { common.type_merged_type(remap, child) } else { common.type_merged_name(remap, child) }
+                    if mapped != child { unchanged = false }
+                    children.push(mapped)
                 }
-                remap.types.push(common.delta_type_intern(shared, ^into, kind, a, b, merged_side, children))
+                if unchanged {
+                    remap.types.push(common.delta_type_intern_code_hashed(shared, ^into, kind, kind_code, from.types.hashes[row], a, b, merged_side, children, [common.TypeID]{}))
+                } else {
+                    remap.types.push(common.delta_type_intern(shared, ^into, kind, a, b, merged_side, children))
+                }
             }
         }
     }

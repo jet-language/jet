@@ -21,10 +21,8 @@ NameLedger: struct {
 }
 
 name_facts_leaf: fn(name: String) -> String {
-    bytes: name.bytes()
-    ^start: bytes.len()
-    loop start > 0 && bytes[start - 1] != 46 { start -= 1 }
-    common.byte_text(bytes, start, bytes.len())
+    dot: name.rfind(".") ?? return name.copy()
+    name.byte_slice((dot + 1)..<name.count_bytes())
 }
 
 // Where a dotted path splits over a program's module graph: at its longest
@@ -92,38 +90,49 @@ dotted_path_unresolved: fn(path: String, modules: [name_facts.NameModule], packa
 // row, as a fill in row order does.
 name_ledger_from_facts: fn(facts: ^^name_facts.NameFacts) -> NameLedger {
     ^ledger: NameLedger{facts: ^^facts, declarations: [{module_index: Int, name: String}:Int]{}, aliases: [{module_index: Int, name: String}:Int]{}, declaration_names: NameLeafRows{}, alias_names: NameLeafRows{}, display_paths: [{module_index: Int, path: String}:String]{}}
+    decl_count: ledger.facts.declarations.len()
     ^modules: [Int]{}
     ^names: [String]{}
     ^leaves: [String]{}
+    modules.try_reserve(decl_count) !! ()
+    names.try_reserve(decl_count) !! ()
+    leaves.try_reserve(decl_count) !! ()
     loop row in ledger.facts.declarations {
         modules.push(row.module_index)
         names.push(row.name.copy())
         leaves.push(name_facts_leaf(row.name))
     }
     loop index in name_rows_by_key(modules, names) {
-        ledger.declarations[{module_index: modules[index], name: names[index].copy()}] = index
+        ledger.declarations[{module_index: modules[index], name: replace(^names[index], "")}] = index
     }
     ledger.declaration_names = name_leaf_positions(leaves)
+    alias_count: ledger.facts.aliases.len()
     modules = [Int]{}
     names = [String]{}
     leaves = [String]{}
+    modules.try_reserve(alias_count) !! ()
+    names.try_reserve(alias_count) !! ()
+    leaves.try_reserve(alias_count) !! ()
     loop row in ledger.facts.aliases {
         modules.push(row.module_index)
         names.push(row.name.copy())
         leaves.push(name_facts_leaf(row.name))
     }
     loop index in name_rows_by_key(modules, names) {
-        ledger.aliases[{module_index: modules[index], name: names[index].copy()}] = index
+        ledger.aliases[{module_index: modules[index], name: replace(^names[index], "")}] = index
     }
     ledger.alias_names = name_leaf_positions(leaves)
+    display_count: ledger.facts.display_paths.len()
     modules = [Int]{}
     names = [String]{}
+    modules.try_reserve(display_count) !! ()
+    names.try_reserve(display_count) !! ()
     loop row in ledger.facts.display_paths {
         modules.push(row.module_index)
         names.push(row.internal_path.copy())
     }
     loop index in name_rows_by_key(modules, names) {
-        ledger.display_paths[{module_index: modules[index], path: names[index].copy()}] = ledger.facts.display_paths[index].display_path.copy()
+        ledger.display_paths[{module_index: modules[index], path: replace(^names[index], "")}] = ledger.facts.display_paths[index].display_path.copy()
     }
     ledger
 }
@@ -171,7 +180,9 @@ name_rows_by_key: fn(modules: [Int], names: [String]) -> [Int] {
             }
             left += width * 2
         }
-        loop idx in 0..<n { order[idx] = buf[idx] }
+        tmp: replace(^order, [Int]{})
+        order = replace(^buf, [Int]{})
+        buf = ^^tmp
         width *= 2
     }
     order
@@ -188,12 +199,13 @@ NameLeafRows: struct {
 name_leaf_positions: fn(leaves: [String]) -> NameLeafRows {
     ^index: NameLeafRows{leaves: names_mod.name_column_table(leaves.len()), rows: names_mod.name_column(leaves.len()), positions: [[Int]]{}}
     loop position in 0..<leaves.len() {
-        if names_mod.name_column_get(index.leaves, index.rows, leaves[position]) == {
-            .Val(row) -> { index.positions[row].push(position) }
-            .None -> {
-                names_mod.name_column_set(^index.leaves, ^index.rows, leaves[position], index.positions.len())
-                index.positions.push([Int]{position})
-            }
+        id: names_mod.name_index(names_mod.name_intern(^index.leaves, leaves[position]))
+        if id < index.rows.len() && index.rows[id] >= 0 {
+            index.positions[index.rows[id]].push(position)
+        } else {
+            loop index.rows.len() <= id { index.rows.push(names_mod.NAME_COLUMN_UNBOUND) }
+            index.rows[id] = index.positions.len()
+            index.positions.push([Int]{position})
         }
     }
     index

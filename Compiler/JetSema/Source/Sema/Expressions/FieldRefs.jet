@@ -16,6 +16,7 @@ use {
     expressions: jet_foundation.expressions
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -34,19 +35,31 @@ FieldChainResolved: struct {
 }
 
 key_path_resolved: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], wanted: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, wanted) == .Apply(written, args) { return args.len() == 2 && shared3.key_path_name(written) }
-    false
+    if foundation.types_kind(type_table, type_delta, wanted) != .Apply || foundation.types_child_count(type_table, type_delta, wanted) != 2 { return false }
+    head: type_i_ds.types_a_name(type_table, type_delta, wanted)
+    local: type_i_ds.types_name_local(type_delta, head)
+    if local == 0 { return shared3.key_path_name(type_table.names.texts[Int{head.id}]) }
+    shared3.key_path_name(type_delta[0].names.texts[local])
 }
 
 // Single-field bracket selector `[.name]` is parsed as an internal identifier
 // `\u{0}jet.layout.selector.<name>` (for `#Layout(columnar)`). Extract `<name>`.
 field_ref_layout_selector_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
     if foundation.ast_over_expr_kind(tables, own, expr) == .Ident {
-        ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-        name: ident_view.name
+        name: foundation.ast_over_expr_ident(tables, own, expr).name
         prefix: "\u{0}jet.layout.selector."
-        if foundation.ast_over_name_text(ast_names, own, name).starts_with(prefix) && foundation.ast_over_name_text(ast_names, own, name).len() > prefix.len() {
-            return Val(foundation.ast_over_name_text(ast_names, own, name).slice(prefix.len(), foundation.ast_over_name_text(ast_names, own, name).len()))
+        row: Int{name.id}
+        if own.delta_names.len() > 0 && row >= own.delta_name_base {
+            idx: row - own.delta_name_base + 1
+            if own.delta_names[0].texts[idx].starts_with(prefix) && own.delta_names[0].texts[idx].len() > prefix.len() {
+                return Val(own.delta_names[0].texts[idx].slice(prefix.len(), own.delta_names[0].texts[idx].len()))
+            }
+            return None
+        }
+        if row < ast_names.texts.len() {
+            if ast_names.texts[row].starts_with(prefix) && ast_names.texts[row].len() > prefix.len() {
+                return Val(ast_names.texts[row].slice(prefix.len(), ast_names.texts[row].len()))
+            }
         }
     }
     None
@@ -404,12 +417,11 @@ key_path_value2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
             return None
         }
         ops_ty: ops_fact.field_ty
-        graph: program.registration_graph
-        resolved_ops: shared3.type_graph_lookup_symbol(^type_delta, graph, owner.module_identity, "KeyPathOps") ?? {
+        resolved_ops: shared3.type_graph_lookup_symbol(^type_delta, program.registration_graph, owner.module_identity, "KeyPathOps") ?? {
             shared3.check_unsupported(^check.context, "the prelude `KeyPathOps` struct was not found")
             return None
         }
-        ops_owner: shared3.resolved_symbol2(graph, resolved_ops)
+        ops_owner: shared3.resolved_symbol2(program.registration_graph, resolved_ops)
         ops_shape: shared3.scope_declaration_struct(environment, program, ops_owner.id) ?? {
             shared3.check_unsupported(^check.context, "the prelude `KeyPathOps` has no struct shape")
             return None
@@ -604,12 +616,15 @@ key_path_type_check_rule: fn(type_delta: ^[foundation.InternerDelta], graph: sha
 
 priv key_path_nominal_check_rule: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool]) -> shared3.CheckRule? {
     row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return None
-    nominal: graph.modules[row.module_index].nominals[row.row]
+    key_path_nominal_check_rule_at(^type_delta, graph, graph.modules[row.module_index].nominals[row.row], graph.modules[row.module_index].check_rules, ^seen)
+}
+
+priv key_path_nominal_check_rule_at: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, check_rules: [shared3.CheckRule], seen: ^[U32:Bool]) -> shared3.CheckRule? {
     if seen.get(nominal.symbol.id.id) != None { return None }
     seen[nominal.symbol.id.id] = true
-    if graph.modules[row.module_index].check_rules.len() > 0 {
-        loop rule in graph.modules[row.module_index].check_rules {
-            if rule.type_name == nominal.symbol.name { return Val(rule.copy()) }
+    if check_rules.len() > 0 {
+        loop rule_index in 0..<check_rules.len() {
+            if check_rules[rule_index].type_name == nominal.symbol.name { return Val(check_rules[rule_index].copy()) }
         }
     }
     if nominal.kind == shared3.RegistrationNominalKind.TypeAlias || nominal.kind == shared3.RegistrationNominalKind.Distinct {
@@ -629,16 +644,16 @@ priv key_path_nominal_check_rule: fn(type_delta: ^[foundation.InternerDelta], gr
         return None
     }
     if nominal.kind == shared3.RegistrationNominalKind.Struct || nominal.kind == shared3.RegistrationNominalKind.Enum {
-        loop field in nominal.fields {
-            if key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) == .Val(rule) {
+        loop fi in 0..<nominal.fields.len() {
+            if key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, nominal.fields[fi].ty, ^seen) == .Val(rule) {
                 return Val(rule)
             }
         }
     }
     if nominal.kind == shared3.RegistrationNominalKind.Enum {
-        loop variant in nominal.variants {
-            if !foundation.type_is_none(variant.payload_type) {
-                if key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, variant.payload_type, ^seen) == .Val(rule) {
+        loop vi in 0..<nominal.variants.len() {
+            if !foundation.type_is_none(nominal.variants[vi].payload_type) {
+                if key_path_type_check_rule(^type_delta, graph, nominal.symbol.module_identity, nominal.variants[vi].payload_type, ^seen) == .Val(rule) {
                     return Val(rule)
                 }
             }
@@ -659,8 +674,11 @@ field_path_name: fn(name: String) -> Bool {
 }
 
 field_path_resolved: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], wanted: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, wanted) == .Apply(written, args) { return args.len() == 1 && field_path_name(written) }
-    false
+    if foundation.types_kind(type_table, type_delta, wanted) != .Apply || foundation.types_child_count(type_table, type_delta, wanted) != 1 { return false }
+    head: type_i_ds.types_a_name(type_table, type_delta, wanted)
+    local: type_i_ds.types_name_local(type_delta, head)
+    if local == 0 { return field_path_name(type_table.names.texts[Int{head.id}]) }
+    field_path_name(type_delta[0].names.texts[local])
 }
 
 // `.a.b`, `.steps[i].title`, or `.steps[i].foo()` rooted in the parser's empty
@@ -814,9 +832,8 @@ priv key_path_reader_fields: fn(type_delta: ^[foundation.InternerDelta], ty: fou
             }
         }
         ops_fact: ops_field_fact ?? return None
-        graph: program.registration_graph
-        resolved_ops: shared3.type_graph_lookup_symbol(^type_delta, graph, owner.module_identity, "KeyPathOps") ?? return None
-        ops_owner: shared3.resolved_symbol2(graph, resolved_ops)
+        resolved_ops: shared3.type_graph_lookup_symbol(^type_delta, program.registration_graph, owner.module_identity, "KeyPathOps") ?? return None
+        ops_owner: shared3.resolved_symbol2(program.registration_graph, resolved_ops)
         ops_shape: shared3.scope_declaration_struct(environment, program, ops_owner.id) ?? return None
         ops_param_names: [loop param in ops_shape.type_params { param.name.copy() }]
         ^reader_field_fact: shared3.StructFieldFact?{None}
@@ -858,9 +875,8 @@ patch_base_type: fn(type_delta: ^[foundation.InternerDelta], receiver_ty: founda
     if !shared3.scope_declaration_struct_has_method(environment, program, check.context, patch_symbol.id, "merge") { return None }
     base_name: patch_symbol.name.slice(0, patch_symbol.name.len() - 6)
     base_spelling: if owner_name.ends_with(".Patch") && owner_name.len() > 6 { owner_name.slice(0, owner_name.len() - 6) } else { base_name.copy() }
-    graph: program.registration_graph
-    base_symbol: if shared3.type_graph_lookup_symbol(^type_delta, graph, patch_symbol.module_identity, base_name) == .Val(resolved_base) {
-        shared3.resolved_symbol2(graph, resolved_base)
+    base_symbol: if shared3.type_graph_lookup_symbol(^type_delta, program.registration_graph, patch_symbol.module_identity, base_name) == .Val(resolved_base) {
+        shared3.resolved_symbol2(program.registration_graph, resolved_base)
     } else {
         shared3.expression_type_symbol(^type_delta, ^check.scopes, environment, program, base_spelling) ?? return None
     }
@@ -878,10 +894,16 @@ shared3: module {
 // The prelude's `KeyPath<T, V>`, resolved, when `wanted` names it (written or
 // already resolved); None for any other type.
 key_path_resolve: fn(type_delta: ^[foundation.InternerDelta], wanted: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, wanted) != .Apply || foundation.types_child_count(program.registration_graph.interner, type_delta, wanted) != 2 {
+        return foundation.type_none()
+    }
     if key_path_resolved(program.registration_graph.interner, type_delta, wanted) { return foundation.TypeID{id: wanted.id} }
-    if foundation.types_view(program.registration_graph.interner, type_delta, wanted) == .Apply(_, args) && args.len() == 2 {
-        resolved: expr_expected_type(^type_delta, wanted, environment, program)
-        if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, _) && key_path_name(name) { return resolved }
+    resolved: expr_expected_type(^type_delta, wanted, environment, program)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) == .Apply {
+        head: type_i_ds.types_a_name(program.registration_graph.interner, type_delta, resolved)
+        local: type_i_ds.types_name_local(type_delta, head)
+        matches: if local == 0 { key_path_name(program.registration_graph.interner.names.texts[Int{head.id}]) } else { key_path_name(type_delta[0].names.texts[local]) }
+        if matches { return resolved }
     }
     foundation.type_none()
 }
@@ -1155,10 +1177,16 @@ key_path_try_assign: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
 // The prelude's `FieldPath<T>`, resolved, when `wanted` names it (written or
 // already resolved); None for any other type.
 field_path_resolve: fn(type_delta: ^[foundation.InternerDelta], wanted: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, wanted) != .Apply || foundation.types_child_count(program.registration_graph.interner, type_delta, wanted) != 1 {
+        return foundation.type_none()
+    }
     if field_path_resolved(program.registration_graph.interner, type_delta, wanted) { return foundation.TypeID{id: wanted.id} }
-    if foundation.types_view(program.registration_graph.interner, type_delta, wanted) == .Apply(_, args) && args.len() == 1 {
-        resolved: expr_expected_type(^type_delta, wanted, environment, program)
-        if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(name, _) && field_path_name(name) { return resolved }
+    resolved: expr_expected_type(^type_delta, wanted, environment, program)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, resolved) == .Apply {
+        head: type_i_ds.types_a_name(program.registration_graph.interner, type_delta, resolved)
+        local: type_i_ds.types_name_local(type_delta, head)
+        matches: if local == 0 { field_path_name(program.registration_graph.interner.names.texts[Int{head.id}]) } else { field_path_name(type_delta[0].names.texts[local]) }
+        if matches { return resolved }
     }
     foundation.type_none()
 }
@@ -1202,14 +1230,13 @@ field_path_chain_text: fn(ast_names: names_mod.NameTable, tables: foundation.AST
 // statically (`E0302`/`E0605`), checking every `[i]` as `Int` on `[E]`/`[E#N]`
 // (peeling `?`), and returning the checked canonical path `String` expression.
 field_path_resolve_string: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, model: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    ast_names: program.registration_graph.interner.names
     span: foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, expr), end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}
-    chain_text: if field_ref_layout_selector_name(ast_names, tables, check.tables_own, expr) == .Val(sel_name) { ".{sel_name}" } else if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .EnumLit { ".{name_text2(program, check.context, foundation.ast_over_expr_enum_lit(tables, check.tables_own, expr).variant)}" } else { field_path_chain_text(ast_names, tables, check.tables_own, expr) }
+    chain_text: if field_ref_layout_selector_name(program.registration_graph.interner.names, tables, check.tables_own, expr) == .Val(sel_name) { ".{sel_name}" } else if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .EnumLit { ".{name_text2(program, check.context, foundation.ast_over_expr_enum_lit(tables, check.tables_own, expr).variant)}" } else { field_path_chain_text(program.registration_graph.interner.names, tables, check.tables_own, expr) }
     if check.context.implicit_loop_subject_depth > 0 && field_path_is_bare_chain(tables, check.tables_own, expr) {
         check.diagnostics.push(error2("E-SUBJECT-CALL", span, "`{chain_text}` reads the loop's item here, not a field path on `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, model))}`", "inside a loop with no binding a bare `.name` reads the loop's current item before any expected type makes it a field path", "name the loop's binding (`loop item in …`) so `{chain_text}` names the field path, or read the field on that binding (`item{chain_text}`)"))
         return None
     }
-    parsed: field_path_extract_steps(ast_names, tables, check.tables_own, expr) ?? {
+    parsed: field_path_extract_steps(program.registration_graph.interner.names, tables, check.tables_own, expr) ?? {
         field_ref_reject_non_chain(^type_delta, tables, check.tables_own, expr, model, chain_text, span, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
         return None
     }
@@ -1379,16 +1406,15 @@ patch_try_set: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AS
         data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return MethodSpecialCheck{handled: true, value: None}
     }
-    ast_names: program.registration_graph.interner.names
     sel_expr: args[0].expr
     sel_span: foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, sel_expr), end: overlay.ast_over_expr_span(tables, check.tables_own, sel_expr).end}
-    if !field_path_selector(ast_names, tables, check.tables_own, sel_expr) {
+    if !field_path_selector(program.registration_graph.interner.names, tables, check.tables_own, sel_expr) {
         check.diagnostics.push(error2("E0302", sel_span, "`{info.base_symbol.name}.Patch.set` expects a field selector such as `.field`", "a `#Patchable` patch sets one direct stored field of `{info.base_symbol.name}` by selector", "pass a single-segment field selector like `.field`"))
         ^_: check_expression(^type_delta, tables, args[1].expr, foundation.type_none(), program, environment, ^check)
         return MethodSpecialCheck{handled: true, value: None}
     }
-    chain_text: if foundation.ast_over_expr_kind(tables, check.tables_own, sel_expr) == .EnumLit { ".{name_text2(program, check.context, foundation.ast_over_expr_enum_lit(tables, check.tables_own, sel_expr).variant)}" } else { field_path_chain_text(ast_names, tables, check.tables_own, sel_expr) }
-    parsed: field_path_extract_steps(ast_names, tables, check.tables_own, sel_expr) ?? {
+    chain_text: if foundation.ast_over_expr_kind(tables, check.tables_own, sel_expr) == .EnumLit { ".{name_text2(program, check.context, foundation.ast_over_expr_enum_lit(tables, check.tables_own, sel_expr).variant)}" } else { field_path_chain_text(program.registration_graph.interner.names, tables, check.tables_own, sel_expr) }
+    parsed: field_path_extract_steps(program.registration_graph.interner.names, tables, check.tables_own, sel_expr) ?? {
         field_ref_reject_non_chain(^type_delta, tables, check.tables_own, sel_expr, info.base_ty, chain_text, sel_span, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
         ^_: check_expression(^type_delta, tables, args[1].expr, foundation.type_none(), program, environment, ^check)
         return MethodSpecialCheck{handled: true, value: None}
@@ -1404,7 +1430,7 @@ patch_try_set: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AS
             return MethodSpecialCheck{handled: true, value: None}
         }
         field_ref_note(^check.context, field_span, fact.symbol)
-        field_place: views.ast_add_expr_field(^check.tables_own, receiver, check_intern_name(ast_names, ^check.context, fact.symbol.name), span, foundation.AST_NODE_GENERATED)
+        field_place: views.ast_add_expr_field(^check.tables_own, receiver, check_intern_name(program.registration_graph.interner.names, ^check.context, fact.symbol.name), span, foundation.AST_NODE_GENERATED)
         field_target: foundation.ast_over_lvalue(tables, check.tables_own, field_place)
         val_span: overlay.ast_over_expr_span(tables, check.tables_own, args[1].expr)
         val_wrapped: views.ast_add_expr_enum_lit(^check.tables_own, names_mod.name_empty(), names_mod.NAME_VAL, Val(val_span), [foundation.EnumLitArg]{foundation.EnumLitArg.Positional{value: args[1].expr}}, false, val_span, foundation.AST_NODE_GENERATED)

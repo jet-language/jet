@@ -16,50 +16,133 @@ node_const: fn(body: ^Body, program: Program, decl: U32, node: U32) -> Int {
 ERR_MESSAGE: U32{0xfffffffe}
 ERR_CODE: U32{0xfffffffd}
 
+// Tag bit in `NODE_VALUE.a` (with `b == 4`) for built-in numeric bounds
+// (`Int.MAX`, `U64.MAX`, `Float.INFINITY`, ...), kept above any node index
+// so `Own.row_first` treats it as a leaf.
+NUMERIC_BOUND_FLAG: U32{0x40000000}
+
+priv numeric_bound_node: fn(body: ^Body, names: names_mod.NameTable, base_name: U32, member_id: U32, node: U32) -> Int {
+    base: names.texts[Int{base_name}]
+    member: names.texts[Int{member_id}]
+    code: if member == {
+        "MIN" -> 0
+        "MAX" -> 1
+        "INFINITY" -> 2
+        "NEG_INFINITY" -> 3
+        "NAN" -> 4
+        "EPSILON" -> 5
+        else -> { return -1 }
+    }
+    // `Own.jet:part_reads` interprets `NODE_VALUE` with `ty == TYPE_INT && b != 0`
+    // as carrying a child node index in `a`; leave `Int.MIN`/`Int.MAX` to full sema.
+    ty: if base == {
+        "Float" -> TYPE_FLOAT
+        "U8" -> TYPE_SIZED
+        "I8" -> TYPE_SIZED + U32{1}
+        "U16" -> TYPE_SIZED + U32{2}
+        "I16" -> TYPE_SIZED + U32{3}
+        "U32" -> TYPE_SIZED + U32{4}
+        "I32" -> TYPE_SIZED + U32{5}
+        "U64" -> TYPE_SIZED + U32{6}
+        "I64" -> TYPE_SIZED + U32{7}
+        else -> { return -1 }
+    }
+    if ty != TYPE_FLOAT && code > 1 { return -1 }
+    node_add(^body, NODE_VALUE, ty, NUMERIC_BOUND_FLAG | U32{code}, U32{4}, node)
+}
+
 // `module.name`, `Shape.Empty` and a field of a value.
 field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
-    decl: decl_at(program, body, file, tables, node)
-    if decl & U32{7} == DECL_CONST { return node_const(^body, program, decl, node) }
-    if decl != U32{0} { return refuse(^body, 25) }
-    // `Shape.Empty`, `module.Shape.Empty`
-    owner: decl_at(program, body, file, tables, tables.expr_a[row])
-    // `LIMITS.size`: a part of a constant is a place of the program's (view_row
-    // refuses one that isn't plain).
-    if owner != U32{0} && owner & U32{7} != DECL_CONST {
-        if owner & U32{7} != DECL_TYPE { return refuse(^body, 103) }
-        variant: variant_row(program, owner >> 3, tables.expr_b[row])
-        if variant < 0 || program.payload_start[variant] != program.payload_start[variant + 1] { return refuse(^body, 104) }
-        return node_add(^body, NODE_VALUE, owner >> 3, U32{0}, U32{variant}, node)
-    }
-    if owner == U32{0} {
-        word: core_word(body, program, file, names, tables, Int{tables.expr_a[row] - tables.expr_base})
-        if word != "" {
-            head: program.heads.ordering
-            ty: if word == "Dyn" { TYPE_DYN } else if word == "Ordering" { type_core(^program, head, [U32]{}) } else { TYPE_NONE }
-            return core_case(^body, ^program, file, names, tables, ty, tables.expr_b[row], U32{0}, node)
+    base_node: tables.expr_a[row]
+    base_row: Int{base_node - tables.expr_base}
+    base_tag: tables.expr_tag[base_row]
+    member_id: tables.expr_b[row]
+    ^place: -1
+    if base_tag == .Ident {
+        base_name: tables.expr_a[base_row]
+        local_slot: Int{body.name_local[Int{base_name}]}
+        if local_slot != 0 {
+            if body.nested + 2 * body.depth > 240 { return refuse(^body, 195) }
+            if base_node == body.table_expr || (body.table_expr != U32{0} && base_name == names_mod.NAME_INTERNAL_TABLE_SUBJECT.id) {
+                place = Int{body.table_row}
+            } else {
+                loc: local_slot - 1
+                flags: body.local_flags[loc]
+                if flags & LOCAL_OPTION_TESTED != U8{0} { return refuse(^body, 194) }
+                lty: body.local_type[loc]
+                if lty == TYPE_UNKNOWN { return mistake(^body) }
+                if body.fn_names && program.type_kind[Int{lty}] == KIND_FN { return refuse(^body, 592) }
+                if lty == TYPE_ERR_INFERRED { return refuse(^body, if flags & LOCAL_BORROWED != U8{0} { 49301 } else { 49302 }) }
+                if flags & LOCAL_READ == U8{0} { body.local_flags[loc] = flags | LOCAL_READ }
+                place = node_add(^body, NODE_LOCAL, lty, U32{loc}, U32{0}, base_node)
+            }
+        } else {
+            mod_alias: file_alias_cached(^body, file, base_name)
+            if mod_alias != U32{0} {
+                decl: member_lookup_cached(^body, program, mod_alias, member_id)
+                if decl & U32{7} == DECL_CONST { return node_const(^body, program, decl, node) }
+                if decl != U32{0} { return refuse(^body, 25) }
+            }
+            // `Shape.Empty`
+            owner: file_decl_cached(^body, program, file, base_name)
+            // `LIMITS.size`: a part of a constant is a place of the program's (view_row
+            // refuses one that isn't plain).
+            if owner != U32{0} && owner & U32{7} != DECL_CONST {
+                if owner & U32{7} != DECL_TYPE { return refuse(^body, 103) }
+                variant: variant_row_cached(^body, program, owner >> 3, member_id)
+                if variant < 0 || program.payload_start[variant] != program.payload_start[variant + 1] { return refuse(^body, 104) }
+                return node_add(^body, NODE_VALUE, owner >> 3, U32{0}, U32{variant}, node)
+            }
+            if owner == U32{0} && mod_alias == U32{0} {
+                wk: core_word_kind_fast(body.name_ids.ready, body.name_ids.id_shared, body.name_ids.id_dyn, body.name_ids.id_ordering, names, base_name)
+                if wk != 0 {
+                    head: program.heads.ordering
+                    ty: if wk == 2 { TYPE_DYN } else if wk == 3 { type_core0(^program, head) } else { TYPE_NONE }
+                    return core_case(^body, ^program, file, names, tables, ty, member_id, U32{0}, node)
+                }
+                if file.file_types.get(base_name) == None {
+                    bound_node: numeric_bound_node(^body, names, base_name, member_id, node)
+                    if bound_node >= 0 { return bound_node }
+                }
+            }
+            place = expr(^body, ^program, file, names, tables, base_node, TYPE_NONE)
+            if place < 0 { return -1 }
         }
+    } else {
+        if base_tag == .Field {
+            // `module.Shape.Empty`
+            owner: decl_at_cached(^body, program, file, tables, base_node)
+            if owner != U32{0} && owner & U32{7} != DECL_CONST {
+                if owner & U32{7} != DECL_TYPE { return refuse(^body, 103) }
+                variant: variant_row_cached(^body, program, owner >> 3, member_id)
+                if variant < 0 || program.payload_start[variant] != program.payload_start[variant + 1] { return refuse(^body, 104) }
+                return node_add(^body, NODE_VALUE, owner >> 3, U32{0}, U32{variant}, node)
+            }
+        }
+        place = expr(^body, ^program, file, names, tables, base_node, TYPE_NONE)
+        if place < 0 { return -1 }
     }
-    place: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
-    if place < 0 { return -1 }
-    if body.node_type[place] == TYPE_ERR {
+    place_ty: body.node_type[place]
+    if place_ty == TYPE_ERR {
         // The error no declaration names has no rows; b says which part it is.
-        part: names_mod.name_text(names, names_mod.Name{id: tables.expr_b[row]})
-        if part == "message" { return node_add(^body, NODE_FIELD, TYPE_STRING, U32{place}, ERR_MESSAGE, node) }
-        if part == "code" { return node_add(^body, NODE_FIELD, type_option(^program, TYPE_STRING), U32{place}, ERR_CODE, node) }
+        is_msg: if body.worker_cache.len() == 1 { member_id == body.worker_cache[0].extra_ids.id_message } else { names.texts[Int{member_id}] == "message" }
+        if is_msg { return node_add(^body, NODE_FIELD, TYPE_STRING, U32{place}, ERR_MESSAGE, node) }
+        is_code: if body.worker_cache.len() == 1 { member_id == body.worker_cache[0].extra_ids.id_code } else { names.texts[Int{member_id}] == "code" }
+        if is_code { return node_add(^body, NODE_FIELD, type_option(^program, TYPE_STRING), U32{place}, ERR_CODE, node) }
         return refuse(^body, 10501)
     }
-    ^field: field_row(program, body.node_type[place], tables.expr_b[row])
+    ^field: field_row_cached(^body, program, place_ty, member_id)
     ^field_ty: TYPE_NONE
     if field >= 0 {
         field_ty = program.field_type[field]
-    } else if program.type_kind[Int{body.node_type[place]}] == KIND_APPLY {
-        apply_ty: body.node_type[place]
+    } else if program.type_kind[Int{place_ty}] == KIND_APPLY {
+        apply_ty: place_ty
         base_ty: program.type_row[Int{apply_ty}]
         if Int{base_ty} < program.type_kind.len() && (program.type_kind[Int{base_ty}] == KIND_STRUCT || program.type_kind[Int{base_ty}] == KIND_OPAQUE) {
             owner_a: Int{program.type_row[Int{base_ty}]}
             if owner_a >= 0 && owner_a + 1 < program.struct_start.len() {
                 loop frow in Int{program.struct_start[owner_a]}..<Int{program.struct_start[owner_a + 1]} {
-                    if program.field_name[frow] == tables.expr_b[row] {
+                    if program.field_name[frow] == member_id {
                         field = frow
                         raw_ty: if program.field_type[frow] != TYPE_NONE { program.field_type[frow] } else { program.inside.get(U32{frow}) ?? TYPE_NONE }
                         field_ty = apply_field_type(^program, raw_ty, program.argument[Int{apply_ty}], 8)
@@ -71,30 +154,29 @@ field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     }
     if field < 0 || field_ty == TYPE_NONE {
         // A field Core's record works out is a call without arguments.
-        place_ty: body.node_type[place]
         if field >= 0 && program.core_home.get(place_ty) == None { return refuse(^body, 10509) }
         // Separate an unresolved declared field from an unknown member.
         if program.type_kind[Int{place_ty}] == KIND_STRUCT {
             owner_row: Int{program.type_row[Int{place_ty}]}
             loop slot in Int{program.struct_start[owner_row]}..<Int{program.struct_start[owner_row + 1]} {
-                if program.field_name[slot] == tables.expr_b[row] && program.core_home.get(place_ty) == None { return refuse(^body, 10510) }
+                if program.field_name[slot] == member_id && program.core_home.get(place_ty) == None { return refuse(^body, 10510) }
             }
         }
         // Parameterized Core receivers carry the owner on their Core row.
         home: if program.type_kind[Int{place_ty}] == KIND_CORE { program.core_head[Int{program.type_row[Int{place_ty}]}] } else { program.core_home.get(place_ty) ?? return refuse(^body, 10502) }
         if names_mod.name_text(names, names_mod.Name{id: home}) == "ProcessChild" {
-            member: names_mod.name_text(names, names_mod.Name{id: tables.expr_b[row]})
+            member: names_mod.name_text(names, names_mod.Name{id: member_id})
             if member == "stdin" || member == "stdout" || member == "stderr" {
                 stream: if member == "stdin" { U32{0} } else if member == "stdout" { U32{1} } else { U32{2} }
                 leaf: if stream == U32{0} { "ProcessStdin" } else if stream == U32{1} { "ProcessStdoutStream" } else { "ProcessStderrStream" }
-                head: names_mod.name_find(names, core_head_text("core.process", leaf)) ?? return refuse(^body, 10503)
+                head: names_mod.name_find(names, leaf) ?? names_mod.name_find(names, core_head_text("core.process", leaf)) ?? return refuse(^body, 10503)
                 handle: program.core_types.get(head.id) ?? return refuse(^body, 10503)
                 if !core_handle(program, handle) { return refuse(^body, 10503) }
                 return node_add(^body, U8{55}, handle, U32{place}, stream, node)
             }
         }
-        said: names_mod.name_find(names, "={names_mod.name_text(names, names_mod.Name{id: tables.expr_b[row]})}") ?? return refuse(^body, 10503)
-        at: method_row(program.methods, OWNER_NAMED + home, said.id, 0)
+        said: names_mod.name_find(names, "={names_mod.name_text(names, names_mod.Name{id: member_id})}") ?? return refuse(^body, 10503)
+        at: method_row_cached(^body, program.methods, OWNER_NAMED + home, said.id, 0)
         if at < 0 { return refuse(^body, 10504) }
         if program.methods.row_judge[at] != U8{0} { return refuse(^body, 10506) }
         if program.methods.row_max[at] != U32{0} { return refuse(^body, 10507) }
@@ -176,6 +258,11 @@ literal_application: fn(program: ^Program, base: U32, inner: U32) -> U32 {
 // an `impl` of its own needs the declaration checker. `remaining` bounds the
 // parts looked at.
 has_equality: fn(program: Program, ty: U32, remaining: ^Int) -> Bool {
+    if ty < TYPE_USER {
+        if remaining <= 0 { return false }
+        remaining -= 1
+        return type_number(ty) || ty == TYPE_STRING || ty == TYPE_CHAR || ty == TYPE_BOOL || ty == TYPE_DYN || ty == TYPE_RANGE
+    }
     ^parts: [U32]{ty}
     ^at: 0
     loop at < parts.len() {
@@ -246,30 +333,60 @@ has_equality: fn(program: Program, ty: U32, remaining: ^Int) -> Bool {
 
 part_add: fn(parts: ^[U32], ty: U32) { if !parts.contains(ty) { parts.push(ty) } }
 
+has_equality_cached: fn(body: ^Body, program: Program, ty: U32) -> Bool {
+    if ty < TYPE_USER {
+        return type_number(ty) || ty == TYPE_STRING || ty == TYPE_CHAR || ty == TYPE_BOOL || ty == TYPE_DYN || ty == TYPE_RANGE
+    }
+    idx: Int{ty}
+    if idx < body.copy_cache.len() {
+        flags: body.copy_cache[idx]
+        if (flags & U8{64}) != U8{0} { return (flags & U8{128}) != U8{0} }
+    }
+    ^remaining: 4096
+    ok: has_equality(program, ty, ^remaining)
+    if body.copy_cache.len() <= idx {
+        body.copy_cache.try_reserve(idx + 1 - body.copy_cache.len()) !! ()
+        loop body.copy_cache.len() <= idx { body.copy_cache.push(U8{0}) }
+    }
+    body.copy_cache[idx] = body.copy_cache[idx] | U8{64} | (if ok { U8{128} } else { U8{0} })
+    ok
+}
+
 expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
     base: Int{tables.expr_a[row]}
     op: Int{tables.extra[base]}
     left: expr(^body, ^program, file, names, tables, tables.extra[base + 1], TYPE_NONE)
     if left < 0 { return -1 }
+    left_ty: body.node_type[left]
     outer: body.block
     if op == 20 || op == 21 { ^_: apart(^body) }
     // A fixed-width LHS does not set the context for nested arithmetic.
-    shape: program.type_kind[Int{body.node_type[left]}]
-    rhs_hint: if type_number(body.node_type[left]) || (shape == KIND_CORE && !ordering_type(program, body.node_type[left])) || shape == KIND_LIST { TYPE_NONE } else { body.node_type[left] }
+    shape: if left_ty < TYPE_USER { U8{0} } else { program.type_kind[Int{left_ty}] }
     rhs: tables.extra[base + 2]
-    hint: if (shape == KIND_ENUM || shape == KIND_OPTION) && tables.expr_tag[Int{rhs - tables.expr_base}] == .If { TYPE_NONE } else { rhs_hint }
+    hint: if left_ty < TYPE_USER {
+        if type_number(left_ty) { TYPE_NONE } else { left_ty }
+    } else if (shape == KIND_CORE && !ordering_type(program, left_ty)) || shape == KIND_LIST {
+        TYPE_NONE
+    } else if (shape == KIND_ENUM || shape == KIND_OPTION) && tables.expr_tag[Int{rhs - tables.expr_base}] == .If {
+        TYPE_NONE
+    } else {
+        left_ty
+    }
     right: expr(^body, ^program, file, names, tables, rhs, hint)
     body.block = outer
     if right < 0 { return -1 }
+    right_ty: body.node_type[right]
+    // Hot fast path for `&&` / `||` on Bool.
+    if (op == 20 || op == 21) && left_ty == TYPE_BOOL && right_ty == TYPE_BOOL {
+        return node_add(^body, NODE_BINARY + U8{op}, TYPE_BOOL, U32{left}, U32{right}, node)
+    }
     // A literal takes the other side's type, so either side can say it.
-    ty: if type_number(body.node_type[left]) { body.node_type[right] } else { body.node_type[left] }
+    ty: if type_number(left_ty) { right_ty } else { left_ty }
     // A single literal takes the other operand's width. Leave constant
     // comparisons and comparisons of a name with itself to diagnostics.
     if op == 19 {
         if number_constant(body, left) && number_constant(body, right) { return refuse(^body, 112) }
-        lhs_ty: body.node_type[left]
-        rhs_ty: body.node_type[right]
-        if lhs_ty != rhs_ty && !number_fits(^body, tables, left, rhs_ty) && !number_fits(^body, tables, right, lhs_ty) { return refuse(^body, 112) }
+        if left_ty != right_ty && !number_fits(^body, tables, left, right_ty) && !number_fits(^body, tables, right, left_ty) { return refuse(^body, 112) }
         under: body.node_type[left]
         if !type_number(under) && under != TYPE_STRING && under != TYPE_CHAR && under != TYPE_BOOL && !ordering_type(program, under) {
             // Unmarked, payload-free user enums compare by declaration order.
@@ -283,14 +400,14 @@ expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         }
         if body.node_kind[left] == NODE_LOCAL && body.node_kind[right] == NODE_LOCAL && body.node_a[left] == body.node_a[right] { return refuse(^body, 209) }
         head: program.heads.ordering
-        ordering: type_core(^program, head, [U32]{})
+        ordering: type_core0(^program, head)
         return node_add(^body, NODE_BINARY + U8{op}, ordering, U32{left}, U32{right}, node)
     }
     // Equality lifts a plain operand into its sibling's option. Do this
     // before numeric dispatch, including when the number is on the left.
     // An owning place would need a copy to keep the comparison a read.
-    if op == 13 || op == 14 {
-        rhs_shape: program.type_kind[Int{body.node_type[right]}]
+    if (op == 13 || op == 14) && left_ty != right_ty {
+        rhs_shape: if right_ty < TYPE_USER { U8{0} } else { program.type_kind[Int{right_ty}] }
         if (shape == KIND_OPTION) != (rhs_shape == KIND_OPTION) {
             optional: if shape == KIND_OPTION { left } else { right }
             offered: if shape == KIND_OPTION { right } else { left }
@@ -312,8 +429,8 @@ expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         }
     }
     if type_number(ty) || ty == TYPE_FLOAT { return number_binary(^body, program, tables, node, op, left, right, want) }
-    absent_right: body.node_type[right] == TYPE_ABSENT
-    if body.node_type[left] != body.node_type[right] && !fits(program, ^body, tables, right, body.node_type[left]) && !fits(program, ^body, tables, left, body.node_type[right]) { return refuse(^body, 111) }
+    absent_right: right_ty == TYPE_ABSENT
+    if left_ty != right_ty && !fits(program, ^body, tables, right, left_ty) && !fits(program, ^body, tables, left, right_ty) { return refuse(^body, 111) }
     if (op == 13 || op == 14) && program.type_kind[Int{body.node_type[left]}] == KIND_OPTION {
         result: option_compare(^body, program, node, op, left, right, absent_right)
         return result
@@ -329,8 +446,7 @@ expr_binary: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
     }
     if !same && !both && !core {
         ordered: op >= 15 && op <= 18 && (ty == TYPE_CHAR || ty == TYPE_STRING || ty == TYPE_BOOL)
-        ^remaining: 4096
-        if !ordered && !((op == 13 || op == 14) && has_equality(program, ty, ^remaining)) { return refuse(^body, 112) }
+        if !ordered && !((op == 13 || op == 14) && has_equality_cached(^body, program, ty)) { return refuse(^body, 112) }
         body.extended_comparison = true
     }
     node_add(^body, NODE_BINARY + U8{op}, TYPE_BOOL, U32{left}, U32{right}, node)
@@ -343,20 +459,29 @@ expr_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
     leading: tables.extra[base + 6] != U32{0}
     ^ty: want
     if tables.extra[base] != U32{0} {
-        written: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
-        decl: decl_written(program, file, names, written)
-        if decl == U32{0} {
-            ty = inline_literal_type(program, file, names, written)
-            if program.type_kind[Int{ty}] != KIND_ENUM { return refuse(^body, 31) }
-            body.extended_literal = true
-        } else {
+        head_id: tables.extra[base]
+        if !names.texts[Int{head_id}].contains(".") {
+            decl: file_decl_cached(^body, program, file, head_id)
             if decl & U32{7} != DECL_TYPE { return refuse(^body, 31) }
             ty = decl >> 3
+        } else {
+            written: names_mod.name_text(names, names_mod.Name{id: head_id})
+            decl: decl_written(program, file, names, written)
+            if decl == U32{0} {
+                ty = inline_literal_type(program, file, names, written)
+                if program.type_kind[Int{ty}] != KIND_ENUM { return refuse(^body, 31) }
+                body.extended_literal = true
+            } else {
+                if decl & U32{7} != DECL_TYPE { return refuse(^body, 31) }
+                ty = decl >> 3
+            }
         }
     } else if !leading || program.type_kind[Int{want}] == KIND_OPTION {
-        text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
-        if text == "None" && count == 0 { return node_add(^body, NODE_VALUE, TYPE_ABSENT, U32{0}, U32{0}, node) }
-        if text == "Val" && count == 1 && tables.list_enum_lit_arg[first] == .Positional(value) {
+        case_id: tables.extra[base + 1]
+        is_none: if body.name_ids.ready { case_id == body.name_ids.id_none } else { names.texts[Int{case_id}] == "None" }
+        if is_none && count == 0 { return node_add(^body, NODE_VALUE, TYPE_ABSENT, U32{0}, U32{0}, node) }
+        is_val: if body.name_ids.ready { case_id == body.name_ids.id_val } else { names.texts[Int{case_id}] == "Val" }
+        if is_val && count == 1 && tables.list_enum_lit_arg[first] == .Positional(value) {
             inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
             return option_val(^body, ^program, file, names, tables, value.id, node, inner)
         }
@@ -373,7 +498,7 @@ expr_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         if count == 1 { value = if tables.list_enum_lit_arg[first] == .Positional(given) { given.id } else { return refuse(^body, 143) } }
         return core_case(^body, ^program, file, names, tables, ty, tables.extra[base + 1], value, node)
     }
-    variant: variant_row(program, ty, tables.extra[base + 1])
+    variant: variant_row_cached(^body, program, ty, tables.extra[base + 1])
     if variant < 0 { return refuse(^body, 115) }
     payload: Int{program.payload_start[variant]}
     if count != Int{program.payload_start[variant + 1]} - payload { return refuse(^body, 116) }
@@ -556,6 +681,13 @@ named_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     ^ty: TYPE_NONE
     variant: named_variant(program, file, names, text, ^ty)
     if variant < 0 { return refuse(^body, 12001) }
+    if body.worker_cache.len() == 1 && !program.resolving && !program.initial_types && program.type_params.len() == 0 {
+        body.worker_cache[0].named_case_cache[text.copy()] = (Int{ty} << 32) | variant
+    }
+    named_case_resolved(^body, ^program, file, names, tables, row, node, ty, variant)
+}
+
+priv named_case_resolved: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, ty: U32, variant: Int) -> Int {
     first: Int{program.payload_start[variant]}
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty {
         if Int{program.payload_start[variant + 1]} != first { return refuse(^body, 116) }
@@ -599,6 +731,10 @@ atomic_type: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] 
 // declaration; the rows keep the order the values are written and worked out
 // in. Answers how many, or -1.
 struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, fields: [foundation.ExprField]) -> Int {
+    struct_fields_range(^body, ^program, file, names, tables, node, ty, fields, 0, fields.len())
+}
+
+struct_fields_range: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, fields: [foundation.ExprField], first_field: Int, field_count: Int) -> Int {
     applied: program.type_kind[Int{ty}] == KIND_APPLY
     base: if applied { program.type_row[Int{ty}] } else { ty }
     if program.type_kind[Int{base}] != KIND_STRUCT && !(applied && program.type_kind[Int{base}] == KIND_OPAQUE) { return refuse(^body, 121) }
@@ -610,23 +746,32 @@ struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     count: Int{program.struct_start[owner + 1]} - first
     // Defaults tied to the generic declaration cannot stand for a
     // substituted value. Require every child for an applied record.
-    if fields.len() > count || (applied && fields.len() != count) { return refuse(^body, 12201) }
+    if field_count > count || (applied && field_count != count) { return refuse(^body, 12201) }
     start: reserve_children(^body, count)
-    if fields.len() < count { loop slot in start..<start + count { body.list[slot] = FIELD_OPEN } }
+    if field_count < count { loop slot in start..<start + count { body.list[slot] = FIELD_OPEN } }
     ^guess: 0
     ^ordered: true
-    loop index in 0..<fields.len() {
-        name: fields[index].name.id
+    loop index in 0..<field_count {
+        name: fields[first_field + index].name.id
         ^at: guess
         if at >= count || program.field_name[first + at] != name {
-            at = 0
-            loop at < count && program.field_name[first + at] != name { at += 1 }
-            if at == count { return refuse(^body, 12202) }
+            ^found_at: -1
+            if !applied && count >= 8 {
+                cached_f: field_row_cached(^body, program, base, name)
+                if cached_f >= first && cached_f < first + count { found_at = cached_f - first }
+            }
+            if found_at >= 0 {
+                at = found_at
+            } else {
+                at = 0
+                loop at < count && program.field_name[first + at] != name { at += 1 }
+                if at == count { return refuse(^body, 12202) }
+            }
         }
         // Up to the first one out of order no field can stand twice.
         if at != index { ordered = false }
         if !ordered {
-            loop before in 0..<index { if fields[before].name.id == name { return refuse(^body, 12203) } }
+            loop before in 0..<index { if fields[first_field + before].name.id == name { return refuse(^body, 12203) } }
         }
         if program.late_field[first + at] { body.extended_literal = true }
         // `T{count: 3}` makes an `Atomic<Int>` of the Int; no other size does.
@@ -637,10 +782,10 @@ struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
         } else { raw }
         if applied && (into == TYPE_NONE || atomic_type(program, into)) { return refuse(^body, 121) }
         atomic: atomic_type(program, into) && program.core_part[Int{program.core_start[Int{program.type_row[Int{into}]}]}] == TYPE_INT
-        if !handed_at(^body, ^program, file, names, tables, fields[index].value.id, if atomic { TYPE_INT } else { into }, start + at) { return -1 }
+        if !handed_at(^body, ^program, file, names, tables, fields[first_field + index].value.id, if atomic { TYPE_INT } else { into }, start + at) { return -1 }
         guess = at + 1
     }
-    if fields.len() < count {
+    if field_count < count {
         loop at in 0..<count {
             if body.list[start + at] != FIELD_OPEN { skip }
             if program.field_default[first + at] == U8{0} { return refuse(^body, 12204) }
@@ -682,7 +827,7 @@ struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
                         node_add(^body, NODE_DEFAULT, program.field_type[first + at], field, U32{0}, node)
                     }
                 } else {
-                    expr_arguments(^body, ^program, file, names, tables, Int{target}, tables.list_call_arg, 0, 0, node, [U32:U32]{}, -1, 0)
+                    expr_arguments_plain(^body, ^program, file, names, tables, Int{target}, tables.list_call_arg, 0, 0, node, -1, 0)
                 }
             } else {
                 if computed { fact(^body, FACT_OPEN, U32{0}, node) }
@@ -725,7 +870,11 @@ single_list_literal: fn(body: ^Body, program: ^Program, file: File, names: names
     // A value already of the head type is the entire list. Preserve its
     // producer so the enclosing use decides whether a place is read or taken.
     if body.node_type[given] == ty { return given }
-    picked: lifted(^body, program, tables, given, elem)
+    ^picked: lifted(^body, program, tables, given, elem)
+    if picked < 0 && trait_impl_known(body, body.node_type[given], elem) {
+        takes(^body, given, 119)
+        picked = node_add(^body, NODE_CONVERT, elem, U32{given}, U32{0}, body.node_expr[given])
+    }
     if picked < 0 { return refuse(^body, 11801) }
     takes(^body, picked, 119)
     start: body.list.len()
@@ -740,11 +889,106 @@ empty_rows: fn(body: ^Body, program: ^Program, ty: U32, node: U32) -> Int {
     node_add(^body, NODE_VALUE, ty, U32{start}, U32{1}, node)
 }
 
+// Fast body-walk type resolution with per-module `.Named(text)` cache and
+// `file_decl_cached` / `member_lookup_cached`. Matches `type_written` identically
+// when `program.resolving == false && !program.initial_types && program.type_params.len() == 0`.
+priv type_written_body: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type) -> U32 {
+    if program.resolving || program.initial_types || program.type_params.len() > 0 {
+        return type_written(^program, file, names, ty)
+    }
+    if ty == {
+        .Int -> TYPE_INT
+        .Float -> TYPE_FLOAT
+        .Bool -> TYPE_BOOL
+        .String -> TYPE_STRING
+        .Char -> TYPE_CHAR
+        .IntN(signed, bits) -> {
+            step: if bits == {
+                8 -> 0
+                16 -> 2
+                32 -> 4
+                64 -> 6
+                else -> { return TYPE_NONE }
+            }
+            TYPE_SIZED + U32{step} + (if signed { U32{1} } else { U32{0} })
+        }
+        .List(element) -> {
+            inner: type_written_body(^body, ^program, file, names, element)
+            type_list(^program, inner)
+        }
+        .Option(wrapped) -> {
+            inner: type_written_body(^body, ^program, file, names, wrapped)
+            type_option(^program, inner)
+        }
+        .Named(text) -> {
+            if body.worker_cache.len() == 1 {
+                if body.worker_cache[0].named_type_cache.get(text) == .Val(cached) { return cached }
+                ^decl: U32{0}
+                ^dotted_alias: false
+                if text.split_once(".") == .Val(halves) {
+                    if names_mod.name_find(names, halves.before) == .Val(base) {
+                        mod_num: file_alias_cached(^body, file, base.id)
+                        if mod_num != U32{0} || file.file_types.get(base.id) != None {
+                            dotted_alias = true
+                            if mod_num != U32{0} {
+                                if names_mod.name_find(names, halves.after) == .Val(member) {
+                                    decl = member_lookup_cached(^body, program, mod_num, member.id)
+                                }
+                            }
+                        }
+                    }
+                }
+                ^text_name_id: U32{0}
+                if !dotted_alias {
+                    if names_mod.name_find(names, text) == .Val(nm) {
+                        text_name_id = nm.id
+                        decl = file_decl_cached(^body, program, file, nm.id)
+                    }
+                }
+                resolved: if decl == U32{0} && text == "Dyn" {
+                    if text_name_id != U32{0} && file_alias_cached(^body, file, text_name_id) != U32{0} { TYPE_NONE } else { TYPE_DYN }
+                } else if decl == U32{0} && text == "Range" {
+                    if text_name_id != U32{0} && file_alias_cached(^body, file, text_name_id) != U32{0} { TYPE_NONE } else { TYPE_RANGE }
+                } else if decl == U32{0} && text == "Ordering" {
+                    if text_name_id != U32{0} && file_alias_cached(^body, file, text_name_id) != U32{0} { TYPE_NONE } else { type_core0(^program, program.heads.ordering) }
+                } else if decl & U32{7} == DECL_TYPE {
+                    decl >> 3
+                } else {
+                    TYPE_NONE
+                }
+                body.worker_cache[0].named_type_cache[text.copy()] = resolved
+                return resolved
+            }
+            type_written(^program, file, names, ty)
+        }
+        .Map(key, _, value) -> {
+            written: type_written_body(^body, ^program, file, names, key)
+            if written != TYPE_INT && written != TYPE_STRING && !type_sized(written) && !(key_type(program, written) && (!program.records_live || map_key(program, program.field_type, written, 8))) { return TYPE_NONE }
+            item: type_written_body(^body, ^program, file, names, value)
+            head: program.heads.map
+            type_core2(^program, head, written, item)
+        }
+        .Apply(_, _) | .Shared(_) | .Tuple(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) -> type_written(^program, file, names, ty)
+        .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
+    }
+}
+
 expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     head: Int{tables.expr_a[row]}
     if head == 0 { return refuse(^body, 30) }
     // `module.Shape.Case{…}` and `Shape.Case{…}` name a case, not a type.
-    ^ty: type_written(^program, file, names, tables.list_type[head - 1])
+    can_cache_named: body.worker_cache.len() == 1 && !program.resolving && !program.initial_types && program.type_params.len() == 0
+    ^ty: type_written_body(^body, ^program, file, names, tables.list_type[head - 1])
+    if ty == TYPE_NONE && can_cache_named {
+        if tables.list_type[head - 1] == .Named(text) {
+            if body.worker_cache[0].named_ext_type_cache.get(text) == .Val(ext_ty) {
+                ty = ext_ty
+                body.extended_literal = true
+            } else if body.worker_cache[0].named_case_cache.get(text) == .Val(packed) {
+                return named_case_resolved(^body, ^program, file, names, tables, row, node, U32{packed >> 32}, Int{packed & 0xffffffff})
+            }
+        }
+    }
     if ty == TYPE_NONE {
         // Resolve sibling-file types, opaque elements of lists/maps/options/sets, and generic elements.
         program.resolving = true
@@ -760,6 +1004,11 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             if (!view_type(program, inner) && (rk == KIND_STRUCT || rk == KIND_APPLY || inner != resolved || mapped || shared_val || type_number(resolved) || resolved == TYPE_FLOAT || (empty && table_type(program, resolved)))) || (inner != resolved && empty) {
                 ty = resolved
                 body.extended_literal = true
+                if can_cache_named && (rk == KIND_STRUCT || rk == KIND_APPLY) && !view_type(program, inner) {
+                    if tables.list_type[head - 1] == .Named(text) {
+                        body.worker_cache[0].named_ext_type_cache[text.copy()] = resolved
+                    }
+                }
             }
         }
     }
@@ -771,6 +1020,7 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             }
             ty = inline_literal_type(program, file, names, text)
             if program.type_kind[Int{ty}] != KIND_STRUCT && program.type_kind[Int{ty}] != KIND_APPLY { return named_case(^body, ^program, file, names, tables, row, node, text) }
+            if can_cache_named { body.worker_cache[0].named_ext_type_cache[text.copy()] = ty }
             body.extended_literal = true
         } else { return refuse(^body, 12003) }
     }

@@ -346,6 +346,10 @@ in_if: fn(f: shared3.Function, opener: Int, at: Int) -> Bool {
     false
 }
 
+priv opt_unique_has_reads: fn(op: shared3.Op2) -> Bool {
+    op != .Nop && op != .Const && op != .ConstText && op != .ConstBigInt && op != .FunctionAddress && op != .DataAddress && op != .StackAddress && op != .Block && op != .Loop && op != .Else && op != .End && op != .Br && op != .Unreachable
+}
+
 // Whether `base` (or any tracked alias of it) may escape before the Loop at
 // `opener`: copied/moved/offset into a multi-def or parameter slot, stored as
 // a value into memory, handed to a non-unique Call/CallIndirect/CallRuntime,
@@ -355,6 +359,7 @@ opt_base_escaped: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Fact
     ^reads: [Int]{}
     loop at in 0..<opener {
         op: f.op[at]
+        if !opt_unique_has_reads(op) { skip }
         shared3.x64_reads_into(f, at, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= count || root[slot] != base { skip }
@@ -410,50 +415,60 @@ opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, k
     low: header /% count
     // The slots holding the buffer pointer loaded from the header, plus any
     // single-def aliases derived from it via Offset, Add, Sub, Copy, or Move.
-    ^buffer: [Int]{}
+    ^in_buffer: [Bool]{}
+    in_buffer.try_reserve(count) !! ()
+    loop _ in 0..<count { in_buffer.push(false) }
+    ^buf_count: 0
     ^reads: [Int]{}
     loop k in 0..<end {
         if f.op[k] == .Load && f.a[k] >= 0 && f.a[k] < count && root[f.a[k]] == base && disp[f.a[k]] + f.b[k] == low + 16 && f.dst[k] >= 0 {
-            if !buffer.contains(f.dst[k]) { buffer.push(f.dst[k]) }
-        }
-    }
-    ^grew: true
-    loop grew {
-        grew = false
-        loop k in 0..<end {
-            dst: f.dst[k]
-            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || buffer.contains(dst) { skip }
-            op: f.op[k]
-            derived: if op == {
-                .Offset | .Copy | .Move -> f.a[k] >= 0 && buffer.contains(f.a[k])
-                .Add | .Sub -> (f.a[k] >= 0 && buffer.contains(f.a[k])) || (f.b[k] >= 0 && buffer.contains(f.b[k]))
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
-            }
-            if derived {
-                buffer.push(dst)
-                grew = true
+            if !in_buffer[f.dst[k]] {
+                in_buffer[f.dst[k]] = true
+                buf_count += 1
             }
         }
     }
-    // Fail closed if a pre-loop buffer pointer escapes into memory, a call,
-    // a pointer-transforming arithmetic/bitwise op, or a multi-def/untracked
-    // slot that could reach the Loop.
-    loop k in 0..<opener {
-        op: f.op[k]
-        shared3.x64_reads_into(f, k, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count || !buffer.contains(slot) { skip }
-            if opt_buffer_reader(m, f, k) { skip }
-            pre_bad: if op == {
-                .Store | .StreamStore -> f.c[k] == slot
-                .Offset | .Add | .Sub | .Copy | .Move -> {
-                    dst: f.dst[k]
-                    dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst)
+    if buf_count > 0 {
+        ^grew: true
+        loop grew {
+            grew = false
+            loop k in 0..<end {
+                dst: f.dst[k]
+                if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || in_buffer[dst] { skip }
+                op: f.op[k]
+                derived: if op == {
+                    .Offset | .Copy | .Move -> f.a[k] >= 0 && f.a[k] < count && in_buffer[f.a[k]]
+                    .Add | .Sub -> (f.a[k] >= 0 && f.a[k] < count && in_buffer[f.a[k]]) || (f.b[k] >= 0 && f.b[k] < count && in_buffer[f.b[k]])
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
                 }
-                .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> false
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
+                if derived {
+                    in_buffer[dst] = true
+                    buf_count += 1
+                    grew = true
+                }
             }
-            if pre_bad { return "the buffer may escape before the Loop" }
+        }
+        // Fail closed if a pre-loop buffer pointer escapes into memory, a call,
+        // a pointer-transforming arithmetic/bitwise op, or a multi-def/untracked
+        // slot that could reach the Loop.
+        loop k in 0..<opener {
+            op: f.op[k]
+            if !opt_unique_has_reads(op) { skip }
+            shared3.x64_reads_into(f, k, ^reads)
+            loop slot in reads {
+                if slot < 0 || slot >= count || !in_buffer[slot] { skip }
+                if opt_buffer_reader(m, f, k) { skip }
+                pre_bad: if op == {
+                    .Store | .StreamStore -> f.c[k] == slot
+                    .Offset | .Add | .Sub | .Copy | .Move -> {
+                        dst: f.dst[k]
+                        dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !in_buffer[dst]
+                    }
+                    .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> false
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
+                }
+                if pre_bad { return "the buffer may escape before the Loop" }
+            }
         }
     }
     ^at: opener + 1
@@ -464,31 +479,33 @@ opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, k
             skip
         }
         op: f.op[at]
-        shared3.x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count { skip }
-            if root[slot] == base {
-                if !opt_header_kept(m, f, facts, keys, root, disp, header, at, slot) {
-                    return "the Loop hands on the list by its {shared3.op_name(op)}"
+        if opt_unique_has_reads(op) {
+            shared3.x64_reads_into(f, at, ^reads)
+            loop slot in reads {
+                if slot < 0 || slot >= count { skip }
+                if root[slot] == base {
+                    if !opt_header_kept(m, f, facts, keys, root, disp, header, at, slot) {
+                        return "the Loop hands on the list by its {shared3.op_name(op)}"
+                    }
+                    skip
                 }
-                skip
-            }
-            if buffer.contains(slot) {
-                if opt_buffer_reader(m, f, at) { skip }
-                if op == {
-                    .CallRuntime -> return "the Loop hands the buffer to a runtime route that may keep it"
-                    .Call | .CallIndirect | .Move | .Copy | .Convert -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
-                    .Store | .StreamStore -> {
-                        if f.c[at] == slot { return "the Loop stores the buffer" }
-                    }
-                    .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {}
-                    .Offset | .Add | .Sub -> {
-                        dst: f.dst[at]
-                        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst) {
-                            return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                if buf_count > 0 && in_buffer[slot] {
+                    if opt_buffer_reader(m, f, at) { skip }
+                    if op == {
+                        .CallRuntime -> return "the Loop hands the buffer to a runtime route that may keep it"
+                        .Call | .CallIndirect | .Move | .Copy | .Convert -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                        .Store | .StreamStore -> {
+                            if f.c[at] == slot { return "the Loop stores the buffer" }
                         }
+                        .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {}
+                        .Offset | .Add | .Sub -> {
+                            dst: f.dst[at]
+                            if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !in_buffer[dst] {
+                                return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                            }
+                        }
+                        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
                     }
-                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
                 }
             }
         }
@@ -524,8 +541,9 @@ opt_header_kept: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts
     }
     if op == .Load && f.a[at] == slot && f.dst[at] >= 0 {
         start: disp[slot] + f.b[at]
-        loaded: m.types[f.slot_type[f.dst[at]]]
-        return start + loaded.size <= low || start >= high || (loaded.kind != .Aggregate && loaded.size <= 8)
+        lrow: f.slot_type[f.dst[at]]
+        lsize: m.types[lrow].size
+        return start + lsize <= low || start >= high || (m.types[lrow].kind != .Aggregate && lsize <= 8)
     }
     if (op == .Store || op == .StreamStore) && f.a[at] == slot && f.c[at] != slot && f.c[at] >= 0 {
         start: disp[slot] + f.b[at]
@@ -556,11 +574,10 @@ opt_header_kept: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts
 // memcmp, which compares its bytes (a List equality, BuildTypes.jet).
 opt_buffer_reader: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
     if f.op[at] != .CallRuntime { return false }
-    readers: [String]{"jet_rt_alloc_value_grow", "jet_rt_alloc_check_list", "jet_rt_mem_move", "jet_rt_block_release", "jet_rt_free", "jet_rt_block_unique", "jet_rt_block_inherit_zero", "jet_string_from_bytes", "jet_string_from_bytes_lossy_into", "memcmp"}
-    loop route in readers {
-        if shared3.calls_route(m, f, at, route) { return true }
-    }
-    false
+    id: f.a[at]
+    if id < 0 || id >= names.name_count(m.names) { return false }
+    route: shared3.name_at(m, id)
+    route == "jet_rt_alloc_value_grow" || route == "jet_rt_alloc_check_list" || route == "jet_rt_mem_move" || route == "jet_rt_block_release" || route == "jet_rt_free" || route == "jet_rt_block_unique" || route == "jet_rt_block_inherit_zero" || route == "jet_string_from_bytes" || route == "jet_string_from_bytes_lossy_into" || route == "memcmp"
 }
 
 // Whether the header Store at `at` of the header word `word` bytes in
@@ -573,21 +590,93 @@ opt_header_store_keeps: fn(m: shared3.Module, f: shared3.Function, facts: shared
     value: f.c[at]
     if value < f.param_count || facts.defs[value] != 1 { return false }
     def: facts.def_at[value]
-    shared3.calls_route(m, f, def, "jet_rt_alloc") || shared3.calls_route(m, f, def, "jet_rt_alloc_value") || shared3.calls_route(m, f, def, "jet_rt_alloc_value_grow")
+    if f.op[def] != .CallRuntime { return false }
+    rid: f.a[def]
+    if rid < 0 || rid >= names.name_count(m.names) { return false }
+    route: shared3.name_at(m, rid)
+    route == "jet_rt_alloc" || route == "jet_rt_alloc_value" || route == "jet_rt_alloc_value_grow"
 }
 
-// The functions of one thread of ir_opt_unique_to_callers, in order, from
-// function `start`, and what its walks found: the functions a
-// FunctionAddress names, per function whether it makes a parameter unique
-// and whether a `#unique<..>` helper can stop (walk 1); its notes, hoisted
-// calls and candidate columns (walk 2); per function whether it calls a
-// candidate, and the candidates a Call rules out (walk 3).
-Part4: struct {
-    functions: [shared3.Function],
-    start: Int,
+priv UniqueKeyTagPart: struct {
+    tags: [U8],
+    any_unique: Bool,
+}
+
+priv unique_key_tag_range: fn(keys: [String], start: Int, end: Int) -> UniqueKeyTagPart {
+    ^tags: [U8]{}
+    tags.try_reserve(end - start) !! ()
+    ^any_unique: false
+    loop i in start..<end {
+        tag: if keys[i].starts_with("#unique<") {
+            any_unique = true
+            U8{1}
+        } else if keys[i] == shared3.STOP_POLL_KEY {
+            U8{2}
+        } else if keys[i] == shared3.STOP_TURN_KEY {
+            U8{3}
+        } else {
+            U8{0}
+        }
+        tags.push(tag)
+    }
+    UniqueKeyTagPart{tags: ^^tags, any_unique: any_unique}
+}
+
+priv unique_key_tag_ranges: fn(keys: [String], bounds: [Int], at: Int) -> [UniqueKeyTagPart] {
+    ^done: [UniqueKeyTagPart]{}
+    last: bounds.len() - 2
+    if at > last { return done }
+    if at == last {
+        done.push(unique_key_tag_range(keys, bounds[at], bounds[at + 1]))
+        return done
+    }
+    ir_opt_unique_key_tag_group: #Task(.Group) {
+        head: #Task unique_key_tag_range(keys, bounds[at], bounds[at + 1])
+        rest: unique_key_tag_ranges(keys, bounds, at + 1)
+        done.try_reserve(last - at + 1) !! ()
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+// Read-only Walk 1 output per worker: addressed targets, functions that
+// make a parameter unique, functions containing any Call, and `#unique<..>`
+// helper stop-safety results.
+priv UniqueScanPart: struct {
     addressed: [Int],
-    unique: [Bool],
+    unique_ids: [Int],
+    has_call_ids: [Int],
+    helper_ids: [Int],
     helper_stops: [Bool],
+}
+
+priv UniquePatched: struct {
+    id: Int,
+    op: [shared3.Op2],
+    dst: [Int],
+    a: [Int],
+    b: [Int],
+    c: [Int],
+    code_line: [Int],
+    has_args: Bool,
+    args: [Int],
+    has_meta: Bool,
+    unsafe_ranges: [Int],
+    borrow_moves: [Int],
+    owned_loads: [Int],
+    transfer_copies: [Int],
+    prefill_copies: [Int],
+    borrow_copies: [Int],
+    retire_stores: [Int],
+    call_move_masks: [Int],
+}
+
+// Dynamic-chunked Walk 2 output: each chunk preserves exact ascending
+// `entry_ids` order for deterministic note and candidate merging.
+priv UniqueEntryChunk: struct {
+    chunk_idx: Int,
+    patched: [UniquePatched],
     notes: [String],
     hoisted: Int,
     callees: [Int],
@@ -597,17 +686,22 @@ Part4: struct {
     helpers: [Int],
     arity: [Int],
     types: [Int],
-    calling: [Bool],
-    bad: [Int],
 }
 
-// The module-wide columns of ir_opt_unique_to_callers, merged after each
-// walk in function order.
-View2: struct {
-    addressed: [Bool],
-    unique: [Bool],
-    helper_stops: [Bool],
-    by_callee: [[Int]],
+// Read-only Walk 3 output per worker: rejected candidate indices and
+// functions calling any candidate.
+priv UniqueJudgePart: struct {
+    bad: [Int],
+    callers: [Int],
+}
+
+// The module-wide columns of ir_opt_unique_to_callers, using a compact
+// 1-byte `is_cand` bitmap + flat CSR instead of a `[[Int]]` per function.
+priv UniqueView: struct {
+    is_cand: [Bool],
+    callee_start: [Int],
+    callee_end: [Int],
+    callee_cands: [Int],
     params: [Int],
     sites: [Int],
     stop_ends: [Int],
@@ -617,34 +711,64 @@ View2: struct {
     ok: [Bool],
 }
 
-// Walk `phase` over `parts`, in part order: the last part on its own
-// thread, the ones before it the same way, and the first on this one.
-walks3: fn(m: shared3.Module, keys: [String], view: View2, parts: ^^[Part4], phase: Int) -> [Part4] {
-    ^rest: ^^parts
-    last: rest.pop() ?? return rest
-    if rest.len() == 0 {
-        rest.push(part3(m, keys, view, ^^last, phase))
-        return rest
-    }
-    ^done: [Part4]{}
-    ir_opt_unique_group: #Task(.Group) {
-        head: #Task part3(m, keys, view, ^^last, phase)
-        done = walks3(m, keys, view, ^^rest, phase)
-        done.push(threads_mod.compiler_threads_joined(head))
-    }
-    done
+priv unique_has_own_meta: fn(f: shared3.Function) -> Bool {
+    f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
+        || f.call_move_masks.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0
+        || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
 }
 
-// One part's walk `phase` over its functions.
-part3: fn(m: shared3.Module, keys: [String], view: View2, part: ^^Part4, phase: Int) -> Part4 {
-    ^walked: ^^part
-    if phase == {
-        1 -> scan3(m, ^walked, keys, view)
-        2 -> entries2(m, keys, ^walked, view)
-        3 -> judge(^walked, view)
-        else -> put3(^walked, view)
+priv unique_remap_indices: fn(indices: [Int], old_to_new: [Int], old_n: Int) -> [Int] {
+    ^remapped: [Int]{}
+    loop idx in indices {
+        if idx >= 0 && idx < old_n && old_to_new[idx] < old_to_new[idx + 1] {
+            remapped.push(old_to_new[idx])
+        }
     }
-    walked
+    remapped
+}
+
+priv unique_install: fn(f: ^shared3.Function, p: ^UniquePatched) {
+    swap(^f.op, ^p.op)
+    swap(^f.dst, ^p.dst)
+    swap(^f.a, ^p.a)
+    swap(^f.b, ^p.b)
+    swap(^f.c, ^p.c)
+    swap(^f.code_line, ^p.code_line)
+    if p.has_args { swap(^f.args, ^p.args) }
+    if p.has_meta {
+        swap(^f.unsafe_ranges, ^p.unsafe_ranges)
+        swap(^f.borrow_moves, ^p.borrow_moves)
+        swap(^f.owned_loads, ^p.owned_loads)
+        swap(^f.transfer_copies, ^p.transfer_copies)
+        swap(^f.prefill_copies, ^p.prefill_copies)
+        swap(^f.borrow_copies, ^p.borrow_copies)
+        swap(^f.retire_stores, ^p.retire_stores)
+        swap(^f.call_move_masks, ^p.call_move_masks)
+    }
+}
+
+priv unique_patched_from_fn: fn(id: Int, tmp: ^shared3.Function, has_args: Bool) -> UniquePatched {
+    has_meta: unique_has_own_meta(tmp)
+    UniquePatched{
+        id: id,
+        op: foundation.compiler_take_rows<shared3.Op2>(^tmp.op),
+        dst: foundation.compiler_take_rows<Int>(^tmp.dst),
+        a: foundation.compiler_take_rows<Int>(^tmp.a),
+        b: foundation.compiler_take_rows<Int>(^tmp.b),
+        c: foundation.compiler_take_rows<Int>(^tmp.c),
+        code_line: foundation.compiler_take_rows<Int>(^tmp.code_line),
+        has_args: has_args,
+        args: if has_args { foundation.compiler_take_rows<Int>(^tmp.args) } else { [Int]{} },
+        has_meta: has_meta,
+        unsafe_ranges: if has_meta { foundation.compiler_take_rows<Int>(^tmp.unsafe_ranges) } else { [Int]{} },
+        borrow_moves: if has_meta { foundation.compiler_take_rows<Int>(^tmp.borrow_moves) } else { [Int]{} },
+        owned_loads: if has_meta { foundation.compiler_take_rows<Int>(^tmp.owned_loads) } else { [Int]{} },
+        transfer_copies: if has_meta { foundation.compiler_take_rows<Int>(^tmp.transfer_copies) } else { [Int]{} },
+        prefill_copies: if has_meta { foundation.compiler_take_rows<Int>(^tmp.prefill_copies) } else { [Int]{} },
+        borrow_copies: if has_meta { foundation.compiler_take_rows<Int>(^tmp.borrow_copies) } else { [Int]{} },
+        retire_stores: if has_meta { foundation.compiler_take_rows<Int>(^tmp.retire_stores) } else { [Int]{} },
+        call_move_masks: if has_meta { foundation.compiler_take_rows<Int>(^tmp.call_move_masks) } else { [Int]{} },
+    }
 }
 
 // Whether `#unique<..>` helper `f` can publish or report a stop: an empty
@@ -666,161 +790,477 @@ helper_stops2: fn(m: shared3.Module, f: shared3.Function) -> Bool {
     false
 }
 
-// Walk 1 over one part: the functions a FunctionAddress names, per function
-// whether it makes a parameter unique anywhere, and whether a `#unique<..>`
-// helper can stop.
-scan3: fn(m: shared3.Module, part: ^Part4, keys: [String], view: View2) {
-    total: view.addressed.len()
-    ^row: 0
-    loop f in part.functions {
-        id: part.start + row
-        ^unique: false
-        loop at in 0..<f.op.len() {
-            callee: f.a[at]
-            if f.op[at] == .FunctionAddress && callee >= 0 && callee < total {
-                part.addressed.push(callee)
-            }
-            if !unique && param3(f, keys, at) >= 0 { unique = true }
-        }
-        part.unique.push(unique)
-        part.helper_stops.push(if id < keys.len() && keys[id].starts_with("#unique<") { helper_stops2(m, f) } else { true })
-        row += 1
-    }
-}
-
-// Walk 2 over one part: each function only direct Calls reach that makes a
-// parameter unique hoists its own unique calls, then lists its candidates
-// with its arity and the parameter's type row.
-entries2: fn(m: shared3.Module, keys: [String], part: ^Part4, view: View2) {
-    loop row in 0..<part.functions.len() {
-        id: part.start + row
-        if view.addressed[id] || !view.unique[id] { skip }
-        part.hoisted += shared3.opt_hoist_unique(m, ^part.functions[row], keys, ^part.notes)
-        first: part.callees.len()
-        opt_entry_uniques(m, part.functions[row], keys, view.helper_stops, id, ^part.callees, ^part.params, ^part.sites, ^part.stop_ends, ^part.helpers)
-        loop k in first..<part.callees.len() {
-            part.arity.push(part.functions[row].param_count)
-            part.types.push(part.functions[row].slot_type[part.params[k]])
-        }
-    }
-}
-
-// Walk 3 over one part: per function whether it calls a candidate, and the
-// candidates a Call rules out (an arity or argument type row that differs).
-judge: fn(part: ^Part4, view: View2) {
-    total: view.addressed.len()
-    loop g in part.functions {
-        ^found: false
-        loop at in 0..<g.op.len() {
-            callee: g.a[at]
-            if g.op[at] != .Call || callee < 0 || callee >= total { skip }
-            loop k in view.by_callee[callee] {
-                found = true
-                if g.c[at] != view.arity[k] {
-                    part.bad.push(k)
-                    skip
+priv unique_scan_one: fn(m: shared3.Module, f: shared3.Function, key_tag: [U8], total: Int, id: Int, u_len: Int, addr_out: ^[Int], uniq_ids: ^[Int], call_ids: ^[Int], h_ids: ^[Int], h_stops: ^[Bool]) {
+    has_params: f.param_count > 0
+    ^has_uniq: false
+    ^has_call: false
+    op_count: f.op.len()
+    loop at in 0..<op_count {
+        op: f.op[at]
+        if op == .Call {
+            has_call = true
+            if !has_uniq && has_params && f.c[at] == 1 && f.dst[at] < 0 {
+                callee: f.a[at]
+                if callee >= 0 && callee < u_len && key_tag[callee] == U8{1} {
+                    slot: f.args[f.b[at]]
+                    if slot >= 0 && slot < f.param_count { has_uniq = true }
                 }
-                arg: g.args[g.b[at] + view.params[k]]
-                if arg < 0 || g.slot_type[arg] != view.types[k] { part.bad.push(k) }
             }
+        } else if op == .FunctionAddress {
+            callee: f.a[at]
+            if callee >= 0 && callee < total { addr_out.push(callee) }
         }
-        part.calling.push(found)
+    }
+    if has_uniq { uniq_ids.push(id) }
+    if has_call { call_ids.push(id) }
+    if id < u_len && key_tag[id] == U8{1} {
+        h_ids.push(id)
+        h_stops.push(helper_stops2(m, f))
     }
 }
 
-// Walk 4 over one part: each accepted candidate's own call (and paired stop
-// check, when present) goes, and each Call of an accepted candidate's callee
-// gets the unique call before it.
-put3: fn(part: ^Part4, view: View2) {
-    loop row in 0..<part.functions.len() {
-        ^killed: false
-        loop k in view.by_callee[part.start + row] {
+priv UNIQUE_SCAN_CHUNK: 64
+priv UNIQUE_ENTRY_CHUNK: 32
+priv UNIQUE_JUDGE_CHUNK: 64
+priv UNIQUE_PUT_CHUNK: 32
+
+priv unique_scan_worker: fn(m: shared3.Module, functions: [shared3.Function], key_tag: [U8], cursor: Atomic<Int>) -> UniqueScanPart {
+    total: functions.len()
+    u_len: key_tag.len()
+    ^addr_out: [Int]{}
+    ^uniq_ids: [Int]{}
+    ^call_ids: [Int]{}
+    ^h_ids: [Int]{}
+    ^h_stops: [Bool]{}
+    loop {
+        start: cursor.add(UNIQUE_SCAN_CHUNK)
+        if start >= total { break }
+        end: if start + UNIQUE_SCAN_CHUNK < total { start + UNIQUE_SCAN_CHUNK } else { total }
+        loop id in start..<end {
+            unique_scan_one(m, functions[id], key_tag, total, id, u_len, ^addr_out, ^uniq_ids, ^call_ids, ^h_ids, ^h_stops)
+        }
+    }
+    UniqueScanPart{addressed: ^^addr_out, unique_ids: ^^uniq_ids, has_call_ids: ^^call_ids, helper_ids: ^^h_ids, helper_stops: ^^h_stops}
+}
+
+priv unique_scan_threads: fn(m: shared3.Module, functions: [shared3.Function], key_tag: [U8], cursor: Atomic<Int>, workers: Int, out: ^[UniqueScanPart]) {
+    if workers <= 1 {
+        out.push(unique_scan_worker(m, functions, key_tag, cursor))
+        return
+    }
+    ir_opt_unique_scan_group: #Task(.Group) {
+        head: #Task unique_scan_worker(m, functions, key_tag, cursor)
+        unique_scan_threads(m, functions, key_tag, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv unique_entry_worker: fn(m: shared3.Module, functions: [shared3.Function], keys: [String], key_tag: [U8], helper_stops: [Bool], entry_ids: [Int], cursor: Atomic<Int>) -> [UniqueEntryChunk] {
+    ^chunks: [UniqueEntryChunk]{}
+    en: entry_ids.len()
+    num_chunks: (en + UNIQUE_ENTRY_CHUNK - 1) /% UNIQUE_ENTRY_CHUNK
+    ^facts: shared3.empty_facts()
+    ^w_written: [Int]{}
+    ^w_open: [Int]{}
+    ^w_loops: [Int]{}
+    loop {
+        c: cursor.add(1)
+        if c >= num_chunks { break }
+        start: c * UNIQUE_ENTRY_CHUNK
+        end: if start + UNIQUE_ENTRY_CHUNK < en { start + UNIQUE_ENTRY_CHUNK } else { en }
+        ^patched: [UniquePatched]{}
+        ^out_notes: [String]{}
+        ^hoisted: 0
+        ^callees: [Int]{}
+        ^params: [Int]{}
+        ^sites: [Int]{}
+        ^stop_ends: [Int]{}
+        ^helpers: [Int]{}
+        ^arity: [Int]{}
+        ^types: [Int]{}
+        loop pos in start..<end {
+            id: entry_ids[pos]
+            ^moved: 0
+            ^code_out: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+            if unique_waits_tagged_scratch(functions[id], key_tag, ^w_written, ^w_open, ^w_loops) {
+                moved = shared3.opt_hoist_unique_plan(m, functions[id], keys, key_tag, ^facts, ^out_notes, ^code_out)
+            }
+            if moved > 0 {
+                hoisted += moved
+                ^tmp: functions[id].copy()
+                tmp.op = ^^code_out.op
+                tmp.dst = ^^code_out.dst
+                tmp.a = ^^code_out.a
+                tmp.b = ^^code_out.b
+                tmp.c = ^^code_out.c
+                tmp.code_line = ^^code_out.line
+                shared3.compact(^tmp)
+                first: callees.len()
+                opt_entry_uniques_tagged(m, tmp, key_tag, helper_stops, id, ^callees, ^params, ^sites, ^stop_ends, ^helpers)
+                loop k in first..<callees.len() {
+                    arity.push(tmp.param_count)
+                    types.push(tmp.slot_type[params[k]])
+                }
+                patched.push(unique_patched_from_fn(id, ^tmp, false))
+            } else {
+                first: callees.len()
+                opt_entry_uniques_tagged(m, functions[id], key_tag, helper_stops, id, ^callees, ^params, ^sites, ^stop_ends, ^helpers)
+                loop k in first..<callees.len() {
+                    arity.push(functions[id].param_count)
+                    types.push(functions[id].slot_type[params[k]])
+                }
+            }
+        }
+        chunks.push(UniqueEntryChunk{chunk_idx: c, patched: ^^patched, notes: ^^out_notes, hoisted: hoisted, callees: ^^callees, params: ^^params, sites: ^^sites, stop_ends: ^^stop_ends, helpers: ^^helpers, arity: ^^arity, types: ^^types})
+    }
+    chunks
+}
+
+priv unique_entry_threads: fn(m: shared3.Module, functions: [shared3.Function], keys: [String], key_tag: [U8], helper_stops: [Bool], entry_ids: [Int], cursor: Atomic<Int>, workers: Int, out: ^[[UniqueEntryChunk]]) {
+    if workers <= 1 {
+        out.push(unique_entry_worker(m, functions, keys, key_tag, helper_stops, entry_ids, cursor))
+        return
+    }
+    ir_opt_unique_entry_group: #Task(.Group) {
+        head: #Task unique_entry_worker(m, functions, keys, key_tag, helper_stops, entry_ids, cursor)
+        unique_entry_threads(m, functions, keys, key_tag, helper_stops, entry_ids, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv unique_judge_one: fn(g: shared3.Function, view: UniqueView, total: Int, id: Int, bad: ^[Int], callers: ^[Int]) {
+    ^found: false
+    op_count: g.op.len()
+    loop at in 0..<op_count {
+        if g.op[at] != .Call { skip }
+        callee: g.a[at]
+        if callee < 0 || callee >= total || !view.is_cand[callee] { skip }
+        loop pos in view.callee_start[callee]..<view.callee_end[callee] {
+            k: view.callee_cands[pos]
+            found = true
+            if g.c[at] != view.arity[k] {
+                bad.push(k)
+                skip
+            }
+            arg: g.args[g.b[at] + view.params[k]]
+            if arg < 0 || g.slot_type[arg] != view.types[k] { bad.push(k) }
+        }
+    }
+    if found { callers.push(id) }
+}
+
+priv unique_judge_worker: fn(functions: [shared3.Function], view: UniqueView, call_ids: [Int], cursor: Atomic<Int>) -> UniqueJudgePart {
+    total: functions.len()
+    cn: call_ids.len()
+    ^bad: [Int]{}
+    ^callers: [Int]{}
+    loop {
+        start: cursor.add(UNIQUE_JUDGE_CHUNK)
+        if start >= cn { break }
+        end: if start + UNIQUE_JUDGE_CHUNK < cn { start + UNIQUE_JUDGE_CHUNK } else { cn }
+        loop pos in start..<end {
+            id: call_ids[pos]
+            unique_judge_one(functions[id], view, total, id, ^bad, ^callers)
+        }
+    }
+    UniqueJudgePart{bad: ^^bad, callers: ^^callers}
+}
+
+priv unique_judge_threads: fn(functions: [shared3.Function], view: UniqueView, call_ids: [Int], cursor: Atomic<Int>, workers: Int, out: ^[UniqueJudgePart]) {
+    if workers <= 1 {
+        out.push(unique_judge_worker(functions, view, call_ids, cursor))
+        return
+    }
+    ir_opt_unique_judge_group: #Task(.Group) {
+        head: #Task unique_judge_worker(functions, view, call_ids, cursor)
+        unique_judge_threads(functions, view, call_ids, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv unique_put_one: fn(f: ^shared3.Function, id: Int, calling: Bool, view: UniqueView) {
+    ^killed: false
+    if view.is_cand[id] {
+        loop pos in view.callee_start[id]..<view.callee_end[id] {
+            k: view.callee_cands[pos]
             if !view.ok[k] { skip }
-            shared3.kill2(^part.functions[row], view.sites[k])
+            shared3.kill2(^f, view.sites[k])
             stop_end: view.stop_ends[k]
             if stop_end >= 0 {
                 loop j in (view.sites[k] + 1)..<(stop_end + 1) {
-                    shared3.kill2(^part.functions[row], j)
+                    shared3.kill2(^f, j)
                 }
             }
             killed = true
         }
-        put: part.calling[row] && opt_put_uniques(^part.functions[row], view.by_callee, view.params, view.helpers, view.ok)
-        if put || killed { shared3.compact(^part.functions[row]) }
+    }
+    put: calling && opt_put_uniques(^f, view)
+    if put || killed { shared3.compact(^f) }
+}
+
+priv unique_is_killed_site: fn(at: Int, kill_starts: [Int], kill_ends: [Int]) -> Bool {
+    loop i in 0..<kill_starts.len() {
+        if at >= kill_starts[i] && at <= kill_ends[i] { return true }
+    }
+    false
+}
+
+priv unique_put_one_readonly: fn(f: shared3.Function, id: Int, calling: Bool, view: UniqueView, out: ^[UniquePatched], kill_starts: ^[Int], kill_ends: ^[Int], old_to_new: ^[Int], open: ^[I64]) {
+    kill_starts.clear()
+    kill_ends.clear()
+    if view.is_cand[id] {
+        loop pos in view.callee_start[id]..<view.callee_end[id] {
+            k: view.callee_cands[pos]
+            if !view.ok[k] { skip }
+            s: view.sites[k]
+            e: if view.stop_ends[k] >= 0 { view.stop_ends[k] } else { s }
+            kill_starts.push(s)
+            kill_ends.push(e)
+        }
+    }
+    has_kill: !kill_starts.is_empty()
+    old_n: f.op.len()
+    count: view.is_cand.len()
+    ^has_put: false
+    if calling {
+        loop at in 0..<old_n {
+            if f.op[at] != .Call { skip }
+            if has_kill && unique_is_killed_site(at, kill_starts, kill_ends) { skip }
+            callee: f.a[at]
+            if callee < 0 || callee >= count || !view.is_cand[callee] { skip }
+            loop pos in view.callee_start[callee]..<view.callee_end[callee] {
+                if view.ok[view.callee_cands[pos]] {
+                    has_put = true
+                    break
+                }
+            }
+            if has_put { break }
+        }
+    }
+    if !has_kill && !has_put { return }
+    has_meta: unique_has_own_meta(f)
+    if has_put && has_meta {
+        ^tmp: f.copy()
+        unique_put_one(^tmp, id, calling, view)
+        out.push(unique_patched_from_fn(id, ^tmp, true))
+        return
+    }
+    cap: old_n + (if has_put { 8 } else { 0 })
+    ^op_out: [shared3.Op2]{}
+    ^dst_out: [Int]{}
+    ^a_out: [Int]{}
+    ^b_out: [Int]{}
+    ^c_out: [Int]{}
+    ^line_out: [Int]{}
+    op_out.try_reserve(cap) !! ()
+    dst_out.try_reserve(cap) !! ()
+    a_out.try_reserve(cap) !! ()
+    b_out.try_reserve(cap) !! ()
+    c_out.try_reserve(cap) !! ()
+    line_out.try_reserve(cap) !! ()
+    ^args_out: if has_put { f.args.copy() } else { [Int]{} }
+    old_to_new.clear()
+    open.clear()
+    if has_meta { old_to_new.try_reserve(old_n + 1) !! () }
+    loop at in 0..<old_n {
+        if has_meta { old_to_new.push(op_out.len()) }
+        op: f.op[at]
+        if op == .Nop || (has_kill && unique_is_killed_site(at, kill_starts, kill_ends)) { skip }
+        if has_put && op == .Call {
+            callee: f.a[at]
+            if callee >= 0 && callee < count && view.is_cand[callee] {
+                loop pos in view.callee_start[callee]..<view.callee_end[callee] {
+                    k: view.callee_cands[pos]
+                    if !view.ok[k] { skip }
+                    arg: f.args[f.b[at] + view.params[k]]
+                    arg_start: args_out.len()
+                    args_out.push(arg)
+                    op_out.push(.Call)
+                    dst_out.push(-1)
+                    a_out.push(view.helpers[k])
+                    b_out.push(arg_start)
+                    c_out.push(1)
+                    line_out.push(f.code_line[at])
+                }
+            }
+        }
+        to: op_out.len()
+        op_out.push(op.copy())
+        dst_out.push(f.dst[at])
+        a_out.push(f.a[at])
+        b_out.push(f.b[at])
+        c_out.push(f.c[at])
+        line_out.push(f.code_line[at])
+        if op == {
+            .Block | .Loop -> open.push(I64{to})
+            .If -> {
+                b_out[to] = -1
+                open.push(I64{to})
+            }
+            .Else -> { b_out[Int{open[open.len() - 1]}] = to }
+            .End -> {
+                opener: Int{shared3.construct_closed(^open)}
+                a_out[to] = opener
+                if op_out[opener] == .If {
+                    c_out[opener] = to
+                    if b_out[opener] >= 0 { a_out[b_out[opener]] = to }
+                } else {
+                    a_out[opener] = to
+                }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+        }
+    }
+    ^unsafe_ranges: [Int]{}
+    ^borrow_moves: [Int]{}
+    ^owned_loads: [Int]{}
+    ^transfer_copies: [Int]{}
+    ^prefill_copies: [Int]{}
+    ^borrow_copies: [Int]{}
+    ^retire_stores: [Int]{}
+    ^call_move_masks: [Int]{}
+    if has_meta {
+        kept: op_out.len()
+        old_to_new.push(kept)
+        if f.unsafe_ranges.len() > 0 {
+            ^i: 0
+            loop i + 1 < f.unsafe_ranges.len() {
+                s: f.unsafe_ranges[i]
+                e: f.unsafe_ranges[i + 1]
+                ns: if s <= 0 { 0 } else if s >= old_n { kept } else { old_to_new[s] }
+                ne: if e <= 0 { 0 } else if e >= old_n { kept } else { old_to_new[e] }
+                if ns < ne {
+                    unsafe_ranges.push(ns)
+                    unsafe_ranges.push(ne)
+                }
+                i += 2
+            }
+        }
+        if f.borrow_moves.len() > 0 { borrow_moves = unique_remap_indices(f.borrow_moves, old_to_new, old_n) }
+        if f.owned_loads.len() > 0 { owned_loads = unique_remap_indices(f.owned_loads, old_to_new, old_n) }
+        if f.transfer_copies.len() > 0 { transfer_copies = unique_remap_indices(f.transfer_copies, old_to_new, old_n) }
+        if f.prefill_copies.len() > 0 { prefill_copies = unique_remap_indices(f.prefill_copies, old_to_new, old_n) }
+        if f.borrow_copies.len() > 0 { borrow_copies = unique_remap_indices(f.borrow_copies, old_to_new, old_n) }
+        if f.retire_stores.len() > 0 { retire_stores = unique_remap_indices(f.retire_stores, old_to_new, old_n) }
+        if f.call_move_masks.len() > 0 {
+            ^i: 0
+            loop i + 1 < f.call_move_masks.len() {
+                idx: f.call_move_masks[i]
+                mask: f.call_move_masks[i + 1]
+                if idx >= 0 && idx < old_n && old_to_new[idx] < old_to_new[idx + 1] {
+                    call_move_masks.push(old_to_new[idx])
+                    call_move_masks.push(mask)
+                }
+                i += 2
+            }
+        }
+    }
+    out.push(UniquePatched{
+        id: id,
+        op: ^^op_out,
+        dst: ^^dst_out,
+        a: ^^a_out,
+        b: ^^b_out,
+        c: ^^c_out,
+        code_line: ^^line_out,
+        has_args: has_put,
+        args: ^^args_out,
+        has_meta: has_meta,
+        unsafe_ranges: ^^unsafe_ranges,
+        borrow_moves: ^^borrow_moves,
+        owned_loads: ^^owned_loads,
+        transfer_copies: ^^transfer_copies,
+        prefill_copies: ^^prefill_copies,
+        borrow_copies: ^^borrow_copies,
+        retire_stores: ^^retire_stores,
+        call_move_masks: ^^call_move_masks,
+    })
+}
+
+priv unique_put_worker: fn(functions: [shared3.Function], dirty_ids: [Int], is_caller: [Bool], view: UniqueView, cursor: Atomic<Int>) -> [UniquePatched] {
+    ^out: [UniquePatched]{}
+    ^kill_starts: [Int]{}
+    ^kill_ends: [Int]{}
+    ^old_to_new: [Int]{}
+    ^open: [I64]{}
+    dn: dirty_ids.len()
+    loop {
+        start: cursor.add(UNIQUE_PUT_CHUNK)
+        if start >= dn { break }
+        end: if start + UNIQUE_PUT_CHUNK < dn { start + UNIQUE_PUT_CHUNK } else { dn }
+        loop pos in start..<end {
+            id: dirty_ids[pos]
+            unique_put_one_readonly(functions[id], id, is_caller[id], view, ^out, ^kill_starts, ^kill_ends, ^old_to_new, ^open)
+        }
+    }
+    out
+}
+
+priv unique_put_threads: fn(functions: [shared3.Function], dirty_ids: [Int], is_caller: [Bool], view: UniqueView, cursor: Atomic<Int>, workers: Int, out: ^[[UniquePatched]]) {
+    if workers <= 1 {
+        out.push(unique_put_worker(functions, dirty_ids, is_caller, view, cursor))
+        return
+    }
+    ir_opt_unique_put_group: #Task(.Group) {
+        head: #Task unique_put_worker(functions, dirty_ids, is_caller, view, cursor)
+        unique_put_threads(functions, dirty_ids, is_caller, view, cursor, workers - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
-// Merges walk 1: the functions a FunctionAddress names, per function whether
-// it makes a parameter unique, and which `#unique<..>` helpers can stop.
-scanned2: fn(parts: ^[Part4], view: ^View2) {
-    loop at in 0..<parts.len() {
-        loop target in parts[at].addressed { view.addressed[target] = true }
-        foundation.compiler_transfer_rows<Bool>(^view.unique, ^parts[at].unique)
-        foundation.compiler_transfer_rows<Bool>(^view.helper_stops, ^parts[at].helper_stops)
+priv unique_release_puts: fn(parts: ^^[[UniquePatched]]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head_part: rows.pop() ?? return
+    ir_opt_unique_release_puts: #Task(.Group) {
+        head: #Task ^^head_part { head_part.len() }
+        unique_release_puts(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
     }
 }
 
-// Merges walk 2 in function order: the notes go to `notes`, the candidate
-// columns to the view, with each function's candidates (`by_callee`).
-// Returns the calls ir_opt_hoist_unique moved.
-candidates2: fn(parts: ^[Part4], view: ^View2, notes: ^[String]) -> Int {
-    loop _ in 0..<view.addressed.len() { view.by_callee.push([Int]{}) }
-    ^hoisted: 0
-    loop at in 0..<parts.len() { hoisted += take3(^view, ^parts[at], ^notes) }
-    hoisted
-}
-
-// Moves one part's walk 2 results onto the view and `notes`; returns its
-// hoisted calls.
-take3: fn(view: ^View2, part: ^Part4, notes: ^[String]) -> Int {
-    foundation.compiler_transfer_rows<String>(^notes, ^part.notes)
-    loop callee in part.callees {
-        view.by_callee[callee].push(view.ok.len())
-        view.ok.push(true)
+priv unique_release_entries: fn(parts: ^^[[UniqueEntryChunk]]) {
+    ^rows: ^^parts
+    if rows.len() <= 1 { return }
+    head_part: rows.pop() ?? return
+    ir_opt_unique_release_entries: #Task(.Group) {
+        head: #Task ^^head_part { head_part.len() }
+        unique_release_entries(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
     }
-    foundation.compiler_transfer_rows<Int>(^view.params, ^part.params)
-    foundation.compiler_transfer_rows<Int>(^view.sites, ^part.sites)
-    foundation.compiler_transfer_rows<Int>(^view.stop_ends, ^part.stop_ends)
-    foundation.compiler_transfer_rows<Int>(^view.helpers, ^part.helpers)
-    foundation.compiler_transfer_rows<Int>(^view.arity, ^part.arity)
-    foundation.compiler_transfer_rows<Int>(^view.types, ^part.types)
-    part.hoisted
-}
-
-// Merges walk 3: a candidate any Call of its callee rules out is not taken.
-judged: fn(parts: [Part4], view: ^View2) {
-    loop part in parts {
-        loop k in part.bad { view.ok[k] = false }
-    }
-}
-
-// The parameter instruction `at` makes unique by a `#unique<..>` call, else -1.
-param3: fn(f: shared3.Function, keys: [String], at: Int) -> Int {
-    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 { return -1 }
-    callee: f.a[at]
-    if callee < 0 || callee >= keys.len() || !keys[callee].starts_with("#unique<") { return -1 }
-    slot: f.args[f.b[at]]
-    if slot < 0 || slot >= f.param_count { return -1 }
-    slot
 }
 
 // The `#unique<..>` calls on parameters that function `id` (`f`) makes
-// first (ir_opt_unique_to_callers), appended to the candidate columns. A
-// parameter any instruction writes is never one, and a `#unique<..>` helper
-// that can stop stays paired with its stop check in the callee.
-opt_entry_uniques: fn(m: shared3.Module, f: shared3.Function, keys: [String], helper_stops: [Bool], id: Int, callees: ^[Int], params: ^[Int], sites: ^[Int], stop_ends: ^[Int], helpers: ^[Int]) {
+// first (ir_opt_unique_to_callers), using dense `key_tag` (1=#unique, 2=poll,
+// 3=turn) instead of String comparisons.
+priv opt_entry_uniques_tagged: fn(m: shared3.Module, f: shared3.Function, key_tag: [U8], helper_stops: [Bool], id: Int, callees: ^[Int], params: ^[Int], sites: ^[Int], stop_ends: ^[Int], helpers: ^[Int]) {
     ^taken: [Int]{}
     ^at: 0
-    loop at < f.op.len() {
+    op_n: f.op.len()
+    kt_len: key_tag.len()
+    loop at < op_n {
         if f.op[at] == .Block {
             at += 1
             skip
         }
-        param: param3(f, keys, at)
+        ^param: -1
+        if f.op[at] == .Call && f.c[at] == 1 && f.dst[at] < 0 {
+            callee: f.a[at]
+            if callee >= 0 && callee < kt_len && key_tag[callee] == U8{1} {
+                slot: f.args[f.b[at]]
+                if slot >= 0 && slot < f.param_count { param = slot }
+            }
+        }
         if param >= 0 {
             helper: f.a[at]
-            has_poll: shared3.poll2(f, keys, at + 1)
-            has_turn: !has_poll && shared3.point2(f, keys, at + 1)
+            ^has_poll: false
+            ^has_turn: false
+            if at + 2 < op_n && f.op[at + 1] == .Call && f.c[at + 1] == 0 && f.dst[at + 1] >= 0 && f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1] && f.b[at + 2] < 0 {
+                pc: f.a[at + 1]
+                if pc >= 0 && pc < kt_len {
+                    if key_tag[pc] == U8{2} { has_poll = true } else if key_tag[pc] == U8{3} { has_turn = true }
+                }
+            }
             if has_turn { break }
             can_stop: helper < 0 || helper >= helper_stops.len() || helper_stops[helper]
             if can_stop && (m.stop_points || has_poll) { break }
@@ -849,29 +1289,43 @@ opt_param_written: fn(f: shared3.Function, param: Int) -> Bool {
 }
 
 // Puts the `#unique<..>` call of each accepted candidate (`ok`) before each
-// Call of its callee in `f`, on that Call's argument; `by_callee` holds each
-// function's candidates. Returns whether any went in.
-opt_put_uniques: fn(f: ^shared3.Function, by_callee: [[Int]], params: [Int], helpers: [Int], ok: [Bool]) -> Bool {
-    count: by_callee.len()
+// Call of its callee in `f`, on that Call's argument. Returns whether any went in.
+priv opt_put_uniques: fn(f: ^shared3.Function, view: UniqueView) -> Bool {
+    count: view.is_cand.len()
     ^found: false
     loop at in 0..<f.op.len() {
+        if f.op[at] != .Call { skip }
         callee: f.a[at]
-        if f.op[at] != .Call || callee < 0 || callee >= count { skip }
-        loop k in by_callee[callee] {
-            if ok[k] { found = true }
+        if callee < 0 || callee >= count || !view.is_cand[callee] { skip }
+        loop pos in view.callee_start[callee]..<view.callee_end[callee] {
+            if view.ok[view.callee_cands[pos]] {
+                found = true
+                break
+            }
         }
         if found { break }
     }
     if !found { return false }
     ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    cap: f.op.len() + 8
+    code.op.try_reserve(cap) !! ()
+    code.dst.try_reserve(cap) !! ()
+    code.a.try_reserve(cap) !! ()
+    code.b.try_reserve(cap) !! ()
+    code.c.try_reserve(cap) !! ()
+    code.line.try_reserve(cap) !! ()
     loop at in 0..<f.op.len() {
-        callee: f.a[at]
-        if f.op[at] == .Call && callee >= 0 && callee < count {
-            loop k in by_callee[callee] {
-                if !ok[k] { skip }
-                arg: f.args[f.b[at] + params[k]]
-                start: shared3.args2(^f, [Int]{arg})
-                shared3.opt_code_put(^code, shared3.Op2.Call, -1, helpers[k], start, 1, f.code_line[at])
+        if f.op[at] == .Call {
+            callee: f.a[at]
+            if callee >= 0 && callee < count && view.is_cand[callee] {
+                loop pos in view.callee_start[callee]..<view.callee_end[callee] {
+                    k: view.callee_cands[pos]
+                    if !view.ok[k] { skip }
+                    arg: f.args[f.b[at] + view.params[k]]
+                    start: f.args.len()
+                    f.args.push(arg)
+                    shared3.opt_code_put(^code, shared3.Op2.Call, -1, view.helpers[k], start, 1, f.code_line[at])
+                }
             }
         }
         shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
@@ -1753,17 +2207,32 @@ preloop_buffer_and_copybytes_test: fn(mode: Int) -> Int {
     assert_eq(preloop_buffer_and_copybytes_test(10), 0)
 }
 
-shared3: module {
-// Whether a Loop makes a header unique whose address is there before the
-// Loop: without one nothing is hoisted, and nothing declined.
-unique_waits: fn(f: Function, keys: [String]) -> Bool {
-    if !f.op.contains(Op2.Loop) { return false }
-    // Per slot the last write so far (-1: a parameter's, at entry).
-    ^written: [Int]{}
-    loop slot in 0..<f.slot_type.len() { written.push(if slot < f.param_count { -1 } else { f.op.len() }) }
-    ^open: [Int]{}
-    ^loops: [Int]{}
-    loop at in 0..<f.op.len() {
+priv unique_waits_tagged_scratch: fn(f: shared3.Function, key_tag: [U8], written: ^[Int], open: ^[Int], loops: ^[Int]) -> Bool {
+    op_n: f.op.len()
+    klen: key_tag.len()
+    ^has_loop: false
+    ^has_unique: false
+    loop at in 0..<op_n {
+        op: f.op[at]
+        if op == .Loop {
+            has_loop = true
+        } else if op == .Call && f.c[at] >= 1 && f.a[at] >= 0 && f.a[at] < klen && key_tag[f.a[at]] == U8{1} {
+            has_unique = true
+        }
+        if has_loop && has_unique { break }
+    }
+    if !has_loop || !has_unique { return false }
+    slots: f.slot_type.len()
+    if written.len() < slots {
+        written.try_reserve(slots - written.len()) !! ()
+        loop written.len() < slots { written.push(0) }
+    }
+    p_end: if f.param_count < slots { f.param_count } else { slots }
+    loop slot in 0..<p_end { written[slot] = -1 }
+    loop slot in p_end..<slots { written[slot] = op_n }
+    open.clear()
+    loops.clear()
+    loop at in 0..<op_n {
         op: f.op[at]
         if op == .Block || op == .If { open.push(-1) } else if op == .Loop {
             open.push(at)
@@ -1771,7 +2240,63 @@ unique_waits: fn(f: Function, keys: [String]) -> Bool {
         } else if op == .End {
             closed: open.pop() ?? -1
             if closed >= 0 { ^_: loops.pop() }
-        } else if op == .Call && loops.len() > 0 && f.c[at] >= 1 && f.a[at] >= 0 && f.a[at] < keys.len() && keys[f.a[at]].starts_with("#unique<") {
+        } else if op == .Call && loops.len() > 0 && f.c[at] >= 1 && f.a[at] >= 0 && f.a[at] < klen && key_tag[f.a[at]] == U8{1} {
+            ^ready: written[f.args[f.b[at]]]
+            if ready >= 0 && ready < at && f.op[ready] == .Offset { ready = written[f.a[ready]] }
+            if ready < loops[loops.len() - 1] { return true }
+        }
+        dst: f.dst[at]
+        if dst >= 0 { written[dst] = at }
+    }
+    false
+}
+
+priv unique_waits_tagged: fn(f: shared3.Function, key_tag: [U8]) -> Bool {
+    ^written: [Int]{}
+    ^open: [Int]{}
+    ^loops: [Int]{}
+    unique_waits_tagged_scratch(f, key_tag, ^written, ^open, ^loops)
+}
+
+shared3: module {
+opt_hoist_unique_tagged: fn(m: Module, f: ^Function, keys: [String], key_tag: [U8], notes: ^[String]) -> Int {
+    if !unique_waits_tagged(f, key_tag) { return 0 }
+    opt_hoist_unique_body(m, ^f, keys, key_tag, ^notes)
+}
+
+// Whether a Loop makes a header unique whose address is there before the
+// Loop: without one nothing is hoisted, and nothing declined.
+unique_waits: fn(f: Function, keys: [String]) -> Bool {
+    op_n: f.op.len()
+    klen: keys.len()
+    ^has_loop: false
+    ^has_unique: false
+    loop at in 0..<op_n {
+        op: f.op[at]
+        if op == .Loop {
+            has_loop = true
+        } else if op == .Call && f.c[at] >= 1 && f.a[at] >= 0 && f.a[at] < klen && keys[f.a[at]].starts_with("#unique<") {
+            has_unique = true
+        }
+        if has_loop && has_unique { break }
+    }
+    if !has_loop || !has_unique { return false }
+    // Per slot the last write so far (-1: a parameter's, at entry).
+    slots: f.slot_type.len()
+    ^written: [Int]{}
+    written.try_reserve(slots) !! ()
+    loop slot in 0..<slots { written.push(if slot < f.param_count { -1 } else { op_n }) }
+    ^open: [Int]{}
+    ^loops: [Int]{}
+    loop at in 0..<op_n {
+        op: f.op[at]
+        if op == .Block || op == .If { open.push(-1) } else if op == .Loop {
+            open.push(at)
+            loops.push(at)
+        } else if op == .End {
+            closed: open.pop() ?? -1
+            if closed >= 0 { ^_: loops.pop() }
+        } else if op == .Call && loops.len() > 0 && f.c[at] >= 1 && f.a[at] >= 0 && f.a[at] < klen && keys[f.a[at]].starts_with("#unique<") {
             ^ready: written[f.args[f.b[at]]]
             if ready >= 0 && ready < at && f.op[ready] == .Offset { ready = written[f.a[ready]] }
             if ready < loops[loops.len() - 1] { return true }
@@ -1784,13 +2309,41 @@ unique_waits: fn(f: Function, keys: [String]) -> Bool {
 
 opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) -> Int {
     if !unique_waits(f, keys) { return 0 }
+    opt_hoist_unique_body(m, ^f, keys, [U8]{}, ^notes)
+}
+
+priv opt_hoist_unique_body: fn(m: Module, f: ^Function, keys: [String], key_tag: [U8], notes: ^[String]) -> Int {
+    ^facts: empty_facts()
+    ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    moved: opt_hoist_unique_plan(m, f, keys, key_tag, ^facts, ^notes, ^code)
+    if moved == 0 { return 0 }
+    f.op = ^^code.op
+    f.dst = ^^code.dst
+    f.a = ^^code.a
+    f.b = ^^code.b
+    f.c = ^^code.c
+    f.code_line = ^^code.line
+    compact(^f)
+    moved
+}
+
+opt_hoist_unique_plan: fn(m: Module, f: Function, keys: [String], key_tag: [U8], facts: ^Facts, notes: ^[String], code: ^OptCode) -> Int {
     count: f.slot_type.len()
-    facts: facts3(f)
+    op_n: f.op.len()
+    use_tag: !key_tag.is_empty()
+    kt_len: key_tag.len()
+    bound_polls: !use_tag && m.function_rows.len() > 0
+    poll_id: if bound_polls { keyed_function(m, STOP_POLL_KEY) ?? -1 } else { -1 }
+    turn_id: if bound_polls { keyed_function(m, STOP_TURN_KEY) ?? -1 } else { -1 }
+    facts_refill(f, ^facts)
     // The header or struct base each slot points into (-1: none), and how
     // many bytes past that base (`disp`).
     ^root: [Int]{}
     ^disp: [Int]{}
     ^has_offset: [Bool]{}
+    root.try_reserve(count) !! ()
+    disp.try_reserve(count) !! ()
+    has_offset.try_reserve(count) !! ()
     loop slot in 0..<count {
         root.push(if slot < f.param_count && facts.defs[slot] == 1 { slot } else { -1 })
         disp.push(0)
@@ -1799,7 +2352,7 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
     ^grew: true
     loop grew {
         grew = false
-        loop at in 0..<f.op.len() {
+        loop at in 0..<op_n {
             dst: f.dst[at]
             if dst < f.param_count || dst >= count || facts.defs[dst] != 1 || root[dst] >= 0 { skip }
             op: f.op[at]
@@ -1832,9 +2385,12 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
     ^inner: [Int]{}
     ^outer: [Int]{}
     ^ends: [Int]{}
+    inner.try_reserve(op_n) !! ()
+    outer.try_reserve(op_n) !! ()
+    ends.try_reserve(op_n) !! ()
     ^open: [Int]{}
     ^loops: [Int]{}
-    loop at in 0..<f.op.len() {
+    loop at in 0..<op_n {
         op: f.op[at]
         outer.push(-1)
         ends.push(-1)
@@ -1862,28 +2418,57 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
     ^lift: [Int]{}
     ^stop_ends: [Int]{}
     ^lifted: [Bool]{}
-    loop _ in 0..<f.op.len() {
+    target.try_reserve(op_n) !! ()
+    lift.try_reserve(op_n) !! ()
+    stop_ends.try_reserve(op_n) !! ()
+    lifted.try_reserve(op_n) !! ()
+    loop _ in 0..<op_n {
         target.push(-1)
         lift.push(-1)
         stop_ends.push(-1)
         lifted.push(false)
     }
+    ^hoisted_sites: [Int]{}
     ^moved: 0
     ^rows: [String]{}
     ^at: 0
-    loop at < f.op.len() {
-        if point2(f, keys, at) {
+    loop at < op_n {
+        if f.op[at] != .Call {
+            at += 1
+            skip
+        }
+        is_pt: if {
+            use_tag -> at + 1 < op_n && f.c[at] == 0 && f.dst[at] >= 0 && f.a[at] >= 0 && f.a[at] < kt_len && (key_tag[f.a[at]] == U8{2} || key_tag[f.a[at]] == U8{3}) && f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0
+            bound_polls -> any_poll(f, poll_id, turn_id, at)
+            else -> point2(f, keys, at)
+        }
+        if is_pt {
             at = f.c[at + 1] + 1
             skip
         }
-        header: header2(f, keys, root, disp, at)
+        header: if use_tag {
+            if f.c[at] == 1 && f.dst[at] < 0 && f.a[at] >= 0 && f.a[at] < kt_len && key_tag[f.a[at]] == U8{1} {
+                s0: f.args[f.b[at]]
+                if s0 >= 0 && s0 < count && root[s0] >= 0 { root[s0] + count * disp[s0] } else { -1 }
+            } else { -1 }
+        } else {
+            header2(f, keys, root, disp, at)
+        }
         if header < 0 {
             at += 1
             skip
         }
         slot: f.args[f.b[at]]
-        has_poll: poll2(f, keys, at + 1)
-        has_turn: !has_poll && point2(f, keys, at + 1)
+        has_poll: if {
+            use_tag -> at + 2 < op_n && f.op[at + 1] == .Call && f.c[at + 1] == 0 && f.dst[at + 1] >= 0 && f.a[at + 1] >= 0 && f.a[at + 1] < kt_len && key_tag[f.a[at + 1]] == U8{2} && f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1] && f.b[at + 2] < 0
+            bound_polls -> poll_id >= 0 && at + 2 < op_n && f.op[at + 1] == .Call && f.c[at + 1] == 0 && f.dst[at + 1] >= 0 && f.a[at + 1] == poll_id && f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1] && f.b[at + 2] < 0
+            else -> poll2(f, keys, at + 1)
+        }
+        has_turn: if has_poll { false } else if {
+            use_tag -> at + 2 < op_n && f.op[at + 1] == .Call && f.c[at + 1] == 0 && f.dst[at + 1] >= 0 && f.a[at + 1] >= 0 && f.a[at + 1] < kt_len && key_tag[f.a[at + 1]] == U8{3} && f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1] && f.b[at + 2] < 0
+            bound_polls -> turn_id >= 0 && at + 2 < op_n && f.op[at + 1] == .Call && f.c[at + 1] == 0 && f.dst[at + 1] >= 0 && f.a[at + 1] == turn_id && f.op[at + 2] == .If && f.a[at + 2] == f.dst[at + 1] && f.b[at + 2] < 0
+            else -> point2(f, keys, at + 1)
+        }
         // Where the header's address is first there: its own write, or for
         // an Offset's, that Offset's base.
         def: facts.def_at[slot]
@@ -1929,6 +2514,7 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
         }
         if place >= 0 {
             target[at] = place
+            hoisted_sites.push(at)
             if has_poll {
                 stop_end: f.c[at + 2]
                 stop_ends[at] = stop_end
@@ -1944,15 +2530,26 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
     }
     loop row in rows { notes.push(row) }
     if moved == 0 { return 0 }
-    ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.clear()
+    code.dst.clear()
+    code.a.clear()
+    code.b.clear()
+    code.c.clear()
+    code.line.clear()
+    code.op.try_reserve(op_n) !! ()
+    code.dst.try_reserve(op_n) !! ()
+    code.a.try_reserve(op_n) !! ()
+    code.b.try_reserve(op_n) !! ()
+    code.c.try_reserve(op_n) !! ()
+    code.line.try_reserve(op_n) !! ()
     // The lifted Offsets already put before their Loop.
     ^put: [Int]{}
-    loop pos in 0..<f.op.len() {
+    loop pos in 0..<op_n {
         if f.op[pos] == .Loop {
             // The calls hoisted here, once per header, each after the
             // Offset making its address, together with its paired stop check.
             ^done: [Int]{}
-            loop k in 0..<f.op.len() {
+            loop (hi, k) in hoisted_sites {
                 if target[k] != pos { skip }
                 made: lift[k]
                 if made >= 0 && !put.contains(made) {
@@ -1963,7 +2560,8 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
                 if done.contains(header) { skip }
                 ^emit: k
                 if stop_ends[emit] < 0 {
-                    loop other in (k + 1)..<f.op.len() {
+                    loop hj in (hi + 1)..<hoisted_sites.len() {
+                        other: hoisted_sites[hj]
                         if target[other] == pos && stop_ends[other] >= 0 && header2(f, keys, root, disp, other) == header {
                             emit = other
                             break
@@ -1987,13 +2585,6 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
         if target[pos] >= 0 || lifted[pos] { skip }
         opt_code_put(^code, f.op[pos], f.dst[pos], f.a[pos], f.b[pos], f.c[pos], f.code_line[pos])
     }
-    f.op = ^^code.op
-    f.dst = ^^code.dst
-    f.a = ^^code.a
-    f.b = ^^code.b
-    f.c = ^^code.c
-    f.code_line = ^^code.line
-    compact(^f)
     moved
 }
 
@@ -2035,55 +2626,297 @@ opt_dead_end: fn(f: Function, at: Int) -> Int {
 to_callers: fn(m: Module, functions: ^[Function], keys: [String], notes: ^[String], threads: threads_mod.CompilerThreads) -> Int {
     count: functions.len()
     if m.entry < 0 || m.entry >= count { return 0 }
+    workers: if count >= 1024 {
+        chunks: (count + UNIQUE_SCAN_CHUNK - 1) /% UNIQUE_SCAN_CHUNK
+        threads_mod.compiler_threads_admit(threads, chunks, count * 16, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^small_total: 0
+        loop id in 0..<count { small_total += 1 + functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, count, small_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    // Tag keys once (parallelized on large modules): 1 = #unique<..>, 2 = STOP_POLL_KEY, 3 = STOP_TURN_KEY.
+    klen: keys.len()
+    ^key_tag: [U8]{}
+    ^any_unique: false
+    if workers <= 1 || klen < 1024 {
+        ^kt: unique_key_tag_range(keys, 0, klen)
+        any_unique = kt.any_unique
+        key_tag = foundation.compiler_take_rows<U8>(^kt.tags)
+    } else {
+        kbounds: [loop i in 0..<(workers + 1) { (klen * i) /% workers }]
+        ^kparts: unique_key_tag_ranges(keys, kbounds, 0)
+        key_tag.try_reserve(klen) !! ()
+        loop p in 0..<kparts.len() {
+            if kparts[p].any_unique { any_unique = true }
+            key_tag.extend(foundation.compiler_take_rows<U8>(^kparts[p].tags))
+        }
+    }
+    if !any_unique { return 0 }
     ^addressed: [Bool]{}
-    ^weights: [Int]{}
-    ^total: 0
-    loop f in functions {
+    ^helper_stops: [Bool]{}
+    ^has_uniq_fn: [Bool]{}
+    ^has_call_fn: [Bool]{}
+    addressed.try_reserve(count) !! ()
+    helper_stops.try_reserve(count) !! ()
+    has_uniq_fn.try_reserve(count) !! ()
+    has_call_fn.try_reserve(count) !! ()
+    loop _ in 0..<count {
         addressed.push(false)
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
+        helper_stops.push(true)
+        has_uniq_fn.push(false)
+        has_call_fn.push(false)
     }
     addressed[m.entry] = true
-    loop ty in m.types {
-        drop: if ty.drop == names.name_empty() { -1 } else { named_function(m, ty.drop) ?? -1 }
+    empty: names.name_empty()
+    loop row in 0..<m.types.len() {
+        d: m.types[row].drop
+        drop: if d == empty { -1 } else { named_function(m, d) ?? -1 }
         if drop >= 0 && drop < count { addressed[drop] = true }
-        clone: if ty.clone == names.name_empty() { -1 } else { named_function(m, ty.clone) ?? -1 }
+        c: m.types[row].clone
+        clone: if c == empty { -1 } else { named_function(m, c) ?? -1 }
         if clone >= 0 && clone < count { addressed[clone] = true }
     }
-    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
-    bounds: threads_mod.compiler_threads_partition(weights, if workers < 1 { 1 } else { workers })
-    // Parts leave the list last-first: the last part pops first.
-    ^parts: [Part4]{}
-    ^part: bounds.len() - 2
-    loop part >= 0 {
-        ^rows: [Function]{}
-        loop functions.len() > bounds[part] {
-            row: functions.pop() ?? break
-            rows.push(row)
+    // Walk 1 (zero-move read-only, dynamic chunking): find addressed targets,
+    // parameter-unique candidates, call-bearing functions, and `#unique<..>`
+    // helper stop-safety results.
+    if workers <= 1 {
+        ^addr_out: [Int]{}
+        ^uniq_ids: [Int]{}
+        ^call_ids: [Int]{}
+        ^h_ids: [Int]{}
+        ^h_stops: [Bool]{}
+        u_len: key_tag.len()
+        loop id in 0..<count {
+            unique_scan_one(m, functions[id], key_tag, count, id, u_len, ^addr_out, ^uniq_ids, ^call_ids, ^h_ids, ^h_stops)
         }
-        rows.reverse()
-        parts.push(Part4{functions: ^^rows, start: bounds[part], addressed: [Int]{}, unique: [Bool]{}, helper_stops: [Bool]{}, notes: [String]{}, hoisted: 0, callees: [Int]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, calling: [Bool]{}, bad: [Int]{}})
-        part -= 1
+        loop target in addr_out { addressed[target] = true }
+        loop uid in uniq_ids { has_uniq_fn[uid] = true }
+        loop cid in call_ids { has_call_fn[cid] = true }
+        loop idx in 0..<h_ids.len() { helper_stops[h_ids[idx]] = h_stops[idx] }
+    } else {
+        cursor: Atomic<Int>.new(0)
+        ^scanned_parts: [UniqueScanPart]{}
+        scanned_parts.try_reserve(workers) !! ()
+        unique_scan_threads(m, functions, key_tag, cursor, workers, ^scanned_parts)
+        loop p in 0..<scanned_parts.len() {
+            loop target in scanned_parts[p].addressed { addressed[target] = true }
+            loop uid in scanned_parts[p].unique_ids { has_uniq_fn[uid] = true }
+            loop cid in scanned_parts[p].has_call_ids { has_call_fn[cid] = true }
+            loop idx in 0..<scanned_parts[p].helper_ids.len() {
+                helper_stops[scanned_parts[p].helper_ids[idx]] = scanned_parts[p].helper_stops[idx]
+            }
+        }
     }
-    parts.reverse()
-    ^view: View2{addressed: ^^addressed, unique: [Bool]{}, helper_stops: [Bool]{}, by_callee: [[Int]]{}, params: [Int]{}, sites: [Int]{}, stop_ends: [Int]{}, helpers: [Int]{}, arity: [Int]{}, types: [Int]{}, ok: [Bool]{}}
-    // One walk finds the functions a FunctionAddress names, those that make a
-    // parameter unique anywhere, and which `#unique<..>` helpers can stop.
-    parts = walks3(m, keys, view, ^^parts, 1)
-    scanned2(^parts, ^view)
-    // The candidates, in function order: callee, parameter, the call's
-    // index and its helper, with the callee's arity and parameter type.
-    parts = walks3(m, keys, view, ^^parts, 2)
-    hoisted: candidates2(^parts, ^view, ^notes)
-    if view.ok.len() > 0 {
-        // Whether each function calls a candidate (only those take
-        // uniques), and the candidates some Call of their callee rules out.
-        parts = walks3(m, keys, view, ^^parts, 3)
-        judged(parts, ^view)
-        parts = walks3(m, keys, view, ^^parts, 4)
+    ^entry_ids: [Int]{}
+    loop id in 0..<count {
+        if has_uniq_fn[id] && !addressed[id] { entry_ids.push(id) }
     }
-    loop at in 0..<parts.len() {
-        functions.extend(foundation.compiler_take_rows<Function>(^parts[at].functions))
+    if entry_ids.is_empty() { return 0 }
+    // Walk 2 (zero-move read-only, dynamic chunking with deterministic chunk
+    // order): hoist loop uniques and gather parameter candidates only on
+    // non-addressed functions that make a parameter unique.
+    ^all_callees: [Int]{}
+    ^all_params: [Int]{}
+    ^all_sites: [Int]{}
+    ^all_stop_ends: [Int]{}
+    ^all_helpers: [Int]{}
+    ^all_arity: [Int]{}
+    ^all_types: [Int]{}
+    ^hoisted: 0
+    en: entry_ids.len()
+    entry_workers: if en >= 256 {
+        echunks: (en + UNIQUE_ENTRY_CHUNK - 1) /% UNIQUE_ENTRY_CHUNK
+        threads_mod.compiler_threads_admit(threads, echunks, en * 64, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^entry_total: 0
+        loop id in entry_ids { entry_total += 1 + functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, en, entry_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    if entry_workers <= 1 {
+        ^facts: empty_facts()
+        ^w_written: [Int]{}
+        ^w_open: [Int]{}
+        ^w_loops: [Int]{}
+        ^code_out: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+        loop id in entry_ids {
+            if unique_waits_tagged_scratch(functions[id], key_tag, ^w_written, ^w_open, ^w_loops) {
+                moved: opt_hoist_unique_plan(m, functions[id], keys, key_tag, ^facts, ^notes, ^code_out)
+                if moved > 0 {
+                    hoisted += moved
+                    swap(^functions[id].op, ^code_out.op)
+                    swap(^functions[id].dst, ^code_out.dst)
+                    swap(^functions[id].a, ^code_out.a)
+                    swap(^functions[id].b, ^code_out.b)
+                    swap(^functions[id].c, ^code_out.c)
+                    swap(^functions[id].code_line, ^code_out.line)
+                    compact(^functions[id])
+                }
+            }
+            first: all_callees.len()
+            opt_entry_uniques_tagged(m, functions[id], key_tag, helper_stops, id, ^all_callees, ^all_params, ^all_sites, ^all_stop_ends, ^all_helpers)
+            loop k in first..<all_callees.len() {
+                all_arity.push(functions[id].param_count)
+                all_types.push(functions[id].slot_type[all_params[k]])
+            }
+        }
+    } else {
+        ecursor: Atomic<Int>.new(0)
+        ^worker_chunks: [[UniqueEntryChunk]]{}
+        worker_chunks.try_reserve(entry_workers) !! ()
+        unique_entry_threads(m, functions, keys, key_tag, helper_stops, entry_ids, ecursor, entry_workers, ^worker_chunks)
+        num_chunks: (en + UNIQUE_ENTRY_CHUNK - 1) /% UNIQUE_ENTRY_CHUNK
+        ^chunk_w: ([loop _ in 0..<num_chunks { -1 }])
+        ^chunk_i: ([loop _ in 0..<num_chunks { -1 }])
+        ^cand_total: 0
+        ^note_total: 0
+        loop w in 0..<worker_chunks.len() {
+            loop i in 0..<worker_chunks[w].len() {
+                c: worker_chunks[w][i].chunk_idx
+                chunk_w[c] = w
+                chunk_i[c] = i
+                hoisted += worker_chunks[w][i].hoisted
+                cand_total += worker_chunks[w][i].callees.len()
+                note_total += worker_chunks[w][i].notes.len()
+                loop k in 0..<worker_chunks[w][i].patched.len() {
+                    id: worker_chunks[w][i].patched[k].id
+                    unique_install(^functions[id], ^worker_chunks[w][i].patched[k])
+                }
+            }
+        }
+        notes.try_reserve(note_total) !! ()
+        all_callees.try_reserve(cand_total) !! ()
+        all_params.try_reserve(cand_total) !! ()
+        all_sites.try_reserve(cand_total) !! ()
+        all_stop_ends.try_reserve(cand_total) !! ()
+        all_helpers.try_reserve(cand_total) !! ()
+        all_arity.try_reserve(cand_total) !! ()
+        all_types.try_reserve(cand_total) !! ()
+        loop c in 0..<num_chunks {
+            w: chunk_w[c]
+            i: chunk_i[c]
+            if w < 0 { skip }
+            notes.extend(foundation.compiler_take_rows<String>(^worker_chunks[w][i].notes))
+            all_callees.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].callees))
+            all_params.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].params))
+            all_sites.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].sites))
+            all_stop_ends.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].stop_ends))
+            all_helpers.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].helpers))
+            all_arity.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].arity))
+            all_types.extend(foundation.compiler_take_rows<Int>(^worker_chunks[w][i].types))
+        }
+        unique_release_entries(^^worker_chunks)
+    }
+    cand_count: all_callees.len()
+    if cand_count == 0 { return hoisted }
+    // Build compact `is_cand` bitmap + flat CSR (`callee_start`/`callee_end`/`callee_cands`).
+    ^is_cand: [Bool]{}
+    ^callee_start: [Int]{}
+    ^callee_end: [Int]{}
+    is_cand.try_reserve(count) !! ()
+    callee_start.try_reserve(count) !! ()
+    callee_end.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        is_cand.push(false)
+        callee_start.push(0)
+        callee_end.push(0)
+    }
+    loop callee in all_callees {
+        is_cand[callee] = true
+        callee_end[callee] = callee_end[callee] + 1
+    }
+    ^offset: 0
+    loop id in 0..<count {
+        callee_start[id] = offset
+        offset += callee_end[id]
+        callee_end[id] = callee_start[id]
+    }
+    ^callee_cands: [Int]{}
+    callee_cands.try_reserve(cand_count) !! ()
+    loop _ in 0..<cand_count { callee_cands.push(0) }
+    ^ok: [Bool]{}
+    ok.try_reserve(cand_count) !! ()
+    loop k in 0..<cand_count {
+        callee: all_callees[k]
+        dst: callee_end[callee]
+        callee_cands[dst] = k
+        callee_end[callee] = dst + 1
+        ok.push(true)
+    }
+    ^view: UniqueView{is_cand: ^^is_cand, callee_start: ^^callee_start, callee_end: ^^callee_end, callee_cands: ^^callee_cands, params: ^^all_params, sites: ^^all_sites, stop_ends: ^^all_stop_ends, helpers: ^^all_helpers, arity: ^^all_arity, types: ^^all_types, ok: ^^ok}
+    // Walk 3 (zero-move read-only, dynamic chunking over call-bearing functions):
+    // check every direct call of a candidate.
+    ^is_caller: [Bool]{}
+    is_caller.try_reserve(count) !! ()
+    loop _ in 0..<count { is_caller.push(false) }
+    ^call_ids: [Int]{}
+    loop id in 0..<count {
+        if has_call_fn[id] { call_ids.push(id) }
+    }
+    cn: call_ids.len()
+    jworkers: if cn >= 512 {
+        jchunks: (cn + UNIQUE_JUDGE_CHUNK - 1) /% UNIQUE_JUDGE_CHUNK
+        threads_mod.compiler_threads_admit(threads, jchunks, cn * 32, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^call_total: 0
+        loop id in call_ids { call_total += 1 + functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, cn, call_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    if jworkers <= 1 {
+        ^bad: [Int]{}
+        ^callers: [Int]{}
+        loop id in call_ids { unique_judge_one(functions[id], view, count, id, ^bad, ^callers) }
+        loop k in bad { view.ok[k] = false }
+        loop cid in callers { is_caller[cid] = true }
+    } else {
+        jcursor: Atomic<Int>.new(0)
+        ^jparts: [UniqueJudgePart]{}
+        jparts.try_reserve(jworkers) !! ()
+        unique_judge_threads(functions, view, call_ids, jcursor, jworkers, ^jparts)
+        loop p in 0..<jparts.len() {
+            loop k in jparts[p].bad { view.ok[k] = false }
+            loop cid in jparts[p].callers { is_caller[cid] = true }
+        }
+    }
+    ^callee_ok: [Bool]{}
+    callee_ok.try_reserve(count) !! ()
+    loop _ in 0..<count { callee_ok.push(false) }
+    ^any_ok: false
+    loop k in 0..<view.ok.len() {
+        if view.ok[k] {
+            callee_ok[all_callees[k]] = true
+            any_ok = true
+        }
+    }
+    if !any_ok { return hoisted }
+    // Walk 4 (zero-move read-only + column swap + parallel release): remove
+    // accepted callee uniques and insert caller uniques only in touched bodies.
+    ^dirty_ids: [Int]{}
+    loop id in 0..<count {
+        if callee_ok[id] || is_caller[id] { dirty_ids.push(id) }
+    }
+    dn: dirty_ids.len()
+    dirty_workers: if dn >= 256 {
+        dchunks: (dn + UNIQUE_PUT_CHUNK - 1) /% UNIQUE_PUT_CHUNK
+        threads_mod.compiler_threads_admit(threads, dchunks, dn * 64, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    } else {
+        ^dirty_total: 0
+        loop id in dirty_ids { dirty_total += 1 + functions[id].op.len() }
+        threads_mod.compiler_threads_admit(threads, dn, dirty_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    }
+    if dirty_workers <= 1 {
+        loop id in dirty_ids { unique_put_one(^functions[id], id, is_caller[id], view) }
+    } else {
+        dcursor: Atomic<Int>.new(0)
+        ^put_parts: [[UniquePatched]]{}
+        put_parts.try_reserve(dirty_workers) !! ()
+        unique_put_threads(functions, dirty_ids, is_caller, view, dcursor, dirty_workers, ^put_parts)
+        loop p in 0..<put_parts.len() {
+            loop k in 0..<put_parts[p].len() {
+                id: put_parts[p][k].id
+                unique_install(^functions[id], ^put_parts[p][k])
+            }
+        }
+        unique_release_puts(^^put_parts)
     }
     hoisted
 }

@@ -73,8 +73,8 @@ priv capture_row: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tr
 
 priv capture_node: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, kind: foundation.NodeKind, names: ^[String], children: ^[Int]) {
     if kind == .Lambda(lambda) {
-        loop name in lambda.capture_facts.mutable {
-            if !names.contains(name) { names.push(name.copy()) }
+        loop i in 0..<lambda.capture_facts.mutable.len() {
+            if !names.contains(lambda.capture_facts.mutable[i]) { names.push(lambda.capture_facts.mutable[i].copy()) }
         }
     }
     if kind == .RawOf(value) {
@@ -95,34 +95,39 @@ priv capture_node: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.T
 }
 
 nodes_have_cells: fn(tree: foundation.Tree) -> Bool {
-    loop node in tree.nodes {
-        if node.kind == .RawOf(_) { return true }
+    loop i in 0..<tree.nodes.len() {
+        if tree.nodes[i].kind == .RawOf(_) { return true }
     }
-    loop kind in tree.wide_nodes {
-        if kind == .Lambda(_) || kind == .RawAddressOf(_) { return true }
+    loop i in 0..<tree.wide_nodes.len() {
+        if tree.wide_nodes[i] == .Lambda(_) || tree.wide_nodes[i] == .RawAddressOf(_) { return true }
     }
     false
 }
 
-window_cells_in: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, nodes: [body_mod.NodeRow], names: ^[String]) {
-    loop node in nodes {
-        if node.kind == .Borrow(inner, access) {
-            if access == .Write && shared3.body_node2(p, b, inner).kind == .Local(local) {
-                if shared3.node_row2(^m, p, b, inner) == .Val(row) {
-                    if shared3.option_inline(m, row) && !names.contains(local.name) {
-                        names.push(local.name.copy())
+window_cells_in: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, nodes: [body_mod.NodeRow], names: ^[String]) -> Bool {
+    ^has_write_borrow: false
+    loop i in 0..<nodes.len() {
+        if nodes[i].kind == .Borrow(inner, access) {
+            if access == .Write {
+                has_write_borrow = true
+                if shared3.body_node2(p, b, inner).kind == .Local(local) {
+                    if shared3.node_row2(^m, p, b, inner) == .Val(row) {
+                        if shared3.option_inline(m, row) && !names.contains(local.name) {
+                            names.push(local.name.copy())
+                        }
                     }
                 }
             }
         }
     }
+    has_write_borrow
 }
 
 // The variables a named write window binds the address of: `w: x.in_place()` over a
 // scalar `x` (ir_scalar_window).
 window_cells_named: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, names: ^[String]) {
-    loop statement in tree.stmts {
-        if statement == .Wide(slot) && tree.wide_stmts[slot] == .Let(_, _, init, _) {
+    loop i in 0..<tree.stmts.len() {
+        if tree.stmts[i] == .Wide(slot) && tree.wide_stmts[slot] == .Let(_, _, init, _) {
             if shared3.body_node_write_borrow_inner(p, b, init) == .Val(inner) {
                 if shared3.body_node2(p, b, inner).kind == .Local(local) {
                     if shared3.node_row2(^m, p, b, inner) == .Val(row) {
@@ -193,8 +198,8 @@ stmt_collecting: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 // Whether failure `message` only reads a binder an earlier failed statement
 // declared (IRBuilder.poisoned).
 failure_follows: fn(b: shared3.Builder, message: String) -> Bool {
-    loop name in b.poisoned {
-        if message.ends_with(" unknown local {name}") { return true }
+    loop i in 0..<b.poisoned.len() {
+        if message.ends_with(" unknown local {b.poisoned[i]}") { return true }
     }
     false
 }
@@ -205,13 +210,13 @@ poison_binders: fn(p: shared3.Program, b: ^shared3.Builder, statement: Int) {
     if shared3.body_stmt2(p, b, statement) == {
         .Let(local, _, _, _) -> b.poisoned.push(local.name.copy())
         .TupleDestructure(_, _, _, binds, _) | .StructDestructure(_, _, _, binds, _) -> {
-            loop bind in binds { b.poisoned.push(bind.local.name.copy()) }
+            loop i in 0..<binds.len() { b.poisoned.push(binds[i].local.name.copy()) }
         }
         .ListDestructure(_, _, _, _, elements, _) -> {
-            loop element in elements { b.poisoned.push(element.name.copy()) }
+            loop i in 0..<elements.len() { b.poisoned.push(elements[i].name.copy()) }
         }
         .RefutableBind(pattern, _, _, _) -> {
-            loop binding in pattern.bindings { b.poisoned.push(binding.name.copy()) }
+            loop i in 0..<pattern.bindings.len() { b.poisoned.push(pattern.bindings[i].name.copy()) }
         }
         .Contract(_) | .ContractScope(_, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
     }
@@ -357,10 +362,18 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // (stmt_lent_places, E0212). A part of a fresh value (`make().part`)
             // has no such holder: the name takes the part over, and the rest
             // ends with the statement.
-            if !shared3.part_of_guarded(b, value, first_guard) && (local.generated || (!local.mutable && !b.cells.contains(local.name) && shared3.has_observable_close(^m, p, b.f.slot_type[value]))) && !b.fresh[value] && shared3.has_drop2(m, b, value) && !shared3.owned_binding(b, value) && !shared3.lent2(b, value) && (shared3.row_lacks_clone(^m, p, b.f.slot_type[value]) || shared3.has_observable_close(^m, p, b.f.slot_type[value])) {
-                symbol: if local.symbol_id == .Val(id) { id } else { foundation.symbol_none() }
-                b.bindings.push(shared3.Binding{name: local.name.copy(), slot: value, symbol: symbol})
-                return
+            if !b.fresh[value] && shared3.has_drop2(m, b, value) && !shared3.owned_binding(b, value) && !shared3.lent2(b, value) && !shared3.part_of_guarded(b, value, first_guard) {
+                value_row: b.f.slot_type[value]
+                alias_place: if local.generated {
+                    shared3.row_lacks_clone(^m, p, value_row) || shared3.has_observable_close(^m, p, value_row)
+                } else {
+                    !local.mutable && !b.cells.contains(local.name) && shared3.has_observable_close(^m, p, value_row)
+                }
+                if alias_place {
+                    symbol: if local.symbol_id == .Val(id) { id } else { foundation.symbol_none() }
+                    b.bindings.push(shared3.Binding{name: local.name.copy(), slot: value, symbol: symbol})
+                    return
+                }
             }
             // An integer literal's constant is the binding's own value (a
             // folded `name: 8 * 4`, #6125): it moves in instead of cloning.
@@ -779,8 +792,8 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // loop (BuildMove.jet): a value it creates is built where the
             // loop's value lives.
             ^depth: 0
-            loop (index, open) in b.loops {
-                if open.exit == frame.exit { depth = index + 1 }
+            loop index in 0..<b.loops.len() {
+                if b.loops[index].exit == frame.exit { depth = index + 1 }
             }
             placed: shared3.place_leaving(^m, p, ^b, value, depth)
             slot: shared3.value_as(^m, p, ^b, value, target_row, span)
@@ -899,7 +912,7 @@ stmt_line: fn(m: shared3.Module, p: shared3.Program, b: ^shared3.Builder, span: 
     if span.end <= span.start {
         return
     }
-    line: shared3.source_line_of(p, shared3.name2(m, b.f.source_file), span.start) ?? return
+    line: shared3.builder_source_line(m, p, ^b, span.start) ?? return
     if line > 0 { b.line = line }
 }
 
@@ -1175,8 +1188,8 @@ types_alike: fn(a: shared3.Type2, b: shared3.Type2) -> Bool {
 // or a value with a runtime clone; never one that closes.
 place_borrow_type: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, slot: Int, span: foundation.Span) -> Bool {
     row: b.f.slot_type[slot]
-    if shared3.has_observable_close(^m, p, row) { return true }
     if m.types[row].drop.id == U32{0} { return true }
+    if shared3.has_observable_close(^m, p, row) { return true }
     if m.types[row].kind == .Aggregate { return shared3.name2(m, m.types[row].drop) == shared3.drop_key2(m, row) }
     m.types[row].clone.id != U32{0}
 }
@@ -1367,8 +1380,8 @@ priv group_lends: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder,
     if !group_changes(p, b, shared3.builder_body(p, b.row)[0].tree, body, ^kept) { return lends }
     // A write through another name of the same slot also vetoes a loan.
     ^changed: [Int]{}
-    loop binding in b.bindings {
-        if kept.contains(binding.name) { changed.push(binding.slot) }
+    loop i in 0..<b.bindings.len() {
+        if kept.contains(b.bindings[i].name) { changed.push(b.bindings[i].slot) }
     }
     ^at: b.bindings.len() - 1
     loop at >= 0 {
@@ -1410,11 +1423,11 @@ priv group_changes: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.
             if local.deref { names.push(local.name.copy()) }
             if local.payload_take { takes_payload = true }
         }
-        if kind == .InlineBlock(block) { stmts.extend(block.copy()) }
+        if kind == .InlineBlock(block) { push_ints(^stmts, block) }
         if kind == .IfExpr(condition, yes, _, no, _) {
             group_condition(p, b, condition, ^subjects)
-            stmts.extend(yes.copy())
-            stmts.extend(no.copy())
+            push_ints(^stmts, yes)
+            push_ints(^stmts, no)
         }
         if kind == .Lambda(lambda) { group_change_captures(lambda, ^names, ^stmts) }
         if kind == .SharedGuardWait(_, _, lambda) { group_change_captures(lambda, ^names, ^stmts) }
@@ -1450,49 +1463,49 @@ priv group_changes: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.
                 if value == .Val(returned) { group_change(p, b, returned, ^names) }
             }
             .Transact(snapshots, _, block, _) -> {
-                loop snapshot in snapshots { names.push(snapshot.local.name.copy()) }
-                stmts.extend(block.copy())
+                loop i in 0..<snapshots.len() { names.push(snapshots[i].local.name.copy()) }
+                push_ints(^stmts, block)
             }
             .Reactive(lambda, _) -> { group_change_captures(lambda, ^names, ^stmts) }
             .If(condition, yes, no, _, _) -> {
                 group_condition(p, b, condition, ^subjects)
-                stmts.extend(yes.copy())
-                if no == .Val(other) { stmts.extend(other.copy()) }
+                push_ints(^stmts, yes)
+                if no == .Val(other) { push_ints(^stmts, other) }
             }
             .RefutableBind(_, subject, fallback, _) -> {
                 group_change(p, b, subject, ^subjects)
-                stmts.extend(fallback.copy())
+                push_ints(^stmts, fallback)
             }
             .Match(subject, arms, _, _) -> {
                 group_change(p, b, subject, ^subjects)
-                loop arm in arms { stmts.extend(arm.body.copy()) }
+                loop i in 0..<arms.len() { push_ints(^stmts, arms[i].body) }
             }
             .EnumMatch(subject, arms, other, _, _) -> {
                 group_change(p, b, subject, ^subjects)
-                loop arm in arms { stmts.extend(arm.body.copy()) }
-                if other == .Val(block) { stmts.extend(block.copy()) }
+                loop i in 0..<arms.len() { push_ints(^stmts, arms[i].body) }
+                if other == .Val(block) { push_ints(^stmts, block) }
             }
             .RangeSwitch(_, arms, other, _) -> {
-                loop arm in arms { stmts.extend(arm.body.copy()) }
-                stmts.extend(other.copy())
+                loop i in 0..<arms.len() { push_ints(^stmts, arms[i].body) }
+                push_ints(^stmts, other)
             }
             .MixedSwitch(_, _, arms, other, _) -> {
-                loop arm in arms { stmts.extend(arm.body.copy()) }
-                if other == .Val(block) { stmts.extend(block.copy()) }
+                loop i in 0..<arms.len() { push_ints(^stmts, arms[i].body) }
+                if other == .Val(block) { push_ints(^stmts, block) }
             }
             .CountedLoop(_, init, _, step, _, block, _) -> {
                 stmts.push(init)
                 if step == .Val(next) { stmts.push(next) }
-                stmts.extend(block.copy())
+                push_ints(^stmts, block)
             }
             .ForIn(_, _, _, source, collection, _, _, _, by_value, _, block, _) -> {
                 if by_value {
                     group_change(p, b, source, ^names)
                     group_change(p, b, collection, ^names)
                 }
-                stmts.extend(block.copy())
+                push_ints(^stmts, block)
             }
-            .ContractScope(_, block, _, _, _) | .ForRange(_, _, _, _, _, _, block, _, _) | .Range(_, _, _, _, _, _, _, _, block, _) | .TaskGroup(_, _, block, _) | .Loop(_, block, _) | .While(_, _, block, _) | .Inline(block, _) | .DebugOnly(block, _) | .DeepCheck(block, _) | .Unsafe(_, block) | .UnsafeBlock(_, block, _) | .Impure(block, _) | .Region(block, _) | .Layout(_, _, block, _) | .ContextBlock(_, block, _) | .Live(block, _) | .Shield(block, _) | .Defer(_, block, _) | .ScopeMember(_, block, _) -> { stmts.extend(block.copy()) }
+            .ContractScope(_, block, _, _, _) | .ForRange(_, _, _, _, _, _, block, _, _) | .Range(_, _, _, _, _, _, _, _, block, _) | .TaskGroup(_, _, block, _) | .Loop(_, block, _) | .While(_, _, block, _) | .Inline(block, _) | .DebugOnly(block, _) | .DeepCheck(block, _) | .Unsafe(_, block) | .UnsafeBlock(_, block, _) | .Impure(block, _) | .Region(block, _) | .Layout(_, _, block, _) | .ContextBlock(_, block, _) | .Live(block, _) | .Shield(block, _) | .Defer(_, block, _) | .ScopeMember(_, block, _) -> { push_ints(^stmts, block) }
             .Contract(_) | .Let(_, _, _, _) | .ExprStmt(_, _) | .Break(_, _) | .Continue(_, _) -> {}
         }
     }
@@ -1513,15 +1526,19 @@ priv group_condition: fn(p: shared3.Program, b: shared3.Builder, condition: foun
 }
 
 priv group_write_args: fn(p: shared3.Program, b: shared3.Builder, args: [foundation.CallArg2], names: ^[String]) {
-    loop arg in args {
-        if arg.mut_borrow { group_change(p, b, arg.value, ^names) }
+    loop i in 0..<args.len() {
+        if args[i].mut_borrow { group_change(p, b, args[i].value, ^names) }
     }
 }
 
+priv push_ints: fn(dst: ^[Int], src: [Int]) {
+    loop i in 0..<src.len() { dst.push(src[i]) }
+}
+
 priv group_change_captures: fn(lambda: foundation.Lambda2, names: ^[String], stmts: ^[Int]) {
-    if lambda.executable == .Block(block) { stmts.extend(block.copy()) }
-    loop name in lambda.capture_facts.moved { names.push(name.copy()) }
-    loop name in lambda.capture_facts.mutable { names.push(name.copy()) }
+    if lambda.executable == .Block(block) { push_ints(^stmts, block) }
+    loop i in 0..<lambda.capture_facts.moved.len() { names.push(lambda.capture_facts.moved[i].copy()) }
+    loop i in 0..<lambda.capture_facts.mutable.len() { names.push(lambda.capture_facts.mutable[i].copy()) }
 }
 
 priv group_change_place: fn(p: shared3.Program, b: shared3.Builder, place: foundation.Place, names: ^[String]) {
@@ -1822,8 +1839,8 @@ field_destructure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     }
     moving: b.fresh[subject] && !closes && m.types[subject_row].drop.id != U32{0} && shared3.name2(m, m.types[subject_row].drop) == shared3.drop_key2(m, subject_row) && shared3.inline_members(^m, p, subject_row) != None
     ^taken: [Int]{}
-    loop binding in binds {
-        member: shared3.member_of(^m, p, b, subject, binding.field) ?? return shared3.fail(^b, span, "destructure field {binding.field} of {shared3.type_name2(m, p, init_ty)}")
+    loop i in 0..<binds.len() {
+        member: shared3.member_of(^m, p, b, subject, binds[i].field) ?? return shared3.fail(^b, span, "destructure field {binds[i].field} of {shared3.type_name2(m, p, init_ty)}")
         ^value: shared3.member_value(^m, ^b, subject, member)
         if value < 0 { skip }
         if moving && !member.boxed && !taken.contains(member.offset) {
@@ -1839,7 +1856,7 @@ field_destructure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         }
         // The part moves out of the subject into its name, which closes it.
         shared3.close_note(^m, p, ^b, value, subject, shared3.PartStep{selector: -1, offset: member.offset})
-        shared3.bind_local(^m, p, ^b, binding.local, value, span)
+        shared3.bind_local(^m, p, ^b, binds[i].local, value, span)
         named: b.bindings[b.bindings.len() - 1].slot
         shared3.close_arm(^m, p, ^b, named, false, span)
     }
@@ -1879,12 +1896,12 @@ list_destructure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         return
     }
     row: shared3.list_item(^m, p, b, list) ?? return shared3.fail(^b, span, "list destructure of {shared3.type_name2(m, p, init_ty)}")
-    loop (index, local) in elements {
+    loop index in 0..<elements.len() {
         if index >= count { break }
         position: shared3.word_const(^m, ^b, index)
         address: shared3.checked_address(^m, p, ^b, list, position, row, span)
         value: shared3.load_at2(m, ^b, address, 0, row)
-        if value >= 0 { shared3.bind_local(^m, p, ^b, local, value, span) }
+        if value >= 0 { shared3.bind_local(^m, p, ^b, elements[index], value, span) }
     }
     shared3.end_operand(^m, p, ^b, list, span)
 }
@@ -1906,8 +1923,8 @@ assigned: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, slot: 
     }
     member_ty: shared3.row_ty2(m, p, b.f.slot_type[slot])
     union_ty: shared3.row_ty2(m, p, row)
-    if !(shared3.type_view2(m, p, shared3.untag2(m, p, union_ty)) == .Union(_)) { return slot }
-    if shared3.type_view2(m, p, shared3.untag2(m, p, member_ty)) == .Union(_) {
+    if shared3.tid_kind(m, p, shared3.untag2(m, p, union_ty)) != foundation.TypeKind.Union { return slot }
+    if shared3.tid_kind(m, p, shared3.untag2(m, p, member_ty)) == foundation.TypeKind.Union {
         return shared3.union_rewiden_fresh(^m, p, ^b, slot, member_ty, union_ty, span)
     }
     payload: shared3.own3(^m, p, ^b, slot)
@@ -2617,8 +2634,8 @@ priv branch_test: fn(m: shared3.Module, b: ^shared3.Builder, test: Int) -> Int {
     if test < 0 || shared3.failed2(b) { return test }
     ^bound: b.f.slot_kind[test] != .Temp
     if !bound {
-        loop binding in b.bindings {
-            if binding.slot == test {
+        loop i in 0..<b.bindings.len() {
+            if b.bindings[i].slot == test {
                 bound = true
                 break
             }
@@ -3002,7 +3019,9 @@ priv expr_unary: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 }
 
 priv expr_inline_block: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, expression_ty: foundation.TypeID, body: [Int], span: foundation.Span) -> Int {
-    if shared3.rows_column_view(^m, p, ^b, body, span) == .Val(col_view) { return col_view }
+    if body.len() == 3 {
+        if shared3.rows_column_view(^m, p, ^b, body, span) == .Val(col_view) { return col_view }
+    }
     if shared3.unit_type(m, p, expression_ty) || body.len() == 0 {
         shared3.stmts2(^m, p, ^b, body)
         return -1
@@ -3044,40 +3063,47 @@ priv expr_struct_lit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         return default_err_literal(^m, p, ^b, expression_ty, fields, span)
     }
     ty: shared3.value_type2(^m, p, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
-    if shared3.word_record(m, p, ty) == .Val(record) {
-        if fields.len() != 1 || fields[0].field.name != record.field {
-            return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+    if m.types[ty].kind == .Pointer {
+        if shared3.word_record(m, p, ty) == .Val(record) {
+            if fields.len() != 1 || fields[0].field.name != record.field {
+                return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+            }
+            value: shared3.expr2(^m, p, ^b, fields[0].value)
+            if shared3.failed2(b) { return -1 }
+            if value < 0 || shared3.kind_of(m, b, value) != .Int {
+                return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+            }
+            return shared3.word_record_new(p, ^m, ^b, record, value, ty)
         }
-        value: shared3.expr2(^m, p, ^b, fields[0].value)
-        if shared3.failed2(b) { return -1 }
-        if value < 0 || shared3.kind_of(m, b, value) != .Int {
-            return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+        if shared3.text_record(m, p, ty) == .Val(record) {
+            if fields.len() != 1 || fields[0].field.name != record.field {
+                return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+            }
+            text: shared3.expr2(^m, p, ^b, fields[0].value)
+            if shared3.failed2(b) { return -1 }
+            if text < 0 || !shared3.text_slot(m, b, text) {
+                return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+            }
+            guard: shared3.guard_operand(^m, p, ^b, text, span)
+            handle: shared3.runtime3(^m, ^b, record.constructor, [Int]{text}, ty)
+            shared3.unguard_lent_handle_base(^b, guard)
+            shared3.release3(m, ^b, text)
+            return handle
         }
-        return shared3.word_record_new(p, ^m, ^b, record, value, ty)
     }
-    if shared3.text_record(m, p, ty) == .Val(record) {
-        if fields.len() != 1 || fields[0].field.name != record.field {
-            return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
+    is_apply: shared3.tid_kind(m, p, shared3.untag2(m, p, expression_ty)) == foundation.TypeKind.Apply
+    if is_apply {
+        if shared3.lineage_narrowed_struct_lit(^m, p, ^b, expression_ty, fields, span) == .Val(built) {
+            return built
         }
-        text: shared3.expr2(^m, p, ^b, fields[0].value)
-        if shared3.failed2(b) { return -1 }
-        if text < 0 || !shared3.text_slot(m, b, text) {
-            return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
-        }
-        guard: shared3.guard_operand(^m, p, ^b, text, span)
-        handle: shared3.runtime3(^m, ^b, record.constructor, [Int]{text}, ty)
-        shared3.unguard_lent_handle_base(^b, guard)
-        shared3.release3(m, ^b, text)
-        return handle
-    }
-    if shared3.lineage_narrowed_struct_lit(^m, p, ^b, expression_ty, fields, span) == .Val(built) {
-        return built
     }
     if m.types[ty].kind != .Aggregate {
         return shared3.fail_slot(^b, span, "struct literal of {shared3.type_name2(m, p, expression_ty)}")
     }
-    if shared3.rows_columnar(^m, p, expression_ty) == .Val(rows_info) {
-        return shared3.rows_struct_lit(^m, p, ^b, ty, rows_info, fields, span)
+    if is_apply && fields.len() == 1 && fields[0].field.name == "__rows" {
+        if shared3.rows_columnar(^m, p, expression_ty) == .Val(rows_info) {
+            return shared3.rows_struct_lit(^m, p, ^b, ty, rows_info, fields, span)
+        }
     }
     // Evaluate into independent operands in source order. Until every
     // field succeeds the guards, not a partly initialized struct,
@@ -3085,12 +3111,12 @@ priv expr_struct_lit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     // copy helper.
     ^pending: [{offset: Int, slot: Int, wrapper: Int}]{}
     ^guards: [Int]{}
-    loop (index, field) in fields {
-        member: shared3.member_of_row(^m, p, ty, field.field.name) ?? return shared3.fail_slot(^b, span, "field: struct {field.field.name}")
+    loop index in 0..<fields.len() {
+        member: shared3.member_of_row(^m, p, ty, fields[index].field.name) ?? return shared3.fail_slot(^b, span, "field: struct {fields[index].field.name}")
         // A recursive edge given a frozen constant borrows its static
         // wrapper box (ir_static_edge).
         if member.boxed {
-            shared: shared3.static_edge(^m, p, ^b, field.value, member.ty)
+            shared: shared3.static_edge(^m, p, ^b, fields[index].value, member.ty)
             if shared >= 0 {
                 pending.push({offset: member.offset, slot: -1, wrapper: shared})
                 skip
@@ -3100,10 +3126,12 @@ priv expr_struct_lit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         // union, by the member's checked type: a distinct member
         // (`Usd: distinct Int`) shares its base's value row.
         member_ty: shared3.row_ty2(m, p, member.ty)
-        field_ty: shared3.ty2(^m, p, b, field.value)
-        ^widened: shared3.type_view2(m, p, shared3.untag2(m, p, member_ty)) == .Union(_) && !shared3.never_type(m, p, field_ty)
-        if shared3.type_view2(m, p, shared3.untag2(m, p, field_ty)) == .Union(_) { widened = false }
-        value: if widened { shared3.widen_union(^m, p, ^b, field.value, member_ty, span) } else { shared3.lineage_member_value_as(^m, p, ^b, expression_ty, field, member, span) }
+        ^widened: false
+        if shared3.tid_kind(m, p, shared3.untag2(m, p, member_ty)) == foundation.TypeKind.Union {
+            field_ty: shared3.ty2(^m, p, b, fields[index].value)
+            widened = !shared3.never_type(m, p, field_ty) && shared3.tid_kind(m, p, shared3.untag2(m, p, field_ty)) != foundation.TypeKind.Union
+        }
+        value: if widened { shared3.widen_union(^m, p, ^b, fields[index].value, member_ty, span) } else if p.pools.stamps.len() == 0 { shared3.value_as(^m, p, ^b, fields[index].value, member.ty, span) } else { shared3.lineage_member_value_as(^m, p, ^b, expression_ty, fields[index], member, span) }
         if shared3.failed2(b) { return -1 }
         // The initializer ran in source order. Unit contributes no bytes.
         if value == -1 && !member.boxed && m.types[member.ty].kind == .Unit { skip }
@@ -3172,26 +3200,24 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     row: body_mod.node_index(tree, expression)
     span: tree.nodes[row].span
     span_out = span
-    expression_ty: expr_ty_at(^m, p, b, tree, row, expression)
     if tree.nodes[row].kind == .Wide(slot) {
+        if tree.wide_nodes[slot] == .Local(local) {
+            if shared3.failed2(b) { return -1 }
+            bind_idx: shared3.lookup_local_index(b, local)
+            if bind_idx >= 0 { return shared3.read_binding_at(m, ^b, bind_idx) }
+            expression_ty: expr_ty_at(^m, p, b, tree, row, expression)
+            if shared3.unit_type(m, p, expression_ty) { return -1 }
+            return shared3.fail_slot(^b, span, "read of unknown local {local.name}")
+        }
+        expression_ty: expr_ty_at(^m, p, b, tree, row, expression)
         return expr_slot_in_typed(^m, p, ^b, expression, expression_ty, tree.wide_nodes[slot], span)
     }
     if shared3.failed2(b) { return -1 }
     if tree.nodes[row].kind == {
-        .IntLit(value, _) -> {
-            ty: shared3.value_type2(^m, p, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
-            return shared3.int_constant(p, ^m, ^b, ty, value)
-        }
         .BoolLit(value) -> {
             bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
             slot: shared3.temp2(m, ^b, bool_row)
             shared3.emit2(^b.f, shared3.Op2.Const, slot, if value { 1 } else { 0 }, -1, -1, b.line)
-            return slot
-        }
-        .FloatLit(value) -> {
-            ty: shared3.type_row_in_program(p, ^m, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
-            slot: shared3.temp2(m, ^b, ty)
-            shared3.emit2(^b.f, shared3.Op2.Const, slot, constants.float_constant_bits(value, expression_ty == foundation.TYPE_ID_FLOAT32), -1, -1, b.line)
             return slot
         }
         .CharLit(value) -> {
@@ -3202,6 +3228,42 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         }
         .StrLit(parts) -> return string(^m, p, ^b, parts, span)
         .Unit -> return -1
+        .DistinctCtor(argument) | .DistinctRaw(argument) -> return shared3.expr2(^m, p, ^b, argument)
+        .TraitBox(value, target) -> {
+            ^owned: [shared3.BoxLend]{}
+            return shared3.trait_box(^m, p, ^b, value, target, false, ^owned, span)
+        }
+        .Print(value) -> {
+            print2(^m, p, ^b, value, span)
+            return -1
+        }
+        .Drop(value) -> return drop_value(^m, p, ^b, value, span)
+        .Move(value) -> return expr_move(^m, p, ^b, value, span)
+        .Unary(op, operand) -> return expr_unary(^m, p, ^b, op, operand, span)
+        .ConditionNotify(condition, all) -> return shared3.condition_notify(^m, p, ^b, condition, all)
+        .Clone(value, _) | .ExplicitCopy(value) -> return expr_clone(^m, p, ^b, value, span)
+        .TypeTest(subject, target) -> {
+            holds: type_test_holds(^m, p, b, subject, target)
+            bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+            slot: shared3.temp2(m, ^b, bool_row)
+            shared3.emit2(^b.f, shared3.Op2.Const, slot, if holds { 1 } else { 0 }, -1, -1, b.line)
+            return slot
+        }
+        .TypePath(ty) -> return expr_type_path(^m, p, ^b, ty, span)
+        .IntLit(_, _) | .FloatLit(_) | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .Close(_) | .Binary(_, _, _, _, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .Wide(_) -> {}
+    }
+    expression_ty: expr_ty_at(^m, p, b, tree, row, expression)
+    if tree.nodes[row].kind == {
+        .IntLit(value, _) -> {
+            ty: shared3.value_type2(^m, p, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
+            return shared3.int_constant(p, ^m, ^b, ty, value)
+        }
+        .FloatLit(value) -> {
+            ty: shared3.type_row_in_program(p, ^m, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
+            slot: shared3.temp2(m, ^b, ty)
+            shared3.emit2(^b.f, shared3.Op2.Const, slot, constants.float_constant_bits(value, expression_ty == foundation.TYPE_ID_FLOAT32), -1, -1, b.line)
+            return slot
+        }
         .InlineBlock(body) -> return expr_inline_block(^m, p, ^b, expression_ty, body, span)
         .ConstRef(symbol) -> {
             key: shared3.body_symbol_key(p, b, symbol)
@@ -3219,20 +3281,8 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             variant_key: shared3.body_symbol_key(p, b, variant)
             return shared3.enum_value(^m, p, ^b, expression_ty, owner_key, variant_key, body_mod.EnumPayload.Unit, span)
         }
-        .DistinctCtor(argument) | .DistinctRaw(argument) -> return shared3.expr2(^m, p, ^b, argument)
-        .TraitBox(value, target) -> {
-            ^owned: [shared3.BoxLend]{}
-            return shared3.trait_box(^m, p, ^b, value, target, false, ^owned, span)
-        }
-        .Print(value) -> {
-            print2(^m, p, ^b, value, span)
-            return -1
-        }
-        .Drop(value) -> return drop_value(^m, p, ^b, value, span)
         .Close(value) -> return close_value(^m, p, ^b, expression_ty, value, span)
-        .Move(value) -> return expr_move(^m, p, ^b, value, span)
         .Binary(op, overflow, line, lhs, rhs) -> return expr_binary(^m, p, ^b, expression, expression_ty, op, overflow, line, lhs, rhs, span)
-        .Unary(op, operand) -> return expr_unary(^m, p, ^b, op, operand, span)
         .StructLit(fields) -> {
             shared3.ir_settle_struct_fields(^m, p, ^b, fields)
             return expr_struct_lit(^m, p, ^b, expression_ty, fields, span)
@@ -3263,9 +3313,7 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         }
         .SharedGuardValue(guard) -> return shared3.shared_guard_value(^m, p, ^b, expression_ty, guard, span)
         .SharedGuardMap(guard, path, _) -> return shared3.shared_guard_map(^m, p, ^b, expression_ty, guard, path, span)
-        .ConditionNotify(condition, all) -> return shared3.condition_notify(^m, p, ^b, condition, all)
         .JSONLit(variant, argument, _) -> return json_literal(^m, p, ^b, expression_ty, variant, argument, span)
-        .Clone(value, _) | .ExplicitCopy(value) -> return expr_clone(^m, p, ^b, value, span)
         .MaterializeView(value) -> return materialize_view(^m, p, ^b, expression_ty, value, span)
         .DecodeUnder(segment, inner) -> {
             shared3.ir_settle_pair(^m, p, ^b, segment, inner)
@@ -3286,15 +3334,7 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         .TaskGroupAny(tasks) -> return task_group_value(^m, p, ^b, expression_ty, tasks, 2, span)
         .SelectWait(table, nonblocking) -> return select_wait(^m, p, ^b, expression_ty, table, nonblocking, span)
         .Never(reason, goal_line) -> return expr_never(^m, p, ^b, expression_ty, reason, goal_line, span)
-        .TypeTest(subject, target) -> {
-            holds: type_test_holds(^m, p, b, subject, target)
-            bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-            slot: shared3.temp2(m, ^b, bool_row)
-            shared3.emit2(^b.f, shared3.Op2.Const, slot, if holds { 1 } else { 0 }, -1, -1, b.line)
-            return slot
-        }
-        .TypePath(ty) -> return expr_type_path(^m, p, ^b, ty, span)
-        .Map(_) | .MapLit(_) | .ListSpread(_) | .OptionLift2(_, _, _) | .Uninit | .InvariantViolation(_, _) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .Wide(_) -> {}
+        .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .DistinctCtor(_) | .DistinctRaw(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Move(_) | .Unary(_, _) | .ConditionNotify(_, _) | .Clone(_, _) | .ExplicitCopy(_) | .TypeTest(_, _) | .TypePath(_) | .Map(_) | .MapLit(_) | .ListSpread(_) | .OptionLift2(_, _, _) | .Uninit | .InvariantViolation(_, _) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .Wide(_) -> {}
     }
     expr_slot_in_typed(^m, p, ^b, expression, expression_ty, body_mod.kind_at(tree, row), span)
 }
@@ -3343,11 +3383,12 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
         .Local(local) -> {
             // A Unit binding holds no slot (the Let lowering binds nothing for
             // it), so its read is the Unit value, as `.Unit` is.
-            binding: shared3.lookup_local(b, local) ?? {
+            bind_idx: shared3.lookup_local_index(b, local)
+            if bind_idx < 0 {
                 if shared3.unit_type(m, p, expression_ty) { return -1 }
                 return shared3.fail_slot(^b, span, "read of unknown local {local.name}")
             }
-            return shared3.read_binding(m, ^b, binding)
+            return shared3.read_binding_at(m, ^b, bind_idx)
         }
         .Move(value) -> return expr_move(^m, p, ^b, value, span)
         .Drop(value) -> return drop_value(^m, p, ^b, value, span)
@@ -3376,23 +3417,33 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
             if shared3.trait_receiver(m, p, receiver_ty, method) {
                 return shared3.trait_call(^m, p, ^b, receiver, method, concrete, args, expression_ty, span)
             }
-            key: shared3.method_key2(m, p, receiver_ty, method)
-            if concrete.len() > 0 && shared3.function_row2(p, key) == None {
-                return shared3.fail_slot(^b, span, "generic method call outside the checked program")
+            ^found_row: if !types.symbol_is_local(method.symbol) {
+                shared3.function_symbol_row(p, shared3.builder_body(p, b.row)[0].tree, method.symbol)
+            } else { None }
+            if found_row == None {
+                key: shared3.method_key2(m, p, receiver_ty, method)
+                found_row = shared3.function_row2(p, key)
             }
-            if shared3.function_row2(p, key) == None {
+            if found_row == None {
+                if concrete.len() > 0 {
+                    return shared3.fail_slot(^b, span, "generic method call outside the checked program")
+                }
                 if args.len() == 0 && method.trait_owner == .Val(owner) && types.symbol_owned_trait_name(owner) == "Encode" && (method.name == "encode" || method.name == "encode_stored") {
                     return shared3.serde_encode(^m, p, ^b, expression_ty, receiver, method.name == "encode_stored", span)
                 }
                 if shared3.scalar_trait_operator_call(^m, p, ^b, receiver, method, args, span) == .Val(op_slot) {
                     return op_slot
                 }
+                return shared3.fail_slot(^b, span, "method call outside the checked program: {method.name}")
             }
-            row: shared3.function_row2(p, key) ?? return shared3.fail_slot(^b, span, "method call outside the checked program: {method.name}")
-            if shared3.lineage_marked(p, p.lineage_transparent, p.functions[row].key) {
+            row: found_row ?? -1
+            if row < p.lineage_transparent.len() && p.lineage_transparent[row] {
                 shared3.lineage_mark_call(^m, p, ^b, expression_ty)
             }
-            if shared3.slots_watched_call(^m, p, ^b, row, receiver, method.name, args, span) == .Val(watched) { return watched }
+            may_reactive: !(p.pools.known || p.reactive_known) || p.pools.has_reactive
+            if may_reactive && ((args.len() == 1 && (method.name == "remove" || method.name == "get" || method.name == "peek" || method.name == "has")) || (args.len() == 0 && (method.name == "len" || method.name == "ids"))) {
+                if shared3.slots_watched_call(^m, p, ^b, row, receiver, method.name, args, span) == .Val(watched) { return watched }
+            }
             receiver_access: shared3.receiver_access2(p.functions[row].kind)
             // `x.close()` naming the receiver type's own Close method is
             // `close(x)`: the method runs through the value's close glue and
@@ -3410,7 +3461,7 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
             ^all: shared3.owner_args2(^m, p, p.functions[row], receiver_ty) ?? return shared3.fail_slot(^b, span, "method {method.name} on {shared3.type_name2(m, p, receiver_ty)}, which does not spell its owner's type arguments")
             loop arg in concrete { all.push(arg) }
             if receiver_access == "static" {
-                value: shared3.call2(^m, p, ^b, key, all, -1, [shared3.WriteBack]{}, args, span)
+                value: shared3.call_known_row2(^m, p, ^b, p.functions[row].key, row, all, -1, [shared3.WriteBack]{}, args, span)
                 return shared3.trait_propagate(^m, p, ^b, method, value, expression_ty, span)
             }
             ^backs: [shared3.WriteBack]{}
@@ -3421,8 +3472,10 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
             }
             if shared3.failed2(b) { return -1 }
             if self_slot < 0 { return shared3.fail_slot(^b, span, "Unit receiver") }
-            value: shared3.call2(^m, p, ^b, key, all, self_slot, backs, args, span)
-            shared3.slots_added(^m, p, ^b, receiver_ty, method.name, self_slot, value, span)
+            value: shared3.call_known_row2(^m, p, ^b, p.functions[row].key, row, all, self_slot, backs, args, span)
+            if may_reactive && (method.name == "add" || method.name == "add_bounded") {
+                shared3.slots_added(^m, p, ^b, receiver_ty, method.name, self_slot, value, span)
+            }
             return shared3.trait_propagate(^m, p, ^b, method, value, expression_ty, span)
         }
         .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
@@ -3492,11 +3545,15 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
         .MaterializeView(value) -> return materialize_view(^m, p, ^b, expression_ty, value, span)
         .StructLit(fields) -> return expr_struct_lit(^m, p, ^b, expression_ty, fields, span)
         .Field(receiver, field) -> {
-            if shared3.rows_field_read(^m, p, ^b, receiver, field.name, span) == .Val(col_value) {
-                return col_value
+            if shared3.body_node_is_list_index(p, b, receiver) {
+                if shared3.rows_field_read(^m, p, ^b, receiver, field.name, span) == .Val(col_value) {
+                    return col_value
+                }
             }
-            if shared3.lineage_narrowed_field_read(^m, p, ^b, receiver, field.name, span) == .Val(narrowed) {
-                return narrowed
+            if p.pools.stamps.len() > 0 || field.name == "__index" || field.name == "__stamp" {
+                if shared3.lineage_narrowed_field_read(^m, p, ^b, receiver, field.name, span) == .Val(narrowed) {
+                    return narrowed
+                }
             }
             if field.name == "__rows" {
                 if shared3.rows_columnar_of(^m, p, b, receiver) == .Val(rows_info) {
@@ -3673,17 +3730,19 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
                         return err_as_transient(^m, p, ^b, receiver, span)
                     }
                 }
-                if method == "add" && args.len() == 1 {
-                    if shared3.type_view2(m, p, shared3.untag2(m, p, receiver_ty)) == .Apply(ptr_name, ptr_args) {
+                receiver_plain: shared3.untag2(m, p, receiver_ty)
+                receiver_kind: shared3.tid_kind(m, p, receiver_plain)
+                if method == "add" && args.len() == 1 && receiver_kind == foundation.TypeKind.Apply {
+                    if shared3.type_view2(m, p, receiver_plain) == .Apply(ptr_name, ptr_args) {
                         if ptr_name == "Ptr" && ptr_args.len() == 1 {
                             return shared3.core_ptr_step(^m, p, ^b, false, [Int]{receiver, args[0]}, ptr_args, span)
                         }
                     }
                 }
-                if shared3.lineage_word(m, p, receiver_ty) {
+                if receiver_kind == foundation.TypeKind.Apply && shared3.lineage_word(m, p, receiver_ty) {
                     return shared3.lineage_method(^m, p, ^b, receiver, receiver_ty, method, args, span)
                 }
-                shared_handle: shared3.type_view2(m, p, shared3.untag2(m, p, receiver_ty)) == .Shared(_)
+                shared_handle: receiver_kind == foundation.TypeKind.Shared
                 // A local Cell is the confined spelling of a Shared cell: its
                 // guards and callback accesses are the Cell entries, chosen by
                 // its type (JetRuntime Shared.jet jet_rt_native_cell_*).
@@ -3733,8 +3792,8 @@ priv expr_slot_in_typed: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
                 // methods answered by the compiler, and so do the `Build`
                 // calls the checker shapes itself (options, `generate`,
                 // `contribute`).
-                if host_owner == None {
-                    if shared3.type_view2(m, p, shared3.untag2(m, p, receiver_ty)) == .Named(record) {
+                if host_owner == None && receiver_kind == foundation.TypeKind.Named {
+                    if shared3.type_view2(m, p, receiver_plain) == .Named(record) {
                         if runtime_handles.ir_host_value_name(record) { host_owner = Val(record) } else if core_modules.core_identity_is(record, "core.build", "Build") {
                             host_owner = Val("Build")
                         } else if core_modules.core_identity_is(record, "core.prelude", "CallTargetRef") || record == "CallTargetRef" {
@@ -3977,13 +4036,13 @@ binary_chain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
 // count in its original type so the shift checks and reports it accurately.
 shift_count_node: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, op: foundation.BinOp, lhs_ty: foundation.TypeID, rhs: Int, span: foundation.Span) -> Int {
     if op != .Shl && op != .Shr { return rhs }
-    if !(shared3.type_view2(m, p, shared3.untag2(m, p, lhs_ty)) == .IntN(_, _)) { return rhs }
+    if shared3.tid_kind(m, p, shared3.untag2(m, p, lhs_ty)) != foundation.TypeKind.IntN { return rhs }
     node: shared3.body_node2(p, b, rhs)
     if node.span != span { return rhs }
     if node.kind == .NumericMethod(receiver, operation) {
         if operation == .FixedNarrow(.Stop, _) || operation == .CastAs(_) {
             node_ty: shared3.ty2(^m, p, b, receiver)
-            if shared3.type_view2(m, p, shared3.untag2(m, p, node_ty)) == .IntN(_, _) { return receiver }
+            if shared3.tid_kind(m, p, shared3.untag2(m, p, node_ty)) == foundation.TypeKind.IntN { return receiver }
         }
     }
     rhs
@@ -4544,14 +4603,14 @@ plugin_row_members: fn(m: ^shared3.Module, p: shared3.Program, row: Int, fields:
     if p.types[definition].kind == .Struct(declared, _) {
         ^slots: [Int]{}
         ^stored: 0
-        loop field in declared {
-            slots.push(if field.computed { -1 } else { stored })
-            if !field.computed { stored += 1 }
+        loop i in 0..<declared.len() {
+            slots.push(if declared[i].computed { -1 } else { stored })
+            if !declared[i].computed { stored += 1 }
         }
         if stored != members.len() { return None }
         ^ordered: [shared3.Member]{}
-        loop field in fields {
-            slot: slots.get(field.index) ?? return None
+        loop i in 0..<fields.len() {
+            slot: slots.get(fields[i].index) ?? return None
             if slot < 0 { return None }
             ordered.push(members[slot].copy())
         }
@@ -4571,8 +4630,8 @@ plugin_stage_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     plugin_stage_scalar(^m, p, ^b, plugin, length, "int", span)
     if shared3.failed2(b) { return }
     walk: shared3.walk_open(p, ^m, ^b, list, row)
-    loop (index, field) in fields {
-        kind: plugin_value_kind(field.ty) ?? return shared3.fail(^b, span, "plugin record field {field.name} has no scalar route")
+    loop index in 0..<fields.len() {
+        kind: plugin_value_kind(fields[index].ty) ?? return shared3.fail(^b, span, "plugin record field {fields[index].name} has no scalar route")
         value: shared3.member_read(^m, ^b, walk.item, members[index])
         plugin_stage_scalar(^m, p, ^b, plugin, value, kind, span)
         if shared3.failed2(b) { return }
@@ -4603,19 +4662,19 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         items.push(runtime_routes.RouteCarrier{kind: .Text})
         kinds = ["0", "12"]
     }
-    loop field in fields {
-        kind: if field.ty == {
+    loop i in 0..<fields.len() {
+        kind: if fields[i].ty == {
             .Int -> runtime_routes.RouteCarrierKind.Word
             .Float -> runtime_routes.RouteCarrierKind.Float
             .Bool -> runtime_routes.RouteCarrierKind.Flag
             .String -> runtime_routes.RouteCarrierKind.Text
             .List(_) | .Option(_) | .Result(_, _) | .Record(_, _) -> {
-                return shared3.fail_slot(^b, span, "plugin export {export_name} tuple field {field.index + 1}")
+                return shared3.fail_slot(^b, span, "plugin export {export_name} tuple field {fields[i].index + 1}")
             }
         }
         items.push(runtime_routes.RouteCarrier{kind: kind})
-        labels.push(field.name.copy())
-        kinds.push(if field.ty == {
+        labels.push(fields[i].name.copy())
+        kinds.push(if fields[i].ty == {
             .Int -> "I"
             .Float -> "F"
             .Bool -> "0"
@@ -5091,20 +5150,20 @@ static_call2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         ^slots: [Int]{}
         ^borrowed: [Bool]{}
         ^guards: [Int]{}
-        loop arg in args {
+        loop i in 0..<args.len() {
             // A function value already is its closure; a `[T#N]` is carried
             // as the List it widens to.
-            if !foundation.type_is_none(arg.widen_to_union) || !foundation.type_is_none(arg.box_as_trait) || arg.spread {
+            if !foundation.type_is_none(args[i].widen_to_union) || !foundation.type_is_none(args[i].box_as_trait) || args[i].spread {
                 return shared3.fail_slot(^b, span, "coerced Prelude static call argument")
             }
-            value: shared3.expr2(^m, p, ^b, arg.value)
+            value: shared3.expr2(^m, p, ^b, args[i].value)
             if shared3.failed2(b) { return -1 }
             // A moved widening is a copy: the caller keeps its own array.
-            moved_widening: arg.widen_to_vec && !arg.borrow && !arg.mut_borrow && value >= 0 && !b.fresh[value]
+            moved_widening: args[i].widen_to_vec && !args[i].borrow && !args[i].mut_borrow && value >= 0 && !b.fresh[value]
             slot: if moved_widening { shared3.copy_value(^m, p, ^b, value, span) } else { value }
             slots.push(slot)
             guards.push(shared3.guard_operand(^m, p, ^b, slot, span))
-            borrowed.push(arg.borrow || arg.mut_borrow)
+            borrowed.push(args[i].borrow || args[i].mut_borrow)
         }
         shared3.unguard_operands(^b, guards)
         result: if shared3.unit_type(m, p, ty) || shared3.never_type(m, p, ty) { foundation.TYPE_ID_UNIT } else { ty }
@@ -5150,7 +5209,7 @@ static_call2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         return shared3.call2(^m, p, ^b, read.key, read.args, -1, [shared3.WriteBack]{}, args, span)
     }
     all_id: [loop each_type in all { shared3.intern_tid(^m, p, shared3.tid_syntax(m, p, each_type)) }]
-    value: shared3.call2(^m, p, ^b, method_key, all_id, -1, [shared3.WriteBack]{}, args, span)
+    value: shared3.call_known_row2(^m, p, ^b, method_key, row, all_id, -1, [shared3.WriteBack]{}, args, span)
     shared3.trait_propagate(^m, p, ^b, method, value, ty, span)
 }
 
@@ -5406,15 +5465,26 @@ short_link: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, is_a
 // a runtime builder fed each part, its value made (ir_string_part) and then
 // written (ir_string_write).
 string: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [body_mod.StrPart2], span: foundation.Span) -> Int {
-    ^literal: ""
+    if parts.len() == 1 {
+        if parts[0] == .Literal(text) {
+            string_row: shared3.string_row2(^m)
+            slot: shared3.temp2(m, ^b, string_row)
+            shared3.emit2(^b.f, shared3.Op2.ConstText, slot, shared3.intern_text(^m, text), -1, -1, b.line)
+            return slot
+        }
+    }
     ^all_literal: true
-    loop part in parts {
-        if part == {
-            .Literal(text) -> { literal = "{literal}{text}" }
-            .Interpolation(_, _) -> all_literal = false
+    loop i in 0..<parts.len() {
+        if parts[i] == .Interpolation(_, _) {
+            all_literal = false
+            break
         }
     }
     if all_literal {
+        ^literal: ""
+        loop i in 0..<parts.len() {
+            if parts[i] == .Literal(text) { literal = "{literal}{text}" }
+        }
         string_row: shared3.string_row2(^m)
         slot: shared3.temp2(m, ^b, string_row)
         shared3.emit2(^b.f, shared3.Op2.ConstText, slot, shared3.intern_text(^m, literal), -1, -1, b.line)
@@ -5480,19 +5550,19 @@ string_part: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, par
 // print's line. `polled` false emits no stop check after a write: a print's
 // line holds the output lock until it ends (ir_print_line).
 string_write: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, sink: Int, pieces: [StringPiece], polled: Bool) {
-    loop piece in pieces {
-        if piece.slot < 0 {
-            if piece.text == "" { skip }
+    loop i in 0..<pieces.len() {
+        if pieces[i].slot < 0 {
+            if pieces[i].text == "" { skip }
             ^args: [Int]{sink}
-            loop arg in shared3.static_text(p, ^m, ^b, piece.text) { args.push(arg) }
+            loop arg in shared3.static_text(p, ^m, ^b, pieces[i].text) { args.push(arg) }
             shared3.sink_call(p, ^m, ^b, "jet_rt_string_builder_push_static", args, polled)
             skip
         }
-        if piece.route != "" {
-            shared3.push_scalar(p, ^m, ^b, sink, piece.slot, piece.route, polled)
+        if pieces[i].route != "" {
+            shared3.push_scalar(p, ^m, ^b, sink, pieces[i].slot, pieces[i].route, polled)
             skip
         }
-        shared3.sink_call(p, ^m, ^b, "jet_rt_string_builder_push", [Int]{sink, piece.slot}, polled)
+        shared3.sink_call(p, ^m, ^b, "jet_rt_string_builder_push", [Int]{sink, pieces[i].slot}, polled)
     }
 }
 
@@ -5620,8 +5690,8 @@ append_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, bi
     row: b.f.slot_type[binding.slot]
     if !shared3.text_row2(m, row) { return false }
     ^interpolated: false
-    loop part in parts {
-        if part == .Interpolation(part_value, _) {
+    loop i in 0..<parts.len() {
+        if parts[i] == .Interpolation(part_value, _) {
             if mentions_slot(p, b, part_value, binding.slot) { return false }
             interpolated = true
         }
@@ -5681,8 +5751,8 @@ empty_string_literal: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Buil
             return false
         }
     }
-    loop part in parts {
-        if part == .Literal(text) {
+    loop i in 0..<parts.len() {
+        if parts[i] == .Literal(text) {
             if text != "" { return false }
         } else { return false }
     }
@@ -5698,11 +5768,8 @@ empty_string_literal: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Buil
 clear_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, binding: shared3.Binding, value: Int, span: foundation.Span) -> Bool {
     if binding.indirect >= 0 || !shared3.empty_list_literal(^m, p, b, value) { return false }
     if shared3.kind_of(m, b, binding.slot) != .Aggregate { return false }
-    if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, b.f.slot_type[binding.slot]))) == {
-        .List(_) -> {}
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            return false
-        }
+    if shared3.tid_kind(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, b.f.slot_type[binding.slot]))) != foundation.TypeKind.List {
+        return false
     }
     element: shared3.list_element2(^m, p, b, binding.slot) ?? return false
     if !binding.write && (!shared3.owned_binding(b, binding.slot) || shared3.live_flag(b, binding.slot) >= 0) {
@@ -5736,11 +5803,8 @@ clear_member: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ba
         return true
     }
     if m.types[member.ty].kind != .Aggregate { return false }
-    if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, member.ty))) == {
-        .List(_) -> {}
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            return false
-        }
+    if shared3.tid_kind(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, member.ty))) != foundation.TypeKind.List {
+        return false
     }
     element: shared3.list_element_of(^m, p, member.ty) ?? return false
     // The old value closes before it ends, as any field write closes it.
@@ -5853,8 +5917,11 @@ print2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: I
 // text.
 print_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [body_mod.StrPart2], span: foundation.Span) -> Bool {
     ^interpolated: false
-    loop part in parts {
-        if part == .Interpolation(_, _) { interpolated = true }
+    loop i in 0..<parts.len() {
+        if parts[i] == .Interpolation(_, _) {
+            interpolated = true
+            break
+        }
     }
     if !interpolated { return false }
     ^pieces: [StringPiece]{}
@@ -5891,17 +5958,19 @@ print_pieces: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, pi
 // foreign row or function row, read by its DeclID row, no key looked up.
 call_decl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, callee: foundation.DeclID, type_args: [foundation.TypeID], args: [foundation.CallArg2], span: foundation.Span, call_ty: foundation.TypeID{foundation.type_none()}) -> Int {
     row: shared3.decl_row(p, callee)
-    if row >= 0 && p.intrinsics.values.len() > 0 {
+    if row >= 0 && (p.functions[row].role != "" || p.intrinsics.has_runtime) && p.intrinsics.values.len() > 0 {
         if shared3.intrinsic_of(p, p.functions[row].key) == .Val(intrinsic) {
             return shared3.intrinsic_call(^m, p, ^b, intrinsic, p.functions[row].key, type_args, args, span, call_ty)
         }
     }
     if row >= 0 {
-        if args.len() > 0 && !foundation.type_is_none(call_ty) && shared3.core_pull_call(^m, p, ^b, row, args, call_ty, span) == .Val(fused) { return fused }
-        if type_args.len() == 1 {
+        if args.len() > 0 && args.len() <= 3 && !foundation.type_is_none(call_ty) && (p.functions[row].name.ends_with("_iter") || p.functions[row].name == "iter_sum") {
+            if shared3.core_pull_call(^m, p, ^b, row, args, call_ty, span) == .Val(fused) { return fused }
+        }
+        if type_args.len() == 1 && (p.functions[row].name == "single" || p.functions[row].name == "add_only" || p.functions[row].name == "index_bits") {
             if shared3.lineage_query(^m, p, ^b, p.functions[row].key, type_args[0]) == .Val(folded) { return folded }
         }
-        if shared3.lineage_marked(p, p.lineage_transparent, p.functions[row].key) { shared3.lineage_mark_call(^m, p, ^b, call_ty) }
+        if p.lineage_transparent.len() > 0 && shared3.lineage_marked(p, p.lineage_transparent, p.functions[row].key) { shared3.lineage_mark_call(^m, p, ^b, call_ty) }
     }
     foreign: shared3.decl_foreign(p, callee)
     if foreign >= 0 { return shared3.foreign_call(^m, p, ^b, p.foreign_rows[foreign], args, span) }
@@ -5915,12 +5984,13 @@ call_decl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, calle
 // (concrete): its parameter and return types are sema's rows for them in that
 // instance (ir_callee_fact).
 call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, type_args: [foundation.TypeID], receiver: Int, receiver_backs: [shared3.WriteBack], args: [foundation.CallArg2], span: foundation.Span) -> Int {
-    if shared3.enum_set_call(^m, p, ^b, row, type_args, receiver, args, span) == .Val(result) {
-        shared3.write_backs2(^m, p, ^b, receiver_backs, span)
-        return result
+    if receiver < 0 && p.functions[row].role != "" {
+        if shared3.enum_set_call(^m, p, ^b, row, type_args, receiver, args, span) == .Val(result) {
+            shared3.write_backs2(^m, p, ^b, receiver_backs, span)
+            return result
+        }
     }
-    params: p.functions[row].params
-    if params.len() != args.len() {
+    if p.functions[row].params.len() != args.len() {
         return shared3.fail_slot(^b, span, "call with defaulted or variadic arguments")
     }
     ^slots: [Int]{}
@@ -5930,17 +6000,19 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
     ^bridges: [shared3.WriteBack]{}
     ^lends: [shared3.BoxLend]{}
     if receiver >= 0 {
-        moving_recv: shared3.receiver_access2(p.functions[row].kind) == "move"
+        recv_access: shared3.receiver_access2(p.functions[row].kind)
+        moving_recv: recv_access == "move"
         owned_recv: if moving_recv { shared3.own3(^m, p, ^b, receiver) } else { receiver }
         if moving_recv { shared3.close_handed(^m, p, ^b, receiver, owned_recv) }
         slots.push(owned_recv)
         moves.push(moving_recv)
-        if shared3.receiver_access2(p.functions[row].kind) != "read" { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
+        if recv_access != "read" { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
         guards.push(shared3.guard_operand(^m, p, ^b, slots[slots.len() - 1], span))
     }
     guard_backs(^m, p, ^b, backs, 0, ^guards, span)
+    callee_inst: shared3.callee_instance_prepare(^m, p, row, type_args)
     ^held_lends: 0
-    loop (index, arg) in args {
+    loop index in 0..<args.len() {
         // A later argument can exit before the call. Its predecessors'
         // address slots do not own the shells behind them.
         loop held_lends < lends.len() {
@@ -5951,19 +6023,21 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
         }
         // A function value already is its closure; a widened `[T#N]` is the
         // List it is carried as, and a move parameter's ir_own copies it.
-        if arg.spread {
+        if args[index].spread {
             shared3.unguard_operands(^b, guards)
             return shared3.fail_slot(^b, span, "coerced call argument")
         }
-        if params[index].convention == .Write || arg.mut_borrow {
+        arg_value: args[index].value
+        param_conv: p.functions[row].params[index].convention
+        if param_conv == .Write || args[index].mut_borrow {
             mark: backs.len()
-            address: shared3.place_address(^m, p, ^b, arg.value, ^backs, span)
+            address: shared3.place_address(^m, p, ^b, arg_value, ^backs, span)
             if shared3.failed2(b) {
                 shared3.unguard_operands(^b, guards)
                 return -1
             }
             guard_backs(^m, p, ^b, backs, mark, ^guards, span)
-            param_ty: shared3.callee_fact(^m, p, b, row, type_args, params[index].ty, span)
+            param_ty: shared3.callee_fact_prepared(^m, p, callee_inst, p.functions[row].params[index].ty)
             if shared3.failed2(b) {
                 shared3.unguard_operands(^b, guards)
                 return -1
@@ -5974,7 +6048,7 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             // the inferred failure contract) goes through a converted copy
             // of it (ir_fn_bridge), put back converted after the call, as an
             // indirect call's does.
-            held: shared3.node_row2(^m, p, b, arg.value) ?? -1
+            held: shared3.node_row2(^m, p, b, arg_value) ?? -1
             if held >= 0 && param_row >= 0 && shared3.fn_widens(m, p, held, param_row) {
                 bridge: shared3.fn_bridge(^m, p, ^b, address, held, param_row, span)
                 slots.push(bridge.cell)
@@ -6007,7 +6081,7 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             shared3.young_lend(^m, p, ^b, address)
             skip
         }
-        param_ty: shared3.callee_fact(^m, p, b, row, type_args, params[index].ty, span)
+        param_ty: shared3.callee_fact_prepared(^m, p, callee_inst, p.functions[row].params[index].ty)
         if shared3.failed2(b) {
             shared3.unguard_operands(^b, guards)
             return -1
@@ -6019,34 +6093,34 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
         ^slot: -1
         // A read argument is lent to the trait, union, Option, Result or
         // tuple carrier it is passed in; a move parameter's carrier owns it.
-        lend: params[index].convention != .Move
-        if !foundation.type_is_none(arg.box_as_trait) {
-            target: arg.box_as_trait
-            slot = shared3.trait_box(^m, p, ^b, arg.value, target, lend, ^lends, span)
-        } else if !foundation.type_is_none(arg.widen_to_union) {
-            union_ty: arg.widen_to_union
+        lend: param_conv != .Move
+        if !foundation.type_is_none(args[index].box_as_trait) {
+            target: args[index].box_as_trait
+            slot = shared3.trait_box(^m, p, ^b, arg_value, target, lend, ^lends, span)
+        } else if !foundation.type_is_none(args[index].widen_to_union) {
+            union_ty: args[index].widen_to_union
             // The box is the parameter's own union, whose definition the
             // callee's signature added. Sema spells the widening in the
             // caller's scope, where a member's bare name can name another
             // type (`Path` in core.files.path, `String | Path` in core.files).
-            target: if shared3.type_view2(m, p, shared3.untag2(m, p, param_ty)) == .Union(_) { ^^param_ty } else { shared3.fact2(^m, p, ^b, union_ty, span) }
+            target: if shared3.tid_kind(m, p, shared3.untag2(m, p, param_ty)) == foundation.TypeKind.Union { ^^param_ty } else { shared3.fact2(^m, p, ^b, union_ty, span) }
             if shared3.failed2(b) {
                 shared3.unguard_operands(^b, guards)
                 return -1
             }
-            slot = if lend { shared3.widen_union_lent(^m, p, ^b, arg.value, target, ^lends, span) } else { shared3.widen_union_to(^m, p, ^b, arg.value, target, span) }
-        } else if lend && shared3.lent_carrier_arg(p, b, arg.value) && (shared3.node_row2(^m, p, b, arg.value) ?? -1) == param_row {
-            carrier_ty: shared3.ty2(^m, p, b, arg.value)
-            slot = carrier_lent(^m, p, ^b, carrier_ty, arg.value, ^lends, span)
-        } else { slot = shared3.value_as(^m, p, ^b, arg.value, param_row, span) }
+            slot = if lend { shared3.widen_union_lent(^m, p, ^b, arg_value, target, ^lends, span) } else { shared3.widen_union_to(^m, p, ^b, arg_value, target, span) }
+        } else if lend && shared3.lent_carrier_arg(p, b, arg_value) && (shared3.node_row2(^m, p, b, arg_value) ?? -1) == param_row {
+            carrier_ty: shared3.ty2(^m, p, b, arg_value)
+            slot = carrier_lent(^m, p, ^b, carrier_ty, arg_value, ^lends, span)
+        } else { slot = shared3.value_as(^m, p, ^b, arg_value, param_row, span) }
         if shared3.failed2(b) {
             shared3.unguard_operands(^b, guards)
             return -1
         }
         // A call whose result is a view (`-> T from x`) may borrow from a
         // read argument, so a moved one stays with its variable.
-        if params[index].convention != .Move && p.functions[row].return_view_provenance == None {
-            end_moved_argument(p, ^b, arg.value, slot)
+        if param_conv != .Move && p.functions[row].return_view_provenance == None {
+            end_moved_argument(p, ^b, arg_value, slot)
         }
         // A Unit argument (`finish(done)` at T = Unit) has no value slot, but
         // the callee keeps a Param slot of the Unit row for it (ir_param_slot),
@@ -6056,12 +6130,12 @@ call_row2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: 
             shared3.unguard_operands(^b, guards)
             return shared3.fail_slot(^b, span, "Unit call argument")
         }
-        moving_arg: params[index].convention == .Move
+        moving_arg: param_conv == .Move
         owned_arg: if moving_arg { shared3.own3(^m, p, ^b, slot) } else { slot }
         if moving_arg { shared3.close_handed(^m, p, ^b, slot, owned_arg) }
         slots.push(owned_arg)
         moves.push(moving_arg)
-        if params[index].convention == .Move { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
+        if param_conv == .Move { shared3.young_lend(^m, p, ^b, slots[slots.len() - 1]) }
         guards.push(shared3.guard_operand(^m, p, ^b, slots[slots.len() - 1], span))
     }
     shared3.unguard_operands(^b, guards)
@@ -6126,7 +6200,7 @@ tag_method: fn(m: shared3.Module, p: shared3.Program, row: Int, left: Int, right
         return ""
     }
     if p.functions[row].name != "equal" && p.functions[row].name != "compare" { return "" }
-    if m.types[left].kind != .Word || shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, left))) == .Union(_) || shared3.enum_def(m, p, left) == None {
+    if m.types[left].kind != .Word || shared3.tid_kind(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, left))) == foundation.TypeKind.Union || shared3.enum_def(m, p, left) == None {
         return ""
     }
     returned: shared3.executable_return(m, p, p.functions[row])
@@ -6436,32 +6510,36 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         if operation == .DynIndexAt(site, location) { return shared3.dyn_index_cell(^m, p, ^b, parent, args[0], false, site, location, span) }
     }
     if node_kind == .Local(local) {
-        binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "write of unknown local {local.name}")
-        if binding.packed_option >= 0 {
+        bind_idx: shared3.lookup_local_index(b, local)
+        if bind_idx < 0 { return shared3.fail_slot(^b, span, "write of unknown local {local.name}") }
+        bind_slot: b.bindings[bind_idx].slot
+        bind_indirect: b.bindings[bind_idx].indirect
+        bind_packed: b.bindings[bind_idx].packed_option
+        if bind_packed >= 0 {
             // A write parameter expects the standalone payload's width.
-            value: shared3.read_binding(m, ^b, binding)
+            value: shared3.read_binding_at(m, ^b, bind_idx)
             cell: shared3.out_slot(p, ^m, ^b, 1)
             shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, value, b.line)
-            backs.push(shared3.WriteBack{cell: cell, slot: value, packed_option: binding.packed_option, packed_address: binding.slot})
+            backs.push(shared3.WriteBack{cell: cell, slot: value, packed_option: bind_packed, packed_address: bind_slot})
             return cell
         }
-        if binding.indirect >= 0 && shared3.kind_of(m, b, binding.slot) == .Word {
+        if bind_indirect >= 0 && shared3.kind_of(m, b, bind_slot) == .Word {
             // `loop ^item in list` binds a scalar's address as the word it
             // computed; whoever takes the place takes a pointer.
             addr_ptr_row: shared3.pointer_row2(^m)
             address: shared3.temp2(m, ^b, addr_ptr_row)
-            shared3.emit2(^b.f, shared3.Op2.Offset, address, binding.slot, 0, -1, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Offset, address, bind_slot, 0, -1, b.line)
             return address
         }
-        if binding.indirect >= 0 || shared3.kind_of(m, b, binding.slot) == .Aggregate {
-            return binding.slot
+        if bind_indirect >= 0 || shared3.kind_of(m, b, bind_slot) == .Aggregate {
+            return bind_slot
         }
-        slot_size: m.types[b.f.slot_type[binding.slot]].size
+        slot_size: m.types[b.f.slot_type[bind_slot]].size
         pointer_row: shared3.pointer_row2(^m)
         cell: shared3.temp2(m, ^b, pointer_row)
         shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, if slot_size < 8 { 8 } else { slot_size }, 8, -1, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, binding.slot, b.line)
-        backs.push(shared3.WriteBack{cell: cell, slot: binding.slot})
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, bind_slot, b.line)
+        backs.push(shared3.WriteBack{cell: cell, slot: bind_slot})
         return cell
     }
     if node_kind == .Field(receiver, field) {
@@ -6716,8 +6794,8 @@ default_err_fresh_metadata: fn(p: shared3.Program, b: shared3.Builder, value: In
     node: shared3.body_node2(p, b, value)
     if node.kind == .StructLit(fields) {
         if fields.len() != 5 { return false }
-        loop field in fields {
-            empty: if shared3.body_node2(p, b, field.value).kind == {
+        loop i in 0..<fields.len() {
+            empty: if shared3.body_node2(p, b, fields[i].value).kind == {
                 .Absent -> true
                 .BoolLit(flag) -> !flag
                 .ListLit(values) -> values.len() == 0
@@ -6745,17 +6823,17 @@ default_err_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     ^code: -1
     ^cause: -1
     mark: b.statement_guards.len()
-    loop field in fields {
-        if field.field.name == "__jet___memo_error_metadata" {
-            if !default_err_fresh_metadata(p, b, field.value) {
+    loop i in 0..<fields.len() {
+        if fields[i].field.name == "__jet___memo_error_metadata" {
+            if !default_err_fresh_metadata(p, b, fields[i].value) {
                 return shared3.fail_slot(^b, span, "default Err metadata other than its declared default")
             }
             skip
         }
-        value: shared3.expr2(^m, p, ^b, field.value)
+        value: shared3.expr2(^m, p, ^b, fields[i].value)
         if shared3.failed2(b) { return -1 }
         shared3.ir_guard_release(^m, p, ^b, value, span)
-        if field.field.name == "message" { message = value } else if field.field.name == "code" {
+        if fields[i].field.name == "message" { message = value } else if fields[i].field.name == "code" {
             code = value
         } else { cause = value }
     }
@@ -6943,13 +7021,13 @@ range_switch: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
     ^tests: [Int]{}
     ^arm_states: [shared3.OwnSnapshot]{}
     ^arm_leaves: [Bool]{}
-    loop arm in arms {
-        test: in_range2(p, ^m, ^b, value, arm.lo, arm.hi)
+    loop i in 0..<arms.len() {
+        test: in_range2(p, ^m, ^b, value, arms[i].lo, arms[i].hi)
         shared3.open_if(^b.f, test, b.line)
-        shared3.stmts2(^m, p, ^b, arm.body)
+        shared3.stmts2(^m, p, ^b, arms[i].body)
         tests.push(test)
         arm_states.push(shared3.own_states(b, before.bindings.len()))
-        arm_leaves.push(shared3.stmts_leave(^m, p, b, arm.body))
+        arm_leaves.push(shared3.stmts_leave(^m, p, b, arms[i].body))
         shared3.else2(^b.f, b.line)
         shared3.set_own_states(^b, before)
         if shared3.failed2(b) {
@@ -6975,8 +7053,8 @@ mixed_switch: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
     ^tests: [Int]{}
     ^arm_states: [shared3.OwnSnapshot]{}
     ^arm_leaves: [Bool]{}
-    loop arm in arms {
-        raw_test: bool_test(^m, p, ^b, arm.condition)
+    loop i in 0..<arms.len() {
+        raw_test: bool_test(^m, p, ^b, arms[i].condition)
         test: branch_test(m, ^b, raw_test)
         if shared3.failed2(b) {
             return
@@ -6985,10 +7063,10 @@ mixed_switch: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
         // later arm's path ran too.
         before: shared3.own_states(b, b.bindings.len())
         shared3.open_if(^b.f, test, b.line)
-        shared3.stmts2(^m, p, ^b, arm.body)
+        shared3.stmts2(^m, p, ^b, arms[i].body)
         tests.push(test)
         arm_states.push(shared3.own_states(b, before.bindings.len()))
-        arm_leaves.push(shared3.stmts_leave(^m, p, b, arm.body))
+        arm_leaves.push(shared3.stmts_leave(^m, p, b, arms[i].body))
         shared3.else2(^b.f, b.line)
         shared3.set_own_states(^b, before)
         if shared3.failed2(b) {
@@ -7055,7 +7133,7 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
         .Variant(variant, bindings, leading_dot, variant_span) -> {
             subject_type: b.f.slot_type[subject]
             subject_args: shared3.row_args(m, p, subject_type)
-            if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, subject_type))) == .TraitObject(_) {
+            if shared3.tid_kind(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, subject_type))) == foundation.TypeKind.TraitObject {
                 return shared3.trait_arm_test(^m, p, ^b, subject, variant, bindings, span)
             }
             row: shared3.enum_def(m, p, subject_type) ?? return shared3.fail_slot(^b, span, "variant pattern on a non-enum subject")
@@ -7073,13 +7151,13 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
             if bindings.len() > 0 {
                 members: shared3.variant_members(^m, p, row, subject_args, index) ?? return shared3.fail_slot(^b, span, "variant pattern {variant} payload")
                 shared_count: shared3.enum_shared_count(p.types[row])
-                loop (position, binding) in bindings {
+                loop position in 0..<bindings.len() {
                     if position >= members.len() {
                         return shared3.fail_slot(^b, span, "variant pattern {variant} with more bindings than members")
                     }
                     member: members[position]
                     selector: if position < shared_count { -1 } else { index }
-                    if binding == {
+                    if bindings[position] == {
                         .Wildcard -> {}
                         .Bind(name, _) -> {
                             if name != "_" {
@@ -7092,7 +7170,7 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
                             shared3.open_if(^b.f, result, b.line)
                             payload: shared3.member_value(^m, ^b, subject, member)
                             shared3.close_note(^m, p, ^b, payload, subject, shared3.PartStep{selector: selector, offset: member.offset})
-                            test: shared3.binding_test(^m, p, ^b, payload, binding, span)
+                            test: shared3.binding_test(^m, p, ^b, payload, bindings[position], span)
                             if shared3.failed2(b) { return -1 }
                             shared3.emit2(^b.f, shared3.Op2.Copy, result, test, -1, -1, b.line)
                             shared3.end_tested(p, ^m, ^b, before)
@@ -7125,9 +7203,9 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
             shared3.emit2(^b.f, shared3.Op2.Const, result, 0, -1, -1, b.line)
             ^opened: [shared3.OwnSnapshot]{}
             ^leading: [shared3.Pending]{}
-            loop (index, alternative) in alternatives {
+            loop index in 0..<alternatives.len() {
                 before: b.pending.len()
-                test: pattern_test(^m, p, ^b, subject, alternative, span)
+                test: pattern_test(^m, p, ^b, subject, alternatives[index], span)
                 if shared3.failed2(b) { return -1 }
                 ^rows: [shared3.Pending]{}
                 loop b.pending.len() > before {
@@ -7137,18 +7215,18 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
                 rows.reverse()
                 if rows.len() > 0 {
                     shared3.open_if(^b.f, test, b.line)
-                    loop row in rows {
-                        ^target: row.slot
+                    loop r in 0..<rows.len() {
+                        ^target: rows[r].slot
                         if index > 0 {
-                            loop kept in leading {
-                                if kept.name == row.name { target = kept.slot }
+                            loop k in 0..<leading.len() {
+                                if leading[k].name == rows[r].name { target = leading[k].slot }
                             }
                         }
-                        shared3.pending_load(^m, ^b, row, target)
+                        shared3.pending_load(^m, ^b, rows[r], target)
                     }
                     shared3.end2(^b.f, b.line)
                 }
-                if index == 0 { leading = rows }
+                if index == 0 { leading = ^^rows }
                 shared3.emit2(^b.f, shared3.Op2.Copy, result, test, -1, -1, b.line)
                 not_matched: shared3.temp2(m, ^b, bool_row)
                 shared3.emit2(^b.f, shared3.Op2.Not, not_matched, test, -1, -1, b.line)
@@ -7162,8 +7240,8 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
                 shared3.end_tested(p, ^m, ^b, opened[closing])
                 closing -= 1
             }
-            loop row in leading {
-                b.pending.push(shared3.Pending{name: row.name.copy(), slot: row.slot, subject: row.subject, offset: row.offset, selector: row.selector, boxed: row.boxed, loaded: true})
+            loop i in 0..<leading.len() {
+                b.pending.push(shared3.Pending{name: leading[i].name.copy(), slot: leading[i].slot, subject: leading[i].subject, offset: leading[i].offset, selector: leading[i].selector, boxed: leading[i].boxed, loaded: true})
             }
             return result
         }
@@ -7175,8 +7253,8 @@ pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, su
             }
             result: shared3.temp2(m, ^b, bool_row)
             shared3.emit2(^b.f, shared3.Op2.Const, result, 1, -1, -1, b.line)
-            loop field in fields {
-                if field == {
+            loop i in 0..<fields.len() {
+                if fields[i] == {
                     .Bind(name, local, _) -> {
                         member: shared3.member_of(^m, p, b, subject, name) ?? return shared3.fail_slot(^b, span, "struct pattern field {name}")
                         if local != "_" && local != "" && m.types[member.ty].kind != .Unit {
@@ -7226,8 +7304,8 @@ variant_bits: fn(m: shared3.Module, p: shared3.Program, b: shared3.Builder, subj
     }
     if count > 63 { return None }
     ^bits: 0
-    loop alternative in alternatives {
-        if alternative == .Variant(variant, bindings, _, _) {
+    loop i in 0..<alternatives.len() {
+        if alternatives[i] == .Variant(variant, bindings, _, _) {
             if bindings.len() > 0 || shared3.group_leaves(p, row, variant).len() > 0 { return None }
             index: shared3.variant_index2(p, row, variant) ?? return None
             bits |= 1 << index
@@ -7251,11 +7329,11 @@ list_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.emit2(^b.f, shared3.Op2.Copy, result, fits, -1, -1, b.line)
     data: shared3.list_data2(p, ^m, ^b, subject)
     stride: shared3.list_stride(m, element_row)
-    loop (index, item) in items {
-        if item == .Wildcard { skip }
+    loop index in 0..<items.len() {
+        if items[index] == .Wildcard { skip }
         position: shared3.word_const(^m, ^b, index)
         address: shared3.element_address(p, ^m, ^b, data, position, stride)
-        if item == .Bind(name, _) {
+        if items[index] == .Bind(name, _) {
             if name != "_" && m.types[element_row].kind != .Unit {
                 slot: shared3.new_slot(^b, element_row, shared3.SlotKind.Local, shared3.intern_name(^m, name))
                 b.pending.push(shared3.Pending{name: name.copy(), slot: slot, subject: address, offset: 0})
@@ -7265,7 +7343,7 @@ list_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         before: shared3.own_states(b, b.bindings.len())
         shared3.open_if(^b.f, result, b.line)
         element: shared3.load_at2(m, ^b, address, 0, element_row)
-        test: shared3.binding_test(^m, p, ^b, element, item, span)
+        test: shared3.binding_test(^m, p, ^b, element, items[index], span)
         if shared3.failed2(b) { return -1 }
         shared3.emit2(^b.f, shared3.Op2.Copy, result, test, -1, -1, b.line)
         shared3.end_tested(p, ^m, ^b, before)
@@ -7327,8 +7405,8 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     result: shared3.temp2(m, ^b, bool_row)
     shared3.emit2(^b.f, shared3.Op2.Const, result, 1, -1, -1, b.line)
     option_ty: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: ^^value_ty})
-    loop entry in entries {
-        key: shared3.value_as(^m, p, ^b, entry.key, key_member.ty, span)
+    loop i in 0..<entries.len() {
+        key: shared3.value_as(^m, p, ^b, entries[i].key, key_member.ty, span)
         if shared3.failed2(b) { return -1 }
         index: if storage != None { shared3.map_position(^m, p, ^b, subject, key, span) } else {
             pair_find(^m, p, ^b, subject, entry_row, key_member, key, span)
@@ -7344,7 +7422,7 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         }
         shared3.emit2(^b.f, shared3.Op2.Copy, address, hit, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
-        if entry.optional {
+        if entries[i].optional {
             option_row: shared3.value_type2(^m, p, option_ty) ?? return shared3.type_fail(m, p, ^b, span, option_ty)
             window: shared3.temp2(m, ^b, option_row)
             shared3.option_none(m, ^b, window)
@@ -7353,7 +7431,7 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
             shared3.open_if(^b.f, present, b.line)
             shared3.map_window(^m, ^b, window, address, value_member)
             shared3.end2(^b.f, b.line)
-            if entry.slot == {
+            if entries[i].slot == {
                 .Wildcard -> {}
                 .Bind(name, _) -> {
                     if name != "_" {
@@ -7365,7 +7443,7 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
                 .Range(_, _) | .Nested(_) | .Value(_) -> {
                     before: shared3.own_states(b, b.bindings.len())
                     shared3.open_if(^b.f, result, b.line)
-                    test: shared3.binding_test(^m, p, ^b, window, entry.slot, span)
+                    test: shared3.binding_test(^m, p, ^b, window, entries[i].slot, span)
                     if shared3.failed2(b) { return -1 }
                     shared3.emit2(^b.f, shared3.Op2.Copy, result, test, -1, -1, b.line)
                     shared3.end_tested(p, ^m, ^b, before)
@@ -7376,7 +7454,7 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         shared3.open_if(^b.f, result, b.line)
         shared3.emit2(^b.f, shared3.Op2.Copy, result, present, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
-        if entry.slot == {
+        if entries[i].slot == {
             .Wildcard -> {}
             .Bind(name, _) -> {
                 if name != "_" && m.types[value_member.ty].kind != .Unit {
@@ -7388,7 +7466,7 @@ map_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
                 before: shared3.own_states(b, b.bindings.len())
                 shared3.open_if(^b.f, result, b.line)
                 value: shared3.member_value(^m, ^b, address, value_member)
-                test: shared3.binding_test(^m, p, ^b, value, entry.slot, span)
+                test: shared3.binding_test(^m, p, ^b, value, entries[i].slot, span)
                 if shared3.failed2(b) { return -1 }
                 shared3.emit2(^b.f, shared3.Op2.Copy, result, test, -1, -1, b.line)
                 shared3.end_tested(p, ^m, ^b, before)
@@ -7425,9 +7503,9 @@ pair_find: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
 // width, a named rest into a cell for the List header box the runtime
 // writes. `pending` gets one row per cell.
 binary_pattern_cells: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [foundation.TBinaryPatternPart], pending: ^[shared3.Pending], cells: ^[Int], span: foundation.Span) -> Int {
-    loop part in parts {
+    loop i in 0..<parts.len() {
         ^cell: -1
-        if part == {
+        if parts[i] == {
             .Literal(_) -> {}
             .Bits(name, _, _, ty, _) -> {
                 if name != "" && name != "_" {
@@ -7463,7 +7541,7 @@ binary_pattern_cells: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
 binary_pattern_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [foundation.TBinaryPatternPart], cells: [Int]) -> Int {
     pointer: shared3.pointer_row2(^m)
     rows: shared3.out_slot(p, ^m, ^b, 8 * parts.len())
-    loop (index, part) in parts {
+    loop index in 0..<parts.len() {
         at: 64 * index
         ^selector: 17
         ^a: -1
@@ -7471,7 +7549,7 @@ binary_pattern_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         ^width: 8
         ^storage: 5
         destination: cells[index]
-        if part == {
+        if parts[index] == {
             .Literal(value) -> {
                 selector = 16
                 width = 0
@@ -7519,8 +7597,8 @@ binary_pattern_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
 // it), else -1: a rest or a field off byte boundaries goes to the runtime.
 take_inline_bytes: fn(m: ^shared3.Module, p: shared3.Program, parts: [foundation.TBinaryPatternPart]) -> Int {
     ^total: 0
-    loop part in parts {
-        if part == {
+    loop i in 0..<parts.len() {
+        if parts[i] == {
             .Literal(value) -> total += value.len()
             .Bits(name, bits, _, ty, _) -> {
                 if bits <= 0 || bits > 64 || bits % 8 != 0 { return -1 }
@@ -7558,8 +7636,8 @@ take_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, han
     one: shared3.word_const(^m, ^b, 1)
     shared3.emit2(^b.f, shared3.Op2.Copy, equal, one, -1, -1, b.line)
     ^offset: 0
-    loop part in parts {
-        if part == {
+    loop i in 0..<parts.len() {
+        if parts[i] == {
             .Literal(value) -> {
                 ^at: 0
                 loop at < value.len() {
@@ -7587,8 +7665,8 @@ take_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, han
     matched: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, equal, none)
     shared3.open_if(^b.f, matched, b.line)
     offset = 0
-    loop (index, part) in parts {
-        if part == {
+    loop index in 0..<parts.len() {
+        if parts[index] == {
             .Literal(value) -> { offset += value.len() }
             .Bits(_, bits, big_endian, ty, _) -> {
                 bytes: bits /% 8
@@ -7646,7 +7724,7 @@ binary_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     zero: shared3.word_const(^m, ^b, 0)
     test: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, hit, zero)
     shared3.pattern_captures_hold(m, ^b, ^pending)
-    loop row in pending { b.pending.push(row) }
+    b.pending.extend(^^pending)
     test
 }
 
@@ -7708,20 +7786,20 @@ take_pattern: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
             .Tuple(fields) -> members = shared3.tuple_members2(^m, p, fields) ?? return shared3.type_fail(m, p, ^b, span, ok_ty)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return shared3.fail_slot(^b, span, "take_pattern captures as {shared3.type_name2(m, p, ok_ty)}")
         }
-        loop field in canonical {
+        loop i in 0..<canonical.len() {
             ^member: shared3.Member?{None}
             loop candidate in members {
-                if shared3.name2(m, candidate.name) == field.name { member = Val(candidate) }
+                if shared3.name2(m, candidate.name) == canonical[i].name { member = Val(candidate) }
             }
-            target: member ?? return shared3.fail_slot(^b, span, "take_pattern capture {field.name} outside {shared3.type_name2(m, p, ok_ty)}")
-            ^cell: shared3.Pending?{None}
-            loop row in pending {
-                if row.name == field.name { cell = Val(row) }
+            target: member ?? return shared3.fail_slot(^b, span, "take_pattern capture {canonical[i].name} outside {shared3.type_name2(m, p, ok_ty)}")
+            ^cell: -1
+            loop r in 0..<pending.len() {
+                if pending[r].name == canonical[i].name { cell = r }
             }
-            capture: cell ?? return shared3.fail_slot(^b, span, "take_pattern capture {field.name} without a cell")
+            if cell < 0 { return shared3.fail_slot(^b, span, "take_pattern capture {canonical[i].name} without a cell") }
             // The runtime made the capture for this cell alone, so it moves
             // on: a copy would leave the cell's own value behind.
-            value: shared3.ir_take_value_at(m, ^b, capture.subject, capture.offset, target.ty)
+            value: shared3.ir_take_value_at(m, ^b, pending[cell].subject, pending[cell].offset, target.ty)
             shared3.store_at(^m, p, ^b, boxed, shared3.result_offset(m, b, boxed) + target.offset, value)
         }
     }
@@ -7780,19 +7858,19 @@ match: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subject: 
     ^tests: [Int]{}
     ^arm_states: [shared3.OwnSnapshot]{}
     ^arm_leaves: [Bool]{}
-    loop arm in arms {
+    loop i in 0..<arms.len() {
         mark: b.bindings.len()
-        test: pattern_test(^m, p, ^b, value, arm.pattern.shape, span)
+        test: pattern_test(^m, p, ^b, value, arms[i].pattern.shape, span)
         if shared3.failed2(b) {
             return
         }
         shared3.pending_windows(p, ^b, subject, 0)
         shared3.open_condition(^m, p, ^b, test)
         shared3.branch_probe(^m, ^b)
-        shared3.stmts2(^m, p, ^b, arm.body)
+        shared3.stmts2(^m, p, ^b, arms[i].body)
         tests.push(test)
         arm_states.push(shared3.own_states(b, before.bindings.len()))
-        leaves: shared3.stmts_leave(^m, p, b, arm.body)
+        leaves: shared3.stmts_leave(^m, p, b, arms[i].body)
         arm_leaves.push(leaves)
         // What the test itself holds (pattern_captures_hold) ends with it, on
         // the arm's path and on the miss.
@@ -7825,11 +7903,12 @@ match: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subject: 
 subject2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subject: Int, span: foundation.Span) -> Int {
     subject_ty: shared3.ty2(^m, p, b, subject)
     if shared3.body_node2(p, b, subject).kind == .Local(local) {
-        if shared3.lookup_local(b, local) == .Val(binding) && binding.write {
+        bind_idx: shared3.lookup_local_index(b, local)
+        if bind_idx >= 0 && b.bindings[bind_idx].write {
             row: shared3.value_type2(^m, p, subject_ty) ?? return shared3.type_fail(m, p, ^b, span, subject_ty)
-            if shared3.option_inline(m, row) && binding.indirect >= 0 {
-                word: shared3.read_binding(m, ^b, binding)
-                b.windows[word] = binding.slot
+            if shared3.option_inline(m, row) && b.bindings[bind_idx].indirect >= 0 {
+                word: shared3.read_binding_at(m, ^b, bind_idx)
+                b.windows[word] = b.bindings[bind_idx].slot
                 return word
             }
             if window_box(^m, p, subject_ty) {
@@ -7905,11 +7984,14 @@ hold_closing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, va
 move_carrier_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: Int) -> Int {
     local: if shared3.body_node2(p, b, value).kind == .Local(local) { local } else { return -2 }
     if local.persist_key != None { return -2 }
-    binding: shared3.lookup_local(b, local) ?? return -2
-    if binding.carrier < 0 || binding.carrier_offset < 0 || binding.indirect >= 0 || binding.owned || binding.write {
+    bind_idx: shared3.lookup_local_index(b, local)
+    if bind_idx < 0 { return -2 }
+    carrier: b.bindings[bind_idx].carrier
+    carrier_offset: b.bindings[bind_idx].carrier_offset
+    if carrier < 0 || carrier_offset < 0 || b.bindings[bind_idx].indirect >= 0 || b.bindings[bind_idx].owned || b.bindings[bind_idx].write {
         return -2
     }
-    carrier: binding.carrier
+    bind_slot: b.bindings[bind_idx].slot
     inline_enum: shared3.enum_inline(m, p, b.f.slot_type[carrier]) || m.types[b.f.slot_type[carrier]].result_inline
     // Sema marks the subject variable moved where `payload_take` is set, so
     // nothing reads the payload there again: the subject a match of several
@@ -7918,11 +8000,11 @@ move_carrier_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     if (!inline_enum && !shared3.box_row2(m, b.f.slot_type[carrier])) || !given {
         return -2
     }
-    row: b.f.slot_type[binding.slot]
+    row: b.f.slot_type[bind_slot]
     if m.types[row].drop.id == U32{0} || !shared3.zeroable(^m, p, row) {
         return -2
     }
-    shared3.close_disarm(^b, binding.slot)
+    shared3.close_disarm(^b, bind_slot)
     kind: m.types[row].kind
     taken: shared3.fresh_temp(m, ^b, row)
     if kind == .Aggregate {
@@ -7934,26 +8016,26 @@ move_carrier_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         shared3.open_if(^b.f, sole, b.line)
     }
     if kind == .Aggregate {
-        shared3.ir_transfer_bytes(^b, taken, binding.slot, m.types[row].size)
+        shared3.ir_transfer_bytes(^b, taken, bind_slot, m.types[row].size)
     } else {
-        load_at: shared3.emit2(^b.f, shared3.Op2.Load, taken, carrier, binding.carrier_offset, -1, b.line)
+        load_at: shared3.emit2(^b.f, shared3.Op2.Load, taken, carrier, carrier_offset, -1, b.line)
         b.f.owned_loads.push(load_at)
     }
-    shared3.zero_drops(^m, p, ^b, carrier, binding.carrier_offset, row)
+    shared3.zero_drops(^m, p, ^b, carrier, carrier_offset, row)
     if inline_enum { return taken }
     shared3.else2(^b.f, b.line)
     if {
         kind == .Aggregate -> {
-            copied: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, taken, binding.slot, m.types[row].size, b.line)
+            copied: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, taken, bind_slot, m.types[row].size, b.line)
             shared3.copy_fixup(^m, p, ^b, row, taken, copied)
         }
         m.types[row].clone.id != U32{0} -> {
-            copied: shared3.clone2(p, ^m, ^b, binding.slot, row)
+            copied: shared3.clone2(p, ^m, ^b, bind_slot, row)
             shared3.emit2(^b.f, shared3.Op2.Move, taken, copied, -1, -1, b.line)
             b.fresh[copied] = false
         }
         else -> {
-            load_at: shared3.emit2(^b.f, shared3.Op2.Load, taken, carrier, binding.carrier_offset, -1, b.line)
+            load_at: shared3.emit2(^b.f, shared3.Op2.Load, taken, carrier, carrier_offset, -1, b.line)
             b.f.owned_loads.push(load_at)
         }
     }
@@ -8152,15 +8234,15 @@ json_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     if variant == "Object" && map_entries == .Val(entries) {
         pair_ty: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "key", ty: foundation.TYPE_ID_STRING}, foundation.TypeIDTupleField{name: "value", ty: ty}}})
         ^pairs: [Int]{}
-        loop entry in entries {
+        loop i in 0..<entries.len() {
             // A value spelled through another name of the Dyn declaration is
             // that Dyn: its encode is the value itself.
-            key_ty: shared3.ty2(^m, p, b, entry.key)
-            value_ty: shared3.ty2(^m, p, b, entry.value)
+            key_ty: shared3.ty2(^m, p, b, entries[i].key)
+            value_ty: shared3.ty2(^m, p, b, entries[i].value)
             if shared3.untag2(m, p, key_ty) != foundation.TYPE_ID_STRING || shared3.dyn_def(m, p, value_ty) == None {
                 return shared3.fail_slot(^b, span, "Dyn.Object entry {shared3.type_name2(m, p, key_ty)}: {shared3.type_name2(m, p, value_ty)}")
             }
-            pairs.push(shared3.node2(^m, p, ^b, pair_ty, foundation.NodeKind.Tuple{values: [Int]{entry.key, entry.value}}, span))
+            pairs.push(shared3.node2(^m, p, ^b, pair_ty, foundation.NodeKind.Tuple{values: [Int]{entries[i].key, entries[i].value}}, span))
         }
         list_id: shared3.type_make2(^m, p, foundation.TypeView.List{element: pair_ty})
         value = shared3.node2(^m, p, ^b, list_id, foundation.NodeKind.ListLit{values: pairs}, span)
@@ -10501,9 +10583,9 @@ tuple_loan: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
     step: shared3.PartStep{selector: -1, offset: member.offset}
     if b.fresh[slot] {
         if b.tuple_loans.get(slot) == .Val(inner) {
-            loop part in inner {
+            loop i in 0..<inner.len() {
                 ^path: [shared3.PartStep]{step.copy()}
-                loop child in part.path { path.push(child.copy()) }
+                loop j in 0..<inner[i].path.len() { path.push(inner[i].path[j].copy()) }
                 loans.push(shared3.MovedPart{root: -1, path: ^^path, bit: -1})
             }
             return false
@@ -11114,12 +11196,12 @@ comptime_freeze_candidate: fn(value: foundation.TComptimeValue) -> Bool {
 comptime_fraction_handle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, fields: [comptime_mod.TComptimeField], span: foundation.Span) -> Int {
     ^parts: [Int]{}
     names: [String]{"num_value", "den_value"}
-    loop name in names {
+    loop n in 0..<names.len() {
         ^found: -1
-        loop (index, field) in fields {
-            if field.name == name { found = index }
+        loop index in 0..<fields.len() {
+            if fields[index].name == names[n] { found = index }
         }
-        if found < 0 { return shared3.fail_slot(^b, span, "Fraction constant without its {name}") }
+        if found < 0 { return shared3.fail_slot(^b, span, "Fraction constant without its {names[n]}") }
         slot: shared3.comptime(^m, p, ^b, foundation.TYPE_ID_INT, fields[found].value, span)
         if shared3.failed2(b) { return -1 }
         parts.push(slot)
@@ -11134,13 +11216,13 @@ comptime_decimal_handle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
     ^negative: false
     ^digits: ""
     ^scale: -1
-    loop field in fields {
-        if field.name == "negative" && field.value == .Bool(flag) { negative = flag }
-        if field.name == "magnitude" {
-            if field.value == .Int(value) { digits = "{value}" }
-            if field.value == .BigInt(decimal) { digits = decimal.copy() }
+    loop i in 0..<fields.len() {
+        if fields[i].name == "negative" && fields[i].value == .Bool(flag) { negative = flag }
+        if fields[i].name == "magnitude" {
+            if fields[i].value == .Int(value) { digits = "{value}" }
+            if fields[i].value == .BigInt(decimal) { digits = decimal.copy() }
         }
-        if field.name == "scale" && field.value == .Int(value) { scale = value }
+        if fields[i].name == "scale" && fields[i].value == .Int(value) { scale = value }
     }
     if digits == "" || scale < 0 {
         return shared3.fail_slot(^b, span, "Decimal constant without its magnitude and scale")
@@ -11158,10 +11240,10 @@ comptime_decimal_handle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
 // An Authority constant: its rights List through the `from_rights` route,
 // as `Authority.from_rights([...])` builds one at run time.
 comptime_authority_handle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, fields: [comptime_mod.TComptimeField], span: foundation.Span) -> Int {
-    loop field in fields {
-        if field.name != "rights" { skip }
+    loop i in 0..<fields.len() {
+        if fields[i].name != "rights" { skip }
         list_id: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
-        slot: shared3.comptime(^m, p, ^b, list_id, field.value, span)
+        slot: shared3.comptime(^m, p, ^b, list_id, fields[i].value, span)
         if shared3.failed2(b) { return -1 }
         return shared3.route2(^m, p, ^b, "jet_authority_from_rights", [Int]{slot}, [Bool]{true}, ty, span)
     }
@@ -11176,10 +11258,10 @@ comptime_map: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     // The map owns what it holds already: a stop in a later entry's clone or
     // store ends it, as it ends the List of ir_comptime_list.
     guard: shared3.guard_operand(^m, p, ^b, map, span)
-    loop entry in entries {
-        key: shared3.comptime(^m, p, ^b, args[0], comptime_key_value(entry.key), span)
+    loop i in 0..<entries.len() {
+        key: shared3.comptime(^m, p, ^b, args[0], comptime_key_value(entries[i].key), span)
         key_guard: if shared3.failed2(b) { -1 } else { shared3.ir_guard_pending(^m, p, ^b, key, span) }
-        value: shared3.comptime(^m, p, ^b, args[1], entry.value, span)
+        value: shared3.comptime(^m, p, ^b, args[1], entries[i].value, span)
         shared3.unguard_lent_handle_base(^b, key_guard)
         if shared3.failed2(b) || key < 0 || value < 0 {
             shared3.unguard_lent_handle_base(^b, guard)
@@ -11219,14 +11301,14 @@ comptime_struct: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     }
     ^pending: [{offset: Int, slot: Int, wrapper: Int}]{}
     ^guards: [Int]{}
-    loop (index, field) in fields {
-        member: shared3.member_of_row(^m, p, row, field.name) ?? return shared3.fail_slot(^b, span, "struct constant field {field.name}")
-        answered: shared3.comptime_answered_member(m, p, ty, field.name)
+    loop index in 0..<fields.len() {
+        member: shared3.member_of_row(^m, p, row, fields[index].name) ?? return shared3.fail_slot(^b, span, "struct constant field {fields[index].name}")
+        answered: shared3.comptime_answered_member(m, p, ty, fields[index].name)
         ^value: -1
         if !answered || p.comptime_values || p.invocation {
-            field_ty: shared3.declared_field_type(^m, p, ty, field.name)
-            if foundation.type_is_none(field_ty) { return shared3.fail_slot(^b, span, "struct constant field {field.name}") }
-            value = comptime_part(^m, p, ^b, field_ty, field.value, span)
+            field_ty: shared3.declared_field_type(^m, p, ty, fields[index].name)
+            if foundation.type_is_none(field_ty) { return shared3.fail_slot(^b, span, "struct constant field {fields[index].name}") }
+            value = comptime_part(^m, p, ^b, field_ty, fields[index].value, span)
             if shared3.failed2(b) { return -1 }
         }
         if value < 0 && answered { value = shared3.word_const(^m, ^b, 0) }
@@ -11257,8 +11339,8 @@ comptime_part: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
 comptime_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, element: foundation.TypeID, row: Int, element_row: Int, values: [foundation.TComptimeValue], span: foundation.Span) -> Int {
     if shared3.fixed_count2(m, row) != None {
         ^elements: [Int]{}
-        loop item in values {
-            slot: comptime_part(^m, p, ^b, element, item, span)
+        loop i in 0..<values.len() {
+            slot: comptime_part(^m, p, ^b, element, values[i], span)
             if shared3.failed2(b) { return -1 }
             elements.push(slot)
         }
@@ -11278,8 +11360,8 @@ comptime_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, e
     shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 8, capacity, b.line)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 16, data, b.line)
     guard: shared3.guard_operand(^m, p, ^b, list, span)
-    loop (index, item) in values {
-        slot: comptime_part(^m, p, ^b, element, item, span)
+    loop index in 0..<values.len() {
+        slot: comptime_part(^m, p, ^b, element, values[index], span)
         owned: if shared3.failed2(b) { -1 } else { shared3.ir_own_pending(^m, p, ^b, slot) }
         if shared3.failed2(b) {
             shared3.unguard_lent_handle_base(^b, guard)
@@ -11503,15 +11585,15 @@ comptime_err_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     }
     count: rows.len()
     buffer: if count == 0 { shared3.word_const(^m, ^b, 0) } else { shared3.list_buffer_alloc(^m, p, ^b, count * stride, -1) }
-    loop (index, item) in rows {
-        fields: if item == {
+    loop index in 0..<rows.len() {
+        fields: if rows[index] == {
             .Struct(_, values) -> values
             .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {
-                return shared3.fail(^b, span, "default Err metadata row {comptime_name(item)}")
+                return shared3.fail(^b, span, "default Err metadata row {comptime_name(rows[index])}")
             }
         }
-        loop (position, name) in texts {
-            text: shared3.comptime_field(fields, name) ?? return shared3.fail(^b, span, "default Err metadata row without {name}")
+        loop position in 0..<texts.len() {
+            text: shared3.comptime_field(fields, texts[position]) ?? return shared3.fail(^b, span, "default Err metadata row without {texts[position]}")
             comptime_err_text(^m, p, ^b, buffer, index * stride + position * Int{err_layout.ERR_ROW_SECOND}, text, span)
         }
         if number == .Val(name) {
@@ -11555,9 +11637,9 @@ comptime_enum: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     guards: b.statement_guards.len()
     ^values: [Int]{}
     ^targets: [shared3.Member]{}
-    loop (position, arg) in args {
+    loop position in 0..<args.len() {
         ^target: position
-        if arg.name == .Val(name) {
+        if args[position].name == .Val(name) {
             target = -1
             loop (candidate, member) in members {
                 if shared3.name2(m, member.name) == name { target = candidate }
@@ -11567,7 +11649,7 @@ comptime_enum: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
             return shared3.fail_slot(^b, span, "variant {variant} constant member {position}")
         }
         instance_type: shared3.row_ty2(m, p, members[target].ty)
-        slot: shared3.comptime(^m, p, ^b, instance_type, arg.value, span)
+        slot: shared3.comptime(^m, p, ^b, instance_type, args[position].value, span)
         if shared3.failed2(b) { return -1 }
         owned: shared3.ir_own_pending(^m, p, ^b, slot)
         if shared3.failed2(b) { return -1 }
@@ -11921,8 +12003,7 @@ require_eq_hook: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     key: shared3.method_key2(m, p, left_ty, method)
     row: shared3.function_row2(p, key) ?? return shared3.fail_slot(^b, span, "assert_eq hook outside the checked program: {method.name}")
     owner_args: shared3.owner_args2(^m, p, p.functions[row], left_ty) ?? return shared3.fail_slot(^b, span, "assert_eq hook {method.name} on {shared3.type_name2(m, p, left_ty)}, which does not spell its owner's type arguments")
-    params: p.functions[row].params
-    if params.len() != 1 || params[0].convention == .Write {
+    if p.functions[row].params.len() != 1 || p.functions[row].params[0].convention == .Write {
         return shared3.fail_slot(^b, span, "assert_eq hook {p.functions[row].key} takes one read or move argument")
     }
     left_fresh: b.fresh[left]
@@ -11931,7 +12012,7 @@ require_eq_hook: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     b.fresh[right] = false
     // A moving receiver or argument takes a copy (ir_own of a non-fresh slot).
     left_moves: shared3.receiver_access2(p.functions[row].kind) == "move"
-    right_moves: params[0].convention == .Move
+    right_moves: p.functions[row].params[0].convention == .Move
     left_arg: if left_moves { shared3.own3(^m, p, ^b, left) } else { left }
     right_arg: if right_moves { shared3.own3(^m, p, ^b, right) } else { right }
     returned: shared3.call_row_emit(^m, p, ^b, row, owner_args, [Int]{left_arg, right_arg}, [Bool]{left_moves, right_moves}, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
@@ -11984,15 +12065,15 @@ stop_at: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ordinal
         // folded away, or whose value moved away) is left out of the report
         // rather than failing the build.
         ^shown: 0
-        loop local in location.locals {
-            binding: shared3.reported_binding(b, local.local.name) ?? {
+        loop i in 0..<location.locals.len() {
+            binding: shared3.reported_binding(b, location.locals[i].local.name) ?? {
                 skip
             }
             value: shared3.read_binding(m, ^b, binding)
             value_ty: shared3.row_ty2(m, p, b.f.slot_type[value])
             text: shared3.render2(^m, p, ^b, value_ty, value, shared3.Render.Debug, span)
             if shared3.failed2(b) { return }
-            shared3.stop_push(^m, p, ^b, builder, "{if shown > 0 { ", " } else { "" }}{local.display_name} = ", text, span)
+            shared3.stop_push(^m, p, ^b, builder, "{if shown > 0 { ", " } else { "" }}{location.locals[i].display_name} = ", text, span)
             shown += 1
         }
         locals = shared3.stop_finish(^m, ^b, builder)
@@ -12070,17 +12151,16 @@ shared3: module {
 // those concrete cursor constructors by declaration, never by spelling
 // alone. No operand is emitted until the whole chain checks out.
 priv core_iter_member: fn(p: Program, row: Int) -> String {
-    if row < 0 { return "" }
-    key: p.functions[row].key
-    if !key.starts_with("function:<corelib>/") { return "" }
-    name: p.functions[row].name
-    if key == "function:<corelib>/core.collections.iter.{name}" || key == "function:<corelib>/__core_collections_iter.{name}" { return name.copy() }
+    if row < 0 || !p.functions[row].key.starts_with("function:<corelib>/") { return "" }
+    if p.functions[row].key == "function:<corelib>/core.collections.iter.{p.functions[row].name}" || p.functions[row].key == "function:<corelib>/__core_collections_iter.{p.functions[row].name}" {
+        return p.functions[row].name.copy()
+    }
     ""
 }
 
 priv core_pull_plain: fn(args: [foundation.CallArg2]) -> Bool {
-    loop arg in args {
-        if arg.spread || arg.mut_borrow || arg.fn_coerce != None || arg.widen_to_vec || !foundation.type_is_none(arg.widen_to_union) || !foundation.type_is_none(arg.box_as_trait) { return false }
+    loop i in 0..<args.len() {
+        if args[i].spread || args[i].mut_borrow || args[i].fn_coerce != None || args[i].widen_to_vec || !foundation.type_is_none(args[i].widen_to_union) || !foundation.type_is_none(args[i].box_as_trait) { return false }
     }
     true
 }
@@ -12169,9 +12249,8 @@ priv core_pull_plan: fn(m: ^Module, p: Program, b: Builder, receiver: Int) -> Pu
 }
 
 priv(package) core_pull_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, args: [foundation.CallArg2], ty: foundation.TypeID, span: foundation.Span) -> Int? {
-    if row < 0 || args.is_empty() { return None }
-    name: p.functions[row].name
-    if name != "iter_sum" && name != "count_iter" && name != "collect_iter" && name != "fold_iter" && name != "any_iter" && name != "all_iter" && name != "find_iter" { return None }
+    if row < 0 || args.is_empty() || args.len() > 3 { return None }
+    if p.functions[row].name != "iter_sum" && p.functions[row].name != "count_iter" && p.functions[row].name != "collect_iter" && p.functions[row].name != "fold_iter" && p.functions[row].name != "any_iter" && p.functions[row].name != "all_iter" && p.functions[row].name != "find_iter" { return None }
     member: core_iter_member(p, row)
     if member == "" { return None }
     sum: member == "iter_sum"
@@ -12351,7 +12430,7 @@ build_function: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnB
         return fail(^b, function.source_span, "generic function without type arguments")
     }
     if function.foreign != None { return fail(^b, function.source_span, "foreign function") }
-    if intrinsic_of(p, function.key) != None {
+    if (function.role != "" || p.intrinsics.has_runtime) && p.intrinsics.values.len() > 0 && intrinsic_of(p, function.key) != None {
         return fail(^b, function.source_span, "runtime intrinsic {function.name} is only called, never a function value")
     }
     b.failure = fact_failure(^m, p, ^b, function.failure_carrier, function.source_span)
@@ -12376,12 +12455,12 @@ build_function: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnB
         }
     }
     fixed_types(m, p, ^b, function)
-    loop param in function.params {
-        param_ty: fact2(^m, p, ^b, param.ty, param.span)
+    loop i in 0..<function.params.len() {
+        param_ty: fact2(^m, p, ^b, function.params[i].ty, function.params[i].span)
         if failed2(b) {
             return
         }
-        slot: param_slot(^m, p, ^b, param_ty, param.convention == .Write, param.convention == .Move, param.local.name) ?? return fail(^b, param.span, "parameter type {type_name2(m, p, param_ty)}")
+        slot: param_slot(^m, p, ^b, param_ty, function.params[i].convention == .Write, function.params[i].convention == .Move, function.params[i].local.name) ?? return fail(^b, function.params[i].span, "parameter type {type_name2(m, p, param_ty)}")
         if function.fixed_tags.len() > 0 && b.instance.names.len() == 0 && fixed_type(m, p, function.fixed_tags, param_ty) {
             fix_slot(m, ^b, slot)
         }
@@ -12496,15 +12575,15 @@ arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
         }
         at = 1
     }
-    loop param in function.params {
+    loop i in 0..<function.params.len() {
         if at >= b.bindings.len() {
             return closes
         }
         slot: b.bindings[at].slot
         indirect: b.bindings[at].indirect
         at += 1
-        if param.convention == .Move && indirect < 0 {
-            close_arm(^m, p, ^b, slot, false, param.span)
+        if function.params[i].convention == .Move && indirect < 0 {
+            close_arm(^m, p, ^b, slot, false, function.params[i].span)
         }
     }
     closes
@@ -12539,10 +12618,12 @@ mutable_captures: fn(p: Program, b: Builder, body: [Int]) -> [String] {
 // write borrow.
 window_cells: fn(m: ^Module, p: Program, b: Builder, captured: [String]) -> [String] {
     ^names: captured
-    window_cells_in(^m, p, b, builder_body(p, b.row)[0].tree.nodes, ^names)
-    window_cells_named(^m, p, b, builder_body(p, b.row)[0].tree, ^names)
-    window_cells_in(^m, p, b, b.made.nodes, ^names)
-    window_cells_named(^m, p, b, b.made, ^names)
+    has_tree_wb: window_cells_in(^m, p, b, builder_body(p, b.row)[0].tree.nodes, ^names)
+    has_made_wb: window_cells_in(^m, p, b, b.made.nodes, ^names)
+    if has_tree_wb || has_made_wb {
+        window_cells_named(^m, p, b, builder_body(p, b.row)[0].tree, ^names)
+        window_cells_named(^m, p, b, b.made, ^names)
+    }
     names
 }
 
@@ -12605,7 +12686,7 @@ stmts2: fn(m: ^Module, p: Program, b: ^Builder, body: [Int]) {
     // reaches what follows it: there an outer variable keeps the ownership
     // it had before the block.
     leaves: stmts_leave(^m, p, b, body)
-    states: own_states(b, if leaves { b.bindings.len() } else { 0 })
+    states: if leaves { own_states(b, b.bindings.len()) } else { OwnSnapshot{} }
     outermost: b.scopes.len() == 0
     if outermost {
         scope_open_meta(^b, -1)
@@ -12690,7 +12771,17 @@ stmt2: fn(m: ^Module, p: Program, b: ^Builder, statement: Int) {
     if b.sentry_lending { sentry_statement(^m, ^b, b.sentry_nest) }
     before: open_lists(b)
     stmt_body(^m, p, ^b, statement)
-    if !failed2(b) { open_lists_check(^b, before, body_stmt_span(p, b, statement)) }
+    if !failed2(b) {
+        mismatch: b.scopes.len() != before.scopes ||
+            b.transactions.len() != before.transactions ||
+            b.loops.len() != before.loops ||
+            b.catches.len() != before.catches ||
+            b.groups.len() != before.groups ||
+            b.contracts.len() != before.contracts ||
+            b.subjects.len() != before.subjects ||
+            (before.transactions > 0 && b.transactions[before.transactions - 1].id != before.innermost)
+        if mismatch { open_lists_check(^b, before, body_stmt_span(p, b, statement)) }
+    }
     terminated: block_terminated(b.f, first)
     opened: b.sentry_lends > 0
     if opened && !terminated && !failed2(b) { sentry_statement(^m, ^b, b.sentry_nest) }
@@ -12699,8 +12790,9 @@ stmt2: fn(m: ^Module, p: Program, b: ^Builder, statement: Int) {
     b.statement_depth = depth
     release_statement_guards(m, ^b, mark, terminated)
     ledger_statement_end(m, ^b, first)
-    span: body_stmt_span(p, b, statement)
-    call_sites_mark(m, p, ^b, first, span)
+    if b.f.code_line.len() > first {
+        call_sites_mark(m, p, ^b, first, body_stmt_span(p, b, statement))
+    }
 }
 
 // Ends the guards and temporaries taken since `mark`, latest first: at the
@@ -12879,21 +12971,27 @@ bind_local: fn(m: ^Module, p: Program, b: ^Builder, local: foundation.TLocal, va
 binder_holds: fn(m: ^Module, p: Program, b: ^Builder, local: foundation.TLocal, value: Int, span: foundation.Span) -> Bool {
     written: fact2(^m, p, ^b, local.ty, span)
     held: b.f.slot_type[value]
-    if same_type(^m, p, row_ty2(m, p, held), written) { return true }
-    row: value_type2(^m, p, written) ?? {
+    held_ty: row_ty2(m, p, held)
+    if held_ty == written { return true }
+    if value_type2(^m, p, written) == .Val(row) {
+        if held == row || types_alike(m.types[held], m.types[row]) { return true }
+    } else if same_type(^m, p, held_ty, written) {
+        return true
+    } else {
         _: type_fail(m, p, ^b, span, written)
         return false
     }
-    if held == row || types_alike(m.types[held], m.types[row]) { return true }
+    if same_type(^m, p, held_ty, written) { return true }
     if type_view2(m, p, written) == .Result(success, _) {
-        if same_type(^m, p, row_ty2(m, p, held), success) { return true }
+        if held_ty == success { return true }
         if value_type2(^m, p, success) == .Val(success_row) {
             if held == success_row || types_alike(m.types[held], m.types[success_row]) {
                 return true
             }
         }
+        if same_type(^m, p, held_ty, success) { return true }
     }
-    fail(^b, span, "binder {local.name} of type {type_name2(m, p, written)} bound to a value of type {type_name2(m, p, row_ty2(m, p, held))}")
+    fail(^b, span, "binder {local.name} of type {type_name2(m, p, written)} bound to a value of type {type_name2(m, p, held_ty)}")
     false
 }
 
@@ -12975,9 +13073,17 @@ expr2: fn(m: ^Module, p: Program, b: ^Builder, expression: Int) -> Int {
     if early && slot >= 0 && !failed2(b) && !b.fresh[slot] && ir_plain_value(^m, p, b.f.slot_type[slot]) {
         slot = copy_value(^m, p, ^b, slot, span)
     }
-    fix_expr(m, p, ^b, expression, slot)
-    call_sites_mark(m, p, ^b, first, span)
-    ledger_note(^m, p, ^b, slot, span)
+    if slot >= 0 && expression > FIRST_NODE_ID && b.instance.names.len() == 0 {
+        if b.row == .Val(fn_row) && p.functions[fn_row].fixed_tags.len() > 0 {
+            fix_expr(m, p, ^b, expression, slot)
+        }
+    }
+    if b.f.code_line.len() > first && span.end > span.start {
+        call_sites_mark(m, p, ^b, first, span)
+    }
+    if m.stop_points && !b.stopping && slot >= 0 && b.fresh[slot] && has_drop2(m, b, slot) && !failed2(b) {
+        ledger_note(^m, p, ^b, slot, span)
+    }
     if b.assert_captures.len() > 0 && slot >= 0 {
         assert_capture_record(^m, p, ^b, expression, slot)
     }
@@ -13034,16 +13140,21 @@ priv(package) ir_settle_struct_fields: fn(m: ^Module, p: Program, b: ^Builder, f
     if fields.len() <= 1 { return }
     ^named: false
     ^wanted: false
-    loop field in fields {
-        if named && !ir_operand_reads(p, b, field.value) { wanted = true }
-        if !named && ir_operand_variable(p, b, field.value) != None { named = true }
+    loop i in 0..<fields.len() {
+        val: fields[i].value
+        if named && !ir_operand_reads(p, b, val) {
+            wanted = true
+            break
+        }
+        if !named && ir_operand_variable(p, b, val) != None { named = true }
     }
     if !wanted { return }
-    loop (index, field) in fields {
-        variable: ir_operand_variable(p, b, field.value) ?? skip
+    loop index in 0..<fields.len() {
+        val: fields[index].value
+        variable: ir_operand_variable(p, b, val) ?? skip
         ^changed: false
         loop later in index + 1..<fields.len() { ir_note_change(^m, p, b, fields[later].value, variable, ^changed) }
-        if changed { b.settled.push(field.value) }
+        if changed { b.settled.push(val) }
     }
 }
 
@@ -13051,16 +13162,21 @@ priv ir_settle_call_args: fn(m: ^Module, p: Program, b: ^Builder, args: [foundat
     if args.len() <= 1 { return }
     ^named: false
     ^wanted: false
-    loop arg in args {
-        if named && !ir_operand_reads(p, b, arg.value) { wanted = true }
-        if !named && ir_operand_variable(p, b, arg.value) != None { named = true }
+    loop i in 0..<args.len() {
+        val: args[i].value
+        if named && !ir_operand_reads(p, b, val) {
+            wanted = true
+            break
+        }
+        if !named && ir_operand_variable(p, b, val) != None { named = true }
     }
     if !wanted { return }
-    loop (index, arg) in args {
-        variable: ir_operand_variable(p, b, arg.value) ?? skip
+    loop index in 0..<args.len() {
+        val: args[index].value
+        variable: ir_operand_variable(p, b, val) ?? skip
         ^changed: false
         loop later in index + 1..<args.len() { ir_note_change(^m, p, b, args[later].value, variable, ^changed) }
-        if changed { b.settled.push(arg.value) }
+        if changed { b.settled.push(val) }
     }
 }
 
@@ -13069,9 +13185,13 @@ priv ir_settle_receiver_call_args: fn(m: ^Module, p: Program, b: ^Builder, first
     if args.len() == 1 { return ir_settle_pair(^m, p, ^b, first, args[0].value) }
     ^named: ir_operand_variable(p, b, first) != None
     ^wanted: false
-    loop arg in args {
-        if named && !ir_operand_reads(p, b, arg.value) { wanted = true }
-        if !named && ir_operand_variable(p, b, arg.value) != None { named = true }
+    loop i in 0..<args.len() {
+        val: args[i].value
+        if named && !ir_operand_reads(p, b, val) {
+            wanted = true
+            break
+        }
+        if !named && ir_operand_variable(p, b, val) != None { named = true }
     }
     if !wanted { return }
     if ir_operand_variable(p, b, first) == .Val(variable) {
@@ -13079,11 +13199,12 @@ priv ir_settle_receiver_call_args: fn(m: ^Module, p: Program, b: ^Builder, first
         loop later in 0..<args.len() { ir_note_change(^m, p, b, args[later].value, variable, ^changed) }
         if changed { b.settled.push(first) }
     }
-    loop (index, arg) in args {
-        variable: ir_operand_variable(p, b, arg.value) ?? skip
+    loop index in 0..<args.len() {
+        val: args[index].value
+        variable: ir_operand_variable(p, b, val) ?? skip
         ^changed: false
         loop later in index + 1..<args.len() { ir_note_change(^m, p, b, args[later].value, variable, ^changed) }
-        if changed { b.settled.push(arg.value) }
+        if changed { b.settled.push(val) }
     }
 }
 
@@ -13093,7 +13214,10 @@ priv(package) ir_settle_receiver_ints: fn(m: ^Module, p: Program, b: ^Builder, f
     ^named: ir_operand_variable(p, b, first) != None
     ^wanted: false
     loop arg in args {
-        if named && !ir_operand_reads(p, b, arg) { wanted = true }
+        if named && !ir_operand_reads(p, b, arg) {
+            wanted = true
+            break
+        }
         if !named && ir_operand_variable(p, b, arg) != None { named = true }
     }
     if !wanted { return }
@@ -13125,7 +13249,10 @@ priv(package) ir_settle_list: fn(m: ^Module, p: Program, b: ^Builder, operands: 
     ^named: false
     ^wanted: false
     loop child in operands {
-        if named && !ir_operand_reads(p, b, child) { wanted = true }
+        if named && !ir_operand_reads(p, b, child) {
+            wanted = true
+            break
+        }
         if !named && ir_operand_variable(p, b, child) != None { named = true }
     }
     if !wanted { return }
@@ -13230,11 +13357,17 @@ priv ir_note_change: fn(m: ^Module, p: Program, b: Builder, id: Int, variable: f
 }
 
 priv ir_note_lent: fn(m: ^Module, p: Program, b: Builder, args: [foundation.CallArg2], variable: foundation.SymbolID, found: ^Bool) {
-    loop arg in args {
-        if arg.mut_borrow && ir_operand_roots(p, b, arg.value, variable) { found = true }
+    loop i in 0..<args.len() {
+        if args[i].mut_borrow && ir_operand_roots(p, b, args[i].value, variable) {
+            found = true
+            return
+        }
         // A direct call can run a forwarded writer just as an indirect call can.
-        ty: ty2(^m, p, b, arg.value)
-        if type_view2(m, p, ty) == .Fn(_, _, _, _, _, _) { found = true }
+        ty: ty2(^m, p, b, args[i].value)
+        if tid_kind(m, p, ty) == foundation.TypeKind.Fn {
+            found = true
+            return
+        }
     }
 }
 
@@ -13276,9 +13409,9 @@ priv ir_plain_walk: fn(m: ^Module, p: Program, row: Int, path: ^[Int]) -> Bool {
     if type_view2(m, p, ty) == .Option(_) || type_view2(m, p, ty) == .Result(_, _) || enum_has_storage(m, p, row) {
         shapes: box_shapes(^m, p, row) ?? return false
         path.push(row)
-        loop shape in shapes {
-            loop member in shape.members {
-                if member.boxed || !ir_plain_walk(^m, p, member.ty, ^path) { return false }
+        loop s in 0..<shapes.len() {
+            loop m_idx in 0..<shapes[s].members.len() {
+                if shapes[s].members[m_idx].boxed || !ir_plain_walk(^m, p, shapes[s].members[m_idx].ty, ^path) { return false }
             }
         }
         loop path.len() > depth { _: path.pop() }
@@ -13616,6 +13749,20 @@ call2: fn(m: ^Module, p: Program, b: ^Builder, key: String, type_args: [foundati
     call_row2(^m, p, ^b, row, type_args, receiver, receiver_backs, args, span)
 }
 
+call_known_row2: fn(m: ^Module, p: Program, b: ^Builder, key: String, row: Int, type_args: [foundation.TypeID], receiver: Int, receiver_backs: [WriteBack], args: [foundation.CallArg2], span: foundation.Span) -> Int {
+    if (p.functions[row].role != "" || p.intrinsics.has_runtime) && p.intrinsics.values.len() > 0 {
+        if intrinsic_of(p, key) == .Val(intrinsic) {
+            return intrinsic_call(^m, p, ^b, intrinsic, key, type_args, args, span)
+        }
+    }
+    if p.foreign_rows.len() > 0 {
+        if foreign_of(p, key) == .Val(foreign) {
+            return foreign_call(^m, p, ^b, foreign, args, span)
+        }
+    }
+    call_row2(^m, p, ^b, row, type_args, receiver, receiver_backs, args, span)
+}
+
 // The call of non-generic function row `row` on argument values already
 // evaluated (`values`, one per read or move parameter).
 call_row_values: fn(m: ^Module, p: Program, b: ^Builder, row: Int, values: [Int], span: foundation.Span) -> Int {
@@ -13624,8 +13771,7 @@ call_row_values: fn(m: ^Module, p: Program, b: ^Builder, row: Int, values: [Int]
 
 // ir_call_row_values of generic function row `row` at `type_args`.
 call_row_typed_values: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [foundation.TypeID], values: [Int], span: foundation.Span) -> Int {
-    params: p.functions[row].params
-    if params.len() != values.len() {
+    if p.functions[row].params.len() != values.len() {
         return fail_slot(^b, span, "call of {p.functions[row].key} with {values.len()} values")
     }
     ^slots: [Int]{}
@@ -13635,11 +13781,11 @@ call_row_typed_values: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_ar
     ^guards: [Int]{}
     loop value in values { guards.push(ir_guard_pending(^m, p, ^b, value, span)) }
     loop (index, value) in values {
-        if params[index].convention == .Write {
+        if p.functions[row].params[index].convention == .Write {
             unguard_operands(^b, guards)
             return fail_slot(^b, span, "call of {p.functions[row].key} writing a value")
         }
-        moving: params[index].convention == .Move
+        moving: p.functions[row].params[index].convention == .Move
         slot: if moving { own3(^m, p, ^b, value) } else { value }
         if moving { close_handed(^m, p, ^b, value, slot) }
         if failed2(b) {
@@ -13781,8 +13927,14 @@ call_row_emit: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
     // there by its symbol, and not built (ir_core_bound); so is a program
     // function a debugger's evaluation finds in the running image
     // (ir_held_bound).
-    ^bound: core_bound(^m, p, b, row, type_args, slots, span)
-    if bound == "" { bound = held_bound(^m, p, b, row, type_args, span) }
+    ^bound: if p.checks.core == None || (type_args.len() == 0 && p.core_bound_symbol.len() == p.functions.len() && p.core_bound_symbol[row] == "") {
+        ""
+    } else {
+        core_bound(^m, p, b, row, type_args, slots, span)
+    }
+    if bound == "" && type_args.len() == 0 && p.checks.held.texts.len() > 1 {
+        bound = held_bound(^m, p, b, row, type_args, span)
+    }
     callee: if bound == "" {
         function_row_id(^m, p, row, type_args) ?? return fail_slot(^b, span, "call of {p.functions[row].key}")
     } else { -1 }
@@ -13917,17 +14069,16 @@ default_err_drift: fn(m: Module, p: Program, ty: foundation.TypeID) -> String? {
     loop index in 0..<DEFAULT_ERR_ABI.len() {
         record: DEFAULT_ERR_ABI[index]
         if index >= rows.len() { return Val("no checked field reaches {record.name}") }
-        definition: p.types[rows[index]]
-        if definition.name != record.name {
-            return Val("{definition.name} stands where {record.name} belongs")
+        if p.types[rows[index]].name != record.name {
+            return Val("{p.types[rows[index]].name} stands where {record.name} belongs")
         }
-        if definition.kind == .Struct(fields, _) {
-            spelled: [loop field in fields { "{field.name}: {err_abi_spelling(m, p, field.ty)}" }]
+        if p.types[rows[index]].kind == .Struct(fields, _) {
+            spelled: [loop i in 0..<fields.len() { "{fields[i].name}: {err_abi_spelling(m, p, fields[i].ty)}" }]
             if spelled != record.fields {
                 return Val("{record.name} declares ({spelled.join(", ")}), the native layout stores ({record.fields.join(", ")})")
             }
-            loop field in fields {
-                if err_abi_record_row(m, p, field.ty) == .Val(owned) {
+            loop i in 0..<fields.len() {
+                if err_abi_record_row(m, p, fields[i].ty) == .Val(owned) {
                     ^known: false
                     loop row in rows {
                         if row == owned { known = true }
@@ -14055,8 +14206,8 @@ enum_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, owner
             if args.len() != members.len() {
                 return fail_slot(^b, span, "variant {variant} with {args.len()} of {members.len()} payload values")
             }
-            loop (position, arg) in args {
-                slot: value_as(^m, p, ^b, arg.value, members[position].ty, span)
+            loop position in 0..<args.len() {
+                slot: value_as(^m, p, ^b, args[position].value, members[position].ty, span)
                 if failed2(b) { return -1 }
                 owned: ir_own_pending(^m, p, ^b, slot)
                 if failed2(b) { return -1 }
@@ -14066,15 +14217,15 @@ enum_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, owner
             }
         }
         .Named(fields) -> {
-            loop field in fields {
+            loop i in 0..<fields.len() {
                 ^found: -1
                 loop (position, member) in members {
-                    if name2(m, member.name) == field.name { found = position }
+                    if name2(m, member.name) == fields[i].name { found = position }
                 }
                 if found < 0 {
-                    return fail_slot(^b, span, "variant {variant} has no member {field.name}")
+                    return fail_slot(^b, span, "variant {variant} has no member {fields[i].name}")
                 }
-                slot: value_as(^m, p, ^b, field.value.value, members[found].ty, span)
+                slot: value_as(^m, p, ^b, fields[i].value.value, members[found].ty, span)
                 if failed2(b) { return -1 }
                 owned: ir_own_pending(^m, p, ^b, slot)
                 if failed2(b) { return -1 }
@@ -14324,8 +14475,8 @@ journey_hop: fn(m: ^Module, p: Program, b: ^Builder, site: TrySite, error: Int, 
 loop_jump: fn(m: ^Module, p: Program, b: ^Builder, label: String?, exit: Bool, span: foundation.Span) {
     frame: loop_frame(b, label) ?? return fail(^b, span, "break or next outside a loop")
     ^leave_loops: -1
-    loop (index, open) in b.loops {
-        if open.exit == frame.exit { leave_loops = index + 1 }
+    loop index in 0..<b.loops.len() {
+        if b.loops[index].exit == frame.exit { leave_loops = index + 1 }
     }
     if leave_loops > 0 { contract_block_exit(^m, p, ^b, leave_loops) }
     leaving: if exit { frame.value } else { -1 }
@@ -14606,9 +14757,9 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
     once: once_body || lambda.capture_facts.runs_once
     runs_once: task_body || once
     ^offset: if runs_once { TASK_STARTED + 8 } else { FN_CAPTURES }
-    loop (index, capture) in lambda.captures {
-        binding: lookup_binding(b, capture.source) ?? lookup_binding(b, capture.local.name) ?? return fail_slot(^b, span, "capture of unknown local {capture.source}")
-        moved: lambda.capture_facts.moved.contains(capture.source) || lambda.capture_facts.moved.contains(capture.local.name)
+    loop index in 0..<lambda.captures.len() {
+        binding: lookup_binding(b, lambda.captures[index].source) ?? lookup_binding(b, lambda.captures[index].local.name) ?? return fail_slot(^b, span, "capture of unknown local {lambda.captures[index].source}")
+        moved: lambda.capture_facts.moved.contains(lambda.captures[index].source) || lambda.capture_facts.moved.contains(lambda.captures[index].local.name)
         value_row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
         shares_cell: (task_body || !lambda.capture_facts.escapes) && !moved && holds_atomic(^m, p, value_row)
         // A read loan (sema's lent captures — a scoped task's borrow until its
@@ -14616,12 +14767,12 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         // reads the owner's value untouched: an aggregate holds its address
         // (`by_ref`), and a scalar or handle holds the borrowed value directly
         // (`borrowed`) without cloning, disowning, or dropping it.
-        guard_capture: !lambda.capture_facts.escapes && (lambda.capture_facts.guards.contains(capture.source) || lambda.capture_facts.guards.contains(capture.local.name))
+        guard_capture: !lambda.capture_facts.escapes && (lambda.capture_facts.guards.contains(lambda.captures[index].source) || lambda.capture_facts.guards.contains(lambda.captures[index].local.name))
         // A group child reads a variable nothing in the group changes where it
         // lies (group_lends), as if sema had lent it.
-        writes_capture: lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)
-        frozen_capture: lambda.frozen_captures.contains(capture.source) || lambda.capture_facts.frozen.contains(capture.source) || lambda.frozen_captures.contains(capture.local.name) || lambda.capture_facts.frozen.contains(capture.local.name)
-        materialized_capture: lambda.materialized_captures.contains(capture.source) || lambda.capture_facts.materialized.contains(capture.source) || lambda.materialized_captures.contains(capture.local.name) || lambda.capture_facts.materialized.contains(capture.local.name)
+        writes_capture: lambda.capture_facts.mutable.contains(lambda.captures[index].source) || lambda.capture_facts.mutable.contains(lambda.captures[index].local.name)
+        frozen_capture: lambda.frozen_captures.contains(lambda.captures[index].source) || lambda.capture_facts.frozen.contains(lambda.captures[index].source) || lambda.frozen_captures.contains(lambda.captures[index].local.name) || lambda.capture_facts.frozen.contains(lambda.captures[index].local.name)
+        materialized_capture: lambda.materialized_captures.contains(lambda.captures[index].source) || lambda.capture_facts.materialized.contains(lambda.captures[index].source) || lambda.materialized_captures.contains(lambda.captures[index].local.name) || lambda.capture_facts.materialized.contains(lambda.captures[index].local.name)
         group_lent: group_child && binding.indirect < 0 && b.lends.contains(binding.slot) && !writes_capture && !frozen_capture && !materialized_capture
         // A handle nothing can copy (a file, a task) stays the variable's while
         // a closure that does not escape reads it: the box would never end it.
@@ -14634,7 +14785,7 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         ^owned_row: -1
         // A window sema materialized for the lambda (it outlives the window's
         // owner) is held as a List of the window's elements.
-        if !by_ref && !borrowed && (lambda.materialized_captures.contains(capture.source) || lambda.materialized_captures.contains(capture.local.name)) {
+        if !by_ref && !borrowed && (lambda.materialized_captures.contains(lambda.captures[index].source) || lambda.materialized_captures.contains(lambda.captures[index].local.name)) {
             element2: view_element(m, p, row_ty2(m, p, value_row))
             if !foundation.type_is_none(element2) {
                 owned: type_make2(^m, p, foundation.TypeView.List{element: element2})
@@ -14663,7 +14814,7 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         // closes (its holder would close the emptied place) stay as they are.
         held_place: if by_ref { !shares_cell && !lent && (binding.held_capture || (binding.owned && !binding.write && binding.indirect < 0)) } else { !body_owned && !borrowed && owned_row < 0 }
         held: !task_body && held_place && m.types[value_row].kind == .Aggregate && close_method(m, p, value_row) < 0 && !close_parts_reach(^m, p, value_row)
-        captures.push(CaptureSlot{name: capture.local.name.copy(), offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
+        captures.push(CaptureSlot{name: lambda.captures[index].local.name.copy(), offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
         offset += size
     }
     if captures.len() == 0 && !task_body {
@@ -14675,20 +14826,19 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
     // allocation have succeeded; never unwind a partially filled box.
     ^values: [Int]{}
     ^guards: [Int]{}
-    loop (index, capture) in lambda.captures {
-        slot: captures[index]
-        source: if lookup_binding(b, capture.source) != None { capture.source.copy() } else { capture.local.name.copy() }
+    loop index in 0..<lambda.captures.len() {
+        source: if lookup_binding_index(b, lambda.captures[index].source) >= 0 { lambda.captures[index].source.copy() } else { lambda.captures[index].local.name.copy() }
         binding: lookup_binding(b, source) ?? return -1
-        if slot.by_ref {
+        if captures[index].by_ref {
             // Store the place's address, never its owned aggregate slot:
             // a Store of the latter would transfer ownership to the box.
             address: if {
                 binding.indirect >= 0 -> binding.slot
-                text_row2(m, slot.row) || m.types[slot.row].kind == .Aggregate -> address_at(^m, ^b, binding.slot, 0)
+                text_row2(m, captures[index].row) || m.types[captures[index].row].kind == .Aggregate -> address_at(^m, ^b, binding.slot, 0)
                 else -> cell_binding(^m, ^b, source)
             }
             values.push(address)
-        } else if slot.borrowed {
+        } else if captures[index].borrowed {
             // A scoped task's lent scalar or handle is borrowed from its owner
             // until the join: store the value directly without cloning it.
             values.push(read_binding(m, ^b, binding))
@@ -14709,8 +14859,8 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
             taken: takes[index]
             ^kept: if {
                 taken -> captured
-                slot.owned_row >= 0 -> lambda_owned_window(^m, p, ^b, captured, slot.owned_row, span)
-                m.types[b.f.slot_type[captured]].kind == .Aggregate -> copy_value(^m, p, ^b, captured, span, hands_close: slot.body_owned || lambda.capture_facts.escapes)
+                captures[index].owned_row >= 0 -> lambda_owned_window(^m, p, ^b, captured, captures[index].owned_row, span)
+                m.types[b.f.slot_type[captured]].kind == .Aggregate -> copy_value(^m, p, ^b, captured, span, hands_close: captures[index].body_owned || lambda.capture_facts.escapes)
                 // Not taken, so the variable keeps and closes it: `own3` would
                 // hand the value in a box, or the closing of it, to the closure.
                 m.types[b.f.slot_type[captured]].clone.id != U32{0} && has_drop2(m, b, captured) && !b.fresh[captured] -> clone2(p, ^m, ^b, captured, b.f.slot_type[captured])
@@ -14731,30 +14881,30 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
                 return -1
             }
             values.push(kept)
-            if kept >= 0 && m.stop_points && !b.stopping && (slot.close >= 0 || has_drop2(m, b, kept)) {
+            if kept >= 0 && m.stop_points && !b.stopping && (captures[index].close >= 0 || has_drop2(m, b, kept)) {
                 close_disarm(^b, kept)
                 guards.push(b.statement_guards.len())
-                hold_statement_guard(^b, kept, slot.close, has_drop2(m, b, kept))
+                hold_statement_guard(^b, kept, captures[index].close, has_drop2(m, b, kept))
             }
         }
     }
     boxed: closure_box(^m, p, ^b, row, offset, captures)
     unguard_operands(^b, guards)
-    loop (index, slot) in captures {
+    loop index in 0..<captures.len() {
         kept: values[index]
-        if slot.by_ref || slot.borrowed {
+        if captures[index].by_ref || captures[index].borrowed {
             if kept >= 0 && kind_of(m, b, kept) != .Unit {
-                stored: emit2(^b.f, Op2.Store, -1, boxed, slot.offset, kept, b.line)
-                if slot.borrowed { copy_bytes_ownership(^b.f, stored, CopyOwnership.Borrow) }
+                stored: emit2(^b.f, Op2.Store, -1, boxed, captures[index].offset, kept, b.line)
+                if captures[index].borrowed { copy_bytes_ownership(^b.f, stored, CopyOwnership.Borrow) }
             }
         } else {
-            store_at(^m, p, ^b, boxed, slot.offset, kept)
+            store_at(^m, p, ^b, boxed, captures[index].offset, kept)
         }
     }
     guard: guard_operand(^m, p, ^b, boxed, span)
     if lambda.capture_facts.escapes {
-        loop slot in captures {
-            if !slot.by_ref && !slot.borrowed { move_stored(^m, p, ^b, slot.row, boxed, slot.offset) }
+        loop index in 0..<captures.len() {
+            if !captures[index].by_ref && !captures[index].borrowed { move_stored(^m, p, ^b, captures[index].row, boxed, captures[index].offset) }
         }
     }
     if runs_once || lambda.capture_facts.escapes { hand_ledgered(^m, p, ^b, boxed, captures) }
@@ -14791,9 +14941,9 @@ holds_atomic: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if m.types[row].kind != .Aggregate || counted_entry(^m, p, row) != None { return false }
     if enum_inline(m, p, row) {
         shapes: box_shapes(^m, p, row) ?? return false
-        loop shape in shapes {
-            loop member in shape.members {
-                if !member.boxed && holds_atomic(^m, p, member.ty) { return true }
+        loop s in 0..<shapes.len() {
+            loop m_idx in 0..<shapes[s].members.len() {
+                if !shapes[s].members[m_idx].boxed && holds_atomic(^m, p, shapes[s].members[m_idx].ty) { return true }
             }
         }
         return false
@@ -14846,53 +14996,55 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
         started: word_const(^m, ^b, 1)
         emit2(^b.f, Op2.Store, -1, env, TASK_STARTED, started, b.line)
     }
-    loop capture in job.captures {
-        aggregate: m.types[capture.row].kind == .Aggregate
-        if capture.body_owned && m.types[capture.row].kind != .Unit {
+    loop i in 0..<job.captures.len() {
+        cap_row: job.captures[i].row
+        cap_offset: job.captures[i].offset
+        aggregate: m.types[cap_row].kind == .Aggregate
+        if job.captures[i].body_owned && m.types[cap_row].kind != .Unit {
             // A body that runs once owns this capture as a function owns a
             // taken parameter: its scope end closes and drops what the body
             // did not move on.
-            value: load_at2(m, ^b, env, capture.offset, capture.row)
+            value: load_at2(m, ^b, env, cap_offset, cap_row)
             if b.f.op.len() > 0 { b.f.owned_loads.push(b.f.op.len() - 1) }
-            b.bindings.push(Binding{name: capture.name.copy(), slot: value, owned: has_drop2(m, b, value)})
+            b.bindings.push(Binding{name: job.captures[i].name.copy(), slot: value, owned: has_drop2(m, b, value)})
             // A Sender or Receiver the spawner handed over (ir_hand_ledgered)
             // becomes the task's in the runtime's endpoint ledgers. It is bound
             // first, so a stop the take's poll delivers drops it with the body.
-            if ledgered_owned(m, p, capture, runtime_handles.IR_LEDGERED_FAMILY) {
+            if ledgered_owned(m, p, job.captures[i], runtime_handles.IR_LEDGERED_FAMILY) {
                 _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_TAKE, [Int]{value}, -1)
-            } else if ledgered_owned(m, p, capture, runtime_handles.IR_LEDGERED_RECEIVER_FAMILY) {
+            } else if ledgered_owned(m, p, job.captures[i], runtime_handles.IR_LEDGERED_RECEIVER_FAMILY) {
                 _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_RECEIVER_TAKE, [Int]{value}, -1)
             }
             close_arm(^m, p, ^b, value, false, span)
-        } else if capture.borrowed && m.types[capture.row].kind != .Unit {
+        } else if job.captures[i].borrowed && m.types[cap_row].kind != .Unit {
             // A scoped task's read loan of a scalar or handle (sema's lent
             // captures): the box holds the owner's value without cloning it,
             // and the body reads it as a borrowed parameter.
-            value: load_at2(m, ^b, env, capture.offset, capture.row)
-            b.bindings.push(Binding{name: capture.name.copy(), slot: value, owned: false})
-        } else if capture.by_ref {
+            value: load_at2(m, ^b, env, cap_offset, cap_row)
+            b.bindings.push(Binding{name: job.captures[i].name.copy(), slot: value, owned: false})
+        } else if job.captures[i].by_ref {
             pointer_row: pointer_row2(^m)
             address: temp2(m, ^b, pointer_row)
-            emit2(^b.f, Op2.Load, address, env, capture.offset, -1, b.line)
+            emit2(^b.f, Op2.Load, address, env, cap_offset, -1, b.line)
             // An aggregate is read in place: its slot is the value at the
             // pointer word the box holds, which its variable owns.
             ^place: address
             if aggregate {
-                place = temp2(m, ^b, capture.row)
+                place = temp2(m, ^b, cap_row)
                 emit2(^b.f, Op2.Offset, place, address, 0, -1, b.line)
             }
             // A captured aggregate is the outer variable's storage: a whole
             // assignment in the body writes through it, and a move out of an
             // owned variable's takes it from there (IRCaptureSlot.held).
-            b.bindings.push(Binding{name: capture.name.copy(), slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
+            b.bindings.push(Binding{name: job.captures[i].name.copy(), slot: place, indirect: if aggregate { -1 } else { cap_row }, write: aggregate, held_capture: job.captures[i].held})
         } else {
             pointer_row: pointer_row2(^m)
-            address: temp2(m, ^b, if aggregate { capture.row } else { pointer_row })
-            emit2(^b.f, Op2.Offset, address, env, capture.offset, -1, b.line)
+            address: temp2(m, ^b, if aggregate { cap_row } else { pointer_row })
+            emit2(^b.f, Op2.Offset, address, env, cap_offset, -1, b.line)
             // The box owns this copy: a whole assignment in the body writes
             // through to it, so the next call sees the new value, and a move
             // out of it takes it from the box (IRCaptureSlot.held).
-            b.bindings.push(Binding{name: capture.name.copy(), slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate, held_capture: capture.held})
+            b.bindings.push(Binding{name: job.captures[i].name.copy(), slot: address, indirect: if aggregate { -1 } else { cap_row }, write: aggregate, held_capture: job.captures[i].held})
         }
     }
     if lambda.executable == {
@@ -14940,14 +15092,14 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
 // (ir_function_value, ir_build_lambda), so the argument's variable no longer
 // closes it, as a direct call's take does.
 indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [foundation.CallArg2], signature: foundation.TypeID, span: foundation.Span) -> Int {
-    ^params: [foundation.Type]{}
-    ^returned: foundation.Type?{None}
+    ^params: [foundation.TypeID]{}
+    ^returned: foundation.TypeID?{None}
     ^metadata: foundation.FunctionCallMetadata?{None}
     made: fact2(^m, p, ^b, signature, span)
     fact: untag2(m, p, made)
     if type_view2(m, p, fact) == .Fn(fn_params, fn_ret, _, _, fn_metadata, _) {
-        params = [loop each_type in fn_params { tid_syntax(m, p, each_type) }]
-        returned = if foundation.type_is_none(fn_ret) { foundation.Type?{None} } else { Val(tid_syntax(m, p, fn_ret)) }
+        params = ^^fn_params
+        returned = if foundation.type_is_none(fn_ret) { foundation.TypeID?{None} } else { Val(fn_ret) }
         metadata = fn_metadata
     } else { return fail_slot(^b, span, "indirect call through {type_name2(m, p, signature)}") }
     if params.len() != args.len() {
@@ -14960,19 +15112,19 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
     ^backs: [WriteBack]{}
     ^bridges: [WriteBack]{}
     ^takes: [Int]{}
-    loop (index, arg) in args {
-        if arg.spread {
+    loop index in 0..<args.len() {
+        if args[index].spread {
             unguard_operands(^b, guards)
             return fail_slot(^b, span, "spread argument of an indirect call")
         }
-        index_id: intern_tid(^m, p, params[index])
-        row: value_type2(^m, p, index_id) ?? {
+        arg_value: args[index].value
+        row: value_type2(^m, p, params[index]) ?? {
             unguard_operands(^b, guards)
-            return fail_slot(^b, span, "argument type {params[index]}")
+            return fail_slot(^b, span, "argument type {tid_syntax(m, p, params[index])}")
         }
-        if types.function_param_writes(metadata, index) || arg.mut_borrow {
+        if types.function_param_writes(metadata, index) || args[index].mut_borrow {
             mark: backs.len()
-            address: place_address(^m, p, ^b, arg.value, ^backs, span)
+            address: place_address(^m, p, ^b, arg_value, ^backs, span)
             if failed2(b) {
                 unguard_operands(^b, guards)
                 return -1
@@ -14983,7 +15135,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             // (ir_fn_bridge). An inline `[T#N]` written as a `[T]` goes
             // through a List copy of it, whose elements are put back after
             // the call.
-            held: node_row2(^m, p, b, arg.value) ?? -1
+            held: node_row2(^m, p, b, arg_value) ?? -1
             if held >= 0 && fn_widens(m, p, held, row) {
                 bridge: fn_bridge(^m, p, ^b, address, held, row, span)
                 slots.push(bridge.cell)
@@ -15002,7 +15154,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             guards.push(guard_operand(^m, p, ^b, address, span))
             skip
         }
-        ^slot: value_as(^m, p, ^b, arg.value, row, span)
+        ^slot: value_as(^m, p, ^b, arg_value, row, span)
         if failed2(b) {
             unguard_operands(^b, guards)
             return -1
@@ -15012,7 +15164,7 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
             unguard_operands(^b, guards)
             return fail_slot(^b, span, "Unit argument of an indirect call")
         }
-        end_moved_argument(p, ^b, arg.value, slot)
+        end_moved_argument(p, ^b, arg_value, slot)
         if fn_param_takes(metadata, index) {
             close_disarm(^b, slot)
             if b.fresh[slot] && !lent2(b, slot) { takes.push(slot) }
@@ -15026,14 +15178,10 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
     code_row: code_row2(^m, p, fact)
     ^result_row: -1
     if returned == .Val(ret) {
-        made2: intern_tid(^m, p, ret)
-        ret_ty: intern_tid(^m, p, ret)
-        if !unit_type(m, p, made2) && !never_type(m, p, ret_ty) {
-            ret_id: intern_tid(^m, p, ret)
-            ret_id2: intern_tid(^m, p, ret)
-            result_row = value_type2(^m, p, ret_id) ?? {
+        if !unit_type(m, p, ret) && !never_type(m, p, ret) {
+            result_row = value_type2(^m, p, ret) ?? {
                 unguard_operands(^b, guards)
-                return type_fail(m, p, ^b, span, ret_id2)
+                return type_fail(m, p, ^b, span, ret)
             }
         }
     }
@@ -15103,11 +15251,11 @@ constant2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, key: S
 function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, key: String, span: foundation.Span) -> Int {
     row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
     signature: untag2(m, p, ty)
-    ^params: [foundation.Type]{}
-    ^returned: foundation.Type?{None}
+    ^params: [foundation.TypeID]{}
+    ^returned: foundation.TypeID?{None}
     if type_view2(m, p, signature) == .Fn(fn_params, fn_ret, _, _, _, _) {
-        params = [loop each_type in fn_params { tid_syntax(m, p, each_type) }]
-        returned = if foundation.type_is_none(fn_ret) { foundation.Type?{None} } else { Val(tid_syntax(m, p, fn_ret)) }
+        params = ^^fn_params
+        returned = if foundation.type_is_none(fn_ret) { foundation.TypeID?{None} } else { Val(fn_ret) }
     } else { return fail_slot(^b, span, "named function as a value of {type_name2(m, p, ty)}") }
     adapter_key: "{key}#value<{foundation.type_carrier_identity(tid_syntax(m, p, signature))}>"
     ^adapter: keyed_function(m, adapter_key) ?? -1
@@ -15125,28 +15273,21 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         // (ir_indirect_call): the address of a non-aggregate, as the callee's
         // own parameter slot is (ir_param_slot).
         ^value_rows: [Int]{}
-        loop (index, param) in params {
-            param_id: intern_tid(^m, p, param)
-            value_row: value_type2(^m, p, param_id) ?? {
-                interned: intern_tid(^m, p, param)
-                return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, interned)}")
-            }
+        loop index in 0..<params.len() {
+            value_row: value_type2(^m, p, params[index]) ?? return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, params[index])}")
             writes: p.functions[function_row].params[index].convention == .Write
             value_rows.push(if writes && m.types[value_row].kind != .Aggregate { pointer_row2(^m) } else { value_row })
         }
         ^param_rows: [Int]{}
-        loop param in p.functions[function_row].params {
-            param_row: value_type2(^m, p, param.ty) ?? return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, param.ty)}")
+        loop i in 0..<p.functions[function_row].params.len() {
+            pty: p.functions[function_row].params[i].ty
+            param_row: value_type2(^m, p, pty) ?? return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, pty)}")
             param_rows.push(param_row)
         }
         ^result_row: -1
         if returned == .Val(ret) {
-            made: intern_tid(^m, p, ret)
-            ret_ty: intern_tid(^m, p, ret)
-            if !unit_type(m, p, made) && !never_type(m, p, ret_ty) {
-                ret_id: intern_tid(^m, p, ret)
-                ret_id2: intern_tid(^m, p, ret)
-                ret_row: value_type2(^m, p, ret_id) ?? return type_fail(m, p, ^b, span, ret_id2)
+            if !unit_type(m, p, ret) && !never_type(m, p, ret) {
+                ret_row: value_type2(^m, p, ret) ?? return type_fail(m, p, ^b, span, ret)
                 result_row = ret_row
             }
         }
@@ -15169,13 +15310,14 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         // adapter's own: it ends after the call, or on its stop edge.
         ^arguments: [Int]{}
         ^guards: [Int]{}
-        loop (index, param) in p.functions[function_row].params {
-            if param.convention == .Write {
+        loop index in 0..<p.functions[function_row].params.len() {
+            conv: p.functions[function_row].params[index].convention
+            if conv == .Write {
                 arguments.push(values[index])
                 skip
             }
             value: adapt(^m, p, ^a, values[index], param_rows[index], span)
-            argument: if param.convention == .Move { own3(^m, p, ^a, value) } else { value }
+            argument: if conv == .Move { own3(^m, p, ^a, value) } else { value }
             // Making a later argument can stop. The caller's own value is
             // never the adapter's to end.
             if argument != values[index] { guards.push(ir_guard_pending(^m, p, ^a, argument, span)) }
@@ -15183,7 +15325,7 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         }
         // A Core function the image carries is called there and not built, as
         // a direct call of it is (call_row_emit).
-        moves: [loop param in p.functions[function_row].params { param.convention == .Move }]
+        moves: [loop i in 0..<p.functions[function_row].params.len() { p.functions[function_row].params[i].convention == .Move }]
         ^bound: core_bound(^m, p, a, function_row, [foundation.TypeID]{}, arguments, span)
         if bound == "" { bound = held_bound(^m, p, a, function_row, [foundation.TypeID]{}, span) }
         target: if bound != "" { -1 } else { function_row_id(^m, p, function_row, [foundation.TypeID]{}) ?? -1 }
@@ -15192,8 +15334,8 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         operands: args2(^a.f, arguments)
         if bound != "" { call_image(^m, ^a, dst, bound, operands, moves) } else { emit2(^a.f, Op2.Call, dst, target, operands, arguments.len(), a.line) }
         // The function took its move arguments, even if it stopped.
-        loop (index, param) in p.functions[function_row].params {
-            if param.convention == .Move && arguments[index] >= 0 { a.fresh[arguments[index]] = false }
+        loop index in 0..<p.functions[function_row].params.len() {
+            if p.functions[function_row].params[index].convention == .Move && arguments[index] >= 0 { a.fresh[arguments[index]] = false }
         }
         stop_check(^m, ^a)
         unguard_operands(^a, guards)
@@ -15275,8 +15417,8 @@ comptime: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value: 
     }
     if comptime_host_list_eligible(m, p, ty, value) {
         if !p.pools.known && type_view2(m, p, untag2(m, p, ty)) == .List(elem_ty) && type_view2(m, p, untag2(m, p, elem_ty)) == (foundation.TypeView.Named{name: "TypeInfo"}) && value == .List(items) {
-            loop item in items {
-                if item == .Struct(_, fields) { _: lineage_reflect_row(^m, p, fields) }
+            loop i in 0..<items.len() {
+                if items[i] == .Struct(_, fields) { _: lineage_reflect_row(^m, p, fields) }
             }
         }
         return host_literal(p, ^m, ^b, row, value)
@@ -15395,8 +15537,8 @@ comptime_answered_member: fn(m: Module, p: Program, ty: foundation.TypeID, field
 
 // The value of field `name` among a compile-time record's `fields`.
 comptime_field: fn(fields: [comptime_mod.TComptimeField], name: String) -> foundation.TComptimeValue? {
-    loop field in fields {
-        if field.name == name { return Val(field.value.copy()) }
+    loop i in 0..<fields.len() {
+        if fields[i].name == name { return Val(fields[i].value.copy()) }
     }
     None
 }

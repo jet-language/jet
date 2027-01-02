@@ -67,6 +67,7 @@ expr_check_site_root: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 
 // The site roots, which no binding shadows.
 site_root_name: fn(name: String) -> Bool {
+    if !name.starts_with("#") { return false }
     name == "#here" || name == "#caller" || name == "#phase" || name == "#program"
 }
 
@@ -119,12 +120,15 @@ expr_check_ident_resolved: fn(type_delta: ^[foundation.InternerDelta], name: Str
     // read it unless it holds a compiler value or a value of a `#run use`
     // module's types. The body's function is `location_function` on a
     // compiler thread, else the environment's `function_name`.
-    if kind == types.SymbolKind.Constant && (scopes.location_function ?? environment.function_name) != "" {
-        if shared3.compiler_host_value_held(program.registration_graph.interner, type_delta, ty) == .Val(held) {
-            shared3.compiler_host_value_runtime_read(name, held, span, scopes, environment, program, ^diagnostics)
+    if kind == types.SymbolKind.Constant {
+        in_function: if scopes.location_function == .Val(loc_fn) { loc_fn != "" } else { environment.function_name != "" }
+        if in_function {
+            if shared3.compiler_host_value_held(program.registration_graph.interner, type_delta, ty) == .Val(held) {
+                shared3.compiler_host_value_runtime_read(name, held, span, scopes, environment, program, ^diagnostics)
+            }
+            shared3.value_read(^type_delta, name, ty, span, environment, program, scopes, ^diagnostics)
+            shared3.scope_record_module_constant_read(type_delta, environment, program, scopes, ^context, scopes.bindings[index].symbol, name, ty, span)
         }
-        shared3.value_read(^type_delta, name, ty, span, environment, program, scopes, ^diagnostics)
-        shared3.scope_record_module_constant_read(type_delta, environment, program, scopes, ^context, scopes.bindings[index].symbol, name, ty, span)
     }
     ^result: shared3.TExpr?{None}
     if kind == types.SymbolKind.Local || kind == types.SymbolKind.Parameter {
@@ -139,8 +143,7 @@ expr_check_ident_resolved: fn(type_delta: ^[foundation.InternerDelta], name: Str
         window: if shared3.binding_flag(scopes.bindings[index], shared3.BINDING_FLAG_MAP_SLOT) { expr_one_value_window(program.registration_graph.interner, type_delta, place.ty, expected) } else { foundation.type_none() }
         value: if !foundation.type_is_none(window) { shared3.TExpr{ty: window, kind: shared3.TExprKind.Borrow{place: ^^place, access: foundation.AccessConvention.Write}, span: span} } else { ^^place }
         result = shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^diagnostics)
-    }
-    if kind == types.SymbolKind.Constant || kind == types.SymbolKind.Function {
+    } else if kind == types.SymbolKind.Constant || kind == types.SymbolKind.Function {
         if kind == types.SymbolKind.Function && shared3.expr_marked_function_value(type_delta, name, scopes.bindings[index].symbol.id, span, expected, environment, program, ^diagnostics) {
             return None
         }
@@ -191,19 +194,22 @@ expr_check_identifier_node: fn(type_delta: ^[foundation.InternerDelta], tables: 
 
 expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, name: String, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, source: foundation.ExprNode?{None}, known_hash: Int{-1}) -> TExpr? {
     diagnostics_before: check.diagnostics.len()
-    if scope_has_loop_label(check.scopes, name) {
+    if check.scopes.loop_labels.len() > 0 && scope_has_loop_label(check.scopes, name) {
         check.diagnostics.push(error2("E0988", span, "loop label `{name}` is not a runtime value", "a loop label names a control-flow destination, so it cannot be read, passed, or stored", "use `break({name})` or `skip({name})` to control the loop"))
         return None
     }
-    if name == "err" && check.context.fallback_err_denial == .Val(code) {
-        check.diagnostics.push(fallback_err_denied(code, span))
-        return None
+    if check.context.fallback_err_denial == .Val(code) {
+        if name == "err" {
+            check.diagnostics.push(fallback_err_denied(code, span))
+            return None
+        }
     }
     // Resolved once: nothing below rebinds a name before the reference fact
     // reads this binding again (sema_expr_check_ident only reads the table).
     unresolved_index: scope_resolve_index(check.scopes, name, known_hash)
     if unresolved_index == .Val(unresolved) {
-        if check.scopes.bindings[unresolved].symbol.kind == types.SymbolKind.Constant && foundation.type_is_none(scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, unresolved)) {
+        b_kind: check.scopes.bindings[unresolved].symbol.kind
+        if b_kind == types.SymbolKind.Constant && foundation.type_is_none(scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, unresolved)) {
             check.context.name_references.push(name_reference(span, check.scopes.bindings[unresolved].symbol, Val(types.SymbolKind.Constant)))
             // A comptime item check reads this reference as a dependency wait; a
             // body check after the comptime run reaches here only when the
@@ -211,12 +217,10 @@ expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: found
             check_unsupported(^check.context, "constant `{name}` (read at offset {span.start}) has no staged compile-time value")
             return None
         }
-    }
-    // A prepared local reads as its compile-time value.
-    if unresolved_index == .Val(prepared_index) {
-        if check.scopes.bindings[prepared_index].cold == .Val(cold) {
+        // A prepared local reads as its compile-time value.
+        if check.scopes.bindings[unresolved].cold == .Val(cold) {
             if cold.prepared == .Val(known) {
-                prepared_ty_id: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, prepared_index)
+                prepared_ty_id: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, unresolved)
                 if foundation.type_is_none(prepared_ty_id) {
                     check_unsupported(^check.context, "prepared local `{name}` (read at offset {span.start}) has no checked type")
                     return None
@@ -228,7 +232,7 @@ expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: found
                     check.diagnostics.push(comptime_reads_runtime_value(name, span))
                     return None
                 }
-                check.context.name_references.push(name_reference(span, check.scopes.bindings[prepared_index].symbol, Val(types.SymbolKind.Local)))
+                check.context.name_references.push(name_reference(span, check.scopes.bindings[unresolved].symbol, Val(types.SymbolKind.Local)))
                 if !ownership_note_reference(^check.state, name, span, check.scopes, foundation.AccessConvention.Read) {
                     return None
                 }
@@ -240,48 +244,47 @@ expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: found
                 return expr_expected_owned(^type_delta, prepared, expected, environment, program, ^check.diagnostics)
             }
         }
-    }
-    // A name bound to a number literal reads, where its own type is refused,
-    // as that literal written here (Expressions/NumberNames.jet).
-    if unresolved_index == .Val(number_index) && binding_has_number_literal(check.scopes.bindings[number_index]) {
-        number_read: expr_number_name_read(^type_delta, tables, name, span, number_index, expected, false, program, environment, ^check)
-        if number_read.handled { return ^^number_read.value }
-    }
-    // So does a module constant bound to a number literal.
-    if !foundation.type_is_none(expected) && unresolved_index == .Val(constant_index) && check.scopes.bindings[constant_index].symbol.kind == types.SymbolKind.Constant {
-        constant_read: expr_number_constant_read(^type_delta, tables, name, span, constant_index, expected, program, environment, ^check)
-        if constant_read.handled { return ^^constant_read.value }
-    }
-    // E0420: a `Type{ uninit }` binding read before
-    // every path wrote it reports once, then the read resolves as usual.
-    if unresolved_index == .Val(read_index) && ownership_uninit_take(^check.state, check.scopes.bindings[read_index].symbol.id) != None {
-        check.diagnostics.push(error2("E0420", span, "`{name}` may be read before it is given a value", "`{name}` was declared with `Type{{ uninit }}`, so no value is available until you write to it — this read could see garbage", "assign `{name}` on every path before reading it; a fixed list needs every slot assigned"))
-    }
-    // The ambient `input`, when no binding shadows it: the program's lines.
-    if unresolved_index == None && name == "input" {
-        return call_check_ambient_input(^type_delta, span, expected, program, environment, ^check)
-    }
-    // A builtin type's name (`Int`, `U8`), which no binding or declaration
-    // holds, is that type's value where a `Type` is expected, and so is a
-    // type parameter's, the type each instance fills it with.
-    if unresolved_index == None && (!(types.named_type(name) == .Named(_)) || type_name_is_generic(environment.generic_params, name)) {
-        type_value: type_value_name(^type_delta, name, span, expected, program, environment, ^check)
-        if type_value != None { return type_value }
-    }
-    // A module named as a value is its Module record (ModuleMeta.jet): its
-    // own, or for a Core module the one the reading source holds.
-    if unresolved_index == .Val(alias_index) {
-        alias_kind: check.scopes.bindings[alias_index].symbol.kind
-        if alias_kind == types.SymbolKind.Module || alias_kind == types.SymbolKind.Import {
-            graph: program.registration_graph
-            if registration_lookup_qualified(^type_delta, graph, environment.module_identity, name, MODULE_META) == .Val(record) {
-                read: expression_module_constant_read(^type_delta, graph, record, name, span, expected, program, environment, ^check)
+        // A name bound to a number literal reads, where its own type is refused,
+        // as that literal written here (Expressions/NumberNames.jet).
+        if binding_has_number_literal(check.scopes.bindings[unresolved]) {
+            number_read: expr_number_name_read(^type_delta, tables, name, span, unresolved, expected, false, program, environment, ^check)
+            if number_read.handled { return ^^number_read.value }
+        }
+        // So does a module constant bound to a number literal.
+        if !foundation.type_is_none(expected) && b_kind == types.SymbolKind.Constant {
+            constant_read: expr_number_constant_read(^type_delta, tables, name, span, unresolved, expected, program, environment, ^check)
+            if constant_read.handled { return ^^constant_read.value }
+        }
+        // E0420: a `Type{ uninit }` binding read before
+        // every path wrote it reports once, then the read resolves as usual.
+        if check.state.uninit.len() > 0 {
+            if ownership_uninit_take(^check.state, check.scopes.bindings[unresolved].symbol.id) != None {
+                check.diagnostics.push(error2("E0420", span, "`{name}` may be read before it is given a value", "`{name}` was declared with `Type{{ uninit }}`, so no value is available until you write to it — this read could see garbage", "assign `{name}` on every path before reading it; a fixed list needs every slot assigned"))
+            }
+        }
+        // A module named as a value is its Module record (ModuleMeta.jet): its
+        // own, or for a Core module the one the reading source holds.
+        if b_kind == types.SymbolKind.Module || b_kind == types.SymbolKind.Import {
+            if registration_lookup_qualified(^type_delta, program.registration_graph, environment.module_identity, name, MODULE_META) == .Val(record) {
+                read: expression_module_constant_read(^type_delta, program.registration_graph, record, name, span, expected, program, environment, ^check)
                 if read.handled { return ^^read.value }
             }
             core_record: core_name2(name)
             if scope_resolve_index(check.scopes, core_record) != None {
                 return expr_check_identifier(^type_delta, tables, core_record, span, expected, program, environment, ^check)
             }
+        }
+    } else {
+        // The ambient `input`, when no binding shadows it: the program's lines.
+        if name == "input" {
+            return call_check_ambient_input(^type_delta, span, expected, program, environment, ^check)
+        }
+        // A builtin type's name (`Int`, `U8`), which no binding or declaration
+        // holds, is that type's value where a `Type` is expected, and so is a
+        // type parameter's, the type each instance fills it with.
+        if !(types.named_type(name) == .Named(_)) || type_name_is_generic(environment.generic_params, name) {
+            type_value: type_value_name(^type_delta, name, span, expected, program, environment, ^check)
+            if type_value != None { return type_value }
         }
     }
     value: expr_check_ident_resolved(^type_delta, name, span, unresolved_index, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? {
@@ -321,8 +324,10 @@ expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: found
     }
     use_checked: if check.context.suppress_partial_move_root_read { ownership_check_root_base_use_go(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, expr) } else { ownership_check_use_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, expr, check.scopes, ^check.diagnostics) }
     if !use_checked { return None }
-    string_view_check_read(name, span, ^check)
     binding_index: unresolved_index ?? return Val(value)
+    if !check.context.allow_string_view_read && binding_flag(check.scopes.bindings[binding_index], BINDING_FLAG_STRING_VIEW) {
+        string_view_check_read(name, span, ^check)
+    }
     expr_note_name_reference(span, binding_index, ^check)
     Val(value)
 }
@@ -334,13 +339,17 @@ expr_check_identifier: fn(type_delta: ^[foundation.InternerDelta], tables: found
 expr_marked_function_value: fn(type_delta: [foundation.InternerDelta], name: String, id: foundation.SymbolID, span: foundation.Span, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     params: scope_declaration_function_params(environment, program, id) ?? return false
     param: scope_first_marked_param(params) ?? return false
-    if !foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, _, _, metadata, _) && metadata == .Val(slot) && slot.conventions.len() == params.len() {
-        same: loop index in 0..<params.len() {
-            if slot.conventions[index] != params[index].convention {
-                break false
+    if !foundation.type_is_none(expected) && foundation.types_kind(program.registration_graph.interner, type_delta, expected) == .Fn {
+        if foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, _, _, metadata, _) {
+            if metadata == .Val(slot) && slot.conventions.len() == params.len() {
+                same: loop index in 0..<params.len() {
+                    if slot.conventions[index] != params[index].convention {
+                        break false
+                    }
+                } ?? true
+                if same { return false }
             }
-        } ?? true
-        if same { return false }
+        }
     }
     if param.script_variable {
         diagnostics.push(script_value_diagnostic(name, program_name_text(program, param.name), span))
@@ -359,17 +368,22 @@ expr_marked_function_value: fn(type_delta: [foundation.InternerDelta], name: Str
 // known only once every body is solved, so the effect phase holds the
 // function to it then (E0747), not the type check.
 function_value_type: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, ty: foundation.TypeID, module_identity: names.ModuleID, expected: foundation.TypeID) -> foundation.TypeID {
-    graph: program.registration_graph
-    resolved: type_resolve_declared(^type_delta, graph, ty, module_identity)
-    if !foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, bound, _, _, _) && bound == .Val(row) {
-        open: loop entry in row {
-            if entry.name.starts_with("..") {
-                break true
+    resolved: type_resolve_declared(^type_delta, program.registration_graph, ty, module_identity)
+    if !foundation.type_is_none(expected) && foundation.types_kind(program.registration_graph.interner, type_delta, expected) == .Fn {
+        if foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, bound, _, _, _) {
+            if bound == .Val(row) {
+                open: loop entry in row {
+                    if entry.name.starts_with("..") {
+                        break true
+                    }
+                } ?? false
+                if !open && foundation.types_kind(program.registration_graph.interner, type_delta, resolved) == .Fn {
+                    if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Fn(params, ret, _, contract, metadata, provenance) {
+                        // copy: the adopted type is a new owned Type built from `resolved`'s payloads and the slot's row.
+                        return foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: ret.copy(), effect_bound: Val(row.copy()), param_contract: contract.copy(), call_metadata: metadata.copy(), return_view_provenance: provenance.copy()})
+                    }
+                }
             }
-        } ?? false
-        if !open && foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Fn(params, ret, _, contract, metadata, provenance) {
-            // copy: the adopted type is a new owned Type built from `resolved`'s payloads and the slot's row.
-            return foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: ret.copy(), effect_bound: Val(row.copy()), param_contract: contract.copy(), call_metadata: metadata.copy(), return_view_provenance: provenance.copy()})
         }
     }
     resolved

@@ -25,18 +25,54 @@ use {
     types: jet_foundation.types
 }
 
-// Texts and a row each names: `rows[id]` is the row of the text `names`
-// interns as `id`, -1 when none is set (ir_x64_text_rows_get).
+// Texts and a row each names: small per-function tables stay in a flat inline
+// pair of slices with zero NameTable allocation; larger tables promote lazily
+// to `names[0]` where `rows[id]` is the row of the text interned as `id`.
 IRX64TextRows: struct {
-    names: names_mod.NameTable{names_mod.name_table_sized(16)},
-    rows: [Int]{[Int]{-1}},
+    small_texts: [String]{[String]{}},
+    small_rows: [Int]{[Int]{}},
+    names: [names_mod.NameTable]{[names_mod.NameTable]{}},
+    rows: [Int]{[Int]{}},
 }
 
 // Names `row` for `text` in `table`.
 x64_text_rows_set: fn(table: ^IRX64TextRows, text: String, row: Int) {
-    id: names_mod.name_index(names_mod.name_intern(^table.names, text))
+    if table.names.len() == 0 {
+        loop i in 0..<table.small_texts.len() {
+            if table.small_texts[i] == text {
+                table.small_rows[i] = row
+                return
+            }
+        }
+        if table.small_texts.len() < 8 {
+            table.small_texts.push(text.copy())
+            table.small_rows.push(row)
+            return
+        }
+        ^nt: names_mod.name_table_sized(32)
+        ^rows: [Int]{-1}
+        loop i in 0..<table.small_texts.len() {
+            sid: names_mod.name_index(names_mod.name_intern(^nt, table.small_texts[i]))
+            loop rows.len() <= sid { rows.push(-1) }
+            rows[sid] = table.small_rows[i]
+        }
+        table.small_texts.clear()
+        table.small_rows.clear()
+        table.names.push(^^nt)
+        table.rows = ^^rows
+    }
+    id: names_mod.name_index(names_mod.name_intern(^table.names[0], text))
     loop table.rows.len() <= id { table.rows.push(-1) }
     table.rows[id] = row
+}
+
+x64_text_rows_clear: fn(table: ^IRX64TextRows) {
+    table.small_texts.clear()
+    table.small_rows.clear()
+    if table.names.len() > 0 {
+        table.names.clear()
+        table.rows.clear()
+    }
 }
 
 // The module moves in and comes back in `program`, so the object writer
@@ -64,8 +100,10 @@ x64_add_text: fn(tables: ^shared3.IRX64Tables, text: String) -> Int {
     if tables.last_text_row >= 0 && text == tables.last_text { return tables.last_text_row }
     found: shared3.x64_text_rows_get(tables.texts, text)
     if found >= 0 {
-        tables.last_text = text.copy()
-        tables.last_text_row = found
+        if text.count_bytes() <= 23 {
+            tables.last_text = text.copy()
+            tables.last_text_row = found
+        }
         return found
     }
     id: tables.data.len()
@@ -73,8 +111,10 @@ x64_add_text: fn(tables: ^shared3.IRX64Tables, text: String) -> Int {
     tables.lengths.push(bytes.len())
     tables.data.push(emission.X64Data{id: emission.X64DataID{value: id}, bytes: bytes, align: 1, relocs: [emission.X64DataReloc]{}, read_only: true})
     x64_text_rows_set(^tables.texts, text, id)
-    tables.last_text = text.copy()
-    tables.last_text_row = id
+    if text.count_bytes() <= 23 {
+        tables.last_text = text.copy()
+        tables.last_text_row = id
+    }
     id
 }
 
@@ -87,9 +127,13 @@ x64_add_text: fn(tables: ^shared3.IRX64Tables, text: String) -> Int {
 // that would free it. A decimal the carrier can't hold canonically (one in
 // the inline range, or not plain digits) keeps the runtime parse.
 x64_static_int: fn(tables: ^shared3.IRX64Tables, text: String) {
-    if shared3.x64_text_rows_get(tables.ints, text) >= 0 || !shared3.x64_static_int_fits(text) {
-        return
-    }
+    ^_: x64_static_int_row(^tables, text)
+}
+
+priv x64_static_int_row: fn(tables: ^shared3.IRX64Tables, text: String) -> Int {
+    existing: shared3.x64_text_rows_get(tables.ints, text)
+    if existing >= 0 { return existing }
+    if !shared3.x64_static_int_fits(text) { return -1 }
     ^bytes: [Int]{}
     loop byte in text.bytes() { bytes.push(Int{byte}) }
     negative: bytes[0] == 45
@@ -124,6 +168,7 @@ x64_static_int: fn(tables: ^shared3.IRX64Tables, text: String) {
     tables.lengths.push(8)
     tables.data.push(emission.X64Data{id: emission.X64DataID{value: word_row}, bytes: ^^tagged, align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: carrier_row}, addend: 4611686018427387904}}})
     x64_text_rows_set(^tables.ints, text, word_row)
+    word_row
 }
 
 // The shared rows the DWARF types of the IR type rows name.
@@ -263,7 +308,8 @@ x64_debug_type: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: ^IRX
             // word, or up to 23 bytes held in the value (JetRuntime
             // Text.jet); the debugger reads both (JetDebug Native.jet
             // native_debug_value_text).
-            if shared3.module_type_view(m, shared3.module_untag(m, written)) == .String {
+            view: shared3.module_type_view(m, shared3.module_untag(m, written))
+            if view == .String {
                 if shared.string < 0 {
                     data: x64_debug_pointer(^tables, shared.byte)
                     first: x64_debug_member(^tables, "data", 0, data)
@@ -273,7 +319,7 @@ x64_debug_type: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: ^IRX
                 }
                 return emission.X64DebugType{name: "String", size: 24, kind: emission.X64DebugTypeKind.Typedef, target: shared.string}
             }
-            if shared3.module_type_view(m, shared3.module_untag(m, written)) == .List(_) || shared3.module_type_view(m, shared3.module_untag(m, written)) == .Map(_, _, _) {
+            if view == .List(_) || view == .Map(_, _, _) {
                 target: m.list_elements.get(row) ?? -1
                 data: x64_debug_pointer(^tables, target)
                 first: x64_debug_member(^tables, "len", 0, shared.word)
@@ -316,46 +362,48 @@ x64_debug_handle: fn(tables: ^shared3.IRX64Tables, name: String, first: String, 
 x64_debug_variants: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: IRX64DebugRows, row: Int, ty: shared3.Type2) -> emission.X64DebugType? {
     list: m.debug_variants.get(row) ?? return None
     if list < 0 { return None }
-    described: m.variant_lists[list]
-    end: described.first + described.count
+    vfirst: m.variant_lists[list].first
+    vcount: m.variant_lists[list].count
+    vselector: m.variant_lists[list].selector
+    end: vfirst + vcount
     name: shared3.module_tid_carrier_identity(m, shared3.module_row_ty(m, row))
-    ^payload_free: ty.kind == .Word && described.selector == .Word
-    loop at in described.first..<end {
+    ^payload_free: ty.kind == .Word && vselector == .Word
+    loop at in vfirst..<end {
         if m.variants[at].selector < 0 || m.member_count[m.variants[at].members] > 0 { payload_free = false }
     }
     if payload_free {
         first: tables.debug_enumerators.len()
-        loop at in described.first..<end {
+        loop at in vfirst..<end {
             tables.debug_enumerators.push(emission.X64DebugEnumerator{name: shared3.short_name(shared3.name2(m, m.variants[at].name)), value: m.variants[at].selector})
         }
-        return Val(emission.X64DebugType{name: name, size: ty.size, kind: emission.X64DebugTypeKind.Enum, first: first, count: described.count})
+        return Val(emission.X64DebugType{name: name, size: ty.size, kind: emission.X64DebugTypeKind.Enum, first: first, count: vcount})
     }
     first: tables.debug_variants.len()
     ^box_size: 8
-    loop at in described.first..<end {
-        variant: m.variants[at]
-        member: x64_debug_arm(m, ^tables, shared, described.selector, variant)
-        tables.debug_variants.push(emission.X64DebugVariant{value: if variant.selector < 0 { None } else { Val(variant.selector) }, member: member})
-        if variant.end > box_size { box_size = variant.end }
+    loop at in vfirst..<end {
+        member: x64_debug_arm(m, ^tables, shared, vselector, m.variants[at])
+        sel: m.variants[at].selector
+        tables.debug_variants.push(emission.X64DebugVariant{value: if sel < 0 { None } else { Val(sel) }, member: member})
+        if m.variants[at].end > box_size { box_size = m.variants[at].end }
     }
     if ty.kind == .Aggregate {
         discriminant: x64_debug_member(^tables, "tag", 0, if ty.result_inline { shared.byte } else { shared.word })
-        return Val(emission.X64DebugType{name: name, size: ty.size, kind: emission.X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+        return Val(emission.X64DebugType{name: name, size: ty.size, kind: emission.X64DebugTypeKind.Variants, first: first, count: vcount, discriminant: discriminant})
     }
-    if described.selector == {
+    if vselector == {
         .Box -> {
             discriminant: x64_debug_member(^tables, "tag", 0, shared.word)
             // The box and the typedef that points at it each own a name.
-            box: x64_debug_add(^tables, emission.X64DebugType{name: shared3.module_tid_carrier_identity(m, shared3.module_row_ty(m, row)), size: box_size, kind: emission.X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+            box: x64_debug_add(^tables, emission.X64DebugType{name: shared3.module_tid_carrier_identity(m, shared3.module_row_ty(m, row)), size: box_size, kind: emission.X64DebugTypeKind.Variants, first: first, count: vcount, discriminant: discriminant})
             Val(emission.X64DebugType{name: name, size: 8, kind: emission.X64DebugTypeKind.Typedef, target: x64_debug_pointer(^tables, box)})
         }
         .Word -> {
             discriminant: x64_debug_member(^tables, "word", 0, shared.word)
-            Val(emission.X64DebugType{name: name, size: 8, kind: emission.X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+            Val(emission.X64DebugType{name: name, size: 8, kind: emission.X64DebugTypeKind.Variants, first: first, count: vcount, discriminant: discriminant})
         }
         .Pointer -> {
             discriminant: x64_debug_member(^tables, "box", 0, shared.pointer)
-            Val(emission.X64DebugType{name: name, size: 8, kind: emission.X64DebugTypeKind.Variants, first: first, count: described.count, discriminant: discriminant})
+            Val(emission.X64DebugType{name: name, size: 8, kind: emission.X64DebugTypeKind.Variants, first: first, count: vcount, discriminant: discriminant})
         }
     }
 }
@@ -367,8 +415,7 @@ x64_debug_members: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: I
     start: m.member_start[list]
     first: tables.debug_members.len()
     loop at in start..<(start + m.member_count[list]) {
-        field: m.members[at]
-        tables.debug_members.push(emission.X64DebugMember{name: shared3.name2(m, field.name), offset: field.offset, ty: if field.boxed { shared.pointer } else { field.ty }})
+        tables.debug_members.push(emission.X64DebugMember{name: shared3.name2(m, m.members[at].name), offset: m.members[at].offset, ty: if m.members[at].boxed { shared.pointer } else { m.members[at].ty }})
     }
     first
 }
@@ -379,12 +426,12 @@ x64_debug_members: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: I
 // spells the variant whose members are its payload at their offsets.
 x64_debug_arm: fn(m: shared3.Module, tables: ^shared3.IRX64Tables, shared: IRX64DebugRows, selector: shared3.DebugSelector, variant: shared3.DebugVariant) -> emission.X64DebugMember {
     if variant.name.id == U32{0} && m.member_count[variant.members] == 1 {
-        held: m.members[m.member_start[variant.members]]
-        target: if held.boxed { shared.pointer } else { held.ty }
+        hi: m.member_start[variant.members]
+        target: if m.members[hi].boxed { shared.pointer } else { m.members[hi].ty }
         if selector == .Pointer {
             return emission.X64DebugMember{name: "", offset: 0, ty: x64_debug_pointer(^tables, target)}
         }
-        return emission.X64DebugMember{name: "", offset: held.offset, ty: target}
+        return emission.X64DebugMember{name: "", offset: m.members[hi].offset, ty: target}
     }
     name: shared3.name2(m, variant.name)
     first: x64_debug_members(m, ^tables, shared, variant.members)
@@ -401,6 +448,9 @@ x64_tables_start: fn(m: shared3.Module) -> shared3.IRX64Tables {
     tables.data.try_reserve(m.data_start.len() + extra) !! ()
     tables.lengths.try_reserve(m.data_start.len() + extra) !! ()
     tables.headers.try_reserve(m.data_start.len()) !! ()
+    ncount: names_mod.name_count(m.names)
+    tables.name_text_rows.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount { tables.name_text_rows.push(-1) }
     loop row in 0..<m.data_start.len() {
         // A static object (BuildStatic.jet) holds words, which the program
         // may write; a text row is read-only bytes (IR.jet ir_intern_text).
@@ -447,15 +497,37 @@ x64_tables_add_into: fn(tables: ^shared3.IRX64Tables, m: shared3.Module, f: shar
 }
 
 priv x64_append_uses: fn(tables: ^shared3.IRX64Tables, uses: shared3.IRX64Uses, rows: ^[Int]) {
-    loop (at, kind) in uses.kinds {
-        text: uses.texts[at]
+    nlen: tables.name_text_rows.len()
+    loop at in 0..<uses.kinds.len() {
+        kind: uses.kinds[at]
         row: if kind == {
-            .Text -> x64_add_text(^tables, text)
-            .Header -> x64_text_header(^tables, uses.data[at])
-            .StaticInt -> {
-                x64_static_int(^tables, text)
-                shared3.x64_text_rows_get(tables.ints, text)
+            .Text -> {
+                tag: uses.data[at]
+                if tag >= 0 && tag < nlen {
+                    cached: tables.name_text_rows[tag]
+                    if cached >= 0 {
+                        cached
+                    } else {
+                        added: x64_add_text(^tables, uses.texts[at])
+                        tables.name_text_rows[tag] = added
+                        added
+                    }
+                } else if tag <= -2 && tag >= -6 {
+                    si: -2 - tag
+                    cached: tables.stop_text_rows[si]
+                    if cached >= 0 {
+                        cached
+                    } else {
+                        added: x64_add_text(^tables, uses.texts[at])
+                        tables.stop_text_rows[si] = added
+                        added
+                    }
+                } else {
+                    x64_add_text(^tables, uses.texts[at])
+                }
             }
+            .Header -> x64_text_header(^tables, uses.data[at])
+            .StaticInt -> x64_static_int_row(^tables, uses.texts[at])
             .Fma -> {
                 if tables.fma < 0 {
                     tables.fma = tables.data.len()
@@ -484,17 +556,19 @@ x64_tables_finish: fn(m: shared3.Module, tables: ^shared3.IRX64Tables) {
         if !shared3.data_is_object(m, row) { skip }
         start: m.reloc_start[row]
         loop at in start..<(start + m.reloc_count[row]) {
-            reloc: m.relocs[at]
-            if reloc.kind == {
+            r_off: m.relocs[at].offset
+            r_tgt: m.relocs[at].target
+            r_add: m.relocs[at].addend
+            if m.relocs[at].kind == {
                 .Data -> {
-                    tables.data[row].relocs.push(emission.x64_data_reloc_data(reloc.offset, reloc.target, reloc.addend))
+                    tables.data[row].relocs.push(emission.x64_data_reloc_data(r_off, r_tgt, r_add))
                 }
                 .Function -> {
                     tables.has_fn_data_relocs = true
-                    tables.data[row].relocs.push(emission.x64_data_reloc_function(reloc.offset, reloc.target, reloc.addend))
+                    tables.data[row].relocs.push(emission.x64_data_reloc_function(r_off, r_tgt, r_add))
                 }
                 .Runtime -> {
-                    tables.data[row].relocs.push(emission.x64_data_reloc_runtime(reloc.offset, shared3.name_at(m, reloc.target), reloc.addend))
+                    tables.data[row].relocs.push(emission.x64_data_reloc_runtime(r_off, shared3.name_at(m, r_tgt), r_add))
                 }
             }
         }
@@ -512,19 +586,29 @@ x64_tables_heat: fn(tables: ^shared3.IRX64Tables, rows: [Int], hot: [Int], cold:
 }
 
 priv x64_heat_at: fn(tables: ^shared3.IRX64Tables, rows: [Int], hot: [Int], cold: [Int], base: Int) {
-    loop wanted in hot {
+    dlen: tables.data.len()
+    loop hi in 0..<hot.len() {
+        wanted: hot[hi]
         row: if wanted >= shared3.X64_LOCAL_DATA { rows[base + (wanted - shared3.X64_LOCAL_DATA)] } else { wanted }
-        if row < 0 || row >= tables.data.len() { skip }
-        loop tables.hot.len() <= row { tables.hot.push(false) }
-        tables.hot[row] = true
-        tables.data[row].cold = false
+        if row < 0 || row >= dlen { skip }
+        if tables.hot.len() <= row {
+            need: dlen - tables.hot.len()
+            tables.hot.try_reserve(need) !! ()
+            loop _ in 0..<need { tables.hot.push(false) }
+        }
+        if !tables.hot[row] {
+            tables.hot[row] = true
+            if tables.data[row].cold { tables.data[row].cold = false }
+        }
     }
-    loop wanted in cold {
+    hlen: tables.hot.len()
+    loop ci in 0..<cold.len() {
+        wanted: cold[ci]
         row: if wanted >= shared3.X64_LOCAL_DATA { rows[base + (wanted - shared3.X64_LOCAL_DATA)] } else { wanted }
-        if row < 0 || row >= tables.data.len() || (row < tables.hot.len() && tables.hot[row]) {
+        if row < 0 || row >= dlen || (row < hlen && tables.hot[row]) {
             skip
         }
-        tables.data[row].cold = true
+        if !tables.data[row].cold { tables.data[row].cold = true }
     }
 }
 
@@ -546,15 +630,13 @@ x64_resolve_at: fn(function: ^emission.X64CompiledFunction, rows: [Int], local_r
 // too: its End falls through), an If's start is such when both its arms'
 // starts are (an If without Else: its then arm's and what follows its End),
 // and a Block's or Loop's when its body's start is.
-x64_dying: fn(f: shared3.Function) -> [Bool] {
+x64_dying_in: fn(f: shared3.Function, dying: ^[Bool], after: ^[Bool], other: ^[Bool]) {
     count: f.op.len()
-    ^dying: [Bool]{}
+    dying.clear()
+    dying.try_reserve(count) !! ()
     loop _ in 0..<count { dying.push(false) }
-    // Per construct open in the backward walk: whether what follows its
-    // End dies, and whether its else arm's start dies (what follows the End
-    // until an Else is met).
-    ^after: [Bool]{}
-    ^other: [Bool]{}
+    after.clear()
+    other.clear()
     ^dies: false
     ^at: count - 1
     loop at >= 0 {
@@ -580,6 +662,13 @@ x64_dying: fn(f: shared3.Function) -> [Bool] {
         dying[at] = dies
         at -= 1
     }
+}
+
+x64_dying: fn(f: shared3.Function) -> [Bool] {
+    ^dying: [Bool]{}
+    ^after: [Bool]{}
+    ^other: [Bool]{}
+    x64_dying_in(f, ^dying, ^after, ^other)
     dying
 }
 
@@ -631,8 +720,7 @@ x64_text_header: fn(tables: ^shared3.IRX64Tables, row: Int) -> Int {
     bytes.try_reserve(24) !! ()
     ^length: tables.lengths[row]
     if length >= 0 && length <= 23 && length <= tables.data[row].bytes.len() {
-        src: tables.data[row].bytes
-        loop index in 0..<length { bytes.push(src[index]) }
+        loop index in 0..<length { bytes.push(tables.data[row].bytes[index]) }
         loop _ in length..<23 { bytes.push(U8{0}) }
         bytes.push(U8{0xC0 | length})
         tables.data.push(emission.X64Data{id: emission.X64DataID{value: header}, bytes: ^^bytes, align: 8, relocs: [emission.X64DataReloc]{}, read_only: true})
@@ -750,6 +838,54 @@ priv x64_fast_order_live: fn(weights: [Int], live: [Bool]) -> [Int] {
     order
 }
 
+// Group retained `-O0` tail rows by sema `part` (and module/row order within
+// each part) while keeping truly heavy rows (`weights[row] >= heavy_thresh`) in
+// LPT order at the front so giant functions launch at t=0 and workers stay in
+// one `part` without thrashing `JoinWorkspace` caches.
+priv x64_join_order_live: fn(weights: [Int], live: [Bool], part_of: [Int], heavy_thresh: Int) -> [Int] {
+    if part_of.is_empty() { return x64_fast_order_live(weights, live) }
+    ^heavy: [Int]{}
+    ^count: 0
+    ^max_part: -1
+    part_len: part_of.len()
+    loop (row, weight) in weights {
+        if !live.is_empty() && !live[row] { skip }
+        count += 1
+        if weight >= heavy_thresh {
+            heavy.push(row)
+        } else if row < part_len && part_of[row] > max_part {
+            max_part = part_of[row]
+        }
+    }
+    if heavy.len() > 1 {
+        heavy.sort_by(fn(left: Int, right: Int) { (weights[right] <=> weights[left]).then(left <=> right) })
+    }
+    buckets: max_part + 2
+    ^counts: [loop _ in 0..<buckets { 0 }]
+    loop (row, weight) in weights {
+        if weight >= heavy_thresh || (!live.is_empty() && !live[row]) { skip }
+        bucket: if row < part_len && part_of[row] >= 0 { part_of[row] + 1 } else { 0 }
+        counts[bucket] += 1
+    }
+    ^order: [Int]{}
+    order.try_reserve(count) !! ()
+    loop row in heavy { order.push(row) }
+    ^base: heavy.len()
+    loop b in 0..<buckets {
+        n: counts[b]
+        counts[b] = base
+        base += n
+    }
+    loop order.len() < count { order.push(0) }
+    loop (row, weight) in weights {
+        if weight >= heavy_thresh || (!live.is_empty() && !live[row]) { skip }
+        bucket: if row < part_len && part_of[row] >= 0 { part_of[row] + 1 } else { 0 }
+        order[counts[bucket]] = row
+        counts[bucket] += 1
+    }
+    order
+}
+
 priv x64_sorted_live: fn(weights: [Int], live: [Bool]) -> [Int] {
     if live.is_empty() { return threads_mod.compiler_threads_heaviest_first(weights) }
     ^order: [Int]{}
@@ -782,6 +918,7 @@ IRX64Inputs: struct {
     fast: shared3.IRX64FastModule{shared3.x64_fast_module_empty()},
     order: [Int],
     heavy: Int{0},
+    part_grouped: Bool{false},
     next: Atomic<Int>,
     seats: [IRX64Seat],
     poll: Int{-1},
@@ -808,6 +945,7 @@ IRX64Seat: struct {
 IRX64Selected: struct {
     row: Int,
     needs_index: Bool{true},
+    only_src_id: Int{-1},
     compiled: shared3.IRX64FunctionResult,
 }
 
@@ -829,97 +967,354 @@ priv IRX64Runs: struct {
     seat: [Int],
     slot: [Int],
     needs_index: [Bool],
+    only_src: [Int],
 }
 
-priv IRX64Ready: struct {
+priv IRX64ShardedRow: struct {
+    row: Int,
     bucket: Int,
+    function: emission.X64CompiledFunction,
+    debug: emission.X64FunctionDebug,
     variables: [emission.X64DebugVariable],
     errors: [String],
     log: [String],
 }
 
-priv X64Rebased: struct {
-    rows: [IRX64Ready?],
-    code_rows: [emission.X64CompiledFunction?],
-    debug: [emission.X64FunctionDebug?],
+priv X64ShardCandidate: struct {
+    shard: Int,
+    local_idx: Int,
+    bucket: Int,
 }
 
-priv x64_rebase_run: fn(m: shared3.Module, share: Bool, all: ^^[IRX64Selected], bases: [Int], ids: [Int]) -> X64Rebased {
+priv X64ShardMatch: struct {
+    shard: Int,
+    local_idx: Int,
+    target: Int,
+}
+
+priv X64GatheredShard: struct {
+    functions: [emission.X64CompiledFunction],
+    debug: [emission.X64FunctionDebug],
+    variables: [[emission.X64DebugVariable]],
+    errors: [String],
+    log: [String],
+    cand_lanes: [[X64ShardCandidate]],
+}
+
+priv X64PatchedShard: struct {
+    functions: [emission.X64CompiledFunction],
+    debug: [emission.X64FunctionDebug],
+}
+
+priv x64_empty_compiled_fn: fn() -> emission.X64CompiledFunction {
+    emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "", code: [U8]{}, relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN}
+}
+
+priv x64_empty_debug: fn() -> emission.X64FunctionDebug {
+    emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}}
+}
+
+priv x64_rebase_run_sharded: fn(m: shared3.Module, share: Bool, all: ^^[IRX64Selected], bases: [Int], ids: [Int], shards: Int, shard_w: Int) -> [[IRX64ShardedRow]] {
     ^part: ^^all
-    ^out: [IRX64Ready?]{}
-    ^code_rows: [emission.X64CompiledFunction?]{}
-    code_rows.try_reserve(part.len()) !! ()
-    ^debug_rows: [emission.X64FunctionDebug?]{}
-    debug_rows.try_reserve(part.len()) !! ()
-    out.try_reserve(part.len()) !! ()
-    loop part.len() > 0 {
-        item: part.pop() ?? break
-        ^selected: ^^item.compiled
-        if selected.local_relocs.len() > 0 {
-            x64_resolve_at(^selected.function, ids, selected.local_relocs, bases[item.row])
-        }
-        bucket: if share { x64_share_bucket(m, selected.function) } else { -1 }
-        code_rows.push(Val(^^selected.function))
-        debug_rows.push(Val(^^selected.debug))
-        out.push(Val(IRX64Ready{bucket: bucket, variables: ^^selected.variables, errors: ^^selected.errors, log: ^^selected.log}))
+    ^buckets: [[IRX64ShardedRow]]{}
+    buckets.try_reserve(shards) !! ()
+    est: part.len().div_nonneg(shards) + 8
+    loop _ in 0..<shards {
+        ^b: [IRX64ShardedRow]{}
+        b.try_reserve(est) !! ()
+        buckets.push(^^b)
     }
-    X64Rebased{rows: ^^out, code_rows: ^^code_rows, debug: ^^debug_rows}
+    loop i in 0..<part.len() {
+        row: part[i].row
+        ^compiled_fn: replace(^part[i].compiled.function, x64_empty_compiled_fn())
+        if part[i].compiled.local_relocs.len() > 0 {
+            x64_resolve_at(^compiled_fn, ids, part[i].compiled.local_relocs, bases[row])
+        }
+        bucket: if share { x64_share_bucket(m, compiled_fn) } else { -1 }
+        s_idx: row.div_nonneg(shard_w)
+        buckets[s_idx].push(IRX64ShardedRow{
+            row: row,
+            bucket: bucket,
+            function: ^^compiled_fn,
+            debug: replace(^part[i].compiled.debug, x64_empty_debug()),
+            variables: foundation.compiler_take_rows<emission.X64DebugVariable>(^part[i].compiled.variables),
+            errors: foundation.compiler_take_rows<String>(^part[i].compiled.errors),
+            log: foundation.compiler_take_rows<String>(^part[i].compiled.log),
+        })
+    }
+    buckets
 }
 
-priv x64_rebase_runs: fn(m: shared3.Module, share: Bool, parts: ^[[IRX64Selected]], bases: [Int], ids: [Int], workers: Int) -> [X64Rebased] {
+priv x64_rebase_runs_sharded_at: fn(m: shared3.Module, share: Bool, parts: ^[[IRX64Selected]], bases: [Int], ids: [Int], shards: Int, shard_w: Int, at: Int, workers: Int) -> [[[IRX64ShardedRow]]] {
+    if at >= parts.len() { return [[[IRX64ShardedRow]]]{} }
     if workers <= 1 {
-        ^pending: [X64Rebased]{}
-        loop parts.len() > 0 {
-            run: parts.pop() ?? break
-            pending.push(x64_rebase_run(m, share, ^^run, bases, ids))
+        ^pending: [[[IRX64ShardedRow]]]{}
+        pending.try_reserve(parts.len() - at) !! ()
+        loop idx in at..<parts.len() {
+            run: foundation.compiler_take_rows<IRX64Selected>(^parts[idx])
+            pending.push(x64_rebase_run_sharded(m, share, ^^run, bases, ids, shards, shard_w))
         }
-        pending.reverse()
         return pending
     }
-    part: parts.pop() ?? return [X64Rebased]{}
-    if parts.len() == 0 { return [X64Rebased]{x64_rebase_run(m, share, ^^part, bases, ids)} }
-    ^out: [X64Rebased]{}
+    part: foundation.compiler_take_rows<IRX64Selected>(^parts[at])
+    if at == parts.len() - 1 {
+        return [[[IRX64ShardedRow]]]{x64_rebase_run_sharded(m, share, ^^part, bases, ids, shards, shard_w)}
+    }
+    ^out: [[[IRX64ShardedRow]]]{}
     rebased: #Task(.Group) {
-        head: #Task ^^part { x64_rebase_run(m, share, ^^part, bases, ids) }
-        out = x64_rebase_runs(m, share, ^parts, bases, ids, workers - 1)
+        head: #Task ^^part { x64_rebase_run_sharded(m, share, ^^part, bases, ids, shards, shard_w) }
+        out = x64_rebase_runs_sharded_at(m, share, ^parts, bases, ids, shards, shard_w, at + 1, workers - 1)
         out.push(threads_mod.compiler_threads_joined(head))
     }
     out
 }
 
-// Stopped rows receive their names on the error path after the join.
-// Both wide columns can gather while the caller drains the reports.
-priv x64_gather_code: fn(input: ^^[[emission.X64CompiledFunction?]], seats: [Int], slots: [Int], live: [Bool], wanted: Int) -> [emission.X64CompiledFunction] {
-    ^parts: ^^input
-    ^out: [emission.X64CompiledFunction]{}
-    out.try_reserve(wanted + 1) !! ()
-    loop (row, seat) in seats {
-        if !live.is_empty() && !live[row] { skip }
-        if seat < 0 {
-            out.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: "", code: [U8]{}, relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN})
-        } else {
-            slot: parts[seat].len() - 1 - slots[row]
-            out.push(replace(^parts[seat][slot], None) ?? panic("missing x64 code row"))
+priv x64_rebase_runs_sharded: fn(m: shared3.Module, share: Bool, parts: ^[[IRX64Selected]], bases: [Int], ids: [Int], shards: Int, shard_w: Int, workers: Int) -> [[[IRX64ShardedRow]]] {
+    x64_rebase_runs_sharded_at(m, share, ^parts, bases, ids, shards, shard_w, 0, workers)
+}
+
+priv x64_gather_shard_one: fn(
+    m: shared3.Module,
+    incoming_in: ^^[[IRX64ShardedRow]],
+    live: [Bool],
+    program_only: Bool,
+    has_stops: Bool,
+    stops: [String],
+    shard_idx: Int,
+    r_start: Int,
+    r_end: Int,
+    share_lanes: Int,
+) -> X64GatheredShard {
+    ^incoming: ^^incoming_in
+    span: r_end - r_start
+    ^pos_b: [Int]{}
+    ^pos_i: [Int]{}
+    pos_b.try_reserve(span) !! ()
+    pos_i.try_reserve(span) !! ()
+    loop _ in 0..<span {
+        pos_b.push(-1)
+        pos_i.push(-1)
+    }
+    loop bi in 0..<incoming.len() {
+        loop ii in 0..<incoming[bi].len() {
+            loc: incoming[bi][ii].row - r_start
+            pos_b[loc] = bi
+            pos_i[loc] = ii
         }
+    }
+    ^funcs: [emission.X64CompiledFunction]{}
+    ^dbgs: [emission.X64FunctionDebug]{}
+    ^vars: [[emission.X64DebugVariable]]{}
+    ^errs: [String]{}
+    ^logs: [String]{}
+    ^cand_lanes: [[X64ShardCandidate]]{}
+    funcs.try_reserve(span) !! ()
+    dbgs.try_reserve(span) !! ()
+    vars.try_reserve(span) !! ()
+    if share_lanes > 0 {
+        cand_lanes.try_reserve(share_lanes) !! ()
+        loop _ in 0..<share_lanes { cand_lanes.push([X64ShardCandidate]{}) }
+    }
+    loop local in 0..<span {
+        row: r_start + local
+        if program_only && !live[row] {
+            vars.push([emission.X64DebugVariable]{})
+            skip
+        }
+        bi: pos_b[local]
+        if bi >= 0 {
+            ii: pos_i[local]
+            b: incoming[bi][ii].bucket
+            if share_lanes > 0 && b >= 0 {
+                h: (b ~ (b >> 4) ~ (b >> 9) ~ (b >> 15)) & 2147483647
+                lane: h.rem_nonneg(share_lanes)
+                cand_lanes[lane].push(X64ShardCandidate{shard: shard_idx, local_idx: funcs.len(), bucket: b})
+            }
+            if incoming[bi][ii].errors.len() > 0 {
+                ep: foundation.compiler_take_rows<String>(^incoming[bi][ii].errors)
+                errs.extend(^^ep)
+            }
+            if incoming[bi][ii].log.len() > 0 {
+                lp: foundation.compiler_take_rows<String>(^incoming[bi][ii].log)
+                logs.extend(^^lp)
+            }
+            funcs.push(replace(^incoming[bi][ii].function, x64_empty_compiled_fn()))
+            dbgs.push(replace(^incoming[bi][ii].debug, x64_empty_debug()))
+            vars.push(foundation.compiler_take_rows<emission.X64DebugVariable>(^incoming[bi][ii].variables))
+        } else {
+            stop: if has_stops { stops[row].copy() } else { "" }
+            name: shared3.name2(m, m.functions[row].name)
+            errs.push("{name}: selection stopped: {stop}")
+            funcs.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: [U8]{}, relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN})
+            dbgs.push(x64_empty_debug())
+            vars.push([emission.X64DebugVariable]{})
+        }
+    }
+    X64GatheredShard{functions: ^^funcs, debug: ^^dbgs, variables: ^^vars, errors: ^^errs, log: ^^logs, cand_lanes: ^^cand_lanes}
+}
+
+priv x64_gather_shards: fn(
+    m: shared3.Module,
+    per_shard: ^[[[IRX64ShardedRow]]],
+    live: [Bool],
+    program_only: Bool,
+    has_stops: Bool,
+    stops: [String],
+    shard_w: Int,
+    count: Int,
+    share_lanes: Int,
+    at: Int,
+) -> [X64GatheredShard] {
+    inc: if at < per_shard.len() { foundation.compiler_take_rows<[IRX64ShardedRow]>(^per_shard[at]) } else { [[IRX64ShardedRow]]{} }
+    r_start: if at * shard_w < count { at * shard_w } else { count }
+    r_end: if (at + 1) * shard_w < count { (at + 1) * shard_w } else { count }
+    if at == 0 {
+        return [X64GatheredShard]{x64_gather_shard_one(m, ^^inc, live, program_only, has_stops, stops, 0, r_start, r_end, share_lanes)}
+    }
+    ^out: [X64GatheredShard]{}
+    gather_group: #Task(.Group) {
+        last: #Task ^^inc { x64_gather_shard_one(m, ^^inc, live, program_only, has_stops, stops, at, r_start, r_end, share_lanes) }
+        out = x64_gather_shards(m, ^per_shard, live, program_only, has_stops, stops, shard_w, count, share_lanes, at - 1)
+        out.push(threads_mod.compiler_threads_joined(last))
     }
     out
 }
 
-// Gather the independent debug column beside the function and report
-// columns. A stopped row gets the same placeholder in both streams.
-priv x64_gather_debug: fn(input: ^^[[emission.X64FunctionDebug?]], seats: [Int], slots: [Int], live: [Bool], wanted: Int) -> [emission.X64FunctionDebug] {
-    ^parts: ^^input
-    ^out: [emission.X64FunctionDebug]{}
-    out.try_reserve(wanted + 1) !! ()
-    loop (row, seat) in seats {
-        if !live.is_empty() && !live[row] { skip }
-        if seat < 0 {
-            out.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}})
-        } else {
-            slot: parts[seat].len() - 1 - slots[row]
-            out.push(replace(^parts[seat][slot], None) ?? panic("missing x64 debug row"))
+priv x64_share_matches_sharded: fn(m: shared3.Module, shard_funcs: [[emission.X64CompiledFunction]], lane_shards: [[X64ShardCandidate]]) -> [X64ShardMatch] {
+    ^total_cands: 0
+    loop li in 0..<lane_shards.len() { total_cands += lane_shards[li].len() }
+    ^matches: [X64ShardMatch]{}
+    if total_cands == 0 { return matches }
+    ^heads: [Int:Int]{}
+    ^previous: [Int]{}
+    ^cand_shards: [Int]{}
+    ^cand_locals: [Int]{}
+    previous.try_reserve(total_cands) !! ()
+    cand_shards.try_reserve(total_cands) !! ()
+    cand_locals.try_reserve(total_cands) !! ()
+    loop p in 0..<lane_shards.len() {
+        loop ci in 0..<lane_shards[p].len() {
+            c_shard: lane_shards[p][ci].shard
+            c_local: lane_shards[p][ci].local_idx
+            id: shard_funcs[c_shard][c_local].id.value
+            bucket: lane_shards[p][ci].bucket
+            head: heads.get(bucket) ?? -1
+            ^prior_gi: head
+            loop prior_gi >= 0 {
+                ps: cand_shards[prior_gi]
+                pl: cand_locals[prior_gi]
+                canonical: shard_funcs[ps][pl].id.value
+                if x64_same_generic_code(shard_funcs[ps][pl], shard_funcs[c_shard][c_local]) && x64_share_signature(m, m.functions[canonical], m.functions[id]) { break }
+                prior_gi = previous[prior_gi]
+            }
+            gi: cand_shards.len()
+            cand_shards.push(c_shard)
+            cand_locals.push(c_local)
+            if prior_gi < 0 {
+                previous.push(head)
+                heads[bucket] = gi
+                skip
+            }
+            previous.push(-1)
+            matches.push(X64ShardMatch{shard: c_shard, local_idx: c_local, target: shard_funcs[cand_shards[prior_gi]][cand_locals[prior_gi]].id.value})
         }
     }
+    matches
+}
+
+priv x64_share_groups_sharded: fn(m: shared3.Module, shard_funcs: [[emission.X64CompiledFunction]], lane_groups: [[[X64ShardCandidate]]], from: Int, to: Int) -> [[X64ShardMatch]] {
+    if to - from <= 1 {
+        if from < to { return [[X64ShardMatch]]{x64_share_matches_sharded(m, shard_funcs, lane_groups[from])} }
+        return [[X64ShardMatch]]{}
+    }
+    mid: from + (to - from).div_nonneg(2)
+    ^out: [[X64ShardMatch]]{}
+    compare_group: #Task(.Group) {
+        left_t: #Task x64_share_groups_sharded(m, shard_funcs, lane_groups, from, mid)
+        right_res: x64_share_groups_sharded(m, shard_funcs, lane_groups, mid, to)
+        out = threads_mod.compiler_threads_joined(left_t)
+        out.extend(^^right_res)
+    }
+    out
+}
+
+priv x64_patch_shard_one: fn(pair_in: ^^X64PatchedShard, hits: [X64ShardMatch]) -> X64PatchedShard {
+    ^pair: ^^pair_in
+    loop hi in 0..<hits.len() {
+        i: hits[hi].local_idx
+        target: hits[hi].target
+        pair.functions[i].code = [U8]{U8{0xe9}, U8{0}, U8{0}, U8{0}, U8{0}}
+        pair.functions[i].relocs = [emission.X64Reloc]{emission.x64_reloc_function(1, target)}
+        pair.functions[i].hot_cfi = [U8]{}
+        pair.debug[i] = emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}}
+    }
+    pair
+}
+
+priv x64_patch_shards: fn(shard_funcs: ^[[emission.X64CompiledFunction]], shard_dbgs: ^[[emission.X64FunctionDebug]], shard_hits: [[X64ShardMatch]], at: Int) -> [X64PatchedShard] {
+    f_slice: if at < shard_funcs.len() { foundation.compiler_take_rows<emission.X64CompiledFunction>(^shard_funcs[at]) } else { [emission.X64CompiledFunction]{} }
+    d_slice: if at < shard_dbgs.len() { foundation.compiler_take_rows<emission.X64FunctionDebug>(^shard_dbgs[at]) } else { [emission.X64FunctionDebug]{} }
+    pair: X64PatchedShard{functions: ^^f_slice, debug: ^^d_slice}
+    if at == 0 {
+        return [X64PatchedShard]{x64_patch_shard_one(^^pair, shard_hits[0])}
+    }
+    ^out: [X64PatchedShard]{}
+    patch_group: #Task(.Group) {
+        last: #Task ^^pair { x64_patch_shard_one(^^pair, shard_hits[at]) }
+        out = x64_patch_shards(^shard_funcs, ^shard_dbgs, shard_hits, at - 1)
+        out.push(threads_mod.compiler_threads_joined(last))
+    }
+    out
+}
+
+priv x64_flatten_funcs: fn(shards_in: ^^[[emission.X64CompiledFunction]], total: Int) -> [emission.X64CompiledFunction] {
+    ^shards: ^^shards_in
+    ^out: [emission.X64CompiledFunction]{}
+    loop i in 0..<shards.len() {
+        part: foundation.compiler_take_rows<emission.X64CompiledFunction>(^shards[i])
+        if part.len() == 0 { skip }
+        if out.len() == 0 {
+            out = ^^part
+            if total + 1 > out.len() { out.try_reserve(total + 1 - out.len()) !! () }
+        } else {
+            out.extend(^^part)
+        }
+    }
+    if out.len() == 0 && total >= 0 { out.try_reserve(total + 1) !! () }
+    out
+}
+
+priv x64_flatten_dbgs: fn(shards_in: ^^[[emission.X64FunctionDebug]], total: Int) -> [emission.X64FunctionDebug] {
+    ^shards: ^^shards_in
+    ^out: [emission.X64FunctionDebug]{}
+    loop i in 0..<shards.len() {
+        part: foundation.compiler_take_rows<emission.X64FunctionDebug>(^shards[i])
+        if part.len() == 0 { skip }
+        if out.len() == 0 {
+            out = ^^part
+            if total + 1 > out.len() { out.try_reserve(total + 1 - out.len()) !! () }
+        } else {
+            out.extend(^^part)
+        }
+    }
+    if out.len() == 0 && total >= 0 { out.try_reserve(total + 1) !! () }
+    out
+}
+
+priv x64_flatten_vars: fn(shards_in: ^^[[[emission.X64DebugVariable]]], total: Int) -> [[emission.X64DebugVariable]] {
+    ^shards: ^^shards_in
+    ^out: [[emission.X64DebugVariable]]{}
+    loop i in 0..<shards.len() {
+        part: foundation.compiler_take_rows<[emission.X64DebugVariable]>(^shards[i])
+        if part.len() == 0 { skip }
+        if out.len() == 0 {
+            out = ^^part
+            if total > out.len() { out.try_reserve(total - out.len()) !! () }
+        } else {
+            out.extend(^^part)
+        }
+    }
+    if out.len() == 0 && total > 0 { out.try_reserve(total) !! () }
     out
 }
 
@@ -947,10 +1342,15 @@ priv x64_select_runs: fn(m: shared3.Module, names: [String], inputs: ^IRX64Input
     }
     wanted: inputs.order.len()
     total: m.functions.len()
-    ^runs: IRX64Runs{parts: [[IRX64Selected]]{}, seat: [Int]{}, slot: [Int]{}, needs_index: [loop _ in 0..<total { false }]}
+    ^runs: IRX64Runs{parts: [[IRX64Selected]]{}, seat: [Int]{}, slot: [Int]{}, needs_index: [loop _ in 0..<total { false }], only_src: [Int]{}}
     runs.seat.try_reserve(total) !! ()
     runs.slot.try_reserve(total) !! ()
-    loop _ in 0..<total { runs.seat.push(-1); runs.slot.push(-1) }
+    runs.only_src.try_reserve(total) !! ()
+    loop _ in 0..<total {
+        runs.seat.push(-1)
+        runs.slot.push(-1)
+        runs.only_src.push(-1)
+    }
     ^filled: 0
     ^need_tables: true
     loop {
@@ -958,13 +1358,16 @@ priv x64_select_runs: fn(m: shared3.Module, names: [String], inputs: ^IRX64Input
         need_tables = false
         loop parts.len() > 0 {
             part: parts.pop() ?? break
-            loop (slot, item) in part {
-                if runs.seat[item.row] < 0 { filled += 1 }
-                runs.seat[item.row] = runs.parts.len()
-                runs.slot[item.row] = slot
-                runs.needs_index[item.row] = item.needs_index
+            pidx: runs.parts.len()
+            loop slot in 0..<part.len() {
+                row: part[slot].row
+                if runs.seat[row] < 0 { filled += 1 }
+                runs.seat[row] = pidx
+                runs.slot[row] = slot
+                runs.needs_index[row] = part[slot].needs_index
+                runs.only_src[row] = part[slot].only_src_id
             }
-            runs.parts.push(part)
+            runs.parts.push(^^part)
         }
         if filled == wanted {
             return runs
@@ -998,6 +1401,7 @@ priv x64_select_runs: fn(m: shared3.Module, names: [String], inputs: ^IRX64Input
 x64_reclaim: fn(inputs: ^IRX64Inputs, rows: ^^[Int]) {
     inputs.order = ^^rows
     inputs.heavy = 0
+    inputs.part_grouped = false
     inputs.next.store(0)
     loop seat in 0..<inputs.seats.len() { inputs.seats[seat].batch.store(0) }
 }
@@ -1042,9 +1446,12 @@ priv x64_select_batch: fn(m: shared3.Module, names: [String], inputs: IRX64Input
         inputs.seats[seat].row.store(row)
         compiled: shared3.x64_select_program_row(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^selection, inputs.peak)
         // Inspect local uses on the selecting thread while the result is
-        // hot. Scatter can skip the wide headers of code-only rows.
+        // hot. Scatter can skip the wide headers of code-only or source-only rows.
         needs_index: !compiled.uses.kinds.is_empty() || !compiled.hot.is_empty() || !compiled.cold.is_empty()
-        selected.push(IRX64Selected{row: row, needs_index: needs_index, compiled: ^^compiled})
+        only_src_id: if compiled.uses.kinds.len() == 1 && compiled.uses.kinds[0] == .Text && compiled.uses.data[0] >= 0 && compiled.hot.is_empty() && compiled.cold.is_empty() {
+            compiled.uses.data[0]
+        } else { -1 }
+        selected.push(IRX64Selected{row: row, needs_index: needs_index, only_src_id: only_src_id, compiled: ^^compiled})
     }
 }
 
@@ -1058,7 +1465,13 @@ x64_claimed: fn(m: shared3.Module, names: [String], inputs: IRX64Inputs, seat: I
     ^selected: [IRX64Selected]{}
     workers: inputs.seats.len()
     selected.try_reserve(order_len.div_nonneg(workers) + 16) !! ()
-    heavy_limit: if inputs.heavy > workers * 4 { inputs.heavy } else { workers * 4 }
+    heavy_limit: if inputs.part_grouped {
+        inputs.heavy
+    } else if inputs.heavy > workers * 8 {
+        inputs.heavy
+    } else {
+        workers * 8
+    }
     // Keep one emitter (including the full selector's allocation scratch)
     // on the executing worker even for rows stolen from another seat.
     ^selection: shared3.IRX64SelectScratch{}
@@ -1068,22 +1481,45 @@ x64_claimed: fn(m: shared3.Module, names: [String], inputs: IRX64Inputs, seat: I
         x64_select_batch(m, names, inputs, seat, rank, rank + 1, ^selection, ^selected)
     }
     if order_len > heavy_limit {
-        // Leave several batches per lane even for a small selection wave.
-        size: (order_len - heavy_limit).div_nonneg(workers * 8)
-        width: if size < 1 { 1 } else if size > 16 { 16 } else { size }
-        batches: (order_len - heavy_limit + width - 1).div_nonneg(width)
-        ^lane: seat
-        loop _ in 0..<workers {
-            // Probe before claiming so idle thieves don't write every seat.
-            loop lane + inputs.seats[lane].batch.load() < batches {
-                batch: lane + inputs.seats[lane].batch.add(workers)
-                first: heavy_limit + batch * width
-                if first >= order_len { break }
-                end: if first + width < order_len { first + width } else { order_len }
-                x64_select_batch(m, names, inputs, seat, first, end, ^selection, ^selected)
+        tail: order_len - heavy_limit
+        if inputs.part_grouped {
+            // Partition the part-grouped tail into contiguous per-worker lanes
+            // so each worker stays inside 1-3 sema parts, then steals chunks
+            // from peer lanes to keep tail load balanced.
+            size: tail.div_nonneg(workers * 8)
+            width: if size < 1 { 1 } else if size > 32 { 32 } else { size }
+            ^lane: seat
+            loop _ in 0..<workers {
+                lane_first: heavy_limit + (tail * lane).div_nonneg(workers)
+                lane_end: heavy_limit + (tail * (lane + 1)).div_nonneg(workers)
+                loop lane_first + inputs.seats[lane].batch.load() < lane_end {
+                    got: inputs.seats[lane].batch.add(width)
+                    first: lane_first + got
+                    if first >= lane_end { break }
+                    end: if first + width < lane_end { first + width } else { lane_end }
+                    x64_select_batch(m, names, inputs, seat, first, end, ^selection, ^selected)
+                }
+                lane += 1
+                if lane == workers { lane = 0 }
             }
-            lane += 1
-            if lane == workers { lane = 0 }
+        } else {
+            // Leave several batches per lane even for a small selection wave.
+            size: tail.div_nonneg(workers * 8)
+            width: if size < 1 { 1 } else if size > 8 { 8 } else { size }
+            batches: (tail + width - 1).div_nonneg(width)
+            ^lane: seat
+            loop _ in 0..<workers {
+                // Probe before claiming so idle thieves don't write every seat.
+                loop lane + inputs.seats[lane].batch.load() < batches {
+                    batch: lane + inputs.seats[lane].batch.add(workers)
+                    first: heavy_limit + batch * width
+                    if first >= order_len { break }
+                    end: if first + width < order_len { first + width } else { order_len }
+                    x64_select_batch(m, names, inputs, seat, first, end, ^selection, ^selected)
+                }
+                lane += 1
+                if lane == workers { lane = 0 }
+            }
         }
     }
     inputs.seats[seat].row.store(-1)
@@ -1196,8 +1632,8 @@ x64_link_sections: fn(compiled: ^^IRX64Result, debug_info: Bool, trace_sink: tra
 // the DWARF-only tables until that request, preserving module order.
 priv x64_require_debug: fn(owned: ^IRX64Result) {
     if owned.program.debug_level != 0 { return }
-    loop f in owned.program.functions {
-        x64_tables_add_file(^owned.tables, owned.program, f)
+    loop fi in 0..<owned.program.functions.len() {
+        x64_tables_add_file(^owned.tables, owned.program, owned.program.functions[fi])
     }
     if owned.tables.debug_types.len() == 0 { x64_debug_types(owned.program, ^owned.tables) }
 }
@@ -1382,9 +1818,9 @@ X64_ZONE_SITES_PRIORITY: 100
 x64_zone_sites_id: fn(functions: [emission.X64CompiledFunction]) -> emission.X64FunctionID? {
     ^max_id: -1
     ^listed: false
-    loop function in functions {
-        if function.id.value > max_id { max_id = function.id.value }
-        if function.zones.len() > 0 { listed = true }
+    loop fi in 0..<functions.len() {
+        if functions[fi].id.value > max_id { max_id = functions[fi].id.value }
+        if functions[fi].zones.len() > 0 { listed = true }
     }
     if listed { Val(emission.X64FunctionID{value: max_id + 1}) } else { None }
 }
@@ -1397,10 +1833,11 @@ x64_zone_sites_id: fn(functions: [emission.X64CompiledFunction]) -> emission.X64
 // function, so the sites are where the link put their functions.
 x64_zone_sites: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[emission.X64FunctionDebug], id: emission.X64FunctionID, name: String) {
     ^sites: [Int]{}
-    loop function in functions {
-        loop at in function.zones {
-            sites.push(function.id.value)
-            sites.push(at)
+    loop fi in 0..<functions.len() {
+        fid: functions[fi].id.value
+        loop zi in 0..<functions[fi].zones.len() {
+            sites.push(fid)
+            sites.push(functions[fi].zones[zi])
         }
     }
     functions.push(object_mod.x64_object_zone_sites(id, name, sites))
@@ -1424,11 +1861,21 @@ priv x64_reach_edges: fn(functions: [emission.X64CompiledFunction], first: Int, 
     // parallel scan instead of queuing their rows on the serial walk.
     loop row in first..<end {
         starts.push(targets.len())
-        loop reloc in functions[row].relocs {
-            if reloc.kind == emission.X64_RELOC_FUNCTION && reloc.target >= -1 {
-                targets.push(reloc.target + 1)
-            } else if reloc.kind == emission.X64_RELOC_DATA && reloc.target >= 0 && reloc.target < data.len() && !data[reloc.target].relocs.is_empty() {
-                targets.push(-1 - reloc.target)
+        ^last_fn: -2
+        ^last_data: -1
+        loop ri in 0..<functions[row].relocs.len() {
+            rkind: functions[row].relocs[ri].kind
+            rtgt: functions[row].relocs[ri].target
+            if rkind == emission.X64_RELOC_FUNCTION && rtgt >= -1 {
+                if rtgt != last_fn {
+                    last_fn = rtgt
+                    targets.push(rtgt + 1)
+                }
+            } else if rkind == emission.X64_RELOC_DATA && rtgt >= 0 && rtgt < data.len() && !data[rtgt].relocs.is_empty() {
+                if rtgt != last_data {
+                    last_data = rtgt
+                    targets.push(-1 - rtgt)
+                }
             }
         }
     }
@@ -1495,14 +1942,41 @@ priv x64_reach_index: fn(functions: [emission.X64CompiledFunction], width: Int, 
 
 // Both columns follow the same stable permutation. The first gap is
 // the only point where either column needs to start moving records.
-priv x64_compact_column: fn<T>(rows: ^[T], first: Int, kept_rows: [Int]) {
+priv x64_compact_functions_detached: fn(rows: ^[emission.X64CompiledFunction], first: Int, kept_rows: [Int]) {
     loop (index, row) in kept_rows { rows.swap(first + index, row) }
-    loop rows.len() > first + kept_rows.len() { _: rows.pop() }
+    keep_len: first + kept_rows.len()
+    dropped: rows.len() - keep_len
+    if dropped >= 256 {
+        ^trash: [emission.X64CompiledFunction]{}
+        trash.try_reserve(dropped) !! ()
+        loop rows.len() > keep_len {
+            item: rows.pop() ?? break
+            trash.push(^^item)
+        }
+        drop_task: #Task ^^trash { trash.len() }
+        drop_task.detach()
+        return
+    }
+    loop rows.len() > keep_len { _: rows.pop() }
 }
 
-priv x64_compact_debug: fn(input: ^^[emission.X64FunctionDebug], first: Int, kept_rows: [Int]) -> [emission.X64FunctionDebug] {
+priv x64_compact_debug: fn(input: ^^[emission.X64FunctionDebug], first: Int, kept_rows: [Int], detach_drop: Bool{false}) -> [emission.X64FunctionDebug] {
     ^rows: ^^input
-    x64_compact_column<emission.X64FunctionDebug>(^rows, first, kept_rows)
+    loop (index, row) in kept_rows { rows.swap(first + index, row) }
+    keep_len: first + kept_rows.len()
+    dropped: rows.len() - keep_len
+    if detach_drop && dropped >= 256 {
+        ^trash: [emission.X64FunctionDebug]{}
+        trash.try_reserve(dropped) !! ()
+        loop rows.len() > keep_len {
+            item: rows.pop() ?? break
+            trash.push(^^item)
+        }
+        drop_task: #Task ^^trash { trash.len() }
+        drop_task.detach()
+    } else {
+        loop rows.len() > keep_len { _: rows.pop() }
+    }
     ^^rows
 }
 
@@ -1591,15 +2065,16 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
         }
         loop data_work.len() > 0 {
             d: data_work.pop() ?? break
-            loop reloc in data[d].relocs {
-                if reloc.kind == .Data {
-                    next_d: reloc.target.value
+            loop ri in 0..<data[d].relocs.len() {
+                rkind: data[d].relocs[ri].kind
+                if rkind == .Data {
+                    next_d: data[d].relocs[ri].target.value
                     if next_d >= 0 && next_d < data_reached.len() && !data_reached[next_d] {
                         data_reached[next_d] = true
                         data_work.push(next_d)
                     }
-                } else if reloc.kind == .Function {
-                    fn_id: reloc.function.value
+                } else if rkind == .Function {
+                    fn_id: data[d].relocs[ri].function.value
                     at: fn_id + 1
                     if at >= 0 && at < reached.len() && !reached[at] {
                         reached[at] = true
@@ -1624,8 +2099,8 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
         if first == functions.len() { return }
         debug_rows: foundation.compiler_take_rows<emission.X64FunctionDebug>(^debug_value)
         compact_group: #Task(.Group) {
-            debugging: #Task ^^debug_rows { x64_compact_debug(^^debug_rows, first, kept_rows) }
-            x64_compact_column<emission.X64CompiledFunction>(^functions, first, kept_rows)
+            debugging: #Task ^^debug_rows { x64_compact_debug(^^debug_rows, first, kept_rows, true) }
+            x64_compact_functions_detached(^functions, first, kept_rows)
             debug_value = threads_mod.compiler_threads_joined(debugging)
         }
         return
@@ -1707,7 +2182,8 @@ priv x64_hot_runs: fn(functions: [emission.X64CompiledFunction], table: IRX64Tex
     hot_group: #Task(.Group) {
         last: #Task x64_hot_probes(functions, table, exact, start, end)
         out = x64_hot_runs(functions, table, exact, workers, count - 1)
-        out.extend(threads_mod.compiler_threads_joined(last))
+        tail_rows: threads_mod.compiler_threads_joined(last)
+        out.extend(^^tail_rows)
     }
     out
 }
@@ -1736,9 +2212,9 @@ priv x64_hot_runs: fn(functions: [emission.X64CompiledFunction], table: IRX64Tex
 x64_hot_order: fn(compiled: ^IRX64Result, hot: [String], trace_sink: trace.CompilerTraceSink?{None}) -> Int {
     if compiled.program.fast_o0 || hot.len() == 0 { return 0 }
     if trace_sink == .Val(sink) { sink.begin("ir.object.hot", "", -1, -1) }
-    ^ranks: IRX64TextRows{names: names_mod.name_table_sized(2 * hot.len() + 2)}
-    loop (position, name) in hot {
-        if shared3.x64_text_rows_get(ranks, name) < 0 { x64_text_rows_set(^ranks, name, position) }
+    ^ranks: IRX64TextRows{names: [names_mod.NameTable]{names_mod.name_table_sized(2 * hot.len() + 2)}, rows: [Int]{-1}}
+    loop position in 0..<hot.len() {
+        if shared3.x64_text_rows_get(ranks, hot[position]) < 0 { x64_text_rows_set(^ranks, hot[position], position) }
     }
     count: compiled.functions.len()
     // Per function its rank, -1 when not listed; per rank whether a
@@ -1758,12 +2234,12 @@ x64_hot_order: fn(compiled: ^IRX64Result, hot: [String], trace_sink: trace.Compi
     ^stems: IRX64TextRows{}
     ^positions: [[Int]]{}
     ^candidates: [[Int]]{}
-    loop (position, name) in hot {
-        if named[position] || shared3.x64_text_rows_get(ranks, name) != position { skip }
+    loop position in 0..<hot.len() {
+        if named[position] || shared3.x64_text_rows_get(ranks, hot[position]) != position { skip }
         missing += 1
-        start: x64_hash_start(name)
+        start: x64_hash_start(hot[position])
         if start < 0 { skip }
-        stem: name.slice(0, start)
+        stem: hot[position].slice(0, start)
         ^bucket: shared3.x64_text_rows_get(stems, stem)
         if bucket < 0 {
             bucket = positions.len()
@@ -1775,15 +2251,16 @@ x64_hot_order: fn(compiled: ^IRX64Result, hot: [String], trace_sink: trace.Compi
     }
     if positions.len() > 0 {
         buckets: x64_hot_runs(compiled.functions, stems, found, workers, workers)
-        loop (index, bucket) in buckets {
+        loop index in 0..<buckets.len() {
+            bucket: buckets[index]
             // One excess candidate rules this stem out permanently.
             if bucket >= 0 && candidates[bucket].len() <= positions[bucket].len() {
                 candidates[bucket].push(index)
             }
         }
-        loop (bucket, matches) in candidates {
-            if matches.len() > positions[bucket].len() { skip }
-            loop (at, index) in matches { found[index] = positions[bucket][at] }
+        loop bucket in 0..<candidates.len() {
+            if candidates[bucket].len() > positions[bucket].len() { skip }
+            loop at in 0..<candidates[bucket].len() { found[candidates[bucket][at]] = positions[bucket][at] }
         }
     }
     // Per rank where its functions start in the new order (a counting sort
@@ -1853,8 +2330,8 @@ x64_hash_start: fn(symbol: String) -> Int {
 x64_library_globals: fn(program: shared3.Module, functions: ^[emission.X64CompiledFunction], debug_value: ^[emission.X64FunctionDebug], exports: [shared3.LibraryExport]) -> [runtime_object.X64RuntimeExport] {
     ^globals: [runtime_object.X64RuntimeExport]{}
     globals.try_reserve(exports.len() + 1) !! ()
-    loop row in exports {
-        globals.push(runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: row.function}, symbol: row.symbol.copy(), init_priority: row.init_priority, fini_priority: row.fini_priority, guards: row.guards.copy()})
+    loop ei in 0..<exports.len() {
+        globals.push(runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: exports[ei].function}, symbol: exports[ei].symbol.copy(), init_priority: exports[ei].init_priority, fini_priority: exports[ei].fini_priority, guards: exports[ei].guards.copy()})
     }
     if x64_zone_sites_id(functions) == .Val(id) {
         x64_zone_sites(^functions, ^debug_value, id, X64_ZONE_SITES_NAME)
@@ -1922,8 +2399,8 @@ x64_cgu_object: fn(owned: ^IRX64Result, exports: [shared3.LibraryExport], data_e
 // it, so each library's is its own, from the names of its functions.
 x64_zone_sites_symbol: fn(m: shared3.Module) -> String {
     ^keys: [String]{}
-    loop f in m.functions {
-        if f.key.id != U32{0} { keys.push(shared3.name2(m, f.key)) }
+    loop fi in 0..<m.functions.len() {
+        if m.functions[fi].key.id != U32{0} { keys.push(shared3.name2(m, m.functions[fi].key)) }
     }
     digest: sha256.hex2(keys.join("\n"))
     "{X64_ZONE_SITES_NAME}_{digest.slice(0..<16)}"
@@ -2409,10 +2886,7 @@ priv x64_owned_tail_module: fn() -> shared3.Module {
 // Generated ownership and equality helpers have no source declaration.
 // Their nominal types can differ even when the selected operations agree.
 // Keep their entry points distinct and compare only within a helper family.
-priv x64_share_source: fn(m: shared3.Module, f: shared3.Function) -> Bool {
-    if m.debug_level != 0 || f.asm || f.toolchain_entry || f.effect_dispatch || f.host_symbol != names_mod.name_empty() { return false }
-    if f.stack_check || f.frame_bound >= 0 || f.max_depth != 0 || f.unsafe_fn || !f.unsafe_ranges.is_empty() { return false }
-    key: m.names.texts[Int{f.key.id}]
+priv x64_share_source_key: fn(m: shared3.Module, f: shared3.Function, key: String) -> Bool {
     if f.source_file != names_mod.name_empty() {
         // The IR folder splits at the first angle bracket, which belongs
         // to the module path for Core. Here we also require the same
@@ -2424,6 +2898,12 @@ priv x64_share_source: fn(m: shared3.Module, f: shared3.Function) -> Bool {
         return shared3.generic_share_candidate(m, f)
     }
     key.starts_with("#drop<") || key.starts_with("#copy<") || key.starts_with("#equal<") || key.starts_with("#hash<")
+}
+
+priv x64_share_source: fn(m: shared3.Module, f: shared3.Function) -> Bool {
+    if m.debug_level != 0 || f.asm || f.toolchain_entry || f.effect_dispatch || f.host_symbol != names_mod.name_empty() { return false }
+    if f.stack_check || f.frame_bound >= 0 || f.max_depth != 0 || f.unsafe_fn || !f.unsafe_ranges.is_empty() { return false }
+    x64_share_source_key(m, f, m.names.texts[Int{f.key.id}])
 }
 
 priv x64_share_signature: fn(m: shared3.Module, a: shared3.Function, b: shared3.Function) -> Bool {
@@ -2490,24 +2970,27 @@ priv X64ShareMatch: struct {
 priv x64_share_matches: fn(m: shared3.Module, functions: [emission.X64CompiledFunction], candidates: [X64ShareCandidate]) -> [X64ShareMatch] {
     ^matches: [X64ShareMatch]{}
     ^heads: [Int:Int]{}
-    ^previous: [Int:Int]{}
-    loop candidate in candidates {
-        i: candidate.index
+    ^previous: [Int]{}
+    previous.try_reserve(candidates.len()) !! ()
+    loop ci in 0..<candidates.len() {
+        i: candidates[ci].index
         id: functions[i].id.value
-        bucket: candidate.bucket
+        bucket: candidates[ci].bucket
         head: heads.get(bucket) ?? -1
-        ^prior: head
-        loop prior >= 0 {
+        ^prior_ci: head
+        loop prior_ci >= 0 {
+            prior: candidates[prior_ci].index
             canonical: functions[prior].id.value
             if x64_same_generic_code(functions[prior], functions[i]) && x64_share_signature(m, m.functions[canonical], m.functions[id]) { break }
-            prior = previous.get(prior) ?? -1
+            prior_ci = previous[prior_ci]
         }
-        if prior < 0 {
-            if head >= 0 { previous[i] = head }
-            heads[bucket] = i
+        if prior_ci < 0 {
+            previous.push(head)
+            heads[bucket] = ci
             skip
         }
-        matches.push(X64ShareMatch{index: i, target: functions[prior].id.value})
+        previous.push(-1)
+        matches.push(X64ShareMatch{index: i, target: functions[candidates[prior_ci].index].id.value})
     }
     matches
 }
@@ -2524,15 +3007,40 @@ priv x64_share_groups: fn(m: shared3.Module, functions: [emission.X64CompiledFun
     }
 }
 
+// Immutable `m` and `functions` parameters are zero-copy borrowed into
+// `#Task(.Group)`. Partitioning by bucket preserves exact module order within
+// every equivalence class, so identical winners match the serial scan.
+priv x64_share_find_all: fn(m: shared3.Module, functions: [emission.X64CompiledFunction], candidates: [X64ShareCandidate], workers: Int) -> [[X64ShareMatch]] {
+    if workers <= 1 || candidates.len() < 1024 {
+        return [[X64ShareMatch]]{x64_share_matches(m, functions, candidates)}
+    }
+    lanes: if workers >= 16 { 16 } else if workers >= 8 { 8 } else if workers >= 4 { 4 } else { 2 }
+    mask: lanes - 1
+    ^groups: [[X64ShareCandidate]]{}
+    groups.try_reserve(lanes) !! ()
+    est: candidates.len().div_nonneg(lanes) + 16
+    loop _ in 0..<lanes {
+        ^g: [X64ShareCandidate]{}
+        g.try_reserve(est) !! ()
+        groups.push(^^g)
+    }
+    loop ci in 0..<candidates.len() {
+        b: candidates[ci].bucket
+        shard: (b ~ (b >> 4) ~ (b >> 9) ~ (b >> 15)) & mask
+        groups[shard].push(candidates[ci])
+    }
+    ^results: [[X64ShareMatch]]{}
+    results.try_reserve(lanes) !! ()
+    x64_share_groups(m, functions, groups, lanes - 1, ^results)
+    results
+}
+
 priv x64_share_partitioned: fn(m: shared3.Module, functions: ^[emission.X64CompiledFunction], debug_rows: ^[emission.X64FunctionDebug], candidates: [X64ShareCandidate], workers: Int) {
-    // Run linearly in-place to avoid capturing `m` and the ~174 MB `functions`
-    // buffer by value across `#Task` lanes (which previously regressed +128 ms).
-    _: workers
-    results: [x64_share_matches(m, functions, candidates)]
-    loop matches in results {
-        loop hit in matches {
-            i: hit.index
-            target: hit.target
+    results: x64_share_find_all(m, functions, candidates, workers)
+    loop ri in 0..<results.len() {
+        loop hi in 0..<results[ri].len() {
+            i: results[ri][hi].index
+            target: results[ri][hi].target
             functions[i].code = [U8]{U8{0xe9}, U8{0}, U8{0}, U8{0}, U8{0}}
             functions[i].relocs = [emission.X64Reloc]{emission.x64_reloc_function(1, target)}
             functions[i].hot_cfi = [U8]{}
@@ -2603,8 +3111,15 @@ priv x64_share_partitioned: fn(m: shared3.Module, functions: ^[emission.X64Compi
 shared3: module {
 // The row `table` names for `text`, -1 when it names none.
 x64_text_rows_get: fn(table: IRX64TextRows, text: String) -> Int {
-    found: names_mod.name_find(table.names, text) ?? return -1
-    table.rows[names_mod.name_index(found)]
+    if table.names.len() == 0 {
+        loop i in 0..<table.small_texts.len() {
+            if table.small_texts[i] == text { return table.small_rows[i] }
+        }
+        return -1
+    }
+    found: names_mod.name_find(table.names[0], text) ?? return -1
+    idx: names_mod.name_index(found)
+    if idx < table.rows.len() { table.rows[idx] } else { -1 }
 }
 
 // The module-wide rows the object writer reads: the IR data rows, then the
@@ -2645,6 +3160,10 @@ IRX64Tables: struct {
     hot: [Bool]{[Bool]{}},
     last_text: String{""},
     last_text_row: Int{-1},
+    // O(1) cache mapping module Name IDs and the 5 fixed numeric stop messages
+    // (`-2..-6`) directly to their `tables.data` row during ordered scatter.
+    name_text_rows: [Int]{[Int]{}},
+    stop_text_rows: [Int]{[Int]{-1, -1, -1, -1, -1}},
     // Module-wide interned runtime symbol names for indexed X64Reloc targets.
     runtime_symbols: [String]{[String]{}},
     // True when any static data object carries a `.Function` relocation so
@@ -2703,6 +3222,7 @@ IRX64FunctionTables: struct {
     // looking for conditional moves or allocate labels for straight lines.
     choices: [Int]{[Int]{}},
     structured: Bool{false},
+    has_zone: Bool{true},
     // The data rows its DataAddress and ConstText instructions read (module
     // rows, a header as its local row), `cold` those on the way to a stop
     // (ir_x64_dying), `hot` the others; ir_x64_tables_heat marks them.
@@ -2747,9 +3267,9 @@ x64_static_int_fits: fn(text: String) -> Bool {
 // function first (the Web back end, ir_x64_compile_function).
 x64_tables: fn(m: Module) -> IRX64Tables {
     ^tables: x64_tables_start(m)
-    loop (row, f) in m.functions {
+    loop row in 0..<m.functions.len() {
         local: x64_function_tables(m, row, [String]{})
-        rows: x64_tables_add(^tables, m, f, local.uses)
+        rows: x64_tables_add(^tables, m, m.functions[row], local.uses)
         x64_tables_heat(^tables, rows, local.hot, local.cold)
     }
     x64_tables_finish(m, ^tables)
@@ -2794,26 +3314,85 @@ x64_function_tables: fn(m: Module, row: Int, names: [String]) -> IRX64FunctionTa
     x64_function_tables_in(m, m.functions[row], names)
 }
 
-x64_function_tables_in: fn(m: Module, f: Function, names: [String]) -> IRX64FunctionTables {
-    ^tables: IRX64FunctionTables{uses: IRX64Uses{}, lengths: [Int]{}, texts: IRX64TextRows{}, headers: [Int:Int]{}, ints: IRX64TextRows{}, fma: -1, simd: -1, logged: x64_log_names(m, f, names)}
-    ^_: x64_use_text(^tables, m.names.texts[Int{f.source_file.id}])
-    if f.retained_walk { return tables }
+x64_function_tables_reuse: fn(
+    m: Module,
+    f: Function,
+    names: [String],
+    fast: IRX64FastModule,
+    tables: ^IRX64FunctionTables,
+    reads: ^[Int],
+    read_rows: ^[Int],
+    dying: ^[Bool],
+    dying_after: ^[Bool],
+    dying_other: ^[Bool],
+) {
+    tables.uses.kinds.clear()
+    tables.uses.data.clear()
+    tables.uses.texts.clear()
+    tables.lengths.clear()
+    x64_text_rows_clear(^tables.texts)
+    if tables.headers.len() > 0 { tables.headers.clear() }
+    x64_text_rows_clear(^tables.ints)
+    tables.fma = -1
+    tables.simd = -1
+    tables.logged = x64_log_names(m, f, names)
+    tables.choices.clear()
+    tables.structured = false
+    tables.has_zone = false
+    tables.hot.clear()
+    tables.cold.clear()
+    src_id: Int{f.source_file.id}
+    ^_: x64_use_text(^tables, m.names.texts[src_id], src_id)
+    if f.retained_walk { return }
     if f.asm && x64_simd_leaf_kind(m.names.texts[Int{f.key.id}]) >= 0 {
         tables.simd = x64_add_use(^tables, IRX64UseKind.Simd, -1, "", 1)
     }
-    // The stop texts already in (ir_x64_add_stop_texts).
-    ^stops: [Bool]{false, false, false, false}
-    // The DataAddress and ConstText instructions, with the row each reads.
-    ^reads: [Int]{}
-    ^read_rows: [Int]{}
+    has_fast_types: fast.type_kind.len() >= m.types.len()
+    has_fast_names: fast.name_fma_id >= -1
+    // 4-bit bitmask of stop texts already added (0: add, 1: sub/neg, 2: mul, 3: div/rem/floor_div/mod).
+    ^stops_mask: 0
+    reads.clear()
+    read_rows.clear()
     ^has_stop: false
     data_len: m.data_start.len()
     names_len: names_mod.name_count(m.names)
+    need_choices: !m.fast_o0 || f.frame_bound >= 0 || tables.logged || marked2(f)
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == {
             .Add | .Sub | .Neg | .Mul | .Div | .Rem | .FloorDiv | .Mod -> {
-                x64_add_stop_texts(^tables, ^stops, m, f, at)
+                if stops_mask != 15 {
+                    stop: if {
+                        op == .Add -> 0
+                        op == .Sub || op == .Neg -> 1
+                        op == .Mul -> 2
+                        else -> 3
+                    }
+                    bit: 1 << stop
+                    if (stops_mask & bit) == 0 && f.a[at] >= 0 {
+                        trow: f.slot_type[f.a[at]]
+                        fixed: if has_fast_types {
+                            tk: fast.type_kind[trow]
+                            tk == O0_KIND_WORD || tk == O0_KIND_BOOL || tk == O0_KIND_CHAR || tk == O0_KIND_POINTER || (tk == O0_KIND_INT && overflow_wraps(f.c[at]))
+                        } else {
+                            kind: m.types[trow].kind
+                            kind == .Word || kind == .Bool || kind == .Char || kind == .Pointer || (kind == .Int && overflow_wraps(f.c[at]))
+                        }
+                        if fixed {
+                            stops_mask = stops_mask | bit
+                            if stop == 3 {
+                                ^_: x64_use_text(^tables, X64_DIVIDED_BY_ZERO, -2)
+                                ^_: x64_use_text(^tables, x64_overflow_message("div"), -3)
+                            } else if stop == 0 {
+                                ^_: x64_use_text(^tables, x64_overflow_message("add"), -4)
+                            } else if stop == 1 {
+                                ^_: x64_use_text(^tables, x64_overflow_message("sub"), -5)
+                            } else {
+                                ^_: x64_use_text(^tables, x64_overflow_message("mul"), -6)
+                            }
+                        }
+                    }
+                }
             }
             .DataAddress -> {
                 data: f.a[at]
@@ -2825,35 +3404,48 @@ x64_function_tables_in: fn(m: Module, f: Function, names: [String]) -> IRX64Func
             .ConstText -> {
                 data: f.a[at]
                 if data >= 0 && data < data_len {
-                    if tables.headers.get(data) == None {
-                        tables.headers[data] = x64_add_use(^tables, IRX64UseKind.Header, data, "", 24)
+                    hdr: if tables.headers.get(data) == .Val(existing) {
+                        existing
+                    } else {
+                        added: x64_add_use(^tables, IRX64UseKind.Header, data, "", 24)
+                        tables.headers[data] = added
+                        added
                     }
                     reads.push(at)
-                    read_rows.push(tables.headers[data])
+                    read_rows.push(hdr)
                 }
             }
             .ConstBigInt -> {
                 name_row: f.a[at]
                 if name_row >= 0 && name_row < names_len {
-                    text: m.names.texts[name_row]
-                    ^_: x64_use_text(^tables, text)
-                    if x64_text_rows_get(tables.ints, text) < 0 && x64_static_int_fits(text) {
-                        word: x64_add_use(^tables, IRX64UseKind.StaticInt, -1, text.copy(), 8)
-                        x64_text_rows_set(^tables.ints, text, word)
+                    ^_: x64_use_text(^tables, m.names.texts[name_row], name_row)
+                    if x64_text_rows_get(tables.ints, m.names.texts[name_row]) < 0 && x64_static_int_fits(m.names.texts[name_row]) {
+                        word: x64_add_use(^tables, IRX64UseKind.StaticInt, -1, m.names.texts[name_row].copy(), 8)
+                        x64_text_rows_set(^tables.ints, m.names.texts[name_row], word)
                     }
                 }
             }
             .CallRuntime -> {
-                if tables.fma < 0 {
-                    name_row: f.a[at]
-                    if name_row >= 0 && name_row < names_len && m.names.texts[name_row] == "jet_std_math_fma" {
-                        tables.fma = x64_add_use(^tables, IRX64UseKind.Fma, -1, "", 1)
+                name_row: f.a[at]
+                if name_row >= 0 && name_row < names_len {
+                    if has_fast_names {
+                        if tables.fma < 0 && name_row == fast.name_fma_id {
+                            tables.fma = x64_add_use(^tables, IRX64UseKind.Fma, -1, "", 1)
+                        } else if !tables.has_zone && !m.zones_stripped && (name_row == fast.name_zone_plot_id || name_row == fast.name_zone_frame_id) {
+                            tables.has_zone = true
+                        }
+                    } else {
+                        if tables.fma < 0 && m.names.texts[name_row] == "jet_std_math_fma" {
+                            tables.fma = x64_add_use(^tables, IRX64UseKind.Fma, -1, "", 1)
+                        } else if !tables.has_zone && !m.zones_stripped && (m.names.texts[name_row] == "jet_perf_plot_float" || m.names.texts[name_row] == "jet_perf_frame") {
+                            tables.has_zone = true
+                        }
                     }
                 }
             }
             .If -> {
                 tables.structured = true
-                tables.choices.push(at)
+                if need_choices { tables.choices.push(at) }
             }
             .Loop | .Block -> { tables.structured = true }
             .Unreachable -> { has_stop = true }
@@ -2861,23 +3453,36 @@ x64_function_tables_in: fn(m: Module, f: Function, names: [String]) -> IRX64Func
         }
     }
     if !has_stop {
-        tables.hot = ^^read_rows
+        if read_rows.len() > 0 {
+            tables.hot.try_reserve(read_rows.len()) !! ()
+            loop r in read_rows { tables.hot.push(r) }
+        }
     } else if reads.len() > 0 {
-        dying: x64_dying(f)
+        x64_dying_in(f, ^dying, ^dying_after, ^dying_other)
         loop (index, at) in reads {
             if dying[at] { tables.cold.push(read_rows[index]) } else {
                 tables.hot.push(read_rows[index])
             }
         }
     }
+}
+
+x64_function_tables_in: fn(m: Module, f: Function, names: [String], fast: IRX64FastModule{x64_fast_module_empty()}) -> IRX64FunctionTables {
+    ^tables: IRX64FunctionTables{uses: IRX64Uses{}, lengths: [Int]{}, texts: IRX64TextRows{}, headers: [Int:Int]{}, ints: IRX64TextRows{}, fma: -1, simd: -1, logged: false, has_zone: false}
+    ^reads: [Int]{}
+    ^read_rows: [Int]{}
+    ^dying: [Bool]{}
+    ^dying_after: [Bool]{}
+    ^dying_other: [Bool]{}
+    x64_function_tables_reuse(m, f, names, fast, ^tables, ^reads, ^read_rows, ^dying, ^dying_after, ^dying_other)
     tables
 }
 
 // The local data row of selector text `text`, added on first use.
-x64_use_text: fn(tables: ^IRX64FunctionTables, text: String) -> Int {
+x64_use_text: fn(tables: ^IRX64FunctionTables, text: String, name_id: Int{-1}) -> Int {
     found: x64_text_rows_get(tables.texts, text)
     if found >= 0 { return found }
-    id: x64_add_use(^tables, IRX64UseKind.Text, -1, text.copy(), text.bytes().len())
+    id: x64_add_use(^tables, IRX64UseKind.Text, name_id, text.copy(), text.count_bytes())
     x64_text_rows_set(^tables.texts, text, id)
     id
 }
@@ -2955,7 +3560,9 @@ priv x64_live_edges: fn(m: Module, first: Int, end: Int) -> X64ReachEdges {
     data_count: if m.relocs.len() > 0 { m.data_start.len() } else { 0 }
     loop row in first..<end {
         starts.push(targets.len())
-        loop (at, op) in m.functions[row].op {
+        if m.functions[row].op.is_empty() { skip }
+        loop at in 0..<m.functions[row].op.len() {
+            op: m.functions[row].op[at]
             if op == .Call || op == .FunctionAddress {
                 target: m.functions[row].a[at]
                 if target >= 0 && target < m.functions.len() { targets.push(target) }
@@ -2969,17 +3576,23 @@ priv x64_live_edges: fn(m: Module, first: Int, end: Int) -> X64ReachEdges {
     X64ReachEdges{starts: ^^starts, targets: ^^targets}
 }
 
-priv x64_live_parts: fn(m: Module, width: Int, part: Int) -> [X64ReachEdges] {
-    if part == 0 { return [X64ReachEdges]{x64_live_edges(m, 0, width)} }
-    first: part * width
-    end: if first + width < m.functions.len() { first + width } else { m.functions.len() }
-    ^parts: [X64ReachEdges]{}
-    live_group: #Task(.Group) {
-        tail: #Task x64_live_edges(m, first, end)
-        parts = x64_live_parts(m, width, part - 1)
-        parts.push(threads_mod.compiler_threads_joined(tail))
+priv x64_live_parts: fn(m: Module, width: Int, from: Int, to: Int) -> [X64ReachEdges] {
+    if to <= from { return [X64ReachEdges]{} }
+    if to - from == 1 {
+        first: from * width
+        end: if first + width < m.functions.len() { first + width } else { m.functions.len() }
+        return [X64ReachEdges]{x64_live_edges(m, first, end)}
     }
-    parts
+    mid: from + (to - from).div_nonneg(2)
+    ^left: [X64ReachEdges]{}
+    ^right: [X64ReachEdges]{}
+    live_group: #Task(.Group) {
+        head: #Task x64_live_parts(m, width, from, mid)
+        right = x64_live_parts(m, width, mid, to)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
 }
 
 // Only already-reachable bodies enter a batch. Type and symbol caches are
@@ -2989,15 +3602,20 @@ priv X64KeptEdges: struct {
     targets: [Int],
     resolved: [Int],
     rows: [Int],
+    new_base: [Int],
+    new_eq_base: [Int],
+    new_map_base: [Int],
+    new_settle_base: [Int],
 }
 
-priv x64_kept_edges: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep, cache: JoinPrep, live: [Bool], batch: [Int], from: Int, to: Int) -> X64KeptEdges {
+priv x64_kept_edges: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep, cache: JoinPrep, live: [Bool], seen_base_in: [Bool], seen_eq_in: [Bool], seen_map_in: [Bool], batch: [Int], from: Int, to: Int) -> X64KeptEdges {
     ^local_cache: JoinPrep{
         method_raw: cache.method_raw.copy(),
+        settle_seen_base: cache.settle_seen_base.copy(),
     }
-    ^seen_base: cache.blank_types.copy()
-    ^seen_eq_base: cache.blank_types.copy()
-    ^seen_map_base: cache.blank_types.copy()
+    ^seen_base: seen_base_in.copy()
+    ^seen_eq_base: seen_eq_in.copy()
+    ^seen_map_base: seen_map_in.copy()
     ^seen_part: [loop _ in 0..<one.parts.len() { [Bool]{} }]
     ^seen_eq_part: [loop _ in 0..<one.parts.len() { [Bool]{} }]
     ^seen_map_part: [loop _ in 0..<one.parts.len() { [Bool]{} }]
@@ -3012,21 +3630,39 @@ priv x64_kept_edges: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep, 
     }
     ^rows: [Int]{}
     rows.try_reserve(local_cache.resolved.len()) !! ()
-    loop id in local_cache.resolved {
+    loop ri in 0..<local_cache.resolved.len() {
+        id: local_cache.resolved[ri]
         rows.push(if id >= 0 { local_cache.fn_misses.get(id) ?? -1 } else { local_cache.method_raw[-1 - id] })
     }
-    X64KeptEdges{targets: ^^targets, resolved: ^^local_cache.resolved, rows: ^^rows}
+    ^new_base: [Int]{}
+    ^new_eq_base: [Int]{}
+    ^new_map_base: [Int]{}
+    loop i in 0..<seen_base.len() {
+        if seen_base[i] && !seen_base_in[i] { new_base.push(i) }
+        if seen_eq_base[i] && !seen_eq_in[i] { new_eq_base.push(i) }
+        if seen_map_base[i] && !seen_map_in[i] { new_map_base.push(i) }
+    }
+    ^new_settle_base: [Int]{}
+    if local_cache.settle_seen_base.len() > 0 {
+        old_settle_n: cache.settle_seen_base.len()
+        loop i in 0..<local_cache.settle_seen_base.len() {
+            if local_cache.settle_seen_base[i] && (i >= old_settle_n || !cache.settle_seen_base[i]) {
+                new_settle_base.push(i)
+            }
+        }
+    }
+    X64KeptEdges{targets: ^^targets, resolved: ^^local_cache.resolved, rows: ^^rows, new_base: ^^new_base, new_eq_base: ^^new_eq_base, new_map_base: ^^new_map_base, new_settle_base: ^^new_settle_base}
 }
 
-priv x64_kept_batches: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep, cache: JoinPrep, live: [Bool], batch: [Int], bounds: [Int], from: Int, to: Int) -> [X64KeptEdges] {
+priv x64_kept_batches: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep, cache: JoinPrep, live: [Bool], seen_base_in: [Bool], seen_eq_in: [Bool], seen_map_in: [Bool], batch: [Int], bounds: [Int], from: Int, to: Int) -> [X64KeptEdges] {
     if bounds[from] == bounds[to] { return [X64KeptEdges]{} }
-    if to - from == 1 { return [X64KeptEdges]{x64_kept_edges(m, one, lookup, cache, live, batch, bounds[from], bounds[to])} }
+    if to - from == 1 { return [X64KeptEdges]{x64_kept_edges(m, one, lookup, cache, live, seen_base_in, seen_eq_in, seen_map_in, batch, bounds[from], bounds[to])} }
     mid: (from + to) >> 1
     ^left: [X64KeptEdges]{}
     ^right: [X64KeptEdges]{}
     edge_group: #Task(.Group) {
-        head: #Task x64_kept_batches(m, one, lookup, cache, live, batch, bounds, from, mid)
-        right = x64_kept_batches(m, one, lookup, cache, live, batch, bounds, mid, to)
+        head: #Task x64_kept_batches(m, one, lookup, cache, live, seen_base_in, seen_eq_in, seen_map_in, batch, bounds, from, mid)
+        right = x64_kept_batches(m, one, lookup, cache, live, seen_base_in, seen_eq_in, seen_map_in, batch, bounds, mid, to)
         left = threads_mod.compiler_threads_joined(head)
     }
     left.extend(^^right)
@@ -3036,12 +3672,12 @@ priv x64_kept_batches: fn(m: Module, one: shared3_mod.CoreKept, lookup: JoinPrep
 priv x64_live_roots: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int, roots: [Int], slot_drops: Bool, live: ^[Bool], work: ^[Int]) {
     fcount: m.functions.len()
     x64_enqueue(^live, ^work, m.entry)
-    loop row in m.kept { x64_enqueue(^live, ^work, row) }
-    loop hook in m.hooks { x64_enqueue(^live, ^work, hook.function) }
+    loop ki in 0..<m.kept.len() { x64_enqueue(^live, ^work, m.kept[ki]) }
+    loop hi in 0..<m.hooks.len() { x64_enqueue(^live, ^work, m.hooks[hi].function) }
     x64_enqueue(^live, ^work, poll)
     x64_enqueue(^live, ^work, trap)
     x64_enqueue(^live, ^work, turn)
-    loop row in roots { x64_enqueue(^live, ^work, row) }
+    loop ri in 0..<roots.len() { x64_enqueue(^live, ^work, roots[ri]) }
     // Retained selection may synthesize slots absent from the IR.
     if !slot_drops {
         loop ti in 0..<m.types.len() {
@@ -3068,8 +3704,9 @@ priv x64_program_live_kept: fn(m: Module, names: [String], poll: Int, trap: Int,
     width: if workers > 1 { (fcount + edge_lanes - 1).div_nonneg(edge_lanes) } else { 0 }
     ^parts: [X64ReachEdges]{}
     if width > 0 && width <= fcount {
+        part_count: (fcount + width - 1).div_nonneg(width)
         live_roots_group: #Task(.Group) {
-            edges: #Task x64_live_parts(m, width, (fcount - 1).div_nonneg(width))
+            edges: #Task x64_live_parts(m, width, 0, part_count)
             x64_live_roots(m, names, poll, trap, turn, roots, slot_drops, ^live, ^work)
             parts = threads_mod.compiler_threads_joined(edges)
         }
@@ -3092,12 +3729,16 @@ priv x64_program_live_kept: fn(m: Module, names: [String], poll: Int, trap: Int,
     ^seen_map_part: [[Bool]]{}
     ^seen_body: [[Bool]]{}
     if has_kept {
+        x64_init_kept_seen(kept[0], ^seen_base, ^seen_part, ^seen_eq_base, ^seen_eq_part, ^seen_map_base, ^seen_map_part)
         loop pi in 0..<kept[0].parts.len() { seen_body.push([loop _ in 0..<kept[0].parts[pi].bodies.len() { false }]) }
     }
     ^cache: JoinPrep{
         fn_raw: replace(^prep.fn_raw, [Int]{}),
         method_raw: replace(^prep.method_raw, [Int]{}),
         settle_seen_base: replace(^prep.settle_seen_base, [Bool]{}),
+    }
+    if has_kept && m.user_values && cache.settle_seen_base.len() < kept[0].type_id.len() {
+        cache.settle_seen_base = [loop _ in 0..<kept[0].type_id.len() { false }]
     }
     ^batch: [Int]{}
     if has_kept { batch.try_reserve(fcount) !! () }
@@ -3119,7 +3760,8 @@ priv x64_program_live_kept: fn(m: Module, names: [String], poll: Int, trap: Int,
             // even without an explicit drop, once per module type. Glue
             // bodies enter the same worklist as calls and data pointers.
             if slot_drops {
-                loop ty in m.functions[row].slot_type {
+                loop si in 0..<m.functions[row].slot_type.len() {
+                    ty: m.functions[row].slot_type[si]
                     if ty < 0 || ty >= seen_drop.len() || seen_drop[ty] { skip }
                     seen_drop[ty] = true
                     drop: m.types[ty].drop
@@ -3159,32 +3801,54 @@ priv x64_program_live_kept: fn(m: Module, names: [String], poll: Int, trap: Int,
                 }
             }
         }
-        // Shorter frontiers still contain expensive retained bodies.
-        lanes: batch.len() /% 12
-        if lanes > 1 && retained_workers > 1 {
-            limit: if lanes < retained_workers { lanes } else { retained_workers }
-            if cache.blank_types.is_empty() {
-                cache.blank_types = [loop _ in 0..<kept[0].type_id.len() { false }]
+        // Parallelize frontiers by both body count and total AST node weight so
+        // short waves containing giant bodies still fan out across workers.
+        // Share the accumulated base-type seen tables across waves so workers
+        // do not repeatedly re-traverse the shared Core/Std type graph.
+        if retained_workers > 1 && batch.len() >= 2 {
+            ^weights: [Int]{}
+            weights.try_reserve(batch.len()) !! ()
+            ^total_w: 0
+            loop bi_idx in 0..<batch.len() {
+                row: batch[bi_idx]
+                pi: prep.part_of[row]
+                bi: prep.body_of[row]
+                w: 16 + kept[0].parts[pi].bodies[bi].body.node_kind.len() + kept[0].parts[pi].bodies[bi].body.local_type.len() + kept[0].parts[pi].bodies[bi].body.fact_kind.len()
+                weights.push(w)
+                total_w += w
             }
-            // Balance traversal work while retaining frontier order for
-            // merging function and method cache misses.
-            weights: [loop row in batch {
-                body: kept[0].parts[prep.part_of[row]].bodies[prep.body_of[row]].body
-                16 + body.node_kind.len() + body.local_type.len() + body.fact_kind.len()
-            }]
-            bounds: threads_mod.compiler_threads_partition(weights, limit)
-            chunks: x64_kept_batches(m, kept[0], prep, cache, live, batch, bounds, 0, limit)
-            loop chunk in chunks {
-                loop (i, id) in chunk.resolved {
-                    if id >= 0 { cache.fn_raw[id] = chunk.rows[i] } else { cache.method_raw[-1 - id] = chunk.rows[i] }
+            ^limit: if total_w < 4096 && batch.len() < 16 {
+                1
+            } else {
+                by_count: batch.len() /% 4
+                by_work: total_w /% 2048
+                want: if by_work > by_count { by_work } else { by_count }
+                if want < retained_workers { want } else { retained_workers }
+            }
+            if limit > batch.len() { limit = batch.len() }
+            if limit > 1 {
+                bounds: threads_mod.compiler_threads_partition(weights, limit)
+                chunks: x64_kept_batches(m, kept[0], prep, cache, live, seen_base, seen_eq_base, seen_map_base, batch, bounds, 0, limit)
+                loop ci in 0..<chunks.len() {
+                    loop i in 0..<chunks[ci].resolved.len() {
+                        id: chunks[ci].resolved[i]
+                        if id >= 0 { cache.fn_raw[id] = chunks[ci].rows[i] } else { cache.method_raw[-1 - id] = chunks[ci].rows[i] }
+                    }
+                    loop k in 0..<chunks[ci].new_base.len() { seen_base[chunks[ci].new_base[k]] = true }
+                    loop k in 0..<chunks[ci].new_eq_base.len() { seen_eq_base[chunks[ci].new_eq_base[k]] = true }
+                    loop k in 0..<chunks[ci].new_map_base.len() { seen_map_base[chunks[ci].new_map_base[k]] = true }
+                    loop k in 0..<chunks[ci].new_settle_base.len() { cache.settle_seen_base[chunks[ci].new_settle_base[k]] = true }
+                    loop k in 0..<chunks[ci].targets.len() { x64_enqueue(^live, ^work, chunks[ci].targets[k]) }
                 }
-                loop target in chunk.targets { x64_enqueue(^live, ^work, target) }
+            } else {
+                loop bi_idx in 0..<batch.len() {
+                    row: batch[bi_idx]
+                    join_walk_body_live(m, kept[0], prep, ^cache, prep.part_of[row], prep.body_of[row], ^seen_base, ^seen_part, ^seen_eq_base, ^seen_eq_part, ^seen_map_base, ^seen_map_part, ^live, ^work)
+                }
             }
         } else if !batch.is_empty() {
-            if seen_part.is_empty() {
-                x64_init_kept_seen(kept[0], ^seen_base, ^seen_part, ^seen_eq_base, ^seen_eq_part, ^seen_map_base, ^seen_map_part)
-            }
-            loop row in batch {
+            loop bi_idx in 0..<batch.len() {
+                row: batch[bi_idx]
                 join_walk_body_live(m, kept[0], prep, ^cache, prep.part_of[row], prep.body_of[row], ^seen_base, ^seen_part, ^seen_eq_base, ^seen_eq_part, ^seen_map_base, ^seen_map_part, ^live, ^work)
             }
         }
@@ -3194,15 +3858,14 @@ priv x64_program_live_kept: fn(m: Module, names: [String], poll: Int, trap: Int,
             if !data_is_object(m, d) { skip }
             start: m.reloc_start[d]
             loop at in start..<(start + m.reloc_count[d]) {
-                reloc: m.relocs[at]
-                if reloc.kind == .Data {
-                    next_d: reloc.target
-                    if next_d >= 0 && next_d < data_live.len() && !data_live[next_d] {
-                        data_live[next_d] = true
-                        data_work.push(next_d)
+                r_tgt: m.relocs[at].target
+                if m.relocs[at].kind == .Data {
+                    if r_tgt >= 0 && r_tgt < data_live.len() && !data_live[r_tgt] {
+                        data_live[r_tgt] = true
+                        data_work.push(r_tgt)
                     }
-                } else if reloc.kind == .Function {
-                    x64_enqueue(^live, ^work, reloc.target)
+                } else if m.relocs[at].kind == .Function {
+                    x64_enqueue(^live, ^work, r_tgt)
                 }
             }
         }
@@ -3227,22 +3890,37 @@ priv x64_join_dispatch: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Boo
     ^^joined
 }
 
-priv x64_selection_setup: fn(m: Module, weights: [Int], live: [Bool], fast: ^IRX64FastModule) -> [Int] {
-    if !m.fast_o0 { return x64_sorted_live(weights, live) }
+priv x64_selection_setup: fn(m: Module, weights: [Int], live: [Bool], fast: ^IRX64FastModule, part_of: [Int]{[Int]{}}, heavy_thresh: Int{256}, workers: Int{1}) -> [Int] {
+    abi_workers: if workers > 2 { workers - 2 } else { 1 }
+    if !m.fast_o0 {
+        ^o2_order: [Int]{}
+        ^o2_args: [[machine.RegArgument]]{}
+        ^o2_plans: [Int]{}
+        o2_setup: #Task(.Group) {
+            dispatch: #Task x64_fast_module_new(m, true)
+            sorting: #Task x64_fast_order_live(weights, live)
+            o2_plans = x64_reg_abi(m, ^o2_args, abi_workers)
+            fast = threads_mod.compiler_threads_joined(dispatch)
+            o2_order = threads_mod.compiler_threads_joined(sorting)
+        }
+        fast.reg_returns = ^^o2_plans
+        fast.reg_args = ^^o2_args
+        return o2_order
+    }
     ^order: [Int]{}
     ^args: [[machine.RegArgument]]{}
     ^plans: [Int]{}
     if fast.use_indexed_rt {
         selection_order: #Task(.Group) {
-            sorting: #Task x64_fast_order_live(weights, live)
-            plans = x64_reg_abi(m, ^args)
+            sorting: #Task x64_join_order_live(weights, live, part_of, heavy_thresh)
+            plans = x64_reg_abi(m, ^args, if workers > 1 { workers - 1 } else { 1 })
             order = threads_mod.compiler_threads_joined(sorting)
         }
     } else {
         selection_setup: #Task(.Group) {
             dispatch: #Task x64_fast_module_new(m, true)
-            order = x64_fast_order_live(weights, live)
-            plans = x64_reg_abi(m, ^args)
+            order = x64_join_order_live(weights, live, part_of, heavy_thresh)
+            plans = x64_reg_abi(m, ^args, abi_workers)
             fast = threads_mod.compiler_threads_joined(dispatch)
         }
     }
@@ -3251,15 +3929,112 @@ priv x64_selection_setup: fn(m: Module, weights: [Int], live: [Bool], fast: ^IRX
     order
 }
 
-// The same, keeping the emission log (X64Code) of each function `names`
-// names (ir_x64_log_names) in IRX64Result.log, after the members of the
-// module's structs (IRModule.struct_fields), so a reader of the log names
-// the member an `offset` or `load` reaches.
-x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}, kept: ^^[shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}, pre_encoded: [PreEncodedValues]{[PreEncodedValues]{}}, shapes: ^^JoinShapes{JoinShapes{}}) -> IRX64Result {
-    ^m: ^^program
-    joining: retained_selection_enabled() && program_only && m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
-    ^values: JoinedValues{}
-    ^text_data: [Int:Int]{}
+priv X64TailChunk: struct {
+    work_idx: [Int],
+    funcs: [Function],
+}
+
+priv x64_tail_chunk_take: fn(cell: Shared<X64TailChunk>) -> X64TailChunk {
+    ^permit: cell.guard_edit()
+    X64TailChunk{
+        work_idx: foundation.compiler_take_rows<Int>(^permit.value.work_idx),
+        funcs: foundation.compiler_take_rows<Function>(^permit.value.funcs),
+    }
+}
+
+priv x64_tail_rewrite_worker: fn(chunks: [Shared<X64TailChunk>], found: [TailFound], cursor: Atomic<Int>) -> [X64TailChunk] {
+    ^done: [X64TailChunk]{}
+    num_chunks: chunks.len()
+    loop {
+        c: cursor.add(1)
+        if c >= num_chunks { break }
+        ^chunk: x64_tail_chunk_take(chunks[c])
+        loop i in 0..<chunk.funcs.len() {
+            wi: chunk.work_idx[i]
+            tail_rewrite(^chunk.funcs[i], found[wi].plan, found[wi].owned)
+        }
+        done.push(^^chunk)
+    }
+    done
+}
+
+priv x64_tail_rewrite_threads: fn(chunks: [Shared<X64TailChunk>], found: [TailFound], cursor: Atomic<Int>, workers: Int) -> [[X64TailChunk]] {
+    if workers <= 1 {
+        return [[X64TailChunk]]{x64_tail_rewrite_worker(chunks, found, cursor)}
+    }
+    left: workers /% 2
+    right: workers - left
+    ^done: [[X64TailChunk]]{}
+    x64_tail_group: #Task(.Group) {
+        head: #Task x64_tail_rewrite_threads(chunks, found, cursor, left)
+        rest: x64_tail_rewrite_threads(chunks, found, cursor, right)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv x64_tail_calls: fn(m: ^Module, threads: threads_mod.CompilerThreads) {
+    found: ir_tail_plan_calls(^m, threads)
+    n: found.len()
+    if n == 0 { return }
+    ^total_ops: 0
+    loop idx in 0..<n { total_ops += 1 + m.functions[found[idx].id].op.len() }
+    workers: if n <= 32 { 1 } else { threads_mod.compiler_threads_admit(threads, n, total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0) }
+    if workers <= 1 {
+        loop idx in 0..<n {
+            tail_rewrite(^m.functions[found[idx].id], found[idx].plan, found[idx].owned)
+        }
+        return
+    }
+    raw_chunks: workers * 4
+    num_chunks: if raw_chunks < n { raw_chunks } else { n }
+    ^chunks: [Shared<X64TailChunk>]{}
+    chunks.try_reserve(num_chunks) !! ()
+    empty_name: names_mod.name_empty()
+    loop ci in 0..<num_chunks {
+        start: (n * ci).div_nonneg(num_chunks)
+        end: (n * (ci + 1)).div_nonneg(num_chunks)
+        ^widx: [Int]{}
+        ^cfuncs: [Function]{}
+        widx.try_reserve(end - start) !! ()
+        cfuncs.try_reserve(end - start) !! ()
+        loop idx in start..<end {
+            widx.push(idx)
+            id: found[idx].id
+            cfuncs.push(replace(^m.functions[id], function_named(empty_name, empty_name, empty_name, empty_name, 0)))
+        }
+        chunks.push(Shared{X64TailChunk{work_idx: ^^widx, funcs: ^^cfuncs}})
+    }
+    cursor: Atomic<Int>.new(0)
+    ^parts: x64_tail_rewrite_threads(chunks, found, cursor, workers)
+    loop p in 0..<parts.len() {
+        loop c in 0..<parts[p].len() {
+            loop i in 0..<parts[p][c].work_idx.len() {
+                id: found[parts[p][c].work_idx[i]].id
+                m.functions[id] = replace(^parts[p][c].funcs[i], function_named(empty_name, empty_name, empty_name, empty_name, 0))
+            }
+        }
+    }
+}
+
+priv X64CompileWeights: struct {
+    weights: [Int],
+    total: Int,
+    wanted: Int,
+}
+
+priv x64_compile_prepare_module: fn(
+    m: ^Module,
+    threads: threads_mod.CompilerThreads,
+    names: [String],
+    trace_sink: trace.CompilerTraceSink?,
+    joining: Bool,
+    kept: [shared3_mod.CoreKept],
+    pre_encoded: [PreEncodedValues],
+    values: ^JoinedValues,
+    log: ^[String],
+) -> Bool {
     if joining {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.join_values", "", -1, -1) }
         values = join_values(^m, kept, threads, trace_sink, pre_encoded: pre_encoded)
@@ -3289,12 +4064,11 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         m.dropped_early = true
     }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.tail_calls", "", -1, -1) }
-    if has_ir_ops { tail_calls(^m, threads) }
+    if has_ir_ops { x64_tail_calls(^m, threads) }
     if trace_sink == .Val(sink) { sink.end("ir.x64.tail_calls", m.functions.len()) }
-    ^log: [String]{}
     if names.len() > 0 {
         if m.struct_fields.len() > 0 {
-            loop line in m.struct_fields { log.push(name2(m, line)) }
+            loop li in 0..<m.struct_fields.len() { log.push(name2(m, m.struct_fields[li])) }
         } else {
             loop row in 0..<m.types.len() {
                 list: m.debug_members.get(row) ?? skip
@@ -3313,41 +4087,57 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
             }
         }
     }
+    has_ir_ops
+}
+
+priv x64_compile_reach_and_join: fn(
+    m: ^Module,
+    threads: threads_mod.CompilerThreads,
+    names: [String],
+    trace_sink: trace.CompilerTraceSink?,
+    program_only: Bool,
+    joining: Bool,
+    has_ir_ops: Bool,
+    poll: Int,
+    trap: Int,
+    turn: Int,
+    kept_in: ^^[shared3_mod.CoreKept],
+    values_in: ^^JoinedValues,
+    shapes_in: ^^JoinShapes,
+    live: ^[Bool],
+    joined: ^JoinInputs,
+    fast: ^IRX64FastModule,
+) -> X64CompileWeights {
+    kept: ^^kept_in
+    values: ^^values_in
     leaf_roots: if joining { x64_join_leaves(^m, kept[0].names) } else { [Int]{} }
     count: m.functions.len()
-    poll: keyed_function(m, STOP_POLL_KEY) ?? -1
-    trap: keyed_function(m, STOP_TRAP_KEY) ?? -1
-    turn: keyed_function(m, STOP_TURN_KEY) ?? -1
-    zone_plot: interned_name(m, "jet_perf_plot_float") ?? -1
-    zone_frame: interned_name(m, "jet_perf_frame") ?? -1
     ^prep: JoinPrep{}
     if joining {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.join_prep", "", -1, -1) }
-        prep = join_prep(m, kept, threads, ^^shapes)
+        prep = join_prep(m, kept, threads, ^^shapes_in)
         if trace_sink == .Val(sink) { sink.end("ir.x64.join_prep", prep.part_of.len()) }
     }
-    ^live: [Bool]{}
     if program_only {
         if joining {
             if trace_sink == .Val(sink) { sink.begin("ir.x64.live_kept", "", -1, -1) }
-            edge_workers: if has_ir_ops { threads_mod.compiler_threads_admit(threads, count, count, 4096, 0, count * 64) } else { 1 }
+            edge_workers: if has_ir_ops { threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, count * 64) } else { 1 }
             // Direct O0 may have retained bodies without any ordinary IR.
             scratch: count * 32 + (prep.fn_raw.len() + prep.method_raw.len()) * 24 + kept[0].type_id.len() * 8
             retained_workers: threads_mod.compiler_threads_admit(threads, count, count, 128, scratch, 0)
             live = x64_program_live_kept(m, names, poll, trap, turn, leaf_roots, kept, ^prep, edge_workers, retained_workers)
             if trace_sink == .Val(sink) { sink.end("ir.x64.live_kept", count) }
         } else {
-            edge_workers: if has_ir_ops { threads_mod.compiler_threads_admit(threads, count, count, 4096, 0, count * 64) } else { 1 }
+            edge_workers: if has_ir_ops { threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, count * 64) } else { 1 }
             live = x64_program_live_kept(m, names, poll, trap, turn, leaf_roots, kept, ^prep, edge_workers, slot_drops: m.fast_o0 && names.is_empty() && kept.is_empty() && m.entry >= 0 && !m.step_count)
         }
     }
+    ^text_data: [Int:Int]{}
     if joining {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.names_live", "", -1, -1) }
         text_data = join_names_live(^m, kept, live, prep.part_of, prep.body_of, threads, prep.method_raw, prep.by_id, prep.map_by_kv, prep.extra, trace_sink, values)
         if trace_sink == .Val(sink) { sink.end("ir.x64.names_live", text_data.len()) }
     }
-    ^joined: JoinInputs{}
-    ^fast: x64_fast_module_empty()
     if joining {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.join_inputs", "", -1, -1) }
         if count >= 4096 && threads_mod.compiler_threads_limit(threads) >= 4 {
@@ -3358,7 +4148,6 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         if trace_sink == .Val(sink) { sink.end("ir.x64.join_inputs", joined.part_of.len()) }
     }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.select", "", -1, -1) }
-    peak: if trace_sink == .Val(_) { Val(Shared.new(FunctionPeak{})) } else { None }
     ^weights: [Int]{}
     weights.try_reserve(count) !! ()
     ^total: 0
@@ -3372,177 +4161,326 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         wanted += 1
         // Count the instructions entering selection, including any body
         // whose tail lowering is now part of that row's work.
-        ops: if joining && row < joined.part_of.len() && joined.part_of[row] >= 0 && m.functions[row].op.len() == 0 {
-            joined.kept[0].parts[joined.part_of[row]].bodies[joined.body_of[row]].body.node_kind.len()
+        part_i: if joining && row < joined.part_of.len() && m.functions[row].op.len() == 0 { joined.part_of[row] } else { -1 }
+        ops: if part_i >= 0 {
+            joined.kept[0].parts[part_i].bodies[joined.body_of[row]].body.node_kind.len()
         } else { m.functions[row].op.len() }
-        weight: 1 + ops
-        weights.push(weight)
-        total += weight
+        weights.push(1 + ops)
+        total += 1 + ops
     }
     if trace_sink == .Val(sink) {
         sink.progress("counters.ir.x64.selected", wanted, count)
         sink.progress("counters.ir.x64.selected_ops", total - wanted, -1)
     }
-    workers: x64_admit(threads, wanted, total, X64_SELECT_NS_PER_INSTRUCTION)
+    X64CompileWeights{weights: ^^weights, total: total, wanted: wanted}
+}
+
+priv x64_compile_select_serial: fn(
+    m_in: ^^Module,
+    threads: threads_mod.CompilerThreads,
+    names: [String],
+    trace_sink: trace.CompilerTraceSink?,
+    program_only: Bool,
+    joining: Bool,
+    live: [Bool],
+    wanted: Int,
+    poll: Int,
+    trap: Int,
+    turn: Int,
+    zone_plot: Int,
+    zone_frame: Int,
+    peak: Shared<FunctionPeak>?,
+    fast_in: ^^IRX64FastModule,
+    joined_in: ^^JoinInputs,
+    log_in: ^^[String],
+) -> IRX64Result {
+    ^m: ^^m_in
+    ^fast: ^^fast_in
+    ^log: ^^log_in
+    count: m.functions.len()
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_value: [emission.X64FunctionDebug]{}
     ^variables: [[emission.X64DebugVariable]]{}
     ^errors: [String]{}
-    if workers <= 1 {
-        functions.try_reserve(wanted + 1) !! ()
-        debug_value.try_reserve(wanted + 1) !! ()
-    }
+    functions.try_reserve(wanted + 1) !! ()
+    debug_value.try_reserve(wanted + 1) !! ()
     variables.try_reserve(count) !! ()
-    if workers <= 1 {
-        if m.fast_o0 && !fast.use_indexed_rt { fast = x64_fast_module_new(m, true) }
-        fast.reg_returns = x64_reg_abi(m, ^fast.reg_args)
-        if joining { fast.join = ^^joined }
-        ^tables: x64_tables_start(m)
-        ^selection: IRX64SelectScratch{}
-        ^rows: [Int]{}
-        ^serial_candidates: [X64ShareCandidate]{}
-        loop row in 0..<count {
-            if program_only && !live[row] {
-                if m.debug_level != 0 { x64_tables_add_file(^tables, m, m.functions[row]) }
-                variables.push([emission.X64DebugVariable]{})
-                skip
-            }
-            ^compiled: x64_select_program_row(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection, peak)
-            if compiled.uses.kinds.len() > 0 {
-                x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
-                if compiled.local_relocs.len() > 0 {
-                    x64_resolve_at(^compiled.function, rows, compiled.local_relocs)
-                }
-                if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
-                    x64_tables_heat(^tables, rows, compiled.hot, compiled.cold)
-                }
-            } else {
-                if m.debug_level != 0 { x64_tables_add_file(^tables, m, m.functions[row]) }
-                if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
-                    x64_tables_heat(^tables, [Int]{}, compiled.hot, compiled.cold)
-                }
-            }
-            if compiled.errors.len() > 0 {
-                errors.extend(foundation.compiler_take_rows<String>(^compiled.errors))
-            }
-            if compiled.log.len() > 0 { log.extend(foundation.compiler_take_rows<String>(^compiled.log)) }
-            // Classify before retirement clears ownership and signature
-            // columns. Match the worker path after local relocation rebasing.
-            bucket: if !m.fast_o0 && names.is_empty() && m.debug_level == 0 { x64_share_bucket(m, compiled.function) } else { -1 }
-            if bucket >= 0 {
-                serial_candidates.push(X64ShareCandidate{index: functions.len(), bucket: bucket})
-            } else if program_only && !joining { x64_retire_body(^m.functions[row]) }
-            functions.push(^^compiled.function)
-            debug_value.push(^^compiled.debug)
-            variables.push(^^compiled.variables)
+    if fast.name_rt_tag.is_empty() { fast = x64_fast_module_new(m, true) }
+    fast.reg_returns = x64_reg_abi(m, ^fast.reg_args)
+    if joining { fast.join = ^^joined_in }
+    ^tables: x64_tables_start(m)
+    ^selection: IRX64SelectScratch{}
+    ^rows: [Int]{}
+    ^serial_candidates: [X64ShareCandidate]{}
+    loop row in 0..<count {
+        if program_only && !live[row] {
+            if m.debug_level != 0 { x64_tables_add_file(^tables, m, m.functions[row]) }
+            variables.push([emission.X64DebugVariable]{})
+            skip
         }
-        if !serial_candidates.is_empty() && errors.is_empty() { x64_share_candidates(m, ^functions, ^debug_value, serial_candidates) }
-        if program_only && !joining && !serial_candidates.is_empty() {
-            loop selected in functions {
-                row: selected.id.value
-                if m.functions[row].slot_type.len() > 0 { x64_retire_body(^m.functions[row]) }
+        ^compiled: x64_select_program_row(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^selection, peak)
+        if compiled.uses.kinds.len() > 0 {
+            x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
+            if compiled.local_relocs.len() > 0 {
+                x64_resolve_at(^compiled.function, rows, compiled.local_relocs)
+            }
+            if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
+                x64_tables_heat(^tables, rows, compiled.hot, compiled.cold)
+            }
+        } else {
+            if m.debug_level != 0 { x64_tables_add_file(^tables, m, m.functions[row]) }
+            if compiled.hot.len() > 0 || compiled.cold.len() > 0 {
+                x64_tables_heat(^tables, [Int]{}, compiled.hot, compiled.cold)
             }
         }
-        if fast.use_indexed_rt { tables.runtime_symbols = ^^fast.runtime_symbols }
-        join_held: if joining { replace(^fast.join, JoinInputs{}) } else { JoinInputs{} }
-        if trace_sink == .Val(sink) {
-            if peak == .Val(record) { report_function_peak(record, sink, "ir.x64.select") }
-            sink.end("ir.x64.select", wanted)
+        if compiled.errors.len() > 0 {
+            ep: foundation.compiler_take_rows<String>(^compiled.errors)
+            errors.extend(^^ep)
         }
-        if trace_sink == .Val(sink) { sink.begin("ir.x64.tables_finish", "", -1, -1) }
-        x64_tables_finish(m, ^tables)
-        if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", m.types.len()) }
-        return IRX64Result{program: ^^m, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log, join_held: ^^join_held}
+        if compiled.log.len() > 0 {
+            lp: foundation.compiler_take_rows<String>(^compiled.log)
+            log.extend(^^lp)
+        }
+        // Classify before retirement clears ownership and signature
+        // columns. Match the worker path after local relocation rebasing.
+        bucket: if !m.fast_o0 && names.is_empty() && m.debug_level == 0 { x64_share_bucket(m, compiled.function) } else { -1 }
+        if bucket >= 0 {
+            serial_candidates.push(X64ShareCandidate{index: functions.len(), bucket: bucket})
+        } else if program_only && !joining { x64_retire_body(^m.functions[row]) }
+        functions.push(^^compiled.function)
+        debug_value.push(^^compiled.debug)
+        variables.push(^^compiled.variables)
     }
-    ^seats: [IRX64Seat]{}
-    loop _ in 0..<workers { seats.push(IRX64Seat{row: -1}) }
-    order: x64_selection_setup(m, weights, live, ^fast)
-    if joining { fast.join = ^^joined }
-    // A retained node count can underestimate a costly lowering. Claim
-    // the entire O0 order globally so even short rows stay size ordered.
-    ^heavy: if m.fast_o0 { order.len() } else { 0 }
-    loop heavy < order.len() && weights[order[heavy]] >= 512 { heavy += 1 }
-    ^inputs: IRX64Inputs{peak: peak.copy(), fast: ^^fast, heavy: heavy, order: ^^order, next: 0, seats: ^^seats, poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
-    ^stops: [String]{}
-    ^tables_box: [IRX64Tables]{}
-    ^runs: x64_select_runs(m, names, ^inputs, workers, [IRX64FunctionResult?]{}, ^stops, ^tables_box, live, trace_sink)
-    // All retry rounds have joined. Scattering needs only the results.
-    // Park `JoinInputs` on `IRX64Result` so it releases after `ir.object`.
-    join_held: if joining { replace(^inputs.fast.join, JoinInputs{}) } else { JoinInputs{} }
+    if !serial_candidates.is_empty() && errors.is_empty() { x64_share_candidates(m, ^functions, ^debug_value, serial_candidates) }
+    if program_only && !joining && !serial_candidates.is_empty() {
+        loop fi in 0..<functions.len() {
+            row: functions[fi].id.value
+            if m.functions[row].slot_type.len() > 0 { x64_retire_body(^m.functions[row]) }
+        }
+    }
+    if fast.use_indexed_rt { tables.runtime_symbols = ^^fast.runtime_symbols }
+    join_held: if joining { replace(^fast.join, JoinInputs{}) } else { JoinInputs{} }
     if trace_sink == .Val(sink) {
         if peak == .Val(record) { report_function_peak(record, sink, "ir.x64.select") }
         sink.end("ir.x64.select", wanted)
     }
-    if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
-    program_back: ^^m
-    ^tables: threads_mod.compiler_threads_taken(^tables_box)
-    if inputs.fast.use_indexed_rt { tables.runtime_symbols = foundation.compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
+    if trace_sink == .Val(sink) { sink.begin("ir.x64.tables_finish", "", -1, -1) }
+    x64_tables_finish(m, ^tables)
+    if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", m.types.len()) }
+    IRX64Result{program: ^^m, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log, join_held: ^^join_held}
+}
+
+priv x64_compile_share_and_patch: fn(
+    program_back: Module,
+    shards: Int,
+    share_lanes: Int,
+    lane_groups: [[[X64ShardCandidate]]],
+    shard_funcs: ^[[emission.X64CompiledFunction]],
+    shard_dbgs: ^[[emission.X64FunctionDebug]],
+) {
+    match_results: x64_share_groups_sharded(program_back, shard_funcs, lane_groups, 0, share_lanes)
+    ^shard_hits: [[X64ShardMatch]]{}
+    shard_hits.try_reserve(shards) !! ()
+    loop _ in 0..<shards { shard_hits.push([X64ShardMatch]{}) }
+    ^any_hit: false
+    loop mi in 0..<match_results.len() {
+        loop hi in 0..<match_results[mi].len() {
+            hit: match_results[mi][hi]
+            shard_hits[hit.shard].push(hit)
+            any_hit = true
+        }
+    }
+    if any_hit {
+        ^patched: x64_patch_shards(^shard_funcs, ^shard_dbgs, shard_hits, shards - 1)
+        shard_funcs.clear()
+        shard_dbgs.clear()
+        loop pi in 0..<patched.len() {
+            shard_funcs.push(foundation.compiler_take_rows<emission.X64CompiledFunction>(^patched[pi].functions))
+            shard_dbgs.push(foundation.compiler_take_rows<emission.X64FunctionDebug>(^patched[pi].debug))
+        }
+    }
+}
+
+priv x64_compile_scatter_parallel: fn(
+    program_back_in: ^^Module,
+    threads: threads_mod.CompilerThreads,
+    names: [String],
+    trace_sink: trace.CompilerTraceSink?,
+    program_only: Bool,
+    live: [Bool],
+    wanted: Int,
+    workers: Int,
+    runs_in: ^^IRX64Runs,
+    stops: [String],
+    tables_in: ^^IRX64Tables,
+    log_in: ^^[String],
+    join_held_in: ^^JoinInputs,
+) -> IRX64Result {
+    program_back: ^^program_back_in
+    ^runs: ^^runs_in
+    ^tables: ^^tables_in
+    ^log: ^^log_in
+    count: program_back.functions.len()
     has_stops: stops.len() == count
     // Only first use assigns data IDs. Record each function's prefix into
     // one flat remap; the selecting seats still own their relocation arrays.
     ^bases: [Int]{}
     ^ids: [Int]{}
-    ids.try_reserve(wanted) !! ()
+    ids.try_reserve(wanted * 3) !! ()
     bases.try_reserve(count) !! ()
+    nlen: tables.name_text_rows.len()
+    no_debug: program_back.debug_level == 0
     loop row in 0..<count {
         bases.push(ids.len())
+        if no_debug {
+            osrc: runs.only_src[row]
+            if osrc >= 0 && osrc < nlen {
+                cached: tables.name_text_rows[osrc]
+                if cached >= 0 {
+                    ids.push(cached)
+                    skip
+                }
+            }
+        }
         seat: runs.seat[row]
         if seat < 0 {
-            if program_back.debug_level != 0 { x64_tables_add_file(^tables, program_back, program_back.functions[row]) }
+            if !no_debug { x64_tables_add_file(^tables, program_back, program_back.functions[row]) }
             skip
         }
-        if program_back.debug_level == 0 && !runs.needs_index[row] { skip }
+        if no_debug && !runs.needs_index[row] { skip }
         x64_index_selected(^tables, program_back, program_back.functions[row], runs.parts[seat][runs.slot[row]].compiled, ^ids)
     }
     // The selected bodies stay until the object is written: they drop beside
     // it (x64_write_output), not on the way to it.
     share: !program_back.fast_o0 && names.len() == 0 && program_back.debug_level == 0
-    ^candidates: [X64ShareCandidate]{}
-    ^ready: x64_rebase_runs(program_back, share, ^runs.parts, bases, ids, workers)
-    ^debug_parts: [[emission.X64FunctionDebug?]]{}
-    ^code_parts: [[emission.X64CompiledFunction?]]{}
-    loop k in 0..<ready.len() {
-        code_parts.push(replace(^ready[k].code_rows, [emission.X64CompiledFunction?]{}))
-        debug_parts.push(replace(^ready[k].debug, [emission.X64FunctionDebug?]{}))
+    shards: if workers > 1 && count >= 64 { if workers < count { workers } else { count } } else { 1 }
+    shard_w: if count > 0 { (count + shards - 1).div_nonneg(shards) } else { 1 }
+    share_lanes: if share { shards } else { 0 }
+    // Phase 1: rebase relocs + bucket into `shards` contiguous row shards on all workers.
+    ^rebased_by_worker: x64_rebase_runs_sharded(program_back, share, ^runs.parts, bases, ids, shards, shard_w, workers)
+    ^per_shard: [[[IRX64ShardedRow]]]{}
+    per_shard.try_reserve(shards) !! ()
+    loop _ in 0..<shards {
+        ^slist: [[IRX64ShardedRow]]{}
+        slist.try_reserve(rebased_by_worker.len()) !! ()
+        per_shard.push(^^slist)
     }
-    ^output_index: 0
-    ^stopped_outputs: [Int]{}
-    gather_columns: #Task(.Group) {
-        debugging: #Task ^^debug_parts { x64_gather_debug(^^debug_parts, runs.seat, runs.slot, live, wanted) }
-        gathering: #Task ^^code_parts { x64_gather_code(^^code_parts, runs.seat, runs.slot, live, wanted) }
-        loop row in 0..<count {
-            if program_only && !live[row] {
-                variables.push([emission.X64DebugVariable]{})
-                skip
+    loop wi in 0..<rebased_by_worker.len() {
+        loop si in 0..<rebased_by_worker[wi].len() {
+            if rebased_by_worker[wi][si].len() > 0 {
+                per_shard[si].push(foundation.compiler_take_rows<IRX64ShardedRow>(^rebased_by_worker[wi][si]))
             }
-            seat: runs.seat[row]
-            if seat >= 0 {
-                // Runs join in seat order; each seat drains from the back.
-                slot: ready[seat].rows.len() - 1 - runs.slot[row]
-                selected: replace(^ready[seat].rows[slot], None) ?? panic("missing x64 run row")
-                if selected.errors.len() > 0 { errors.extend(^^selected.errors) }
-                if selected.log.len() > 0 { log.extend(^^selected.log) }
-                if selected.bucket >= 0 { candidates.push(X64ShareCandidate{index: output_index, bucket: selected.bucket}) }
-                variables.push(^^selected.variables)
-            } else {
-                stop: if has_stops { stops[row].copy() } else { "" }
-                name: name2(program_back, program_back.functions[row].name)
-                errors.push("{name}: selection stopped: {stop}")
-                stopped_outputs.push(output_index)
-                variables.push([emission.X64DebugVariable]{})
-            }
-            output_index += 1
         }
-        functions = threads_mod.compiler_threads_joined(gathering)
-        loop pos in stopped_outputs {
-            row: functions[pos].id.value
-            functions[pos].name = name2(program_back, program_back.functions[row].name)
-        }
-        debug_value = threads_mod.compiler_threads_joined(debugging)
     }
-    if errors.len() == 0 && candidates.len() > 0 { x64_share_partitioned(program_back, ^functions, ^debug_value, candidates, workers) }
+    // Phase 2: gather each contiguous shard in exact module order in parallel across all cores.
+    ^gathered: x64_gather_shards(program_back, ^per_shard, live, program_only, has_stops, stops, shard_w, count, share_lanes, shards - 1)
+    ^errors: [String]{}
+    ^shard_funcs: [[emission.X64CompiledFunction]]{}
+    ^shard_dbgs: [[emission.X64FunctionDebug]]{}
+    ^shard_vars: [[[emission.X64DebugVariable]]]{}
+    ^lane_groups: [[[X64ShardCandidate]]]{}
+    shard_funcs.try_reserve(shards) !! ()
+    shard_dbgs.try_reserve(shards) !! ()
+    shard_vars.try_reserve(shards) !! ()
+    if share_lanes > 0 {
+        lane_groups.try_reserve(share_lanes) !! ()
+        loop _ in 0..<share_lanes {
+            ^lg: [[X64ShardCandidate]]{}
+            lg.try_reserve(shards) !! ()
+            lane_groups.push(^^lg)
+        }
+    }
+    ^has_cands: false
+    ^total_funcs: 0
+    loop gi in 0..<gathered.len() {
+        if gathered[gi].errors.len() > 0 {
+            ep: foundation.compiler_take_rows<String>(^gathered[gi].errors)
+            errors.extend(^^ep)
+        }
+        if gathered[gi].log.len() > 0 {
+            lp: foundation.compiler_take_rows<String>(^gathered[gi].log)
+            log.extend(^^lp)
+        }
+        total_funcs += gathered[gi].functions.len()
+        shard_funcs.push(foundation.compiler_take_rows<emission.X64CompiledFunction>(^gathered[gi].functions))
+        shard_dbgs.push(foundation.compiler_take_rows<emission.X64FunctionDebug>(^gathered[gi].debug))
+        shard_vars.push(foundation.compiler_take_rows<[emission.X64DebugVariable]>(^gathered[gi].variables))
+        if share_lanes > 0 {
+            loop l in 0..<share_lanes {
+                c_part: foundation.compiler_take_rows<X64ShardCandidate>(^gathered[gi].cand_lanes[l])
+                if c_part.len() > 0 { has_cands = true }
+                lane_groups[l].push(^^c_part)
+            }
+        }
+    }
+    // Phase 3: generic code sharing across all cores, then parallel thunk patching + drops per shard.
+    if errors.len() == 0 && has_cands {
+        x64_compile_share_and_patch(program_back, shards, share_lanes, lane_groups, ^shard_funcs, ^shard_dbgs)
+    }
+    // Phase 4: flatten the contiguous shards in parallel across 3 tasks.
+    ^functions: [emission.X64CompiledFunction]{}
+    ^debug_value: [emission.X64FunctionDebug]{}
+    ^variables: [[emission.X64DebugVariable]]{}
+    flatten_group: #Task(.Group) {
+        flat_f: #Task ^^shard_funcs { x64_flatten_funcs(^^shard_funcs, total_funcs) }
+        flat_d: #Task ^^shard_dbgs { x64_flatten_dbgs(^^shard_dbgs, total_funcs) }
+        variables = x64_flatten_vars(^^shard_vars, count)
+        functions = threads_mod.compiler_threads_joined(flat_f)
+        debug_value = threads_mod.compiler_threads_joined(flat_d)
+    }
     if trace_sink == .Val(sink) { sink.end("ir.x64.scatter", count) }
-    IRX64Result{program: ^^program_back, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log, parallel_selection: program_only, join_held: ^^join_held}
+    IRX64Result{program: ^^program_back, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log, parallel_selection: program_only, join_held: ^^join_held_in}
+}
+
+// The same, keeping the emission log (X64Code) of each function `names`
+// names (ir_x64_log_names) in IRX64Result.log, after the members of the
+// module's structs (IRModule.struct_fields), so a reader of the log names
+// the member an `offset` or `load` reaches.
+x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}, kept: ^^[shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}, pre_encoded: [PreEncodedValues]{[PreEncodedValues]{}}, shapes: ^^JoinShapes{JoinShapes{}}) -> IRX64Result {
+    ^m: ^^program
+    joining: retained_selection_enabled() && program_only && m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
+    ^values: JoinedValues{}
+    ^log: [String]{}
+    has_ir_ops: x64_compile_prepare_module(^m, threads, names, trace_sink, joining, kept, pre_encoded, ^values, ^log)
+    poll: keyed_function(m, STOP_POLL_KEY) ?? -1
+    trap: keyed_function(m, STOP_TRAP_KEY) ?? -1
+    turn: keyed_function(m, STOP_TURN_KEY) ?? -1
+    zone_plot: interned_name(m, "jet_perf_plot_float") ?? -1
+    zone_frame: interned_name(m, "jet_perf_frame") ?? -1
+    ^live: [Bool]{}
+    ^joined: JoinInputs{}
+    ^fast: x64_fast_module_empty()
+    census: x64_compile_reach_and_join(^m, threads, names, trace_sink, program_only, joining, has_ir_ops, poll, trap, turn, ^^kept, ^^values, ^^shapes, ^live, ^joined, ^fast)
+    peak: if trace_sink == .Val(_) { Val(Shared.new(FunctionPeak{})) } else { None }
+    workers: x64_admit(threads, census.wanted, census.total, X64_SELECT_NS_PER_INSTRUCTION)
+    if workers <= 1 {
+        return x64_compile_select_serial(^^m, threads, names, trace_sink, program_only, joining, live, census.wanted, poll, trap, turn, zone_plot, zone_frame, peak, ^^fast, ^^joined, ^^log)
+    }
+    ^seats: [IRX64Seat]{}
+    loop _ in 0..<workers { seats.push(IRX64Seat{row: -1}) }
+    heavy_thresh: if joining { 256 } else if m.fast_o0 { 128 } else { 512 }
+    order: x64_selection_setup(m, census.weights, live, ^fast, if joining { joined.part_of } else { [Int]{} }, heavy_thresh, workers)
+    if joining { fast.join = ^^joined }
+    // Claim heavy functions globally in LPT order so no large function is
+    // stranded in a worker lane, then let workers drain and steal tail
+    // functions (part-grouped at Direct O0, striped at O2).
+    ^heavy: 0
+    loop heavy < order.len() && census.weights[order[heavy]] >= heavy_thresh { heavy += 1 }
+    ^inputs: IRX64Inputs{peak: peak.copy(), fast: ^^fast, heavy: heavy, part_grouped: joining, order: ^^order, next: 0, seats: ^^seats, poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
+    ^stops: [String]{}
+    ^tables_box: [IRX64Tables]{}
+    runs: x64_select_runs(m, names, ^inputs, workers, [IRX64FunctionResult?]{}, ^stops, ^tables_box, live, trace_sink)
+    // All retry rounds have joined. Scattering needs only the results.
+    // Park `JoinInputs` on `IRX64Result` so it releases after `ir.object`.
+    join_held: if joining { replace(^inputs.fast.join, JoinInputs{}) } else { JoinInputs{} }
+    if trace_sink == .Val(sink) {
+        if peak == .Val(record) { report_function_peak(record, sink, "ir.x64.select") }
+        sink.end("ir.x64.select", census.wanted)
+    }
+    if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
+    ^tables: threads_mod.compiler_threads_taken(^tables_box)
+    if inputs.fast.use_indexed_rt { tables.runtime_symbols = foundation.compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
+    x64_compile_scatter_parallel(^^m, threads, names, trace_sink, program_only, live, census.wanted, workers, ^^runs, stops, ^^tables, ^^log, ^^join_held)
 }
 
 // Precomputed O0 module-wide read-only tables (built once per module in
@@ -3648,6 +4586,8 @@ O0_RT_INT_COMPARE: 12
 
 O0_RT_INT_CLONE: 13
 
+O0_RT_INT_DROP: 14
+
 O0_RT_INT_FROM_STATIC: 15
 
 O0_RT_INT_OWNED_FROM_I64: 16
@@ -3657,6 +4597,8 @@ O0_RT_STRING_EQ: 17
 O0_RT_STRING_COMPARE: 18
 
 O0_RT_BLOCK_RELEASE: 19
+
+O0_RT_PANIC_OVERFLOW: 20
 
 O0_RT_NUMERIC_STOP: 21
 
@@ -3694,6 +4636,10 @@ O0_RT_PERF_ZONES: 37
 
 O0_RT_COMPTIME_STEPS: 38
 
+O0_RT_TEXT_DROP: 39
+
+O0_RT_TEXT_CLONE: 40
+
 IRX64FastModule: struct {
     reg_returns: [Int]{[Int]{}},
     reg_args: [[machine.RegArgument]]{[[machine.RegArgument]]{}},
@@ -3718,9 +4664,15 @@ IRX64FastModule: struct {
     fn_is_unique: [Bool],
     fn_has_asm: [Bool],
     fn_is_stop: [Bool],
+    // Per function row: packed direct memory-access size for asm leaves
+    // (low nibble = load size in bytes, high nibble = store size in bytes; 0 if not a direct leaf).
+    fn_asm_access_size: [U8]{[U8]{}},
     data_core_cell_rt_id: [Int],
     runtime_symbols: [String],
     use_indexed_rt: Bool{false},
+    name_fma_id: Int{-2},
+    name_zone_plot_id: Int{-2},
+    name_zone_frame_id: Int{-2},
 }
 
 x64_fast_module_empty: fn() -> IRX64FastModule {
@@ -3795,8 +4747,16 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
     ^_: x64_fast_intern_rt(^rt_table, ^rt_syms, X64_PROCESS_ENDING_SYMBOL)
     ^_: x64_fast_intern_rt(^rt_table, ^rt_syms, X64_PERF_ZONES_SYMBOL)
     ^_: x64_fast_intern_rt(^rt_table, ^rt_syms, X64_COMPTIME_STEPS_SYMBOL)
+    ^_: x64_fast_intern_rt(^rt_table, ^rt_syms, TEXT_DROP)
+    ^_: x64_fast_intern_rt(^rt_table, ^rt_syms, TEXT_CLONE)
 
     tcount: m.types.len()
+    text_drop_id: interned_name(m, TEXT_DROP) ?? -1
+    int_drop_id: interned_name(m, "jet_rt_int_drop") ?? -1
+    int_clone_id: interned_name(m, "jet_rt_int_clone") ?? -1
+    box_share_id: interned_name(m, box_share()) ?? -1
+    trait_share_id: interned_name(m, trait_share()) ?? -1
+    closure_share_id: interned_name(m, closure_share()) ?? -1
     ^type_class: [U8]{}
     ^type_kind: [U8]{}
     ^type_size: [Int]{}
@@ -3844,20 +4804,22 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
         type_align.push(m.types[row].align)
         type_bits.push(if m.types[row].bits > 0 { m.types[row].bits } else { 64 })
         type_signed.push(m.types[row].signed)
-        has_d: m.types[row].drop.id != U32{0}
-        type_has_drop.push(has_d)
         drop_id: Int{m.types[row].drop.id}
-        type_is_str_drop.push(m.names.texts[drop_id] == TEXT_DROP)
-        type_drop_is_int.push(k == O0_KIND_INT || m.names.texts[drop_id] == "jet_rt_int_drop")
-        type_copy_clones.push(has_d && k != O0_KIND_AGGREGATE && !clone_shares_name(m, m.types[row].clone))
-        type_clone_is_int.push(k == O0_KIND_INT || name_is(m, m.types[row].clone, "jet_rt_int_clone"))
+        clone_id: Int{m.types[row].clone.id}
+        has_d: drop_id != 0
+        type_has_drop.push(has_d)
+        type_is_str_drop.push(drop_id >= 0 && drop_id == text_drop_id)
+        type_drop_is_int.push(k == O0_KIND_INT || (drop_id >= 0 && drop_id == int_drop_id))
+        shares_clone: clone_id >= 0 && (clone_id == box_share_id || clone_id == trait_share_id || clone_id == closure_share_id)
+        type_copy_clones.push(has_d && k != O0_KIND_AGGREGATE && !shares_clone)
+        type_clone_is_int.push(k == O0_KIND_INT || (clone_id >= 0 && clone_id == int_clone_id))
         if has_d {
             if named_function(m, m.types[row].drop) == .Val(fid) {
                 type_drop_fn.push(fid)
                 type_drop_rt_id.push(-1)
             } else {
                 type_drop_fn.push(-1)
-                type_drop_rt_id.push(x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[drop_id]))
+                type_drop_rt_id.push(if use_indexed_rt { x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[drop_id]) } else { -1 })
             }
         } else {
             type_drop_fn.push(-1)
@@ -3879,10 +4841,22 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
     name_rt_tag.try_reserve(ncount) !! ()
     name_rt_sym_id.try_reserve(ncount) !! ()
     name_is_alloc.try_reserve(ncount) !! ()
+    has_flat_names: m.names.ends.len() >= ncount
     loop nid in 0..<ncount {
         // Every tagged or indexed runtime symbol below has this prefix.
         // Keep ordinary source names out of the full dispatch.
-        if !m.names.texts[nid].starts_with("jet_") {
+        starts_jet: if has_flat_names {
+            b_end: m.names.ends[nid]
+            b_start: if nid > 0 { m.names.ends[nid - 1] } else { 0 }
+            b_end - b_start >= 4
+                && m.names.bytes[b_start] == U8{106}
+                && m.names.bytes[b_start + 1] == U8{101}
+                && m.names.bytes[b_start + 2] == U8{116}
+                && m.names.bytes[b_start + 3] == U8{95}
+        } else {
+            m.names.texts[nid].starts_with("jet_")
+        }
+        if !starts_jet {
             name_rt_tag.push(O0_RTTAG_PLAIN)
             name_is_alloc.push(false)
             name_rt_sym_id.push(-1)
@@ -3917,35 +4891,62 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
         name_rt_tag.push(tag)
         is_alloc: m.alloc_types && m.names.texts[nid].starts_with("jet_rt_alloc")
         name_is_alloc.push(is_alloc)
-        name_rt_sym_id.push(x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[nid]))
+        name_rt_sym_id.push(if use_indexed_rt { x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[nid]) } else { -1 })
     }
 
+    poll_key_id: interned_name(m, STOP_POLL_KEY) ?? -1
+    trap_key_id: interned_name(m, STOP_TRAP_KEY) ?? -1
+    turn_key_id: interned_name(m, STOP_TURN_KEY) ?? -1
+    name_fma_id: interned_name(m, "jet_std_math_fma") ?? -1
+    name_zone_plot_id: interned_name(m, "jet_perf_plot_float") ?? -1
+    name_zone_frame_id: interned_name(m, "jet_perf_frame") ?? -1
     fcount: m.functions.len()
     ^fn_is_unique: [Bool]{}
     ^fn_has_asm: [Bool]{}
     ^fn_is_stop: [Bool]{}
+    ^fn_asm_access_size: [U8]{}
     fn_is_unique.try_reserve(fcount) !! ()
     fn_has_asm.try_reserve(fcount) !! ()
     fn_is_stop.try_reserve(fcount) !! ()
+    fn_asm_access_size.try_reserve(fcount) !! ()
     loop row in 0..<fcount {
         if m.functions[row].retained_walk {
             fn_is_unique.push(false)
             fn_has_asm.push(false)
             fn_is_stop.push(false)
+            fn_asm_access_size.push(U8{0})
             skip
         }
-        fn_is_unique.push(m.names.texts[Int{m.functions[row].key.id}].starts_with("#unique<"))
-        fn_has_asm.push(m.functions[row].asm)
-        fn_is_stop.push(stop_name2(m, m.functions[row].key))
+        kid: Int{m.functions[row].key.id}
+        is_uniq: if has_flat_names && kid >= 0 && kid < ncount {
+            k_end: m.names.ends[kid]
+            k_start: if kid > 0 { m.names.ends[kid - 1] } else { 0 }
+            k_end - k_start >= 8 && m.names.bytes[k_start] == U8{35} && m.names.bytes[k_start + 1] == U8{117} && m.names.texts[kid].starts_with("#unique<")
+        } else {
+            m.names.texts[kid].starts_with("#unique<")
+        }
+        is_asm: m.functions[row].asm
+        fn_is_unique.push(is_uniq)
+        fn_has_asm.push(is_asm)
+        fn_is_stop.push(kid == poll_key_id || kid == trap_key_id || kid == turn_key_id)
+        if is_asm {
+            ls: x64_asm_load_size(m.functions[row])
+            ss: x64_asm_store_size(m.functions[row])
+            fn_asm_access_size.push(U8{(ls & 15) | ((ss & 15) << 4)})
+        } else {
+            fn_asm_access_size.push(U8{0})
+        }
     }
 
-    dcount: m.data_start.len()
     ^data_core_cell_rt_id: [Int]{}
-    data_core_cell_rt_id.try_reserve(dcount) !! ()
-    loop _ in 0..<dcount { data_core_cell_rt_id.push(-1) }
-    loop (drow, symbol) in m.core_cells {
-        if drow >= 0 && drow < dcount {
-            data_core_cell_rt_id[drow] = x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[Int{symbol.id}])
+    if use_indexed_rt {
+        dcount: m.data_start.len()
+        data_core_cell_rt_id.try_reserve(dcount) !! ()
+        loop _ in 0..<dcount { data_core_cell_rt_id.push(-1) }
+        loop (drow, symbol) in m.core_cells {
+            if drow >= 0 && drow < dcount {
+                data_core_cell_rt_id[drow] = x64_fast_intern_rt(^rt_table, ^rt_syms, m.names.texts[Int{symbol.id}])
+            }
         }
     }
 
@@ -3970,9 +4971,13 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
         fn_is_unique: ^^fn_is_unique,
         fn_has_asm: ^^fn_has_asm,
         fn_is_stop: ^^fn_is_stop,
+        fn_asm_access_size: ^^fn_asm_access_size,
         data_core_cell_rt_id: ^^data_core_cell_rt_id,
         runtime_symbols: ^^rt_syms,
         use_indexed_rt: use_indexed_rt,
+        name_fma_id: name_fma_id,
+        name_zone_plot_id: name_zone_plot_id,
+        name_zone_frame_id: name_zone_frame_id,
     }
 }
 }

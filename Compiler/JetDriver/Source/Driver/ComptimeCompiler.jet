@@ -55,6 +55,7 @@ Facts: struct {
     snapshot: shared4.AuthorizedSourceSnapshot,
     files: shared4.ComptimeFiles,
     directories: [String:Int],
+    relative_dirs: [String:String]{[String:String]{}},
     canonical_effects: effect_vocabulary.EffectModuleSource,
     core_sources: [shared4.CoreSource],
     host_facts: shared4.HostFacts,
@@ -70,22 +71,62 @@ Facts: struct {
     function_targets: [String: String]{[String: String]{}},
 }
 
+// Bounded per-compile memoization for pure/read-only `core.compiler` queries.
+// Package views are cached only when `read_only_fs` is true (sealed comptime
+// evaluation via `for_graph`), never during mutable `build: fn` runs.
+priv CompilerQueryCache: struct {
+    read_only_fs: Bool{false},
+    schema: foundation.TComptimeValue?{None},
+    list_dirs: [String: foundation.TComptimeValue]{[String: foundation.TComptimeValue]{}},
+    package_views: [String: foundation.TComptimeValue]{[String: foundation.TComptimeValue]{}},
+    lex_parse: [String: foundation.TComptimeValue]{[String: foundation.TComptimeValue]{}},
+}
+
 // The query host the comptime configuration owns (JetEvalConfig
 // compiler_query_host); each query reads its context in place.
 ComptimeCompiler: struct {
     context: Context2,
+    cache: Shared<CompilerQueryCache>{Shared{CompilerQueryCache{}}},
 
     impl evaluated_values.CompilerQueryHost {
         compiler_query: fn(self, query: String, args: [foundation.TComptimeValue], span: foundation.Span) -[Env, Exec, FFI, FS, IO, Net, Time, Rand, State, Context.Read]> eval.BuildReply? {
             if query == {
                 "lex" -> {
                     source: compiler_query_text(args) ?? return Val(compiler_query_lost(query, span))
+                    cacheable: source.count_bytes() <= 262144
+                    cache_key: if cacheable { "L:{source}" } else { "" }
+                    if cacheable {
+                        held: self.cache.guard_edit()
+                        if held.value.lex_parse.get(cache_key) == .Val(cached_val) {
+                            return Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Present{value: cached_val.copy()}})
+                        }
+                    }
                     lexed: compiler_services.lex2(compiler_source_input(source)) ?? return Val(compiler_query_lost(query, span))
+                    if cacheable {
+                        ^held: self.cache.guard_edit()
+                        if held.value.lex_parse.len() < 128 && !held.value.lex_parse.has_key(cache_key) {
+                            held.value.lex_parse[cache_key] = lexed.value.copy()
+                        }
+                    }
                     return Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Present{value: ^^lexed.value}})
                 }
                 "parse" -> {
                     source: compiler_query_text(args) ?? return Val(compiler_query_lost(query, span))
+                    cacheable: source.count_bytes() <= 262144
+                    cache_key: if cacheable { "P:{source}" } else { "" }
+                    if cacheable {
+                        held: self.cache.guard_edit()
+                        if held.value.lex_parse.get(cache_key) == .Val(cached_val) {
+                            return Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Present{value: cached_val.copy()}})
+                        }
+                    }
                     parsed: compiler_services.parse(compiler_source_input(source)) ?? return Val(compiler_query_lost(query, span))
+                    if cacheable {
+                        ^held: self.cache.guard_edit()
+                        if held.value.lex_parse.len() < 128 && !held.value.lex_parse.has_key(cache_key) {
+                            held.value.lex_parse[cache_key] = parsed.value.copy()
+                        }
+                    }
                     return Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Present{value: ^^parsed.value}})
                 }
                 "check" -> return Val(compiler_query_check(self.context, args, span))
@@ -94,8 +135,40 @@ ComptimeCompiler: struct {
                     map: compiler_services.source_map_value(compiler_services.source_map(source))
                     return Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Present{value: map}})
                 }
-                "manifest" | "package" | "lock" | "profiles" -> return Val(eval.BuildReply.Value{value: comptime_package_views.compiler_package_view(query, args, self.context.root, self.context.facts.source_outputs)})
-                "schema" -> return Val(eval.BuildReply.Value{value: compiler_schema()})
+                "manifest" | "package" | "lock" | "profiles" -> {
+                    ^can_cache: false
+                    if args.len() == 0 {
+                        held: self.cache.guard_edit()
+                        can_cache = held.value.read_only_fs
+                        if can_cache && held.value.package_views.get(query) == .Val(cached_val) {
+                            return Val(eval.BuildReply.Value{value: cached_val.copy()})
+                        }
+                    }
+                    pkg_view: comptime_package_views.compiler_package_view(query, args, self.context.root, self.context.facts.source_outputs)
+                    if can_cache {
+                        ^held: self.cache.guard_edit()
+                        if !held.value.package_views.has_key(query) {
+                            held.value.package_views[query.copy()] = pkg_view.copy()
+                        }
+                    }
+                    return Val(eval.BuildReply.Value{value: ^^pkg_view})
+                }
+                "schema" -> {
+                    if true {
+                        held: self.cache.guard_edit()
+                        if held.value.schema == .Val(cached_val) {
+                            return Val(eval.BuildReply.Value{value: cached_val.copy()})
+                        }
+                    }
+                    schema_val: compiler_schema()
+                    if true {
+                        ^held: self.cache.guard_edit()
+                        if held.value.schema == None {
+                            held.value.schema = Val(schema_val.copy())
+                        }
+                    }
+                    return Val(eval.BuildReply.Value{value: ^^schema_val})
+                }
                 "receipt" -> {
                     path: compiler_query_text(args) ?? return Val(compiler_query_lost(query, span))
                     return Val(eval.BuildReply.Value{value: compiler_receipt(path, self.context.root, span)})
@@ -115,7 +188,21 @@ ComptimeCompiler: struct {
                     if args.len() != 2 { return Val(compiler_query_lost(query, span)) }
                     caller_file: if args[0] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     relative_dir: if args[1] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
-                    return Val(eval.BuildReply.Value{value: compiler_list_source_dir(self.context.facts, caller_file, relative_dir)})
+                    cache_key: "{caller_file.len()}:{caller_file}{relative_dir}"
+                    if true {
+                        held: self.cache.guard_edit()
+                        if held.value.list_dirs.get(cache_key) == .Val(cached_val) {
+                            return Val(eval.BuildReply.Value{value: cached_val.copy()})
+                        }
+                    }
+                    listed: compiler_list_source_dir(self.context.facts, caller_file, relative_dir)
+                    if true {
+                        ^held: self.cache.guard_edit()
+                        if held.value.list_dirs.len() < 1024 && !held.value.list_dirs.has_key(cache_key) {
+                            held.value.list_dirs[cache_key] = listed.copy()
+                        }
+                    }
+                    return Val(eval.BuildReply.Value{value: ^^listed})
                 }
                 "__read_authorized_source" -> {
                     if args.len() != 2 { return Val(compiler_query_lost(query, span)) }
@@ -227,28 +314,40 @@ entry_root_sources: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [shared4.A
     held
 }
 
+priv CompilerDirIndex: struct {
+    directories: [String:Int],
+    relative_dirs: [String:String],
+}
+
 priv CompilerPrep: struct {
     directories: [String:Int],
+    relative_dirs: [String:String],
     snapshot: shared4.AuthorizedSourceSnapshot,
     files: shared4.ComptimeFiles,
     core_sources: [shared4.CoreSource],
 }
 
-priv comptime_compiler_build_directories: fn(authorized_sources: shared4.AuthorizedSourceSnapshot) -> [String:Int] {
-    ^directories: [String:Int]{}
+priv comptime_compiler_build_directories: fn(authorized_sources: shared4.AuthorizedSourceSnapshot) -> CompilerDirIndex {
+    ^dir_map: [String:Int]{}
+    ^rel_dirs: [String:String]{}
     loop (ri, root) in authorized_sources.roots {
         loop (di, listing) in root.directories {
-            if !directories.has_key(listing.path) { directories[listing.path.copy()] = (ri << 32) | di }
+            if !dir_map.has_key(listing.path) { dir_map[listing.path.copy()] = (ri << 32) | di }
+        }
+        loop f in root.files {
+            if !rel_dirs.has_key(f.relative_path) {
+                rel_dirs[f.relative_path.copy()] = shared4.parent_path(f.path)
+            }
         }
     }
-    directories
+    CompilerDirIndex{directories: ^^dir_map, relative_dirs: ^^rel_dirs}
 }
 
 priv comptime_compiler_prepare_parallel: fn(
     authorized_sources: shared4.AuthorizedSourceSnapshot,
     core_sources_in: [shared4.CoreSource],
 ) -> CompilerPrep {
-    ^directories: [String:Int]{}
+    ^dir_index: CompilerDirIndex{directories: [String:Int]{}, relative_dirs: [String:String]{}}
     ^snapshot: shared4.AuthorizedSourceSnapshot{entry_root_identity: "", entry_path: "", roots: [shared4.AuthorizedSourceRoot]{}}
     ^files: shared4.ComptimeFiles{paths: [String:Int]{}}
     ^core_sources: [shared4.CoreSource]{}
@@ -259,22 +358,25 @@ priv comptime_compiler_prepare_parallel: fn(
         core_sources = shared4.core_sources_clone(core_sources_in)
         snapshot = threads.compiler_threads_joined(^^snap_task)
         files = threads.compiler_threads_joined(^^files_task)
-        directories = threads.compiler_threads_joined(^^dirs_task)
+        dir_index = threads.compiler_threads_joined(^^dirs_task)
     }
     CompilerPrep{
-        directories: ^^directories,
+        directories: ^^dir_index.directories,
+        relative_dirs: ^^dir_index.relative_dirs,
         snapshot: ^^snapshot,
         files: ^^files,
         core_sources: ^^core_sources,
     }
 }
 
-priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> evaluated_values.CompilerQueryHost {
+priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String], read_only_fs: Bool{false}) -> evaluated_values.CompilerQueryHost {
     prep: if threads.compiler_threads_limit(request.compiler_threads) >= 2 {
         comptime_compiler_prepare_parallel(request.authorized_sources, request.core_sources)
     } else {
+        dir_index: comptime_compiler_build_directories(request.authorized_sources)
         CompilerPrep{
-            directories: comptime_compiler_build_directories(request.authorized_sources),
+            directories: ^^dir_index.directories,
+            relative_dirs: ^^dir_index.relative_dirs,
             snapshot: request.authorized_sources.copy(),
             files: shared4.comptime_files(request.authorized_sources),
             core_sources: shared4.core_sources_clone(request.core_sources),
@@ -286,6 +388,7 @@ priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[S
             snapshot: ^^prep.snapshot,
             files: ^^prep.files,
             directories: ^^prep.directories,
+            relative_dirs: ^^prep.relative_dirs,
             canonical_effects: request.canonical_effects.copy(),
             core_sources: ^^prep.core_sources,
             host_facts: request.host_facts.copy(),
@@ -301,7 +404,7 @@ priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[S
         },
         eval_config: shared4.comptime_eval_config(request.eval_config, None, None),
     }
-    ComptimeCompiler{context: context}
+    ComptimeCompiler{context: context, cache: Shared{CompilerQueryCache{read_only_fs: read_only_fs}}}
 }
 
 priv compiler_call_target: fn(facts: Facts, mod_name: String, caller: String, file: String) -> String {
@@ -316,9 +419,11 @@ priv compiler_call_target: fn(facts: Facts, mod_name: String, caller: String, fi
 
 priv compiler_caller_dir: fn(facts: Facts, caller_file: String) -> String {
     if facts.files.paths.has_key(caller_file) { return shared4.parent_path(caller_file) }
+    if facts.relative_dirs.get(caller_file) == .Val(dir) { return dir.copy() }
+    suffix: "/{caller_file}"
     loop root in facts.snapshot.roots {
         loop f in root.files {
-            if f.relative_path == caller_file || f.path.ends_with("/{caller_file}") {
+            if f.path.ends_with(suffix) {
                 return shared4.parent_path(f.path)
             }
         }
@@ -608,6 +713,6 @@ for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval
             }
         }
     }
-    comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs, ^^output_files)
+    comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs, ^^output_files, read_only_fs: true)
 }
 }

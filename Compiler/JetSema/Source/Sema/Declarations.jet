@@ -3,9 +3,9 @@
 // Type, rather than reconstructing it at call sites.
 use foundation: jet_foundation.common
 use {
-    comptime: jet_foundation.comptime
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     types: jet_foundation.types
 }
 
@@ -13,37 +13,52 @@ use {
 // writes no return, or writes `Err!`. A `run` that names its errors keeps
 // them.
 entry_run_has_err: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
-    written: foundation.TypeID{id: return_type.id}
-    if foundation.type_is_none(written) { return true }
-    if foundation.types_view(type_table, type_delta, written) == .Result(_, err) { return foundation.type_is_failure_inferred_mark(foundation.types_syntax(type_table, type_delta, err)) }
+    if foundation.type_is_none(return_type) { return true }
+    if foundation.types_kind(type_table, type_delta, return_type) == foundation.TypeKind.Result {
+        return foundation.types_is_failure_inferred_mark(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, return_type))
+    }
     false
 }
 
 // The success of that `run`: its written success, `Unit` when it writes no
 // return.
 entry_run_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
-    if !foundation.type_is_none(return_type) && foundation.types_view(type_table, type_delta, return_type) == .Result(ok, _) { return ok }
+    if !foundation.type_is_none(return_type) && foundation.types_kind(type_table, type_delta, return_type) == foundation.TypeKind.Result {
+        return type_i_ds.types_a_type(type_table, type_delta, return_type)
+    }
     foundation.TYPE_ID_UNIT
 }
 
 // `export_signature`: failure inference's infallible rail is not a second
 // Component value. Keep genuinely fallible and diverging returns.
 guest_export_value_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
-    value: foundation.TypeID{id: return_type.id}
-    if foundation.type_is_none(value) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, value) == .Result(ok, err) && foundation.types_view(type_table, type_delta, err) == .Never {
-        if foundation.types_view(type_table, type_delta, ok) == .Never { return value }
-        return ok
+    if foundation.type_is_none(return_type) { return foundation.type_none() }
+    if foundation.types_kind(type_table, type_delta, return_type) == foundation.TypeKind.Result {
+        err: type_i_ds.types_b_type(type_table, type_delta, return_type)
+        if err.id == foundation.TYPE_ID_NEVER.id || foundation.types_kind(type_table, type_delta, err) == foundation.TypeKind.Never {
+            ok: type_i_ds.types_a_type(type_table, type_delta, return_type)
+            if ok.id == foundation.TYPE_ID_NEVER.id || foundation.types_kind(type_table, type_delta, ok) == foundation.TypeKind.Never {
+                return foundation.TypeID{id: return_type.id}
+            }
+            return ok
+        }
     }
-    value
+    foundation.TypeID{id: return_type.id}
 }
 
 function_param_types: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], func: foundation.Func) -> [foundation.TypeID] {
+    count: func.params.len()
     ^params: [foundation.TypeID]{}
-    loop parameter_index in 0..<func.params.len() {
-        ty: types.type_with_effective_parameter_fn_return(func.params[parameter_index].ty)
-        ty_id: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-        if func.params[parameter_index].variadic { params.push(foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: ty_id})) } else {
+    if count > 0 { params.try_reserve(count) !! () }
+    loop parameter_index in 0..<count {
+        ty_id: if func.params[parameter_index].ty == .Fn(_, _, _, _, _, _) || func.params[parameter_index].ty == .Tagged(_, _) {
+            foundation.types_intern_syntax(type_table, ^type_delta, types.type_with_effective_parameter_fn_return(func.params[parameter_index].ty))
+        } else {
+            foundation.types_intern_syntax(type_table, ^type_delta, func.params[parameter_index].ty)
+        }
+        if func.params[parameter_index].variadic {
+            params.push(foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: ty_id}))
+        } else {
             params.push(ty_id)
         }
     }
@@ -51,35 +66,55 @@ function_param_types: fn(type_table: foundation.Interner, type_delta: ^[foundati
 }
 
 function_param_contract: fn(ast_names: names_mod.NameTable, func: foundation.Func) -> [foundation.CallContractRow]? {
-    ^contract: [foundation.CallContractRow]{}
+    count: func.params.len()
+    empty_name: names_mod.name_empty()
     ^has_contract: false
-    loop parameter_index in 0..<func.params.len() {
-        ^label: func.params[parameter_index].name
-        implicit_local_label: func.params[parameter_index].zone == foundation.ParamZone.Either && func.params[parameter_index].public_label == None
-        if func.params[parameter_index].public_label != None {
-            label = (func.params[parameter_index].public_label ?? foundation.CallLabel{name: names_mod.name_empty(), span: func.params[parameter_index].name_span}).name
-        }
-        if func.params[parameter_index].zone == foundation.ParamZone.PositionalOnly || implicit_local_label {
-            label = names_mod.name_empty()
-        }
-        contract.push(foundation.CallContractRow{label: names_mod.ast_name_text(ast_names, label), zone: func.params[parameter_index].zone})
-        if label != names_mod.name_empty() || func.params[parameter_index].zone != foundation.ParamZone.Either {
+    loop parameter_index in 0..<count {
+        if func.params[parameter_index].zone != foundation.ParamZone.Either {
             has_contract = true
+            break
+        }
+        if func.params[parameter_index].public_label == .Val(lbl) && lbl.name != empty_name {
+            has_contract = true
+            break
         }
     }
-    if has_contract { Val(contract) } else { None }
+    if !has_contract { return None }
+    ^contract: [foundation.CallContractRow]{}
+    contract.try_reserve(count) !! ()
+    loop parameter_index in 0..<count {
+        zone: func.params[parameter_index].zone
+        label: if zone == foundation.ParamZone.PositionalOnly {
+            empty_name
+        } else if func.params[parameter_index].public_label == .Val(lbl) {
+            lbl.name
+        } else if zone == foundation.ParamZone.Either {
+            empty_name
+        } else {
+            func.params[parameter_index].name
+        }
+        contract.push(foundation.CallContractRow{label: names_mod.ast_name_text(ast_names, label), zone: zone})
+    }
+    Val(contract)
 }
 
 function_call_metadata: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, func: foundation.Func, owner_key: String, fallback_source_file: String, fallback_source_origin: shared3.SourceOrigin, source_segments: [shared3.SourceSegment]) -> foundation.FunctionCallMetadata {
+    count: func.params.len()
     ^names: [String]{}
     ^defaults: [foundation.FunctionDefaultRef?]{}
     ^variadic: [Bool]{}
     ^conventions: [foundation.AccessConvention]{}
-    loop (index, parameter) in func.params {
-        names.push(foundation.ast_over_name_text(ast_names, own, parameter.name))
-        variadic.push(parameter.variadic)
-        conventions.push(parameter.convention)
-        if parameter.default == {
+    if count > 0 {
+        names.try_reserve(count) !! ()
+        defaults.try_reserve(count) !! ()
+        variadic.try_reserve(count) !! ()
+        conventions.try_reserve(count) !! ()
+    }
+    loop index in 0..<count {
+        names.push(foundation.ast_over_name_text(ast_names, own, func.params[index].name))
+        variadic.push(func.params[index].variadic)
+        conventions.push(func.params[index].convention)
+        if func.params[index].default == {
             .Val(default_expr) -> {
                 span: overlay.ast_over_expr_span(tables, own, default_expr)
                 source_file: shared3.source_file_at(source_segments, fallback_source_file, fallback_source_origin, span)
@@ -119,17 +154,34 @@ shared3: module {
 effective_return_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
     // Imported declarations and local calls use the same canonical failure
     // projection; a written success type is not the callable's Result type.
-    written: if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }
-    foundation.types_intern_syntax(type_table, ^type_delta, comptime.failure_contract_effective_type(comptime.failure_contract_from_return_type(written)))
+    if foundation.type_is_none(return_type) {
+        return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_NEVER})
+    }
+    if return_type.id == foundation.TYPE_ID_NEVER.id { return foundation.TYPE_ID_NEVER }
+    kind: foundation.types_kind(type_table, type_delta, return_type)
+    if kind == foundation.TypeKind.Never { return foundation.TYPE_ID_NEVER }
+    if kind == foundation.TypeKind.Option { return foundation.TypeID{id: return_type.id} }
+    if kind == foundation.TypeKind.Result {
+        err: type_i_ds.types_b_type(type_table, type_delta, return_type)
+        if foundation.types_is_failure_inferred_mark(type_table, type_delta, err) {
+            ok: type_i_ds.types_a_type(type_table, type_delta, return_type)
+            err_id: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})
+            return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: ok, err: err_id})
+        }
+        return foundation.TypeID{id: return_type.id}
+    }
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: foundation.TypeID{id: return_type.id}, err: foundation.TYPE_ID_NEVER})
 }
 
 // The compiler-owned traits OWNED_TRAITS marks `raw_return` are raw protocol
 // ABIs (String, Bool, Ordering, Dyn, and same-type arithmetic), never the
 // implicit failure carrier, for user and derived impls alike.
 raw_protocol_trait: fn(trait_name: String?) -> Bool {
-    name: trait_name.copy() ?? return false
-    owned: foundation.owned_trait(name) ?? return false
-    owned.raw_return
+    if trait_name == .Val(name) {
+        owned: foundation.owned_trait(name) ?? return false
+        return owned.raw_return
+    }
+    false
 }
 
 // Whether a trait-impl method keeps its declared return raw.
@@ -144,10 +196,11 @@ raw_protocol_function_return: fn(trait_name: String?, implementation_generated: 
 // written `Err!` there keeps the `Err` it was written with.
 checked_return_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID, raw_protocol_return: Bool) -> foundation.TypeID {
     if raw_protocol_return {
-        written: foundation.TypeID{id: return_type.id}
-        if foundation.type_is_none(written) { return foundation.TYPE_ID_UNIT }
-        if foundation.types_view(type_table, type_delta, written) == .Result(_, err) && foundation.type_is_failure_inferred_mark(foundation.types_syntax(type_table, type_delta, err)) { return effective_return_type(type_table, ^type_delta, return_type) }
-        return written
+        if foundation.type_is_none(return_type) { return foundation.TYPE_ID_UNIT }
+        if foundation.types_kind(type_table, type_delta, return_type) == foundation.TypeKind.Result && foundation.types_is_failure_inferred_mark(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, return_type)) {
+            return effective_return_type(type_table, ^type_delta, return_type)
+        }
+        return foundation.TypeID{id: return_type.id}
     }
     effective_return_type(type_table, ^type_delta, return_type)
 }
@@ -155,21 +208,33 @@ checked_return_type: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 // The stable provenance of a callable's effective failure route, projected from
 // its written return type.
 failure_contract_source2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> String {
-    comptime.failure_contract_source(comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }))
+    if foundation.type_is_none(return_type) { return "no errors" }
+    kind: foundation.types_kind(type_table, type_delta, return_type)
+    if kind == foundation.TypeKind.Never { return "declared Never return" }
+    if kind == foundation.TypeKind.Option { return "optional success" }
+    if kind == foundation.TypeKind.Result {
+        err: type_i_ds.types_b_type(type_table, type_delta, return_type)
+        if foundation.types_is_failure_inferred_mark(type_table, type_delta, err) { return "inferred Err!" }
+        if err.id == foundation.TYPE_ID_NEVER.id || foundation.types_kind(type_table, type_delta, err) == foundation.TypeKind.Never { return "no errors" }
+        return "explicit {foundation.type_marked_name(foundation.types_syntax(type_table, type_delta, err))}!"
+    }
+    "no errors"
 }
 
 // Whether `return_type` is a body's written `Err!`, the inferred failure
 // route (its sema_failure_contract_source is "inferred Err!"), read without
 // rendering the contract.
 failure_contract_is_default: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
-    comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }) == .Default(_, _)
+    if foundation.type_is_none(return_type) { return false }
+    foundation.types_kind(type_table, type_delta, return_type) == foundation.TypeKind.Result && foundation.types_is_failure_inferred_mark(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, return_type))
 }
 
 // Whether `return_type` writes no failure contract (`-> Int`, or none), so
 // the callable permits no errors.
 return_writes_no_contract: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
-    if (!foundation.type_is_none(return_type) && foundation.types_view(type_table, type_delta, return_type) == .Result(_, _)) { return false }
-    comptime.failure_contract_from_return_type(if foundation.type_is_none(return_type) { foundation.Type?{None} } else { Val(foundation.types_syntax(type_table, type_delta, return_type)) }) == .ProvenUnreachable(_)
+    if foundation.type_is_none(return_type) { return true }
+    kind: foundation.types_kind(type_table, type_delta, return_type)
+    kind != foundation.TypeKind.Result && kind != foundation.TypeKind.Option && kind != foundation.TypeKind.Never
 }
 
 // A top-level `run: fn` that writes no return has `Err!`, the same contract
@@ -189,8 +254,7 @@ entry_run_default_contract: fn(type_table: foundation.Interner, type_delta: ^[fo
                 run_ret_id: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
                 if !entry_run_has_err(type_table, type_delta, run_ret_id) { skip }
                 ^entry: function.copy()
-                ret_id: if entry.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-                ok_id: entry_run_success(type_table, type_delta, ret_id)
+                ok_id: entry_run_success(type_table, type_delta, run_ret_id)
                 named_id: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})
                 made_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: ok_id, err: named_id})
                 entry.return_type = Val(foundation.types_syntax(type_table, type_delta, made_ty))
@@ -221,10 +285,10 @@ function_lends_write_holder: fn(type_table: foundation.Interner, type_delta: [fo
     if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Apply { return false }
     if kind == foundation.TypeKind.Apply && expr_view_application(type_table, type_delta, return_type) { return false }
     if func.declared_return_view_provenance == .Val(map) {
-        loop entry in map.entries {
-            if entry.slot.len() > 0 { skip }
-            loop path in entry.value.sources {
-                if path.source == .Parameter(index) && (func.params[index].convention == foundation.AccessConvention.Write || ownership_is_window_type(type_table, type_delta, params[index])) {
+        loop ei in 0..<map.entries.len() {
+            if map.entries[ei].slot.len() > 0 { skip }
+            loop pi in 0..<map.entries[ei].value.sources.len() {
+                if map.entries[ei].value.sources[pi].source == .Parameter(index) && (func.params[index].convention == foundation.AccessConvention.Write || ownership_is_window_type(type_table, type_delta, params[index])) {
                     return true
                 }
             }
@@ -246,11 +310,10 @@ signature_view_provenance: fn(type_table: foundation.Interner, type_delta: [foun
     // copy: the signature publishes its own provenance map, while the inferred map stays on
     // the registered declaration (a read parameter).
     if inferred != None { return inferred.copy() }
-    declared: declared_map.copy() ?? return None
-    mutable: write_holder || (!foundation.type_is_none(return_type) && ownership_is_window_type(type_table, type_delta, return_type))
     // copy: `published` gets its mutable flags rewritten, while the declared map stays on
     // the caller's registered declaration.
-    ^published: declared.copy()
+    ^published: declared_map.copy() ?? return None
+    mutable: write_holder || (!foundation.type_is_none(return_type) && ownership_is_window_type(type_table, type_delta, return_type))
     loop index in 0..<published.entries.len() {
         if published.entries[index].slot.len() == 0 {
             published.entries[index].value.mutable = mutable

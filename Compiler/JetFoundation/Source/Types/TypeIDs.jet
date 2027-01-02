@@ -294,57 +294,88 @@ type_id_well_known: fn(ty: common.Type) -> common.TypeID {
 // The child stream is the raw words followed by the borrowed TypeIDs.
 // TypeView can supply its params/args/members directly, without staging a
 // second list. The split is not part of the key or the stored row.
-type_row_hash: fn(kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
-    ^hash: common.type_hash_word(U32{0x811c9dc5}, U32{type_kind_code(kind)})
+type_row_hash_code: fn(kind_code: U8, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
+    ^hash: common.type_hash_word(U32{0x811c9dc5}, U32{kind_code})
     hash = common.type_hash_word(hash, a)
     hash = common.type_hash_word(hash, b)
     hash = common.type_hash_word(hash, side)
     hash = common.type_hash_word(hash, U32{children.len() + ids.len()})
-    loop child in children { hash = common.type_hash_word(hash, child) }
-    loop id in ids { hash = common.type_hash_word(hash, id.id) }
+    loop i in 0..<children.len() { hash = common.type_hash_word(hash, children[i]) }
+    loop i in 0..<ids.len() { hash = common.type_hash_word(hash, ids[i].id) }
     Int{hash}
+}
+
+#Inline(Always) type_row_hash: fn(kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
+    type_row_hash_code(type_kind_code(kind), a, b, side, children, ids)
 }
 
 // Whether row `row` of `table` is the 0-child row the operands give.
 // Exact match of (kind_code, a, b, side, count == 0) implies identical hash,
 // skipping a separate cache-line read of table.hashes[row].
 #Inline(Always) type_row_equal_scalar: fn(table: TypeColumns, row: Int, _hash: Int, kind_code: U8, a: U32, b: U32, side: U32) -> Bool {
-    table.kind[row] == kind_code && table.a[row] == a && table.b[row] == b && table.side[row] == side && table.count[row] == 0
+    table.a[row] == a && table.kind[row] == kind_code && table.b[row] == b && table.side[row] == side && table.count[row] == 0
 }
 
-// Whether row `row` of `table` is the row the operands give.
-type_row_equal: fn(table: TypeColumns, row: Int, hash: Int, kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Bool {
-    if table.hashes[row] != hash || table.kind[row] != type_kind_code(kind) || table.a[row] != a || table.b[row] != b || table.side[row] != side {
+// Whether row `row` of `table` is the row the operands give (with precomputed `kind_code`).
+type_row_equal_code: fn(table: TypeColumns, row: Int, hash: Int, kind_code: U8, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Bool {
+    if table.hashes[row] != hash || table.kind[row] != kind_code || table.a[row] != a || table.b[row] != b || table.side[row] != side {
         return false
     }
-    if table.count[row] != children.len() + ids.len() { return false }
+    children_len: children.len()
+    ids_len: ids.len()
+    if table.count[row] != children_len + ids_len { return false }
     first: table.first[row]
-    loop (index, child) in children {
-        if table.children[first + index] != child { return false }
+    loop index in 0..<children_len {
+        if table.children[first + index] != children[index] { return false }
     }
-    start: first + children.len()
-    loop (index, id) in ids {
-        if table.children[start + index] != id.id { return false }
+    start: first + children_len
+    loop index in 0..<ids_len {
+        if table.children[start + index] != ids[index].id { return false }
     }
     true
 }
 
+// Whether row `row` of `table` is the row the operands give.
+#Inline(Always) type_row_equal: fn(table: TypeColumns, row: Int, hash: Int, kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Bool {
+    type_row_equal_code(table, row, hash, type_kind_code(kind), a, b, side, children, ids)
+}
+
 // The slot of a 0-child row with precomputed `kind_code` and `hash`.
 #Inline(Always) type_slot_scalar_code: fn(table: TypeColumns, hash: Int, kind_code: U8, a: U32, b: U32, side: U32) -> Int {
-    mask: table.slots.len() - 1
-    hash_tag: hash & 0x3fffffff
-    ^slot: hash & mask
-    loop {
-        entry: table.slots[slot]
-        if entry == 0 { break }
-        if (entry >> 32) == hash_tag {
-            if type_row_equal_scalar(table, (entry & 0xffffffff) - 1, hash, kind_code, a, b, side) {
-                return slot
+    slots_len: table.slots.len()
+    mask: I64{slots_len - 1}
+    hash_tag: I64{hash & 0x3fffffff}
+    ^slot: I64{hash} & mask
+    rows_len: table.kind.len()
+    if slots_len > 0 && (slots_len & (slots_len - 1)) == 0 && table.a.len() == rows_len && table.b.len() == rows_len && table.side.len() == rows_len && table.count.len() == rows_len {
+        #Raw("slots_len is a positive power of two so slot & mask < slots_len; all columns share rows_len and row < rows_len is checked before indexing") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: I64{table.slots[Int{slot}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == hash_tag {
+                        row: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+                        if row >= 0 && row < rows_len && table.a[row] == a && table.kind[row] == kind_code && table.b[row] == b && table.side[row] == side && table.count[row] == 0 {
+                            return Int{slot}
+                        }
+                    }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
             }
         }
-        slot = (slot + 1) & mask
+        return Int{slot}
     }
-    slot
+    loop {
+        entry: I64{table.slots[Int{slot}]}
+        if entry == I64{0} { break }
+        if (entry >> I64{32}) == hash_tag {
+            if type_row_equal_scalar(table, Int{wrapping((entry & I64{0xffffffff}) - I64{1})}, hash, kind_code, a, b, side) {
+                return Int{slot}
+            }
+        }
+        slot = wrapping(slot + I64{1}) & mask
+    }
+    Int{slot}
 }
 
 // The slot of a 0-child row (whose type_row_hash_scalar is `hash`).
@@ -352,23 +383,92 @@ type_slot_scalar: fn(table: TypeColumns, hash: Int, kind: common.TypeKind, a: U3
     type_slot_scalar_code(table, hash, type_kind_code(kind), a, b, side)
 }
 
-// The slot of the row the operands give (whose type_row_hash is `hash`): the
-// one holding it, or the empty one a new row takes.
-type_slot: fn(table: TypeColumns, hash: Int, kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
-    mask: table.slots.len() - 1
-    hash_tag: hash & 0x3fffffff
-    ^slot: hash & mask
-    loop {
-        entry: table.slots[slot]
-        if entry == 0 { break }
-        if (entry >> 32) == hash_tag {
-            if type_row_equal(table, (entry & 0xffffffff) - 1, hash, kind, a, b, side, children, ids) {
-                return slot
+// The slot of the row the operands give with precomputed `kind_code`.
+type_slot_code: fn(table: TypeColumns, hash: Int, kind_code: U8, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
+    slots_len: table.slots.len()
+    mask: I64{slots_len - 1}
+    hash_tag: I64{hash & 0x3fffffff}
+    ^slot: I64{hash} & mask
+    if slots_len > 0 && (slots_len & (slots_len - 1)) == 0 {
+        #Raw("slots_len is a positive power of two so slot & mask < slots_len") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: I64{table.slots[Int{slot}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == hash_tag {
+                        if type_row_equal_code(table, Int{wrapping((entry & I64{0xffffffff}) - I64{1})}, hash, kind_code, a, b, side, children, ids) {
+                            return Int{slot}
+                        }
+                    }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
             }
         }
-        slot = (slot + 1) & mask
+        return Int{slot}
     }
-    slot
+    loop {
+        entry: I64{table.slots[Int{slot}]}
+        if entry == I64{0} { break }
+        if (entry >> I64{32}) == hash_tag {
+            if type_row_equal_code(table, Int{wrapping((entry & I64{0xffffffff}) - I64{1})}, hash, kind_code, a, b, side, children, ids) {
+                return Int{slot}
+            }
+        }
+        slot = wrapping(slot + I64{1}) & mask
+    }
+    Int{slot}
+}
+
+// The slot of the row the operands give (whose type_row_hash is `hash`): the
+// one holding it, or the empty one a new row takes.
+#Inline(Always) type_slot: fn(table: TypeColumns, hash: Int, kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [common.TypeID]) -> Int {
+    type_slot_code(table, hash, type_kind_code(kind), a, b, side, children, ids)
+}
+
+type_tag_is_identity: fn(table: common.Interner, side: U32) -> Bool {
+    node: table.nodes.rows[Int{side} - 1]
+    node.form == U8{8} && node.value == 0
+}
+
+type_fn_has_canonical_side: fn(table: common.Interner, side: U32) -> Bool {
+    held: table.nodes.rows[Int{side} - 1]
+    if held.second != U32{0} { return true }
+    if held.third == U32{0} { return false }
+    call: table.nodes.rows[Int{held.third} - 1]
+    if call.value % 2 == 1 || call.value >= 2 { return true }
+    ^cell: call.third
+    loop cell != U32{0} {
+        node: table.nodes.rows[Int{cell} - 1]
+        if node.value != 0 { return true }
+        cell = node.second
+    }
+    false
+}
+
+delta_node_row: fn(shared: common.Interner, delta: common.InternerDelta, row: U32) -> common.TypeNode {
+    at: Int{row}
+    if at <= delta.base.nodes { return shared.nodes.rows[at - 1] }
+    delta.nodes.rows[at - delta.base.nodes - 1]
+}
+
+delta_tag_is_identity: fn(shared: common.Interner, delta: common.InternerDelta, side: U32) -> Bool {
+    node: delta_node_row(shared, delta, side)
+    node.form == U8{8} && node.value == 0
+}
+
+delta_fn_has_canonical_side: fn(shared: common.Interner, delta: common.InternerDelta, side: U32) -> Bool {
+    held: delta_node_row(shared, delta, side)
+    if held.second != U32{0} { return true }
+    if held.third == U32{0} { return false }
+    call: delta_node_row(shared, delta, held.third)
+    if call.value % 2 == 1 || call.value >= 2 { return true }
+    ^cell: call.third
+    loop cell != U32{0} {
+        node: delta_node_row(shared, delta, cell)
+        if node.value != 0 { return true }
+        cell = node.second
+    }
+    false
 }
 
 #Inline(Always) type_canonical_word: fn(table: common.Interner, word: U32) -> U32 {
@@ -393,7 +493,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
     if kind == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject | .Never -> U32{row}
         .Named -> {
-            leaf: type_core_identity_bare_head(names_mod.name_text(table.names, names_mod.Name{id: a})) ?? return U32{row}
+            leaf: type_core_identity_bare_head(table.names.texts[Int{a}]) ?? return U32{row}
             common.type_id_named(^table, leaf).id
         }
         .List | .Shared | .Option -> {
@@ -420,7 +520,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
         }
         .Tagged -> {
             ca: type_canonical_word(table, a)
-            if side != none && !common.tag_is_identity_bearing(common.type_tag_of(table, side)) { return ca }
+            if side != none && !type_tag_is_identity(table, side) { return ca }
             if ca == a { return U32{row} }
             common.type_intern_scalar(^table, common.TypeKind.Tagged, ca, none, side).id
         }
@@ -434,7 +534,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
             count: table.types.count[row]
             ^head: a
             if kind == common.TypeKind.Apply {
-                if type_core_identity_bare_head(names_mod.name_text(table.names, names_mod.Name{id: a})) == .Val(leaf) {
+                if type_core_identity_bare_head(table.names.texts[Int{a}]) == .Val(leaf) {
                     head = names_mod.name_intern(^table.names, leaf).id
                 }
             }
@@ -449,6 +549,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
             }
             if !changed { return U32{row} }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 children.push(type_canonical_word(table, table.types.children[first + index]))
             }
@@ -469,6 +570,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
             }
             if !changed { return U32{row} }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 child: table.types.children[first + index]
                 children.push(if index % 2 == 1 { type_canonical_word(table, child) } else { child })
@@ -480,11 +582,8 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
             count: table.types.count[row]
             ca: type_canonical_word(table, a)
             ^canon_side: side
-            if side != none {
-                metadata: common.type_fn_metadata_of(table, side)
-                if metadata.param_contract == None && common.function_variadic_obligation(metadata.call_metadata) == None && !common.function_metadata_is_once(metadata.call_metadata) && !common.function_metadata_is_unique(metadata.call_metadata) {
-                    canon_side = none
-                }
+            if side != none && !type_fn_has_canonical_side(table, side) {
+                canon_side = none
             }
             ^changed: ca != a || canon_side != side
             if !changed {
@@ -498,6 +597,7 @@ type_compute_canonical: fn(table: ^common.Interner, row: Int, kind: common.TypeK
             }
             if !changed { return U32{row} }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 children.push(type_canonical_word(table, table.types.children[first + index]))
             }
@@ -513,40 +613,93 @@ type_id_canonical: fn(table: common.Interner, id: common.TypeID) -> common.TypeI
 
 type_columns_grow: fn(table: ^TypeColumns) { type_columns_grow_from(^table, 1) }
 
-type_columns_grow_from: fn(table: ^TypeColumns, first_row: Int) {
-    capacity: table.slots.len() * 2
-    mask: capacity - 1
+type_columns_grow_to: fn(table: ^TypeColumns, capacity: Int, first_row: Int) {
+    mask: I64{capacity - 1}
     ^slots: [Int]{}
     slots.try_reserve(capacity) !! ()
     loop _ in 0..<capacity { slots.push(0) }
-    loop row in first_row..<table.kind.len() {
-        hash: table.hashes[row]
-        ^slot: hash & mask
-        loop slots[slot] != 0 { slot = (slot + 1) & mask }
-        slots[slot] = ((hash & 0x3fffffff) << 32) | (row + 1)
+    row_count: table.kind.len()
+    if capacity > 0 && (capacity & (capacity - 1)) == 0 && slots.len() == capacity && first_row >= 0 && table.hashes.len() >= row_count {
+        #Raw("capacity is a positive power of two equal to slots.len(), and first_row..row_count is within table.hashes") {
+            #Unchecked(bounds) {
+                loop row in first_row..<row_count {
+                    hash: table.hashes[row]
+                    ^slot: I64{hash} & mask
+                    loop slots[Int{slot}] != 0 { slot = wrapping(slot + I64{1}) & mask }
+                    slots[Int{slot}] = ((hash & 0x3fffffff) << 32) | (row + 1)
+                }
+            }
+        }
+    } else {
+        loop row in first_row..<row_count {
+            hash: table.hashes[row]
+            ^slot: I64{hash} & mask
+            loop slots[Int{slot}] != 0 { slot = wrapping(slot + I64{1}) & mask }
+            slots[Int{slot}] = ((hash & 0x3fffffff) << 32) | (row + 1)
+        }
     }
     table.slots = ^^slots
 }
 
-type_sides_grow: fn<T>(sides: ^common.TypeSides<T>) {
-    capacity: sides.slots.len() * 2
-    mask: capacity - 1
+type_columns_grow_from: fn(table: ^TypeColumns, first_row: Int) {
+    type_columns_grow_to(^table, table.slots.len() * 2, first_row)
+}
+
+type_columns_ensure_room: fn(table: ^TypeColumns, extra_rows: Int, extra_children: Int, first_row: Int) {
+    if extra_rows <= 0 { return }
+    table.kind.try_reserve(extra_rows) !! ()
+    table.a.try_reserve(extra_rows) !! ()
+    table.b.try_reserve(extra_rows) !! ()
+    table.side.try_reserve(extra_rows) !! ()
+    table.canonical.try_reserve(extra_rows) !! ()
+    table.first.try_reserve(extra_rows) !! ()
+    table.count.try_reserve(extra_rows) !! ()
+    table.hashes.try_reserve(extra_rows) !! ()
+    if extra_children > 0 { table.children.try_reserve(extra_children) !! () }
+    need: (table.kind.len() + extra_rows) * 2
+    if need > table.slots.len() {
+        ^capacity: table.slots.len() * 2
+        loop capacity < need { capacity *= 2 }
+        type_columns_grow_to(^table, capacity, first_row)
+    }
+}
+
+type_sides_grow_to: fn<T>(sides: ^common.TypeSides<T>, capacity: Int) {
+    mask: I64{capacity - 1}
     ^slots: [Int]{}
     slots.try_reserve(capacity) !! ()
     loop _ in 0..<capacity { slots.push(0) }
-    loop row in 0..<sides.rows.len() {
-        hash: sides.hashes[row]
-        ^slot: hash & mask
-        loop slots[slot] != 0 { slot = (slot + 1) & mask }
-        slots[slot] = ((hash & 0x3fffffff) << 32) | (row + 1)
+    row_count: sides.rows.len()
+    if capacity > 0 && (capacity & (capacity - 1)) == 0 && slots.len() == capacity && sides.hashes.len() >= row_count {
+        #Raw("capacity is a positive power of two equal to slots.len(), and 0..row_count is within sides.hashes") {
+            #Unchecked(bounds) {
+                loop row in 0..<row_count {
+                    hash: sides.hashes[row]
+                    ^slot: I64{hash} & mask
+                    loop slots[Int{slot}] != 0 { slot = wrapping(slot + I64{1}) & mask }
+                    slots[Int{slot}] = ((hash & 0x3fffffff) << 32) | (row + 1)
+                }
+            }
+        }
+    } else {
+        loop row in 0..<row_count {
+            hash: sides.hashes[row]
+            ^slot: I64{hash} & mask
+            loop slots[Int{slot}] != 0 { slot = wrapping(slot + I64{1}) & mask }
+            slots[Int{slot}] = ((hash & 0x3fffffff) << 32) | (row + 1)
+        }
     }
     sides.slots = ^^slots
+}
+
+type_sides_grow: fn<T>(sides: ^common.TypeSides<T>) {
+    type_sides_grow_to(^sides, sides.slots.len() * 2)
 }
 
 type_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
 // A worker's name id in the compilation's interner.
-interner_remap_name: fn(remap: common.InternerRemap, name: names_mod.Name) -> names_mod.Name {
+#Inline(Always) interner_remap_name: fn(remap: common.InternerRemap, name: names_mod.Name) -> names_mod.Name {
     row: Int{name.id}
     if row < remap.marks.names { return names_mod.Name{id: name.id} }
     remap.names[row - remap.marks.names]
@@ -555,13 +708,25 @@ interner_remap_name: fn(remap: common.InternerRemap, name: names_mod.Name) -> na
 // Adds the worker's own side rows (from `mark` on) to `into` in row order,
 // taking them out of the worker, and returns each one's row there.
 type_sides_merge: fn<T: Equatable>(into: ^common.TypeSides<T>, worker: ^common.TypeSides<T>, mark: Int) -> [U32] {
+    extra: worker.rows.len() - mark
+    if extra <= 0 { return [U32]{} }
+    into.rows.try_reserve(extra) !! ()
+    into.hashes.try_reserve(extra) !! ()
+    need: (into.rows.len() + extra) * 2
+    if need > into.slots.len() {
+        ^capacity: into.slots.len() * 2
+        loop capacity < need { capacity *= 2 }
+        type_sides_grow_to(^into, capacity)
+    }
     // The own rows, last first.
     ^own: [T]{}
+    own.try_reserve(extra) !! ()
     loop worker.rows.len() > mark {
         value: worker.rows.pop() ?? break
-        own.push(value)
+        own.push(^^value)
     }
     ^rows: [U32]{}
+    rows.try_reserve(extra) !! ()
     loop {
         value: own.pop() ?? break
         hash: worker.hashes[mark + rows.len()]
@@ -578,29 +743,54 @@ type_sides_merge: fn<T: Equatable>(into: ^common.TypeSides<T>, worker: ^common.T
 // id on any thread count.
 interner_merge: fn(into: ^common.Interner, worker: ^common.Interner) -> common.InternerRemap {
     marks: worker.from
-    ^remap: common.InternerRemap{marks: marks, names: names_mod.name_table_merge(^into.names, worker.names, marks.names), types: [common.TypeID]{}}
+    merged_names: if worker.names.texts.len() > marks.names { names_mod.name_table_merge(^into.names, worker.names, marks.names) } else { [names_mod.Name]{} }
+    ^remap: common.InternerRemap{marks: marks, names: ^^merged_names, types: [common.TypeID]{}}
     key_spans: type_sides_merge(^into.key_spans, ^worker.key_spans, marks.key_spans)
     ranges: type_sides_merge(^into.ranges, ^worker.ranges, marks.ranges)
-    nodes: common.merge(^into, worker.nodes, marks.nodes, marks.nodes, remap)
+    nodes: if worker.nodes.rows.len() > marks.nodes { common.merge(^into, worker.nodes, marks.nodes, marks.nodes, remap) } else { [U32]{} }
+    extra_types: worker.types.kind.len() - marks.types
+    if extra_types <= 0 { return remap }
+    remap.types.try_reserve(extra_types) !! ()
+    extra_children: if marks.types < worker.types.first.len() { worker.types.children.len() - worker.types.first[marks.types] } else { 0 }
+    type_columns_ensure_room(^into.types, extra_types, extra_children, 1)
+    ^children: [U32]{}
+    if extra_children > 0 { children.try_reserve(16) !! () }
     loop row in marks.types..<worker.types.kind.len() {
-        kind: common.type_kind_of_code(worker.types.kind[row])
-        a: common.type_merged_a(remap, kind, worker.types.a[row])
+        kind_code: worker.types.kind[row]
+        kind: common.type_kind_of_code(kind_code)
+        a_orig: worker.types.a[row]
+        a: common.type_merged_a(remap, kind, a_orig)
         b_word: worker.types.b[row]
         b: if common.type_b_is_type(kind) { common.type_merged_type(remap, b_word) } else { b_word }
         side: worker.types.side[row]
-        merged_side: if kind == {
+        merged_side: if side == U32{0} {
+            side
+        } else if kind == {
             .Map -> common.type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> common.type_remap_side(side, marks.ranges, ranges)
             .FixedList | .Measure | .Quantity | .Tagged | .Fn -> common.type_remap_side(side, marks.nodes, nodes)
             .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
-        ^children: [U32]{}
-        first: worker.types.first[row]
-        loop index in 0..<worker.types.count[row] {
-            child: worker.types.children[first + index]
-            children.push(if common.type_child_is_type(kind, index) { common.type_merged_type(remap, child) } else { common.type_merged_name(remap, child) })
+        count: worker.types.count[row]
+        if {
+            count == 0 -> {
+                hash: if a == a_orig && b == b_word && merged_side == side { worker.types.hashes[row] } else { type_row_hash_scalar_code(kind_code, a, b, merged_side) }
+                remap.types.push(common.type_intern_scalar_code_hashed(^into, kind, kind_code, hash, a, b, merged_side))
+            }
+            else -> {
+                children.clear()
+                first: worker.types.first[row]
+                ^unchanged: a == a_orig && b == b_word && merged_side == side
+                loop index in 0..<count {
+                    child: worker.types.children[first + index]
+                    mapped: if common.type_child_is_type(kind, index) { common.type_merged_type(remap, child) } else { common.type_merged_name(remap, child) }
+                    if mapped != child { unchanged = false }
+                    children.push(mapped)
+                }
+                hash: if unchanged { worker.types.hashes[row] } else { type_row_hash_code(kind_code, a, b, merged_side, children, [common.TypeID]{}) }
+                remap.types.push(common.type_intern_code_hashed(^into, kind, kind_code, hash, a, b, merged_side, children, [common.TypeID]{}))
+            }
         }
-        remap.types.push(common.type_intern(^into, kind, a, b, merged_side, children))
     }
     remap
 }
@@ -609,9 +799,9 @@ type_id_map: fn(table: ^common.Interner, key: common.TypeID, value: common.TypeI
     common.type_intern_scalar(^table, common.TypeKind.Map, key.id, value.id, U32{0})
 }
 
-type_id_is_unit: fn(id: common.TypeID) -> Bool { id.id == common.TYPE_ID_UNIT.id }
+#Inline(Always) type_id_is_unit: fn(id: common.TypeID) -> Bool { id.id == common.TYPE_ID_UNIT.id }
 
-type_id_is_never: fn(id: common.TypeID) -> Bool { id.id == common.TYPE_ID_NEVER.id }
+#Inline(Always) type_id_is_never: fn(id: common.TypeID) -> Bool { id.id == common.TYPE_ID_NEVER.id }
 
 type_id_is_numeric: fn(table: common.Interner, id: common.TypeID) -> Bool {
     code: Int{table.types.kind[common.type_row(id)]}
@@ -628,31 +818,31 @@ type_id_base_name: fn(table: common.Interner, id: common.TypeID) -> String? {
 // --- Zero-copy InternerDelta operations ---
 
 // Shallow operands for checks that don't need a materialized TypeView.
-types_a_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> common.TypeID {
+#Inline(Always) types_a_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> common.TypeID {
     if delta.len() > 0 { return common.delta_type_a_type(shared, delta[0], id) }
     common.type_a_type(shared, id)
 }
 
-types_b_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> common.TypeID {
+#Inline(Always) types_b_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> common.TypeID {
     if delta.len() > 0 { return common.delta_type_b_type(shared, delta[0], id) }
     common.type_b_type(shared, id)
 }
 
-types_a_name: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> names_mod.Name {
+#Inline(Always) types_a_name: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID) -> names_mod.Name {
     if delta.len() > 0 { return common.delta_type_a_name(shared, delta[0], id) }
     common.type_a_name(shared, id)
 }
 
 // Named and applied heads share one name space across the frozen and local
 // rows. The empty spelling is not a matching head, even against itself.
-types_same_named: fn(shared: common.Interner, delta: [common.InternerDelta], left: common.TypeID, right: common.TypeID) -> Bool {
+#Inline(Always) types_same_named: fn(shared: common.Interner, delta: [common.InternerDelta], left: common.TypeID, right: common.TypeID) -> Bool {
     head: types_a_name(shared, delta, left)
     head.id != 0 && head == types_a_name(shared, delta, right)
 }
 
 // Zero means the name is in shared.names. The delta's own row zero is
 // reserved for the empty spelling, which always belongs to shared.
-types_name_local: fn(delta: [common.InternerDelta], name: names_mod.Name) -> Int {
+#Inline(Always) types_name_local: fn(delta: [common.InternerDelta], name: names_mod.Name) -> Int {
     if delta.len() == 0 || Int{name.id} < delta[0].base.names { return 0 }
     Int{name.id} - delta[0].base.names + 1
 }
@@ -666,12 +856,12 @@ types_a_name_text: fn(shared: common.Interner, delta: [common.InternerDelta], id
     types_name_text(shared, delta, types_a_name(shared, delta, id))
 }
 
-types_child: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID, index: Int) -> U32 {
+#Inline(Always) types_child: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID, index: Int) -> U32 {
     if delta.len() > 0 { return common.delta_type_child(shared, delta[0], id, index) }
     common.type_child(shared, id, index)
 }
 
-types_child_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID, index: Int) -> common.TypeID {
+#Inline(Always) types_child_type: fn(shared: common.Interner, delta: [common.InternerDelta], id: common.TypeID, index: Int) -> common.TypeID {
     if delta.len() > 0 { return common.delta_type_child_type(shared, delta[0], id, index) }
     common.type_child_type(shared, id, index)
 }
@@ -728,7 +918,13 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
     if kind == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject | .Never -> full_id
         .Named -> {
-            leaf: type_core_identity_bare_head(common.delta_name_text(shared, delta, names_mod.Name{id: a})) ?? return full_id
+            a_row: Int{a}
+            bare: if a_row < delta.base.names {
+                type_core_identity_bare_head(shared.names.texts[a_row])
+            } else {
+                type_core_identity_bare_head(delta.names.texts[a_row - delta.base.names + 1])
+            }
+            leaf: bare ?? return full_id
             name_id: common.delta_name_intern(shared, ^delta, leaf)
             common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Named, name_id.id, none, none).id
         }
@@ -756,7 +952,7 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
         }
         .Tagged -> {
             ca: delta_type_canonical_word(shared, delta, a)
-            if side != none && !common.tag_is_identity_bearing(common.delta_tag_of(shared, delta, side)) {
+            if side != none && !delta_tag_is_identity(shared, delta, side) {
                 return ca
             }
             if ca == a { return full_id }
@@ -772,7 +968,13 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
             count: delta.types.count[own_row]
             ^head: a
             if kind == common.TypeKind.Apply {
-                if type_core_identity_bare_head(common.delta_name_text(shared, delta, names_mod.Name{id: a})) == .Val(leaf) {
+                a_row: Int{a}
+                bare: if a_row < delta.base.names {
+                    type_core_identity_bare_head(shared.names.texts[a_row])
+                } else {
+                    type_core_identity_bare_head(delta.names.texts[a_row - delta.base.names + 1])
+                }
+                if bare == .Val(leaf) {
                     head = common.delta_name_intern(shared, ^delta, leaf).id
                 }
             }
@@ -787,6 +989,7 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
             }
             if !changed { return full_id }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 children.push(delta_type_canonical_word(shared, delta, delta.types.children[first + index]))
             }
@@ -807,6 +1010,7 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
             }
             if !changed { return full_id }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 child: delta.types.children[first + index]
                 children.push(if index % 2 == 1 { delta_type_canonical_word(shared, delta, child) } else { child })
@@ -818,11 +1022,8 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
             count: delta.types.count[own_row]
             ca: delta_type_canonical_word(shared, delta, a)
             ^canon_side: side
-            if side != none {
-                metadata: common.delta_fn_metadata_of(shared, delta, side)
-                if metadata.param_contract == None && common.function_variadic_obligation(metadata.call_metadata) == None && !common.function_metadata_is_once(metadata.call_metadata) && !common.function_metadata_is_unique(metadata.call_metadata) {
-                    canon_side = none
-                }
+            if side != none && !delta_fn_has_canonical_side(shared, delta, side) {
+                canon_side = none
             }
             ^changed: ca != a || canon_side != side
             if !changed {
@@ -836,6 +1037,7 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
             }
             if !changed { return full_id }
             ^children: [U32]{}
+            if count > 0 { children.try_reserve(count) !! () }
             loop index in 0..<count {
                 children.push(delta_type_canonical_word(shared, delta, delta.types.children[first + index]))
             }
@@ -1181,14 +1383,27 @@ AnswerTable: struct {
 }
 
 // The slot of `key`, or the empty one where it would go.
-answer_slot: fn(keys: [Int], key: Int) -> Int {
-    mask: keys.len() - 1
-    ^slot: (key ~ (key >> 24) * 31 ~ (key >> 47)) & mask
-    loop keys[slot] != key && keys[slot] != 0 { slot = (slot + 1) & mask }
-    slot
+#Inline(Always) answer_slot: fn(keys: [Int], key: Int) -> Int {
+    keys_len: keys.len()
+    mask: I64{keys_len - 1}
+    ^slot: I64{key ~ (key >> 24) * 31 ~ (key >> 47)} & mask
+    if keys_len > 0 && (keys_len & (keys_len - 1)) == 0 {
+        #Raw("keys_len is a positive power of two so slot & mask < keys_len") {
+            #Unchecked(bounds) {
+                loop {
+                    cur: keys[Int{slot}]
+                    if cur == key || cur == 0 { break }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
+            }
+        }
+        return Int{slot}
+    }
+    loop keys[Int{slot}] != key && keys[Int{slot}] != 0 { slot = wrapping(slot + I64{1}) & mask }
+    Int{slot}
 }
 
-answer_get: fn(table: AnswerTable, key: Int) -> Int {
+#Inline(Always) answer_get: fn(table: AnswerTable, key: Int) -> Int {
     if table.used == 0 { return 0 }
     table.values[answer_slot(table.keys, key)]
 }
@@ -1301,12 +1516,12 @@ interner_truncate: fn(table: ^Interner, marks: InternerMarks) {
     type_sides_truncate(^table.nodes, marks.nodes)
 }
 
-type_none: fn() -> TypeID { TypeID{id: U32{0}} }
+#Inline(Always) type_none: fn() -> TypeID { TypeID{id: U32{0}} }
 
-type_is_none: fn(id: TypeID) -> Bool { id.id == U32{0} }
+#Inline(Always) type_is_none: fn(id: TypeID) -> Bool { id.id == U32{0} }
 
 // `id`, or `fallback` when `id` is the none id.
-type_or: fn(id: TypeID, fallback: TypeID) -> TypeID {
+#Inline(Always) type_or: fn(id: TypeID, fallback: TypeID) -> TypeID {
     if id.id == U32{0} { return TypeID{id: fallback.id} }
     TypeID{id: id.id}
 }
@@ -1325,23 +1540,23 @@ type_count: fn(table: Interner) -> Int { table.types.kind.len() }
 
 #Inline(Always) type_side: fn(table: Interner, id: TypeID) -> U32 { table.types.side[type_row(id)] }
 
-type_child_count: fn(table: Interner, id: TypeID) -> Int { table.types.count[type_row(id)] }
+#Inline(Always) type_child_count: fn(table: Interner, id: TypeID) -> Int { table.types.count[type_row(id)] }
 
 // Child `index` (below type_child_count) of `id`.
-type_child: fn(table: Interner, id: TypeID, index: Int) -> U32 {
+#Inline(Always) type_child: fn(table: Interner, id: TypeID, index: Int) -> U32 {
     table.types.children[table.types.first[type_row(id)] + index]
 }
 
 // Operand `a` of `id` read as a type (List's element, Fn's result, …).
-type_a_type: fn(table: Interner, id: TypeID) -> TypeID { TypeID{id: type_a(table, id)} }
+#Inline(Always) type_a_type: fn(table: Interner, id: TypeID) -> TypeID { TypeID{id: type_a(table, id)} }
 
 // Operand `b` of `id` read as a type (Map's value, Result's err, …).
-type_b_type: fn(table: Interner, id: TypeID) -> TypeID { TypeID{id: type_b(table, id)} }
+#Inline(Always) type_b_type: fn(table: Interner, id: TypeID) -> TypeID { TypeID{id: type_b(table, id)} }
 
 // Operand `a` of `id` read as a name (Named's, Apply's, Case's).
-type_a_name: fn(table: Interner, id: TypeID) -> names_mod.Name { names_mod.Name{id: type_a(table, id)} }
+#Inline(Always) type_a_name: fn(table: Interner, id: TypeID) -> names_mod.Name { names_mod.Name{id: type_a(table, id)} }
 
-type_child_type: fn(table: Interner, id: TypeID, index: Int) -> TypeID {
+#Inline(Always) type_child_type: fn(table: Interner, id: TypeID, index: Int) -> TypeID {
     TypeID{id: type_child(table, id, index)}
 }
 
@@ -1377,16 +1592,20 @@ TYPE_KIND_BY_CODE: [TypeKind]{
 // The kind a type_kind_code tag stands for.
 #Inline(Always) type_kind_of_code: fn(code: U8) -> TypeKind {
     value: Int{code}
-    if value >= 1 && value <= 25 { return TYPE_KIND_BY_CODE[value] }
+    if value >= 1 && value <= 25 {
+        #Raw("1 <= value <= 25 and TYPE_KIND_BY_CODE has 26 entries (0..25)") {
+            #Unchecked(bounds) {
+                return TYPE_KIND_BY_CODE[value]
+            }
+        }
+    }
     panic("no type has a kind")
 }
 
 #Inline(Always) type_hash_word: fn(hash: U32, word: U32) -> U32 { wrapping((hash ~ word) * U32{0x01000193}) }
 
-// Fast 0-child type interner: allocates no child list.
-type_intern_scalar: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U32) -> TypeID {
-    kind_code: type_kind_code(kind)
-    hash: type_row_hash_scalar_code(kind_code, a, b, side)
+// Fast 0-child type interner with precomputed `kind_code` and `hash`.
+type_intern_scalar_code_hashed: fn(table: ^Interner, kind: TypeKind, kind_code: U8, hash: Int, a: U32, b: U32, side: U32) -> TypeID {
     slot: type_slot_scalar_code(table.types, hash, kind_code, a, b, side)
     entry: table.types.slots[slot]
     if entry != 0 { return TypeID{id: U32{(entry & 0xffffffff) - 1}} }
@@ -1406,6 +1625,13 @@ type_intern_scalar: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U
     TypeID{id: U32{row}}
 }
 
+// Fast 0-child type interner: allocates no child list.
+type_intern_scalar: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U32) -> TypeID {
+    kind_code: type_kind_code(kind)
+    hash: type_row_hash_scalar_code(kind_code, a, b, side)
+    type_intern_scalar_code_hashed(^table, kind, kind_code, hash, a, b, side)
+}
+
 // Fast 0-child type lookup: allocates no child list.
 type_find_scalar: fn(table: Interner, kind: TypeKind, a: U32, b: U32, side: U32) -> TypeID? {
     slot: type_slot_scalar(table.types, type_row_hash_scalar(kind, a, b, side), kind, a, b, side)
@@ -1414,25 +1640,23 @@ type_find_scalar: fn(table: Interner, kind: TypeKind, a: U32, b: U32, side: U32)
     Val(TypeID{id: U32{(entry & 0xffffffff) - 1}})
 }
 
-// The id of the type the operands give, added on first sight. Its operand
-// ids and side rows must be the interner's.
-type_intern: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]{[TypeID]{}}) -> TypeID {
+// Non-empty child type interner with precomputed `kind_code` and `hash`.
+type_intern_code_hashed: fn(table: ^Interner, kind: TypeKind, kind_code: U8, hash: Int, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]) -> TypeID {
     count: children.len() + ids.len()
-    if count == 0 { return type_intern_scalar(^table, kind, a, b, side) }
-    hash: type_row_hash(kind, a, b, side, children, ids)
-    slot: type_slot(table.types, hash, kind, a, b, side, children, ids)
+    slot: type_slot_code(table.types, hash, kind_code, a, b, side, children, ids)
     entry: table.types.slots[slot]
     if entry != 0 { return TypeID{id: U32{(entry & 0xffffffff) - 1}} }
     row: table.types.kind.len()
-    table.types.kind.push(type_kind_code(kind))
+    table.types.kind.push(kind_code)
     table.types.a.push(a)
     table.types.b.push(b)
     table.types.side.push(side)
     table.types.canonical.push(U32{row})
     table.types.first.push(table.types.children.len())
     table.types.count.push(count)
-    loop child in children { table.types.children.push(child) }
-    loop id in ids { table.types.children.push(id.id) }
+    if count > 0 { table.types.children.try_reserve(count) !! () }
+    loop i in 0..<children.len() { table.types.children.push(children[i]) }
+    loop i in 0..<ids.len() { table.types.children.push(ids[i].id) }
     table.types.hashes.push(hash)
     table.types.slots[slot] = ((hash & 0x3fffffff) << 32) | (row + 1)
     if (row + 1) * 2 > table.types.slots.len() { type_columns_grow(^table.types) }
@@ -1441,10 +1665,21 @@ type_intern: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U32, chi
     TypeID{id: U32{row}}
 }
 
+// The id of the type the operands give, added on first sight. Its operand
+// ids and side rows must be the interner's.
+type_intern: fn(table: ^Interner, kind: TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]{[TypeID]{}}) -> TypeID {
+    count: children.len() + ids.len()
+    if count == 0 { return type_intern_scalar(^table, kind, a, b, side) }
+    kind_code: type_kind_code(kind)
+    hash: type_row_hash_code(kind_code, a, b, side, children, ids)
+    type_intern_code_hashed(^table, kind, kind_code, hash, a, b, side, children, ids)
+}
+
 // The id of the type the operands give when the interner holds it.
 type_find: fn(table: Interner, kind: TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]{[TypeID]{}}) -> TypeID? {
     if children.len() + ids.len() == 0 { return type_find_scalar(table, kind, a, b, side) }
-    slot: type_slot(table.types, type_row_hash(kind, a, b, side, children, ids), kind, a, b, side, children, ids)
+    kind_code: type_kind_code(kind)
+    slot: type_slot_code(table.types, type_row_hash_code(kind_code, a, b, side, children, ids), kind_code, a, b, side, children, ids)
     entry: table.types.slots[slot]
     if entry == 0 { return None }
     Val(TypeID{id: U32{(entry & 0xffffffff) - 1}})
@@ -1520,19 +1755,37 @@ type_id_identity_equal: fn(table: Interner, left: TypeID, right: TypeID) -> Bool
 // The slot of `value`, whose hash is `hash` (equal payloads hash equal):
 // the one holding its row, or the empty one a new row takes.
 type_sides_slot: fn<T: Equatable>(sides: TypeSides<T>, value: T, hash: Int) -> Int {
-    mask: sides.slots.len() - 1
-    hash_tag: hash & 0x3fffffff
-    ^slot: hash & mask
-    loop {
-        entry: sides.slots[slot]
-        if entry == 0 { break }
-        if (entry >> 32) == hash_tag {
-            row: (entry & 0xffffffff) - 1
-            if sides.hashes[row] == hash && sides.rows[row] == value { return slot }
+    slots_len: sides.slots.len()
+    mask: I64{slots_len - 1}
+    hash_tag: I64{hash & 0x3fffffff}
+    ^slot: I64{hash} & mask
+    rows_len: sides.rows.len()
+    if slots_len > 0 && (slots_len & (slots_len - 1)) == 0 && sides.hashes.len() == rows_len {
+        #Raw("slots_len is a positive power of two so slot & mask < slots_len; hashes.len() == rows.len() and row < rows_len is checked before indexing") {
+            #Unchecked(bounds) {
+                loop {
+                    entry: I64{sides.slots[Int{slot}]}
+                    if entry == I64{0} { break }
+                    if (entry >> I64{32}) == hash_tag {
+                        row: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+                        if row >= 0 && row < rows_len && sides.hashes[row] == hash && sides.rows[row] == value { return Int{slot} }
+                    }
+                    slot = wrapping(slot + I64{1}) & mask
+                }
+            }
         }
-        slot = (slot + 1) & mask
+        return Int{slot}
     }
-    slot
+    loop {
+        entry: I64{sides.slots[Int{slot}]}
+        if entry == I64{0} { break }
+        if (entry >> I64{32}) == hash_tag {
+            row: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
+            if sides.hashes[row] == hash && sides.rows[row] == value { return Int{slot} }
+        }
+        slot = wrapping(slot + I64{1}) & mask
+    }
+    Int{slot}
 }
 
 // Adds `value` as a new row at its empty slot `slot`; returns its side row.
@@ -1590,7 +1843,8 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         }
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             ^children: [U32]{}
-            loop param in params { children.push(type_intern_syntax(^table, param).id) }
+            if params.len() > 0 { children.try_reserve(params.len()) !! () }
+            loop i in 0..<params.len() { children.push(type_intern_syntax(^table, params[i]).id) }
             result: if ret == .Val(value) { type_intern_syntax(^table, value).id } else { none }
             side: type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
             type_intern(^table, TypeKind.Fn, result, none, side, children)
@@ -1598,25 +1852,29 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         .Never -> TYPE_ID_NEVER
         .Named(name) -> {
             if name == "Unit" { return TYPE_ID_UNIT }
+            if name == "Pointer" { return TYPE_ID_POINTER }
             name_id: names_mod.name_intern(^table.names, name)
             type_intern_scalar(^table, TypeKind.Named, name_id.id, none, none)
         }
         .Apply(name, args) -> {
             ^children: [U32]{}
-            loop arg in args { children.push(type_intern_syntax(^table, arg).id) }
+            if args.len() > 0 { children.try_reserve(args.len()) !! () }
+            loop i in 0..<args.len() { children.push(type_intern_syntax(^table, args[i]).id) }
             name_id: names_mod.name_intern(^table.names, name)
             type_intern(^table, TypeKind.Apply, name_id.id, none, none, children)
         }
         .TraitObject(bounds) -> {
             ^children: [U32]{}
-            loop bound in bounds { children.push(names_mod.name_intern(^table.names, bound).id) }
+            if bounds.len() > 0 { children.try_reserve(bounds.len()) !! () }
+            loop i in 0..<bounds.len() { children.push(names_mod.name_intern(^table.names, bounds[i]).id) }
             type_intern(^table, TypeKind.TraitObject, none, none, none, children)
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
-            loop field in fields {
-                children.push(names_mod.name_intern(^table.names, field.name).id)
-                children.push(type_intern_syntax(^table, field.ty).id)
+            if fields.len() > 0 { children.try_reserve(fields.len() * 2) !! () }
+            loop i in 0..<fields.len() {
+                children.push(names_mod.name_intern(^table.names, fields[i].name).id)
+                children.push(type_intern_syntax(^table, fields[i].ty).id)
             }
             type_intern(^table, TypeKind.Tuple, none, none, none, children)
         }
@@ -1660,7 +1918,8 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID {
         }
         .Union(members) -> {
             ^children: [U32]{}
-            loop member in members { children.push(type_intern_syntax(^table, member).id) }
+            if members.len() > 0 { children.try_reserve(members.len()) !! () }
+            loop i in 0..<members.len() { children.push(type_intern_syntax(^table, members[i]).id) }
             type_intern(^table, TypeKind.Union, none, none, none, children)
         }
         .Case(name, payload) -> {
@@ -1702,8 +1961,11 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type {
             params: [loop index in 0..<type_child_count(table, id) { type_syntax(table, type_child_type(table, id, index)) }]
             result: type_a_type(table, id)
             ret: if type_is_none(result) { Type?{None} } else { Val(type_syntax(table, result)) }
-            metadata: type_fn_metadata_of(table, U32{side})
-            Type.Fn{params: params, ret: ret, effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
+            if side == 0 {
+                return Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+            }
+            ^metadata: type_fn_metadata_of(table, U32{side})
+            Type.Fn{params: params, ret: ret, effect_bound: replace(^metadata.effect_bound, None), param_contract: replace(^metadata.param_contract, None), call_metadata: replace(^metadata.call_metadata, None), return_view_provenance: replace(^metadata.return_view_provenance, None)}
         }
         .Never -> Type.Never
         .Named -> Type.Named{name: names_mod.name_text(table.names, type_a_name(table, id))}
@@ -1716,10 +1978,13 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type {
             Type.TraitObject{bounds: bounds}
         }
         .Tuple -> {
+            count: type_child_count(table, id)
             ^fields: [TypeTupleField]{}
-            loop index in 0..<type_child_count(table, id) {
-                if index % 2 == 1 { skip }
+            if count > 0 { fields.try_reserve(count >> 1) !! () }
+            ^index: 0
+            loop index + 1 < count {
                 fields.push(TypeTupleField{name: names_mod.name_text(table.names, names_mod.Name{id: type_child(table, id, index)}), ty: type_syntax(table, type_child_type(table, id, index + 1))})
+                index += 2
             }
             Type.Tuple{fields: fields}
         }
@@ -1769,7 +2034,7 @@ type_child_is_type: fn(kind: TypeKind, index: Int) -> Bool {
 }
 
 // A worker's type id in the compilation's interner.
-interner_remap_type: fn(remap: InternerRemap, id: TypeID) -> TypeID {
+#Inline(Always) interner_remap_type: fn(remap: InternerRemap, id: TypeID) -> TypeID {
     row: type_row(id)
     if row < remap.marks.types { return TypeID{id: id.id} }
     remap.types[row - remap.marks.types]
@@ -1777,19 +2042,19 @@ interner_remap_type: fn(remap: InternerRemap, id: TypeID) -> TypeID {
 
 // A worker's side row in the compilation's, given each own row's new row
 // and the fork's mark for the side table.
-type_remap_side: fn(side: U32, mark: Int, rows: [U32]) -> U32 {
+#Inline(Always) type_remap_side: fn(side: U32, mark: Int, rows: [U32]) -> U32 {
     row: Int{side}
     if row <= mark { return side }
     rows[row - mark - 1]
 }
 
 // A worker's type id operand renumbered through `remap`.
-type_merged_type: fn(remap: InternerRemap, word: U32) -> U32 {
+#Inline(Always) type_merged_type: fn(remap: InternerRemap, word: U32) -> U32 {
     interner_remap_type(remap, TypeID{id: word}).id
 }
 
 // A worker's name operand renumbered through `remap`.
-type_merged_name: fn(remap: InternerRemap, word: U32) -> U32 {
+#Inline(Always) type_merged_name: fn(remap: InternerRemap, word: U32) -> U32 {
     interner_remap_name(remap, names_mod.Name{id: word}).id
 }
 
@@ -1814,6 +2079,7 @@ type_id_named: fn(table: ^Interner, name: String) -> TypeID {
     if name == {
         "Unit" -> return TYPE_ID_UNIT
         "Never" -> return TYPE_ID_NEVER
+        "Pointer" -> return TYPE_ID_POINTER
         else -> {}
     }
     name_id: names_mod.name_intern(^table.names, name)
@@ -1831,9 +2097,16 @@ type_id_unwrap_tagged: fn(table: Interner, id: TypeID) -> TypeID {
 }
 
 delta_name_intern: fn(shared: Interner, delta: ^InternerDelta, text: String) -> names_mod.Name {
-    hash: names_mod.name_text_hash(text)
+    delta_name_intern_hashed(shared, ^delta, text, names_mod.name_text_hash(text))
+}
+
+delta_name_intern_hashed: fn(shared: Interner, delta: ^InternerDelta, text: String, hash: Int) -> names_mod.Name {
     if names_mod.name_find_hashed(shared.names, text, hash) == .Val(found) { return found }
     delta_name_insert(^delta, text, hash)
+}
+
+delta_ensure_type_room: fn(delta: ^InternerDelta, extra_rows: Int, extra_children: Int) {
+    type_columns_ensure_room(^delta.types, extra_rows, extra_children, 0)
 }
 
 // The spelling is absent from shared; reuse its hash for the local probe.
@@ -1853,7 +2126,11 @@ delta_sides_intern: fn<T: Equatable>(shared: TypeSides<T>, own: ^TypeSides<T>, b
     shared_slot: type_sides_slot(shared, value, hash)
     shared_entry: shared.slots[shared_slot]
     if shared_entry != 0 { return U32{shared_entry & 0xffffffff} }
-    own_row: type_sides_intern(^own, value, hash)
+    own_row: if own.rows.len() == 0 {
+        type_sides_add(^own, hash & (own.slots.len() - 1), value.copy(), hash)
+    } else {
+        type_sides_intern(^own, value, hash)
+    }
     U32{base_mark + Int{own_row}}
 }
 
@@ -1878,14 +2155,112 @@ delta_sides_intern: fn<T: Equatable>(shared: TypeSides<T>, own: ^TypeSides<T>, b
     type_kind_of_code(code)
 }
 
-types_side: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> U32 {
+#Inline(Always) types_side: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> U32 {
     if delta.len() > 0 { return delta_type_side(shared, delta[0], id) }
     type_side(shared, id)
 }
 
-types_child_count: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Int {
+#Inline(Always) types_child_count: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Int {
     if delta.len() > 0 { return delta_type_child_count(shared, delta[0], id) }
     type_child_count(shared, id)
+}
+
+// Zero-alloc inspection of Fn call metadata flags: bit 0 = once, bit 1 = unique.
+types_fn_flags: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Int {
+    side: types_side(shared, delta, id)
+    if side == U32{0} { return 0 }
+    if delta.len() > 0 {
+        held: delta_node_row(shared, delta[0], side)
+        if held.third == U32{0} { return 0 }
+        return delta_node_row(shared, delta[0], held.third).value
+    }
+    held: shared.nodes.rows[Int{side} - 1]
+    if held.third == U32{0} { return 0 }
+    shared.nodes.rows[Int{held.third} - 1].value
+}
+
+// Zero-alloc check whether a Fn type carries an explicit effect bound.
+types_fn_has_effects: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Bool {
+    side: types_side(shared, delta, id)
+    if side == U32{0} { return false }
+    if delta.len() > 0 { return delta_node_row(shared, delta[0], side).first != U32{0} }
+    shared.nodes.rows[Int{side} - 1].first != U32{0}
+}
+
+// Zero-alloc check whether a Fn type carries any FunctionObligations
+// (effect_bound, param_contract, variadic parameter, or return_view_provenance).
+types_fn_has_obligations: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Bool {
+    side: types_side(shared, delta, id)
+    if side == U32{0} { return false }
+    if delta.len() > 0 {
+        held: delta_node_row(shared, delta[0], side)
+        if held.first != U32{0} || held.second != U32{0} || held.fourth != U32{0} { return true }
+        if held.third == U32{0} { return false }
+        ^cell: delta_node_row(shared, delta[0], held.third).third
+        loop cell != U32{0} {
+            node: delta_node_row(shared, delta[0], cell)
+            if node.value != 0 { return true }
+            cell = node.second
+        }
+        return false
+    }
+    held: shared.nodes.rows[Int{side} - 1]
+    if held.first != U32{0} || held.second != U32{0} || held.fourth != U32{0} { return true }
+    if held.third == U32{0} { return false }
+    ^cell: shared.nodes.rows[Int{held.third} - 1].third
+    loop cell != U32{0} {
+        node: shared.nodes.rows[Int{cell} - 1]
+        if node.value != 0 { return true }
+        cell = node.second
+    }
+    false
+}
+
+// Zero-alloc check whether `id` is `.Tagged` with internal tag code `code`
+// (0=CoreCryptoNominal, 1=ExpiringSecretLoan, 2=SharedGuardRead, 3=SharedGuardEdit,
+// 4=TerminalFactSet, 5=CppCallbackABI, 6=AllocatorView).
+types_tag_is_internal: fn(shared: Interner, delta: [InternerDelta], id: TypeID, code: Int) -> Bool {
+    if id.id == U32{0} { return false }
+    row: Int{id.id}
+    if delta.len() > 0 {
+        base: delta[0].base.types
+        kind_code: if row < base { shared.types.kind[row] } else { delta[0].types.kind[row - base] }
+        if kind_code != U8{20} { return false }
+        side: if row < base { shared.types.side[row] } else { delta[0].types.side[row - base] }
+        if side == U32{0} { return false }
+        node: delta_node_row(shared, delta[0], side)
+        return node.form == U8{8} && node.value == code
+    }
+    if shared.types.kind[row] != U8{20} { return false }
+    side: shared.types.side[row]
+    if side == U32{0} { return false }
+    node: shared.nodes.rows[Int{side} - 1]
+    node.form == U8{8} && node.value == code
+}
+
+// Zero-alloc check whether `id` is the parser's inferred-failure sentinel `Named{"!"}`.
+types_is_failure_inferred_mark: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> Bool {
+    if id.id == U32{0} { return false }
+    row: Int{id.id}
+    if delta.len() > 0 {
+        base: delta[0].base.types
+        kind_code: if row < base { shared.types.kind[row] } else { delta[0].types.kind[row - base] }
+        if kind_code != U8{12} { return false }
+        a_row: Int{if row < base { shared.types.a[row] } else { delta[0].types.a[row - base] }}
+        if a_row >= delta[0].base.names {
+            return delta[0].names.texts[a_row - delta[0].base.names + 1] == "!"
+        }
+        return shared.names.texts[a_row] == "!"
+    }
+    if shared.types.kind[row] != U8{12} { return false }
+    shared.names.texts[Int{shared.types.a[row]}] == "!"
+}
+
+// O(1) declaration identity comparison across shared + optional delta.
+#Inline(Always) types_id_identity_equal: fn(shared: Interner, delta: [InternerDelta], left: TypeID, right: TypeID) -> Bool {
+    if left.id == right.id { return true }
+    if delta.len() > 0 { return delta_type_id_identity_equal(shared, delta[0], left, right) }
+    type_id_identity_equal(shared, left, right)
 }
 
 #Inline(Always) delta_type_a: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> U32 {
@@ -1906,31 +2281,34 @@ types_child_count: fn(shared: Interner, delta: [InternerDelta], id: TypeID) -> I
     delta.types.side[row - delta.base.types]
 }
 
-delta_type_child_count: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Int {
+#Inline(Always) delta_type_child_count: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Int {
     row: type_row(id)
     if row < delta.base.types { return shared.types.count[row] }
     delta.types.count[row - delta.base.types]
 }
 
-delta_type_child: fn(shared: Interner, delta: InternerDelta, id: TypeID, index: Int) -> U32 {
+#Inline(Always) delta_type_child: fn(shared: Interner, delta: InternerDelta, id: TypeID, index: Int) -> U32 {
     row: type_row(id)
     if row < delta.base.types { return shared.types.children[shared.types.first[row] + index] }
     own: row - delta.base.types
     delta.types.children[delta.types.first[own] + index]
 }
 
-delta_type_intern_scalar: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, a: U32, b: U32, side: U32) -> TypeID {
-    kind_code: type_kind_code(kind)
-    hash: type_row_hash_scalar_code(kind_code, a, b, side)
+delta_type_intern_scalar_code_hashed: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, kind_code: U8, hash: Int, a: U32, b: U32, side: U32) -> TypeID {
     b_row: Int{b}
     if delta_a_in_shared(kind, a, delta.base) && (b_row < delta.base.types || !type_b_is_type(kind)) && (side == U32{0} || delta_side_in_shared(kind, side, delta.base)) {
         shared_slot: type_slot_scalar_code(shared.types, hash, kind_code, a, b, side)
         shared_entry: shared.types.slots[shared_slot]
         if shared_entry != 0 { return TypeID{id: U32{(shared_entry & 0xffffffff) - 1}} }
     }
-    slot: type_slot_scalar_code(delta.types, hash, kind_code, a, b, side)
-    entry: delta.types.slots[slot]
-    if entry != 0 { return TypeID{id: U32{delta.base.types + (entry & 0xffffffff) - 1}} }
+    slot: if delta.types.kind.len() > 0 {
+        found_slot: type_slot_scalar_code(delta.types, hash, kind_code, a, b, side)
+        entry: delta.types.slots[found_slot]
+        if entry != 0 { return TypeID{id: U32{delta.base.types + (entry & 0xffffffff) - 1}} }
+        found_slot
+    } else {
+        hash & (delta.types.slots.len() - 1)
+    }
     own_row: delta.types.kind.len()
     full_id: U32{delta.base.types + own_row}
     delta.types.kind.push(kind_code)
@@ -1948,55 +2326,74 @@ delta_type_intern_scalar: fn(shared: Interner, delta: ^InternerDelta, kind: Type
     TypeID{id: full_id}
 }
 
-delta_type_intern: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]{[TypeID]{}}) -> TypeID {
-    count: children.len() + ids.len()
-    if count == 0 { return delta_type_intern_scalar(shared, ^delta, kind, a, b, side) }
-    hash: type_row_hash(kind, a, b, side, children, ids)
+delta_type_intern_scalar: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, a: U32, b: U32, side: U32) -> TypeID {
+    kind_code: type_kind_code(kind)
+    hash: type_row_hash_scalar_code(kind_code, a, b, side)
+    delta_type_intern_scalar_code_hashed(shared, ^delta, kind, kind_code, hash, a, b, side)
+}
+
+delta_type_intern_code_hashed: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, kind_code: U8, hash: Int, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]) -> TypeID {
+    children_len: children.len()
+    ids_len: ids.len()
+    count: children_len + ids_len
     b_row: Int{b}
     ^in_shared: delta_a_in_shared(kind, a, delta.base) && (!type_b_is_type(kind) || b_row < delta.base.types) && delta_side_in_shared(kind, side, delta.base)
     if in_shared {
-        loop (index, child) in children {
+        loop index in 0..<children_len {
             limit: if type_child_is_type(kind, index) { delta.base.types } else { delta.base.names }
-            child_row: Int{child}
-            if child_row >= limit {
+            if Int{children[index]} >= limit {
                 in_shared = false
                 break
             }
         }
     }
     if in_shared {
-        loop id in ids {
-            if type_row(id) >= delta.base.types {
+        loop index in 0..<ids_len {
+            if type_row(ids[index]) >= delta.base.types {
                 in_shared = false
                 break
             }
         }
     }
     if in_shared {
-        shared_slot: type_slot(shared.types, hash, kind, a, b, side, children, ids)
+        shared_slot: type_slot_code(shared.types, hash, kind_code, a, b, side, children, ids)
         shared_entry: shared.types.slots[shared_slot]
         if shared_entry != 0 { return TypeID{id: U32{(shared_entry & 0xffffffff) - 1}} }
     }
-    slot: type_slot(delta.types, hash, kind, a, b, side, children, ids)
-    entry: delta.types.slots[slot]
-    if entry != 0 { return TypeID{id: U32{delta.base.types + (entry & 0xffffffff) - 1}} }
+    slot: if delta.types.kind.len() > 0 {
+        found_slot: type_slot_code(delta.types, hash, kind_code, a, b, side, children, ids)
+        entry: delta.types.slots[found_slot]
+        if entry != 0 { return TypeID{id: U32{delta.base.types + (entry & 0xffffffff) - 1}} }
+        found_slot
+    } else {
+        hash & (delta.types.slots.len() - 1)
+    }
     own_row: delta.types.kind.len()
     full_id: U32{delta.base.types + own_row}
-    delta.types.kind.push(type_kind_code(kind))
+    delta.types.kind.push(kind_code)
     delta.types.a.push(a)
     delta.types.b.push(b)
     delta.types.side.push(side)
     delta.types.canonical.push(full_id)
     delta.types.first.push(delta.types.children.len())
     delta.types.count.push(count)
-    loop child in children { delta.types.children.push(child) }
-    loop id in ids { delta.types.children.push(id.id) }
+    if count > 0 { delta.types.children.try_reserve(count) !! () }
+    loop index in 0..<children_len { delta.types.children.push(children[index]) }
+    loop index in 0..<ids_len { delta.types.children.push(ids[index].id) }
     delta.types.hashes.push(hash)
     delta.types.slots[slot] = ((hash & 0x3fffffff) << 32) | (own_row + 1)
     if (own_row + 1) * 2 > delta.types.slots.len() { type_columns_grow_from(^delta.types, 0) }
     canon: delta_compute_canonical(shared, ^delta, own_row, full_id, kind, a, b, side)
     delta.types.canonical[own_row] = canon
     TypeID{id: full_id}
+}
+
+delta_type_intern: fn(shared: Interner, delta: ^InternerDelta, kind: TypeKind, a: U32, b: U32, side: U32, children: [U32], ids: [TypeID]{[TypeID]{}}) -> TypeID {
+    count: children.len() + ids.len()
+    if count == 0 { return delta_type_intern_scalar(shared, ^delta, kind, a, b, side) }
+    kind_code: type_kind_code(kind)
+    hash: type_row_hash_code(kind_code, a, b, side, children, ids)
+    delta_type_intern_code_hashed(shared, ^delta, kind, kind_code, hash, a, b, side, children, ids)
 }
 
 delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) -> TypeID {
@@ -2034,7 +2431,7 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             ^children: [U32]{}
             if params.len() > 0 { children.try_reserve(params.len()) !! () }
-            loop param in params { children.push(delta_type_intern_syntax(shared, ^delta, param).id) }
+            loop i in 0..<params.len() { children.push(delta_type_intern_syntax(shared, ^delta, params[i]).id) }
             result: if ret == .Val(value) { delta_type_intern_syntax(shared, ^delta, value).id } else { none }
             side: delta_node_fn(shared, ^delta, effect_bound, param_contract, call_metadata, return_view_provenance)
             delta_type_intern(shared, ^delta, TypeKind.Fn, result, none, side, children)
@@ -2042,28 +2439,29 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         .Never -> TYPE_ID_NEVER
         .Named(name) -> {
             if name == "Unit" { return TYPE_ID_UNIT }
+            if name == "Pointer" { return TYPE_ID_POINTER }
             name_id: delta_name_intern(shared, ^delta, name)
             delta_type_intern_scalar(shared, ^delta, TypeKind.Named, name_id.id, none, none)
         }
         .Apply(name, args) -> {
             ^children: [U32]{}
             if args.len() > 0 { children.try_reserve(args.len()) !! () }
-            loop arg in args { children.push(delta_type_intern_syntax(shared, ^delta, arg).id) }
+            loop i in 0..<args.len() { children.push(delta_type_intern_syntax(shared, ^delta, args[i]).id) }
             name_id: delta_name_intern(shared, ^delta, name)
             delta_type_intern(shared, ^delta, TypeKind.Apply, name_id.id, none, none, children)
         }
         .TraitObject(bounds) -> {
             ^children: [U32]{}
             if bounds.len() > 0 { children.try_reserve(bounds.len()) !! () }
-            loop bound in bounds { children.push(delta_name_intern(shared, ^delta, bound).id) }
+            loop i in 0..<bounds.len() { children.push(delta_name_intern(shared, ^delta, bounds[i]).id) }
             delta_type_intern(shared, ^delta, TypeKind.TraitObject, none, none, none, children)
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
             if fields.len() > 0 { children.try_reserve(fields.len() * 2) !! () }
-            loop field in fields {
-                children.push(delta_name_intern(shared, ^delta, field.name).id)
-                children.push(delta_type_intern_syntax(shared, ^delta, field.ty).id)
+            loop i in 0..<fields.len() {
+                children.push(delta_name_intern(shared, ^delta, fields[i].name).id)
+                children.push(delta_type_intern_syntax(shared, ^delta, fields[i].ty).id)
             }
             delta_type_intern(shared, ^delta, TypeKind.Tuple, none, none, none, children)
         }
@@ -2107,8 +2505,9 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
         }
         .Union(members) -> {
             ^children: [U32]{}
-            loop member in members {
-                children.push(delta_type_intern_syntax(shared, ^delta, member).id)
+            if members.len() > 0 { children.try_reserve(members.len()) !! () }
+            loop i in 0..<members.len() {
+                children.push(delta_type_intern_syntax(shared, ^delta, members[i]).id)
             }
             delta_type_intern(shared, ^delta, TypeKind.Union, none, none, none, children)
         }
@@ -2130,65 +2529,82 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
 }
 
 delta_type_syntax: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Type {
-    if type_row(id) < delta.base.types { return type_syntax(shared, id) }
-    side: Int{delta_type_side(shared, delta, id)}
-    if delta_type_kind(shared, delta, id) == {
+    row: type_row(id)
+    if row < delta.base.types { return type_syntax(shared, id) }
+    local: row - delta.base.types
+    side: Int{delta.types.side[local]}
+    if type_kind_of_code(delta.types.kind[local]) == {
         .Int -> Type.Int
         .Float -> Type.Float
         .Bool -> Type.Bool
         .String -> Type.String
         .Char -> Type.Char
         .Float32 -> Type.Float32
-        .List -> Type.List{element: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
+        .List -> Type.List{element: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]})}
         .Map -> {
             key_span: if {
                 side == 0 -> Span?{None}
                 side <= delta.base.key_spans -> Val(shared.key_spans.rows[side - 1])
                 else -> Val(delta.key_spans.rows[side - delta.base.key_spans - 1])
             }
-            Type.Map{key: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), key_span: key_span, value: delta_type_syntax(shared, delta, TypeID{id: delta_type_b(shared, delta, id)})}
+            Type.Map{key: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]}), key_span: key_span, value: delta_type_syntax(shared, delta, TypeID{id: delta.types.b[local]})}
         }
-        .Shared -> Type.Shared{inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
-        .Option -> Type.Option{inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
-        .Result -> Type.Result{ok: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), err: delta_type_syntax(shared, delta, TypeID{id: delta_type_b(shared, delta, id)})}
+        .Shared -> Type.Shared{inner: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]})}
+        .Option -> Type.Option{inner: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]})}
+        .Result -> Type.Result{ok: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]}), err: delta_type_syntax(shared, delta, TypeID{id: delta.types.b[local]})}
         .Fn -> {
-            params: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
-            result: TypeID{id: delta_type_a(shared, delta, id)}
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            params: [loop index in 0..<count { delta_type_syntax(shared, delta, TypeID{id: delta.types.children[first + index]}) }]
+            result: TypeID{id: delta.types.a[local]}
             ret: if type_is_none(result) { Type?{None} } else { Val(delta_type_syntax(shared, delta, result)) }
-            metadata: delta_fn_metadata_of(shared, delta, U32{side})
-            Type.Fn{params: params, ret: ret, effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
+            if side == 0 {
+                return Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+            }
+            ^metadata: delta_fn_metadata_of(shared, delta, U32{side})
+            Type.Fn{params: params, ret: ret, effect_bound: replace(^metadata.effect_bound, None), param_contract: replace(^metadata.param_contract, None), call_metadata: replace(^metadata.call_metadata, None), return_view_provenance: replace(^metadata.return_view_provenance, None)}
         }
         .Never -> Type.Never
-        .Named -> Type.Named{name: delta_name_text(shared, delta, names_mod.Name{id: delta_type_a(shared, delta, id)})}
+        .Named -> Type.Named{name: delta_name_text(shared, delta, names_mod.Name{id: delta.types.a[local]})}
         .Apply -> {
-            args: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
-            Type.Apply{name: delta_name_text(shared, delta, names_mod.Name{id: delta_type_a(shared, delta, id)}), args: args}
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            args: [loop index in 0..<count { delta_type_syntax(shared, delta, TypeID{id: delta.types.children[first + index]}) }]
+            Type.Apply{name: delta_name_text(shared, delta, names_mod.Name{id: delta.types.a[local]}), args: args}
         }
         .TraitObject -> {
-            bounds: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_name_text(shared, delta, names_mod.Name{id: delta_type_child(shared, delta, id, index)}) }]
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            bounds: [loop index in 0..<count { delta_name_text(shared, delta, names_mod.Name{id: delta.types.children[first + index]}) }]
             Type.TraitObject{bounds: bounds}
         }
         .Tuple -> {
+            first: delta.types.first[local]
+            count: delta.types.count[local]
             ^fields: [TypeTupleField]{}
-            loop index in 0..<delta_type_child_count(shared, delta, id) {
-                if index % 2 == 1 { skip }
-                fields.push(TypeTupleField{name: delta_name_text(shared, delta, names_mod.Name{id: delta_type_child(shared, delta, id, index)}), ty: delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index + 1)})})
+            if count > 0 { fields.try_reserve(count >> 1) !! () }
+            ^index: 0
+            loop index + 1 < count {
+                fields.push(TypeTupleField{name: delta_name_text(shared, delta, names_mod.Name{id: delta.types.children[first + index]}), ty: delta_type_syntax(shared, delta, TypeID{id: delta.types.children[first + index + 1]})})
+                index += 2
             }
             Type.Tuple{fields: fields}
         }
-        .FixedList -> Type.FixedList{elem: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), len: delta_measure_of(shared, delta, U32{side})}
-        .IntN -> Type.IntN{signed: delta_type_a(shared, delta, id) != U32{0}, bits: Int{delta_type_b(shared, delta, id)}}
+        .FixedList -> Type.FixedList{elem: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]}), len: delta_measure_of(shared, delta, U32{side})}
+        .IntN -> Type.IntN{signed: delta.types.a[local] != U32{0}, bits: Int{delta.types.b[local]}}
         .InlineRange -> {
             bounds: if side <= delta.base.ranges { shared.ranges.rows[side - 1] } else { delta.ranges.rows[side - delta.base.ranges - 1] }
-            Type.InlineRange{base: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), lo: bounds.lo, hi: bounds.hi}
+            Type.InlineRange{base: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]}), lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> Type.Tagged{marker: delta_tag_of(shared, delta, U32{side}), inner: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)})}
+        .Tagged -> Type.Tagged{marker: delta_tag_of(shared, delta, U32{side}), inner: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]})}
         .Union -> {
-            members: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            members: [loop index in 0..<count { delta_type_syntax(shared, delta, TypeID{id: delta.types.children[first + index]}) }]
             Type.Union{members: members}
         }
-        .Case -> Type.Case{name: delta_name_text(shared, delta, names_mod.Name{id: delta_type_a(shared, delta, id)}), payload: delta_type_syntax(shared, delta, TypeID{id: delta_type_b(shared, delta, id)})}
-        .Quantity -> Type.Quantity{base: delta_type_syntax(shared, delta, TypeID{id: delta_type_a(shared, delta, id)}), dimension: delta_dimension_of(shared, delta, U32{side})}
+        .Case -> Type.Case{name: delta_name_text(shared, delta, names_mod.Name{id: delta.types.a[local]}), payload: delta_type_syntax(shared, delta, TypeID{id: delta.types.b[local]})}
+        .Quantity -> Type.Quantity{base: delta_type_syntax(shared, delta, TypeID{id: delta.types.a[local]}), dimension: delta_dimension_of(shared, delta, U32{side})}
         .Measure -> Type.Measure{measure: delta_measure_of(shared, delta, U32{side})}
     }
 }
@@ -2196,17 +2612,28 @@ delta_type_syntax: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Typ
 // Deterministically merges a worker's zero-copy InternerDelta into `into`.
 interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRemap {
     marks: delta.base
-    ^remap: InternerRemap{marks: InternerMarks{names: marks.names, types: marks.types, nodes: marks.nodes, key_spans: marks.key_spans, ranges: marks.ranges}, names: names_mod.name_table_merge(^into.names, delta.names, 1), types: [TypeID]{}}
+    merged_names: if delta.names.texts.len() > 1 { names_mod.name_table_merge(^into.names, delta.names, 1) } else { [names_mod.Name]{} }
+    ^remap: InternerRemap{marks: InternerMarks{names: marks.names, types: marks.types, nodes: marks.nodes, key_spans: marks.key_spans, ranges: marks.ranges}, names: ^^merged_names, types: [TypeID]{}}
     key_spans: type_sides_merge(^into.key_spans, ^delta.key_spans, 0)
     ranges: type_sides_merge(^into.ranges, ^delta.ranges, 0)
-    nodes: merge(^into, delta.nodes, 0, marks.nodes, remap)
-    loop row in 0..<delta.types.kind.len() {
-        kind: type_kind_of_code(delta.types.kind[row])
-        a: type_merged_a(remap, kind, delta.types.a[row])
+    nodes: if delta.nodes.rows.len() > 0 { merge(^into, delta.nodes, 0, marks.nodes, remap) } else { [U32]{} }
+    delta_type_count: delta.types.kind.len()
+    if delta_type_count == 0 { return remap }
+    remap.types.try_reserve(delta_type_count) !! ()
+    type_columns_ensure_room(^into.types, delta_type_count, delta.types.children.len(), 1)
+    ^children: [U32]{}
+    if delta.types.children.len() > 0 { children.try_reserve(16) !! () }
+    loop row in 0..<delta_type_count {
+        kind_code: delta.types.kind[row]
+        kind: type_kind_of_code(kind_code)
+        a_orig: delta.types.a[row]
+        a: type_merged_a(remap, kind, a_orig)
         b_word: delta.types.b[row]
         b: if type_b_is_type(kind) { type_merged_type(remap, b_word) } else { b_word }
         side: delta.types.side[row]
-        merged_side: if kind == {
+        merged_side: if side == U32{0} {
+            side
+        } else if kind == {
             .Map -> type_remap_side(side, marks.key_spans, key_spans)
             .InlineRange -> type_remap_side(side, marks.ranges, ranges)
             .FixedList | .Measure | .Quantity | .Tagged | .Fn -> type_remap_side(side, marks.nodes, nodes)
@@ -2214,15 +2641,22 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
         }
         count: delta.types.count[row]
         if {
-            count == 0 -> { remap.types.push(type_intern_scalar(^into, kind, a, b, merged_side)) }
+            count == 0 -> {
+                hash: if a == a_orig && b == b_word && merged_side == side { delta.types.hashes[row] } else { type_row_hash_scalar_code(kind_code, a, b, merged_side) }
+                remap.types.push(type_intern_scalar_code_hashed(^into, kind, kind_code, hash, a, b, merged_side))
+            }
             else -> {
-                ^children: [U32]{}
+                children.clear()
                 first: delta.types.first[row]
+                ^unchanged: a == a_orig && b == b_word && merged_side == side
                 loop index in 0..<count {
                     child: delta.types.children[first + index]
-                    children.push(if type_child_is_type(kind, index) { type_merged_type(remap, child) } else { type_merged_name(remap, child) })
+                    mapped: if type_child_is_type(kind, index) { type_merged_type(remap, child) } else { type_merged_name(remap, child) }
+                    if mapped != child { unchanged = false }
+                    children.push(mapped)
                 }
-                remap.types.push(type_intern(^into, kind, a, b, merged_side, children))
+                hash: if unchanged { delta.types.hashes[row] } else { type_row_hash_code(kind_code, a, b, merged_side, children, [TypeID]{}) }
+                remap.types.push(type_intern_code_hashed(^into, kind, kind_code, hash, a, b, merged_side, children, [TypeID]{}))
             }
         }
     }

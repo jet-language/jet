@@ -28,19 +28,55 @@ use {
 // The most instructions a head (its test, If, arm and Return) may have.
 LIMIT: 8
 
-priv opt_entry_parts: fn(parts: ^[[shared3.Function]], guards: [[shared3.Function]], keys: [String], at: Int) -> [[shared3.Function]] {
+priv opt_entry_has_call: fn(caller: shared3.Function, guard_slot: [Int]) -> Bool {
+    limit: guard_slot.len()
+    loop at in 0..<caller.op.len() {
+        if caller.op[at] == .Call {
+            callee: caller.a[at]
+            if callee >= 0 && callee < limit && guard_slot[callee] >= 0 { return true }
+        }
+    }
+    false
+}
+
+priv opt_entry_find_range: fn(functions: [shared3.Function], guard_slot: [Int], start: Int, end: Int) -> [Int] {
+    ^found: [Int]{}
+    loop id in start..<end {
+        if opt_entry_has_call(functions[id], guard_slot) { found.push(id) }
+    }
+    found
+}
+
+priv opt_entry_find_ranges: fn(functions: [shared3.Function], guard_slot: [Int], bounds: [Int], at: Int) -> [[Int]] {
+    ^done: [[Int]]{}
+    last: bounds.len() - 2
+    if at > last { return done }
+    if at == last {
+        done.push(opt_entry_find_range(functions, guard_slot, bounds[at], bounds[at + 1]))
+        return done
+    }
+    ir_opt_entry_find_group: #Task(.Group) {
+        head: #Task opt_entry_find_range(functions, guard_slot, bounds[at], bounds[at + 1])
+        rest: opt_entry_find_ranges(functions, guard_slot, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv opt_entry_parts: fn(parts: ^[[shared3.Function]], guard_slot: [Int], guards: [shared3.Function], keys: [String], at: Int) -> [[shared3.Function]] {
     ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(opt_entry_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), guards, keys))
+        done.push(opt_entry_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), guard_slot, guards, keys))
         return done
     }
     head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     ir_opt_entry_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            opt_entry_part(^^head_rows, guards, keys)
+            opt_entry_part(^^head_rows, guard_slot, guards, keys)
         }
-        rest: opt_entry_parts(^parts, guards, keys, at + 1)
+        rest: opt_entry_parts(^parts, guard_slot, guards, keys, at + 1)
         done.try_reserve(parts.len() - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -48,10 +84,10 @@ priv opt_entry_parts: fn(parts: ^[[shared3.Function]], guards: [[shared3.Functio
     done
 }
 
-priv opt_entry_part: fn(functions: ^^[shared3.Function], guards: [[shared3.Function]], keys: [String]) -> [shared3.Function] {
+priv opt_entry_part: fn(functions: ^^[shared3.Function], guard_slot: [Int], guards: [shared3.Function], keys: [String]) -> [shared3.Function] {
     ^out: ^^functions
     loop id in 0..<out.len() {
-        built: build2(out[id], guards, keys) ?? skip
+        built: build2(out[id], guard_slot, guards, keys) ?? skip
         out[id] = ^^built
     }
     out
@@ -98,24 +134,15 @@ reads2: fn(m: shared3.Module, g: shared3.Function, known: [Bool], at: Int) -> Bo
     known2(known, g.b[at]) && scalar2(m, g, g.b[at])
 }
 
-// `caller` with its calls of guarded functions (`guards[g]`: g's head, or
-// no row) guarded; None when it has none.
-build2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String]) -> shared3.Function? {
-    ^has_guarded_call: false
-    loop at in 0..<caller.op.len() {
-        if caller.op[at] == .Call {
-            callee: caller.a[at]
-            if callee >= 0 && callee < guards.len() && guards[callee].len() > 0 {
-                has_guarded_call = true
-                break
-            }
-        }
-    }
-    if !has_guarded_call { return None }
+// `caller` with its calls of guarded functions (`guard_slot[g] >= 0`: index
+// into `guards`) guarded; None when it has none.
+build2: fn(caller: shared3.Function, guard_slot: [Int], guards: [shared3.Function], keys: [String]) -> shared3.Function? {
+    if !opt_entry_has_call(caller, guard_slot) { return None }
     ^lasts: [Int]{}
+    lasts.try_reserve(caller.op.len()) !! ()
     ^any: false
     loop at in 0..<caller.op.len() {
-        last: site2(caller, guards, keys, at)
+        last: if caller.op[at] == .Call { site2(caller, guard_slot, guards, keys, at) } else { -1 }
         lasts.push(last)
         if last >= 0 { any = true }
     }
@@ -128,19 +155,28 @@ build2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String
     out.frame_bound = caller.frame_bound
     out.max_depth = caller.max_depth
     out.stack_check = caller.stack_check
+    out.param_count = caller.param_count
+    out.result = caller.result
     out.inline_sites = caller.inline_sites.copy()
     // The rows are shared, not copied: no pass writes them.
     out.call_sites = caller.call_sites.copy()
-    loop slot in 0..<caller.slot_type.len() {
-        ^_: shared3.slot2(^out, caller.slot_type[slot], caller.slot_kind[slot], caller.slot_name[slot], caller.slot_line[slot])
-        out.slot_site[slot] = caller.slot_site[slot]
-        out.slot_formal[slot] = caller.slot_formal[slot]
-    }
+    out.slot_type = caller.slot_type.copy()
+    out.slot_kind = caller.slot_kind.copy()
+    out.slot_name = caller.slot_name.copy()
+    out.slot_line = caller.slot_line.copy()
+    out.slot_site = caller.slot_site.copy()
+    out.slot_formal = caller.slot_formal.copy()
     out.slot_fixed = caller.slot_fixed.copy()
-    out.result = caller.result
-    loop value in caller.args { out.args.push(value) }
-    loop value in caller.binds { out.binds.push(value) }
-    loop value in caller.scattered { out.scattered.push(value) }
+    out.args = caller.args.copy()
+    out.binds = caller.binds.copy()
+    out.scattered = caller.scattered.copy()
+    reserve: caller.op.len()
+    out.op.try_reserve(reserve) !! ()
+    out.dst.try_reserve(reserve) !! ()
+    out.a.try_reserve(reserve) !! ()
+    out.b.try_reserve(reserve) !! ()
+    out.c.try_reserve(reserve) !! ()
+    out.code_line.try_reserve(reserve) !! ()
     ^at: 0
     loop at < caller.op.len() {
         last: lasts[at]
@@ -149,7 +185,7 @@ build2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String
             at += 1
             skip
         }
-        splice2(^out, caller, guards[caller.a[at]][0], at, last)
+        splice2(^out, caller, guards[guard_slot[caller.a[at]]], at, last)
         at = last + 1
     }
     shared3.compact(^out)
@@ -162,18 +198,24 @@ build2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String
 // call whose result the function returns stays as it is: it is a tail call
 // (TailCalls.jet), a jump that a guard around it would turn back into a
 // call growing the stack.
-site2: fn(caller: shared3.Function, guards: [[shared3.Function]], keys: [String], at: Int) -> Int {
+site2: fn(caller: shared3.Function, guard_slot: [Int], guards: [shared3.Function], keys: [String], at: Int) -> Int {
     if caller.op[at] != .Call { return -1 }
     callee: caller.a[at]
-    if callee < 0 || callee >= guards.len() || guards[callee].len() == 0 { return -1 }
-    params: guards[callee][0].param_count
+    if callee < 0 || callee >= guard_slot.len() { return -1 }
+    g_idx: guard_slot[callee]
+    if g_idx < 0 { return -1 }
+    site2_guard(caller, guards[g_idx], keys, at)
+}
+
+priv site2_guard: fn(caller: shared3.Function, g: shared3.Function, keys: [String], at: Int) -> Int {
+    params: g.param_count
     if caller.c[at] != params { return -1 }
     dst: caller.dst[at]
-    returned: guards[callee][0].a[guards[callee][0].op.len() - 2]
+    returned: g.a[g.op.len() - 2]
     if (dst >= 0) != (returned >= 0) { return -1 }
-    if dst >= 0 && caller.slot_type[dst] != guards[callee][0].result { return -1 }
+    if dst >= 0 && caller.slot_type[dst] != g.result { return -1 }
     loop slot in 0..<params {
-        if caller.slot_type[caller.args[caller.b[at] + slot]] != guards[callee][0].slot_type[slot] {
+        if caller.slot_type[caller.args[caller.b[at] + slot]] != g.slot_type[slot] {
             return -1
         }
     }
@@ -380,31 +422,37 @@ splice2: fn(f: ^shared3.Function, caller: shared3.Function, guard: shared3.Funct
 
 shared3: module {
 opt_entry: fn(m: Module, functions: ^[Function], recursive: [Bool], keys: [String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    count: functions.len()
+    if count == 0 { return }
     clone: interned_name(m, "jet_rt_int_clone") ?? -2
-    ^guards: [[Function]]{}
-    ^any: false
+    ^guard_slot: [Int]{}
+    guard_slot.try_reserve(count) !! ()
+    ^guards: [Function]{}
+    loop id in 0..<count {
+        if recursive[id] {
+            if guard2(m, functions[id], clone) == .Val(guard) {
+                guard_slot.push(guards.len())
+                guards.push(guard)
+                skip
+            }
+        }
+        guard_slot.push(-1)
+    }
+    if guards.is_empty() {
+        return
+    }
     ^weights: [Int]{}
+    weights.try_reserve(count) !! ()
     ^total: 0
-    loop id in 0..<functions.len() {
+    loop id in 0..<count {
         weight: 1 + functions[id].op.len()
         weights.push(weight)
         total += weight
-        ^row: [Function]{}
-        if recursive[id] {
-            if guard2(m, functions[id], clone) == .Val(guard) {
-                row.push(guard)
-                any = true
-            }
-        }
-        guards.push(row)
     }
-    if !any {
-        return
-    }
-    workers: threads_mod.compiler_threads_admit(threads, functions.len(), total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
-        loop id in 0..<functions.len() {
-            out: build2(functions[id], guards, keys) ?? {
+        loop id in 0..<count {
+            out: build2(functions[id], guard_slot, guards, keys) ?? {
                 skip
             }
             functions[id] = ^^out
@@ -412,22 +460,58 @@ opt_entry: fn(m: Module, functions: ^[Function], recursive: [Bool], keys: [Strin
         return
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    ^parts: [[Function]]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^bodies: [Function]{}
-        loop functions.len() > bounds[part] {
-            body: functions.pop() ?? break
-            bodies.push(body)
-        }
-        bodies.reverse()
-        parts.push(^^bodies)
-        part -= 1
+    found_parts: opt_entry_find_ranges(functions, guard_slot, bounds, 0)
+    ^dirty: [Int]{}
+    loop part in found_parts {
+        loop id in part { dirty.push(id) }
     }
-    parts.reverse()
-    ^done: opt_entry_parts(^parts, guards, keys, 0)
+    if dirty.is_empty() { return }
+    if dirty.len() < 32 {
+        loop id in dirty {
+            out: build2(functions[id], guard_slot, guards, keys) ?? skip
+            functions[id] = ^^out
+        }
+        return
+    }
+    ^dirty_weights: [Int]{}
+    dirty_weights.try_reserve(dirty.len()) !! ()
+    ^dirty_total: 0
+    loop id in dirty {
+        w: weights[id]
+        dirty_weights.push(w)
+        dirty_total += w
+    }
+    dworkers: threads_mod.compiler_threads_admit(threads, dirty.len(), dirty_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if dworkers <= 1 {
+        loop id in dirty {
+            out: build2(functions[id], guard_slot, guards, keys) ?? skip
+            functions[id] = ^^out
+        }
+        return
+    }
+    dbounds: threads_mod.compiler_threads_partition(dirty_weights, dworkers)
+    ^parts: [[Function]]{}
+    parts.try_reserve(dworkers) !! ()
+    loop part in 0..<dworkers {
+        start: dbounds[part]
+        end: dbounds[part + 1]
+        ^bodies: [Function]{}
+        bodies.try_reserve(end - start) !! ()
+        loop pos in start..<end {
+            id: dirty[pos]
+            bodies.push(replace(^functions[id], function_named(names.name_empty(), names.name_empty(), names.name_empty(), names.name_empty(), 0)))
+        }
+        parts.push(^^bodies)
+    }
+    ^done: opt_entry_parts(^parts, guard_slot, guards, keys, 0)
     loop at in 0..<done.len() {
-        functions.extend(foundation.compiler_take_rows<Function>(^done[at]))
+        ^part_funcs: foundation.compiler_take_rows<Function>(^done[at])
+        ^put_pos: dbounds[at + 1]
+        loop part_funcs.len() > 0 {
+            f: part_funcs.pop() ?? break
+            put_pos -= 1
+            functions[dirty[put_pos]] = ^^f
+        }
     }
 }
 

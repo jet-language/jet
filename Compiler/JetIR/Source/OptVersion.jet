@@ -353,30 +353,45 @@ version_entry: fn(m: shared3.Module, f: ^shared3.Function, bool_row: Int, bounds
     if bool_row < 0 || count == 0 || count > shared3.VERSION_BODY { return 0 }
     if f.op[count - 1] != .Return && f.op[count - 1] != .Unreachable { return 0 }
     id: shared3.named_function(m, f.key) ?? -1
+    has_bounds: id >= 0 && id < bounds.start.len()
+    pbase: if has_bounds { bounds.start[id] + 1 } else { 0 }
     ^params: [Int]{}
-    ^reads: [Int]{}
     loop k in 0..<count {
         if !version_gain(m, f, k) { skip }
-        shared3.x64_reads_into(f, k, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= f.param_count || m.types[f.slot_type[slot]].kind != .Int || params.contains(slot) || params.len() >= VERSION_GUARDS {
-                skip
-            }
+        // Every version_gain opcode is binary (X64_READS_AB): reads f.a[k] then f.b[k].
+        sa: f.a[k]
+        if sa >= 0 && sa < f.param_count && m.types[f.slot_type[sa]].kind == .Int && !params.contains(sa) && params.len() < VERSION_GUARDS {
             // The entry guard tests 61 bits. A 63-bit proof alone does
             // not imply it, even though it excludes heap integers.
-            if id >= 0 && id < bounds.start.len() && call_ranges.range_within(bounds.values[bounds.start[id] + 1 + slot], VERSION_GUARD_BITS) { skip }
-            params.push(slot)
+            if !(has_bounds && call_ranges.range_within(bounds.values[pbase + sa], VERSION_GUARD_BITS)) {
+                params.push(sa)
+            }
         }
+        sb: f.b[k]
+        if sb >= 0 && sb < f.param_count && m.types[f.slot_type[sb]].kind == .Int && !params.contains(sb) && params.len() < VERSION_GUARDS {
+            if !(has_bounds && call_ranges.range_within(bounds.values[pbase + sb], VERSION_GUARD_BITS)) {
+                params.push(sb)
+            }
+        }
+        if params.len() >= VERSION_GUARDS { break }
     }
     if params.len() == 0 { return 0 }
     line: f.code_line[0]
     // Both copies run from the entry to a return, so the first has every
     // slot but the parameters its own.
-    ^names: [Int]{}
-    loop _ in 0..<f.param_count { names.push(-1) }
     total: f.slot_type.len()
+    ^names: [Int]{}
+    names.try_reserve(total) !! ()
+    loop _ in 0..<f.param_count { names.push(-1) }
     loop slot in f.param_count..<total { names.push(shared3.version_slot(^f, slot)) }
+    cap: count * 2 + params.len() * 2 + 2
     ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    code.op.try_reserve(cap) !! ()
+    code.dst.try_reserve(cap) !! ()
+    code.a.try_reserve(cap) !! ()
+    code.b.try_reserve(cap) !! ()
+    code.c.try_reserve(cap) !! ()
+    code.line.try_reserve(cap) !! ()
     shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
     loop slot in params { version_guard(^f, ^code, slot, VERSION_GUARD_BITS, 0, bool_row, line) }
     shared3.version_copy(^f, ^code, 0, count - 1, 1, names, 0)
@@ -397,6 +412,14 @@ version_guard: fn(f: ^shared3.Function, code: ^shared3.OptCode, slot: Int, bits:
     big: shared3.slot2(^f, bool_row, .Temp, -1, line)
     shared3.opt_code_put(^code, .IntBig, big, slot, bits, -1, line)
     shared3.opt_code_put(^code, .BrIf, -1, big, depth, -1, line)
+}
+
+// A Bool type row: one of `f`'s slots', else `fallback` (-2 scans `m.types`).
+version_bool_row_fast: fn(m: shared3.Module, f: shared3.Function, fallback: Int) -> Int {
+    loop row in f.slot_type {
+        if m.types[row].kind == .Bool { return row }
+    }
+    fallback
 }
 
 // A Bool type row: one of `f`'s slots', else the module's first; -1 when
@@ -920,8 +943,10 @@ version_delta_bound: fn(m: shared3.Module, f: shared3.Function, facts: shared3.F
 // their first naming there and reaches every read (ir_opt_reaching_def):
 // values that live within one pass of the region (-1: kept).
 version_locals: fn(f: ^shared3.Function, facts: shared3.Facts, first: [Int], latest: [Int], start: Int, last: Int) -> [Int] {
+    n: first.len()
     ^own: [Bool]{}
-    loop slot in 0..<first.len() {
+    own.try_reserve(n) !! ()
+    loop slot in 0..<n {
         own.push(slot >= f.param_count && first[slot] >= start && latest[slot] <= last && facts.defs[slot] == 1 && facts.def_at[slot] == first[slot])
     }
     ^reads: [Int]{}
@@ -934,7 +959,8 @@ version_locals: fn(f: ^shared3.Function, facts: shared3.Facts, first: [Int], lat
         }
     }
     ^names: [Int]{}
-    loop slot in 0..<own.len() { names.push(if own[slot] { shared3.version_slot(^f, slot) } else { -1 }) }
+    names.try_reserve(n) !! ()
+    loop slot in 0..<n { names.push(if own[slot] { shared3.version_slot(^f, slot) } else { -1 }) }
     names
 }
 
@@ -1547,8 +1573,10 @@ loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
 
 // Per slot the first instruction naming it.
 version_first: fn(f: Function) -> [Int] {
+    slots: f.slot_type.len()
     ^first: [Int]{}
-    loop _ in 0..<f.slot_type.len() { first.push(f.op.len()) }
+    first.try_reserve(slots) !! ()
+    loop _ in 0..<slots { first.push(f.op.len()) }
     ^reads: [Int]{}
     loop k in 0..<f.op.len() {
         x64_reads_into(f, k, ^reads)
@@ -1563,8 +1591,10 @@ version_first: fn(f: Function) -> [Int] {
 
 // Per slot the last instruction naming it.
 version_latest: fn(f: Function) -> [Int] {
+    slots: f.slot_type.len()
     ^latest: [Int]{}
-    loop _ in 0..<f.slot_type.len() { latest.push(-1) }
+    latest.try_reserve(slots) !! ()
+    loop _ in 0..<slots { latest.push(-1) }
     ^reads: [Int]{}
     loop k in 0..<f.op.len() {
         x64_reads_into(f, k, ^reads)
@@ -1777,14 +1807,62 @@ function5: fn(m: Module, f: ^Function, facts: Facts, body: Int, options: Options
     true
 }
 
+// Fast read-only exact pre-filter matching `entry2` + `version_entry`:
+// returns true iff `entry2(m, f, bounds, module_bool_row)` will copy `f`.
+version_entry_candidate: fn(m: Module, f: Function, bounds: call_ranges.CallBounds, module_bool_row: Int, known_no_loops: Bool) -> Bool {
+    if module_bool_row < 0 || f.cold || f.asm || f.retained_walk || f.param_count == 0 { return false }
+    op_n: f.op.len()
+    if op_n == 0 { return false }
+    ^has_int_param: false
+    loop slot in 0..<f.param_count {
+        if m.types[f.slot_type[slot]].kind == .Int {
+            has_int_param = true
+            break
+        }
+    }
+    if !has_int_param { return false }
+    id: named_function(m, f.key) ?? -1
+    has_bounds: id >= 0 && id < bounds.start.len()
+    pbase: if has_bounds { bounds.start[id] + 1 } else { 0 }
+    ^non_nop: 0
+    ^last_non_nop: Op2.Nop
+    ^has_guardable: false
+    loop k in 0..<op_n {
+        op: f.op[k]
+        if op == .Nop { skip }
+        if !known_no_loops && op == .Loop { return false }
+        non_nop += 1
+        if non_nop > VERSION_BODY { return false }
+        last_non_nop = op.copy()
+        if !has_guardable && version_gain(m, f, k) {
+            sa: f.a[k]
+            if sa >= 0 && sa < f.param_count && m.types[f.slot_type[sa]].kind == .Int {
+                if !(has_bounds && call_ranges.range_within(bounds.values[pbase + sa], VERSION_GUARD_BITS)) {
+                    has_guardable = true
+                }
+            }
+            if !has_guardable {
+                sb: f.b[k]
+                if sb >= 0 && sb < f.param_count && m.types[f.slot_type[sb]].kind == .Int {
+                    if !(has_bounds && call_ranges.range_within(bounds.values[pbase + sb], VERSION_GUARD_BITS)) {
+                        has_guardable = true
+                    }
+                }
+            }
+        }
+    }
+    if non_nop == 0 || !has_guardable { return false }
+    last_non_nop == .Return || last_non_nop == .Unreachable
+}
+
 // Versions `f` at its entry when it has no loops (the header comment's
 // third form); returns 1 when it is copied, else 0.
-entry2: fn(m: Module, f: ^Function, bounds: call_ranges.CallBounds{call_ranges.CallBounds{}}) -> Int {
+entry2: fn(m: Module, f: ^Function, bounds: call_ranges.CallBounds{call_ranges.CallBounds{}}, fallback_bool_row: Int{-2}) -> Int {
     loop op in f.op {
         if op == .Loop { return 0 }
     }
     compact(^f)
-    bool_row: version_bool_row(m, f)
+    bool_row: if fallback_bool_row >= -1 { version_bool_row_fast(m, f, fallback_bool_row) } else { version_bool_row(m, f) }
     version_entry(m, ^f, bool_row, bounds)
 }
 

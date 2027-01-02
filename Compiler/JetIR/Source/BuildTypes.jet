@@ -99,6 +99,7 @@ type_path_name: fn(p: shared3.Program, name: String) -> String {
 
 // Whether `name` names Core's `Pin` declaration.
 core_pin: fn(p: shared3.Program, name: String) -> Bool {
+    if name != "Pin" && !name.ends_with(".Pin") { return false }
     row: shared3.type_def(p, name) ?? return false
     names_mod.module_is_core(p.types[row].module_identity) && p.types[row].name == "Pin"
 }
@@ -127,6 +128,29 @@ priv tid_head: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID)
     head: foundation.type_a_name(m.interner[0], tid)
     m.interner[0].names.texts[Int{head.id}].copy()
 }
+priv tid_head_eq: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID, expected: String) -> Bool {
+    if shared3.interner_live(p.interner) {
+        name: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+        local: type_i_ds.types_name_local(m.type_delta, name)
+        if local > 0 { return m.type_delta[0].names.texts[local] == expected }
+        return p.interner.names.texts[Int{name.id}] == expected
+    }
+    if m.interner.len() == 0 { return shared3.module_tid_name(m, tid) == expected }
+    head: foundation.type_a_name(m.interner[0], tid)
+    m.interner[0].names.texts[Int{head.id}] == expected
+}
+
+priv tid_head_ends_with: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID, suffix: String) -> Bool {
+    if shared3.interner_live(p.interner) {
+        name: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+        local: type_i_ds.types_name_local(m.type_delta, name)
+        if local > 0 { return m.type_delta[0].names.texts[local].ends_with(suffix) }
+        return p.interner.names.texts[Int{name.id}].ends_with(suffix)
+    }
+    if m.interner.len() == 0 { return shared3.module_tid_name(m, tid).ends_with(suffix) }
+    head: foundation.type_a_name(m.interner[0], tid)
+    m.interner[0].names.texts[Int{head.id}].ends_with(suffix)
+}
 
 // The bytes an IntN of `bits` packs into: 1, 2, 4 or 8.
 packed_bytes: fn(bits: Int) -> Int {
@@ -136,10 +160,15 @@ packed_bytes: fn(bits: Int) -> Int {
     8
 }
 
+// Well-known TypeID (1..=16) -> m.scalar_rows slot index without constructing TypeView.
+WELL_KNOWN_SCALAR_CODES: [Int]{-1, 0, 2, 1, 5, 4, 3, 6, 8, 81, 89, 105, 137, 17, 25, 41, 73}
+
 // The type row of a checked scalar type, or None when the builder cannot lay
 // it out without IRProgram. A scalar's row is interned once and then read
 // from m.scalar_rows.
 module_scalar_code: fn(m: shared3.Module, ty: foundation.TypeID) -> Int {
+    id: Int{ty.id}
+    if id >= 1 && id <= 16 { return WELL_KNOWN_SCALAR_CODES[id] }
     if shared3.module_type_view(m, ty) == {
         .Int -> 0
         .Bool -> 1
@@ -157,11 +186,16 @@ module_scalar_code: fn(m: shared3.Module, ty: foundation.TypeID) -> Int {
 
 // Non-standard scalar `IntN(bits)` (bits not in 8/16/32/64) laid out with `p`.
 type_row_in: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID) -> Int? {
+    kind: shared3.tid_kind(m, p, ty)
+    if kind == {
+        .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .FixedList | .Union | .Case | .Measure -> return None
+        .Int | .Bool | .Float | .Float32 | .Char | .String | .Never | .Named | .Tuple | .IntN | .InlineRange | .Quantity | .Tagged -> {}
+    }
     if shared3.type_row_in_program(p, ^m, ty) == .Val(row) { return Val(row) }
-    if shared3.tid_kind(m, p, ty) == foundation.TypeKind.IntN && shared3.type_view2(m, p, ty) == .IntN(signed, bits) && bits <= 64 {
+    if kind == foundation.TypeKind.IntN && shared3.type_view2(m, p, ty) == .IntN(signed, bits) && bits <= 64 {
         code: scalar_code(m, p, ty)
         bytes: packed_bytes(bits)
-        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Word, tid, bytes, bytes, shared3.Class.Integer, signed, bits, names_mod.name_empty()))
+        interned: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Word, tid, bytes, bytes, shared3.Class.Integer, signed, bits, names_mod.name_empty()))
         if code >= 0 {
             loop m.scalar_rows.len() <= code { m.scalar_rows.push(-1) }
             m.scalar_rows[code] = interned
@@ -183,8 +217,7 @@ scalar_code: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) ->
         .String -> 5
         .Never -> 8
         .Named -> {
-            name: tid_head(m, p, ty)
-            if name == "Unit" { 6 } else if name == "()" { 7 } else { -1 }
+            if tid_head_eq(m, p, ty, "Unit") { 6 } else if tid_head_eq(m, p, ty, "()") { 7 } else { -1 }
         }
         .Tuple -> if tid_count(m, p, ty) == 0 { 9 } else { -1 }
         .IntN -> {
@@ -197,299 +230,37 @@ scalar_code: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) ->
     }
 }
 
-value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID, laying: [String]) -> Int? {
-    if !foundation.type_is_none(shared3.shared_guard_inner(m, p, ty)) {
-        // An owned runtime permit with no Clone. A spelled `SharedGuard<T>`
-        // (a parameter, result, field or payload) holds whichever permit was
-        // moved into it, so its drop asks the permit which one it is. The
-        // drop is part of the key: ir_intern_type matches rows by layout, and
-        // a plain pointer row of the same carrier would lose the drop.
-        drop: "jet_rt_native_shared_guard_drop"
-        layout: shared3.owned_layout(shared3.TypeKind2.Pointer, tid, shared3.name_of(^m, drop), names_mod.name_empty())
-        return Val(shared3.intern_type(^m, "{drop}:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}", layout))
-    }
-    kind: shared3.tid_kind(m, p, ty)
-    if kind == foundation.TypeKind.Apply {
-        name: tid_head(m, p, ty)
-        count: tid_count(m, p, ty)
-        // A `Lineage<T>`: one word whose value is its storage address, as an
-        // Atomic's (BuildLineage.jet ir_lineage_row); 0 bytes when T has one
-        // lineage.
-        if shared3.lineage_head(name) && count == 1 { return Val(shared3.lineage_row(^m, p, ty)) }
-        // `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>` as BuildLineage.jet
-        // lays them out: the ID's index as wide as T's stores need, a 32-bit
-        // lineage stamp (64-bit when pinned/conservative), and no stamp when T
-        // has one lineage.
-        if name.ends_with("Slots") && types_mod.slots_parts(shared3.tid_syntax(m, p, ty)) != None {
-            element_id: tid_child(m, p, ty, 0)
-            fact: shared3.lineage_fact(m, p, element_id)
-            pool_carrier: shared3.lineage_slots_carrier(^m, p, element_id, fact.single, fact.pinned)
-            return shared3.value_type_in(^m, p, pool_carrier, laying)
-        }
-        if shared3.lineage_entry_head(name) && count == 1 {
-            element: tid_child(m, p, ty, 0)
-            fact: shared3.lineage_fact(m, p, element)
-            entry_carrier: shared3.lineage_entry_carrier(^m, p, element, fact.single, fact.pinned)
-            return shared3.value_type_in(^m, p, entry_carrier, laying)
-        }
-        if shared3.lineage_id_head(name) && count == 1 {
-            fact: shared3.lineage_fact(m, p, tid_child(m, p, ty, 0))
-            id_carrier: shared3.lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
-            return shared3.value_type_in(^m, p, id_carrier, laying)
-        }
-        if name == "SharedSnapshot" && count == 2 {
-            first: tid_child(m, p, ty, 0)
-            second: tid_child(m, p, ty, 1)
-            snapshot_carrier: shared3.shared_snapshot_carrier(^m, p, first, second)
-            return shared3.value_type_in(^m, p, snapshot_carrier, laying)
-        }
-    }
-    // A `SharedRevisionError` is never built: an exhausted revision stops in
-    // the runtime. It is laid out as its message would be.
-    if kind == foundation.TypeKind.Named && tid_head(m, p, ty) == "SharedRevisionError" { return shared3.value_type_in(^m, p, foundation.TYPE_ID_STRING, laying) }
-    if kind == foundation.TypeKind.Tagged || kind == foundation.TypeKind.InlineRange {
-        inner: tid_a(m, p, ty)
-        return shared3.value_type_in(^m, p, inner, laying)
-    }
-    if shared3.type_is_confined_shared(m, p, ty) {
-        // A local Cell is an owned native cell, confined: every copy of the
-        // handle aliases the one cell, and its own entries count its owners
-        // with no lock (JetRuntime Shared.jet jet_rt_native_cell_drop).
-        return Val(shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_cell_drop", "jet_rt_native_cell_clone"))
-    }
-    if kind == foundation.TypeKind.Option {
-        inner: tid_a(m, p, ty)
-        if !pointee_lays_out(^m, p, inner, laying) { return None }
-        plan: option_layout(^m, p, inner, laying)
-        if plan.storage == .Niche {
-            null_niche: plan.sentinel == Val(0)
-            drop: if plan.bytes.needs_drop { shared3.name_of(^m, "jet_rt_int_drop") } else { names_mod.name_empty() }
-            ^word: shared3.layout2(shared3.TypeKind2.Word, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Integer, !null_niche && plan.bytes.size == 8, plan.bytes.size * 8, drop)
-            if plan.bytes.needs_drop { word.clone = shared3.name_of(^m, "jet_rt_int_clone") }
-            word.option_word = true
-            word.option_null = null_niche
-            word.option_sentinel = plan.sentinel ?? 0
-            return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), word))
-        }
-        // A box pointer, null when absent; its payload lies at offset 0.
-        boxed: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
-        // Mark concrete first so any cyclic self-reference through `inner`
-        // observes a non-POD drop before `pointee_row_in` finishes, then
-        // upgrade to a canonical POD box only when `inner` is acyclic & POD.
-        marked: shared3.mark_box(^m, boxed)
-        if !m.alloc_types {
-            if pointee_row_in(^m, p, inner, laying) == .Val(inner_row) && shared3.is_pod_row(^m, p, inner_row) {
-                m.types[boxed].drop = names_mod.name_empty()
-                return Val(shared3.mark_box_pod(^m, boxed, shared3.align8(m.types[inner_row].size)))
+priv value_type_decl_finish: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID, kind: foundation.TypeKind, name: String, name_hash: Int, args: [foundation.TypeID], laying: [String]) -> Int? {
+    decl_row: names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, name, name_hash)
+    if args.len() == 0 {
+        // A C handle a foreign function names: its pointer, closed by its drop.
+        if p.foreign_handle_rows.len() > 0 {
+            if shared3.foreign_handle_of(m, p, ty) == .Val(handle) {
+                return Val(shared3.foreign_handle_row(^m, p, ty, handle))
             }
         }
-        return Val(marked)
-    }
-    if kind == foundation.TypeKind.Result {
-        ok: tid_a(m, p, ty)
-        err: tid_b(m, p, ty)
-        // A view Result (an allocator view's Ok) is a row of its own: its box
-        // owns no Ok payload and keeps the storage's address after the
-        // payloads (ir_view_result_tail).
-        if !pointee_lays_out(^m, p, ok, laying) || !pointee_lays_out(^m, p, err, laying) {
-            return None
-        }
-        is_view: shared3.allocator_view_type(m, p, ok)
-        key: if is_view { "view:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}" } else { foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)) }
-        // A recursive arm cannot supply a finite independent row. The
-        // allocator view also carries a hidden storage address in its box.
-        if !is_view {
-            if pointee_row_in(^m, p, ok, laying) == .Val(success) && pointee_row_in(^m, p, err, laying) == .Val(failure) {
-                first: m.types[success]
-                second: m.types[failure]
-                left: layout_mod.ByteLayout{size: first.size, alignment: first.align, stride: first.size, needs_drop: first.drop.id != U32{0}}
-                right: layout_mod.ByteLayout{size: second.size, alignment: second.align, stride: second.size, needs_drop: second.drop.id != U32{0}}
-                candidate: layout_mod.jet_target_layout_inline_result(left, right)
-                if candidate.storage == .InlineTagged {
-                    bytes: candidate.bytes
-                    ^carrier: shared3.layout2(shared3.TypeKind2.Aggregate, tid, bytes.size, bytes.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty())
-                    carrier.result_inline = true
-                    inline_row: shared3.intern_type(^m, key, carrier)
-                    // A recursive descent may have interned the boxed
-                    // carrier before its enclosing record finished.
-                    if !m.types[inline_row].result_inline { return Val(inline_row) }
-                    if bytes.needs_drop {
-                        glue: shared3.drop_name(^m, inline_row)
-                        m.types[inline_row].drop = glue
-                    }
-                    return Val(inline_row)
-                }
+        if handle_row2_with_def(^m, p, ty, name, name_hash, decl_row) == .Val(handle) { return Val(handle) }
+        // Compile-time code holds a Type as its handle (ir_type_handle), and
+        // the running program as its token (ir_type_token).
+        if name == "Type" {
+            if shared3.type_handle(m, p, ty) {
+                return Val(shared3.intern_type(^m, "type:handle", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
+            }
+            if shared3.type_token(m, p, ty) {
+                return Val(shared3.intern_type(^m, "type:token", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
             }
         }
-        plan: layout_mod.jet_target_layout_result()
-        boxed: shared3.intern_type(^m, key, shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
-        marked: shared3.mark_box(^m, boxed)
-        if !m.alloc_types && !is_view {
-            if pointee_row_in(^m, p, ok, laying) == .Val(ok_row) && shared3.is_pod_row(^m, p, ok_row) {
-                if pointee_row_in(^m, p, err, laying) == .Val(err_row) && shared3.is_pod_row(^m, p, err_row) {
-                    ok_sz: m.types[ok_row].size
-                    err_sz: m.types[err_row].size
-                    payload_sz: if ok_sz > err_sz { ok_sz } else { err_sz }
-                    m.types[boxed].drop = names_mod.name_empty()
-                    return Val(shared3.mark_box_pod(^m, boxed, plan.payload_offsets[0] + shared3.align8(payload_sz)))
-                }
-            }
+        // A compiler value (ir_host_value_type) is the word naming it in the
+        // evaluator's host table, declared or not.
+        if host_value_type_with_def(name, decl_row) != None {
+            return Val(shared3.intern_type(^m, "host:{name}", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
         }
-        return Val(marked)
+    } else if name == "Plugin" {
+        // A loaded plugin's handle type carries its interface identity as a
+        // phantom argument; every interface shares the one runtime handle.
+        if handle_row2_with_def(^m, p, ty, name, name_hash, decl_row) == .Val(handle) { return Val(handle) }
     }
-    if kind == foundation.TypeKind.List {
-        element: tid_a(m, p, ty)
-        // The address of an inline header: len at 0, cap at 8, element data
-        // at 16; cap 0 is a frozen buffer.
-        if !pointee_lays_out(^m, p, element, laying) { return None }
-        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        // The element's row, for the list's DWARF type. Outside a struct's
-        // layout it is the row the check above just laid out.
-        ^elem_row: -1
-        if laying.len() == 0 && m.list_elements.get(interned) == None {
-            elem_row = shared3.value_type_in(^m, p, element, laying) ?? -1
-            m.list_elements[interned] = elem_row
-        } else if !m.alloc_types && m.types[interned].drop.id == U32{0} {
-            elem_row = pointee_row_in(^m, p, element, laying) ?? -1
-        }
-        return Val(shared3.mark_counted_in(^m, p, interned, elem_row))
-    }
-    if kind == foundation.TypeKind.Map {
-        key: tid_a(m, p, ty)
-        value: tid_b(m, p, ty)
-        map_row: shared3.map_struct_def(p) ?? return None
-        map_args: [foundation.TypeID]{key, value}
-        identity: shared3.instance_identity(m, p, p.types[map_row].key, map_args)
-        return struct_row2(^m, p, ty, map_row, map_args, identity, laying)
-    }
-    // A counted closure box pointer (BuildCoreClosures.jet ir_closure_row).
-    if kind == foundation.TypeKind.Fn { return Val(shared3.closure_row(^m, p, ty)) }
-    if kind == foundation.TypeKind.TraitObject {
-        // A counted trait value box pointer: the concrete payload's key word
-        // at 0, the payload from 8. Its last owner drops the payload
-        // (BuildTraits.jet ir_trait_drop_body); a copy is a box of its own
-        // (BuildOwn.jet ir_trait_copy_helper).
-        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        return Val(shared3.mark_trait(^m, interned))
-    }
-    if kind == foundation.TypeKind.Tuple && shared3.type_view2(m, p, ty) == .Tuple(fields) {
-        laid: tuple_members_in(^m, p, fields, laying) ?? return None
-        members: ^^laid.members
-        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        marked: shared3.mark_members_in(^m, p, interned, members)
-        debug_members_keep(^m, interned, members)
-        return Val(marked)
-    }
-    if kind == foundation.TypeKind.Union {
-        // A box of its structural enum, one payload per member
-        // (ir_add_union_types).
-        row: shared3.type_def(p, shared3.union_key2(m, p, ty)) ?? return None
-        // Spelled with its members in layout order whatever order the union
-        // that reached the row first was written in (`A | B` or `B | A`), so
-        // every part of a parallel build holds one type, and one DWARF name,
-        // for one row. The layout's own type is reordered in place.
-        ordered_tid: union_layout_ordered(^m, p, ty)
-        layout: shared3.layout2(shared3.TypeKind2.Pointer, ordered_tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())
-        boxed: shared3.intern_type(^m, "enum:{p.types[row].key}", layout)
-        return Val(shared3.mark_box(^m, boxed))
-    }
-    if shared3.string_view(m, p, ty) { return shared3.type_row2(^m, foundation.TYPE_ID_STRING) }
-    element4: shared3.view_element(m, p, ty)
-    if !foundation.type_is_none(element4) {
-        // A View of a List is carried as the List's header.
-        if !pointee_lays_out(^m, p, element4, laying) { return None }
-        return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
-    }
-    if kind == foundation.TypeKind.FixedList {
-        element: tid_a(m, p, ty)
-        measure: if shared3.interner_live(p.interner) { type_views.types_measure(p.interner, m.type_delta, ty) } else { type_views.types_measure(m.interner[0], [foundation.InternerDelta]{}, ty) }
-        // `[T#N]` of plain elements is carried inline (ir_fixed_shape); any
-        // other is the List of its N elements.
-        if foundation.measure_literal_value(measure) == .Val(count) {
-            if shared3.value_type_in(^m, p, element, laying) == .Val(element_row) {
-                if fixed_plain(m, element_row) && !shared3.copy_needs(^m, p, element_row) {
-                    size: shared3.align8(count * shared3.list_stride(m, element_row))
-                    fixed_row: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, size, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-                    m.fixed_counts[fixed_row] = count
-                    return Val(fixed_row)
-                }
-            }
-        }
-        list_id2: shared3.type_make2(^m, p, foundation.TypeView.List{element: element})
-        return shared3.value_type_in(^m, p, list_id2, laying)
-    }
-    if kind == foundation.TypeKind.Shared {
-        inner: tid_a(m, p, ty)
-        // An owned runtime JetShared handle.
-        interned: shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone")
-        // The value's row, for the handle's DWARF type: its cell holds the
-        // value as a List's data holds an element.
-        if laying.len() == 0 && m.list_elements.get(interned) == None {
-            m.list_elements[interned] = shared3.value_type_in(^m, p, inner, laying) ?? -1
-        }
-        return Val(interned)
-    }
-    if shared3.shared_weak(m, p, ty) {
-        // `Shared.Weak<T>`: the JetShared cell's address, owning one weak
-        // count; a copy takes another (jet_rt_native_shared_downgrade of a
-        // live weak), a drop gives it back.
-        return Val(shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_shared_weak_drop", "jet_rt_native_shared_downgrade"))
-    }
-    element5: shared3.iter_element(m, p, ty)
-    if !foundation.type_is_none(element5) {
-        // An owned native iterator handle that only moves.
-        if !pointee_lays_out(^m, p, element5, laying) { return None }
-        return Val(shared3.iter_handle_row(^m, p, ty))
-    }
-    if shared3.bit_set_def(m, p, ty) != None {
-        // A Set of a small fieldless enum: one word of case bits, owning
-        // nothing (BuildEnumSets.jet ir_bit_set_def).
-        return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
-    }
-    if !foundation.type_is_none(shared3.task_element(m, p, ty)) { return Val(shared3.task_row2(^m, p, ty)) }
-    if !foundation.type_is_none(shared3.family_element(m, p, ty, "Sender")) {
-        return Val(shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_sender_drop", "jet_rt_native_sender_clone"))
-    }
-    if !foundation.type_is_none(shared3.family_element(m, p, ty, "Receiver")) {
-        return Val(shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_receiver_drop", "jet_rt_native_receiver_clone"))
-    }
-    scalar: shared3.atomic_scalar(m, p, ty)
-    if !foundation.type_is_none(scalar) {
-        return Val(atomic_row(^m, p, ty, shared3.atomic_lane(m, p, scalar) ?? ""))
-    }
-    word_bits: shared3.atomic_word_bits2(m, p, ty)
-    if word_bits > 0 { return Val(atomic_word_row(^m, p, ty, word_bits)) }
-    // A raw pointer `*T` is a bare address: no drop and no copy fixup. A
-    // `Pin<T>` is the pinned place's address, which it never owns.
-    if shared3.raw_pointer(m, p, ty) || !foundation.type_is_none(shared3.pin_target2(m, p, ty)) {
-        return Val(shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
-    }
-    name: shared3.nominal_name(m, p, ty) ?? return None
-    args: shared3.type_args2(m, p, ty)
-    // A C handle a foreign function names: its pointer, closed by its drop.
-    if shared3.foreign_handle_of(m, p, ty) == .Val(handle) {
-        return Val(shared3.foreign_handle_row(^m, p, ty, handle))
-    }
-    // A loaded plugin's handle type carries its interface identity as a
-    // phantom argument; every interface shares the one runtime handle.
-    if args.len() == 0 || name == "Plugin" {
-        if handle_row2(^m, p, ty, name) == .Val(handle) { return Val(handle) }
-    }
-    // Compile-time code holds a Type as its handle (ir_type_handle), and
-    // the running program as its token (ir_type_token).
-    if shared3.type_handle(m, p, ty) {
-        return Val(shared3.intern_type(^m, "type:handle", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
-    }
-    if shared3.type_token(m, p, ty) {
-        return Val(shared3.intern_type(^m, "type:token", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
-    }
-    // A compiler value (ir_host_value_type) is the word naming it in the
-    // evaluator's host table, declared or not.
-    if args.len() == 0 && host_value_type(p, name) != None {
-        return Val(shared3.intern_type(^m, "host:{name}", shared3.layout2(shared3.TypeKind2.Word, tid, 8, 8, shared3.Class.Integer, false, 64, names_mod.name_empty())))
-    }
-    row: shared3.type_def(p, name) ?? return None
-    definition: p.types[row]
+    row: decl_row ?? return None
     // A generic declaration lays out per instance, its parameters bound to the
     // instance's arguments; an instance of a generic a Core module exports
     // without owning its source (Signal<T>, Event<T>) or of a runtime-carried
@@ -497,24 +268,29 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     // unless Core source owns the declaration (DataStream<T>, DataLoader<T>, or
     // a private part's GCMKey<K>: its Jet fields on every tier). A Core generic
     // its module keeps to itself is its Jet fields as a user generic is.
-    if definition.generic_params.len() != args.len() { return None }
-    if args.len() > 0 && !core_modules.core_source_owns_type(definition.key) && !core_modules.core_source_part_owns_type(definition.key) && (core_exported_type(definition) || runtime_routes.runtime_handle(name) != None) {
+    if p.types[row].generic_params.len() != args.len() { return None }
+    if args.len() > 0 && !core_modules.core_source_owns_type(p.types[row].key) && !core_modules.core_source_part_owns_type(p.types[row].key) && (core_exported_type(p.types[row]) || runtime_routes.runtime_handle(name) != None) {
         return None
     }
-    identity: shared3.instance_identity(m, p, definition.key, args)
-    if definition.kind == {
+    identity: shared3.instance_identity(m, p, p.types[row].key, args)
+    if p.types[row].kind == {
         .Enum(variants, _) -> {
             // Spelled by the declaration's key whatever spelling reached it
             // first, as a struct row is (ir_struct_row_laid), so every part
             // of a parallel build holds one type, and one DWARF name, for one
             // row.
             // copy: the row owns its spelling; the program keeps the declaration's key.
-            key: definition.key
-            keyed_tid: if args.len() == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: key.copy()}) } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: key.copy(), args: shared3.type_args2(m, p, ty)}) }
+            keyed_tid: if name == p.types[row].key && (kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply) {
+                ty
+            } else if args.len() == 0 {
+                shared3.type_make2(^m, p, foundation.TypeView.Named{name: p.types[row].key.copy()})
+            } else {
+                shared3.type_make2(^m, p, foundation.TypeView.Apply{name: p.types[row].key.copy(), args: args.copy()})
+            }
             // Closed declarations carry an exact width. For an open
             // declaration sema records the frame upper bound instead.
-            ^width: definition.enum_inline_bytes
-            ^drops: definition.enum_inline_drop
+            ^width: p.types[row].enum_inline_bytes
+            ^drops: p.types[row].enum_inline_drop
             if width > 0 && args.len() > 0 {
                 if laying_at(laying, identity) >= 0 { return None }
                 width = 0
@@ -531,12 +307,12 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
                 }
                 return Val(inline_row)
             }
-            if shared3.enum_shared_count(definition) > 0 {
+            if shared3.enum_shared_count(p.types[row]) > 0 {
                 boxed: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Pointer, keyed_tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
                 return Val(shared3.mark_box(^m, boxed))
             }
-            loop variant in variants {
-                if variant.payload != .Unit {
+            loop vi in 0..<variants.len() {
+                if variants[vi].payload != .Unit {
                     // A heap box: discriminant word at 0, the variant's payload
                     // members from 8.
                     boxed: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Pointer, keyed_tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
@@ -562,6 +338,353 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     }
 }
 
+priv value_type_named_finish: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID, name: String, name_hash: Int, laying: [String]) -> Int? {
+    // A `SharedRevisionError` is never built: an exhausted revision stops in
+    // the runtime. It is laid out as its message would be.
+    if name == "SharedRevisionError" { return shared3.value_type_in(^m, p, foundation.TYPE_ID_STRING, laying) }
+    word_bits: foundation.atomic_word_bits(name)
+    if word_bits > 0 { return Val(atomic_word_row(^m, p, ty, word_bits)) }
+    value_type_decl_finish(^m, p, ty, tid, foundation.TypeKind.Named, name, name_hash, [foundation.TypeID]{}, laying)
+}
+
+priv value_type_apply_finish: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID, name: String, name_hash: Int, laying: [String]) -> Int? {
+    count: tid_count(m, p, ty)
+    if count == 1 {
+        if (name == "SharedGuard" || name.ends_with(".SharedGuard")) && !foundation.type_is_none(shared3.shared_guard_inner(m, p, ty)) {
+            // An owned runtime permit with no Clone. A spelled `SharedGuard<T>`
+            // (a parameter, result, field or payload) holds whichever permit was
+            // moved into it, so its drop asks the permit which one it is. The
+            // drop is part of the key: ir_intern_type matches rows by layout, and
+            // a plain pointer row of the same carrier would lose the drop.
+            drop: "jet_rt_native_shared_guard_drop"
+            layout: shared3.owned_layout(shared3.TypeKind2.Pointer, tid, shared3.name_of(^m, drop), names_mod.name_empty())
+            return Val(shared3.intern_type(^m, "{drop}:{shared3.tid_carrier_identity(m, p, ty)}", layout))
+        }
+        // A `Lineage<T>`: one word whose value is its storage address, as an
+        // Atomic's (BuildLineage.jet ir_lineage_row); 0 bytes when T has one
+        // lineage.
+        if shared3.lineage_head(name) { return Val(shared3.lineage_row(^m, p, ty)) }
+        if name.ends_with("Slots") && types_mod.slots_parts(shared3.tid_syntax(m, p, ty)) != None {
+            element_id: tid_child(m, p, ty, 0)
+            fact: shared3.lineage_fact(m, p, element_id)
+            pool_carrier: shared3.lineage_slots_carrier(^m, p, element_id, fact.single, fact.pinned)
+            return shared3.value_type_in(^m, p, pool_carrier, laying)
+        }
+        if shared3.lineage_entry_head(name) {
+            element: tid_child(m, p, ty, 0)
+            fact: shared3.lineage_fact(m, p, element)
+            entry_carrier: shared3.lineage_entry_carrier(^m, p, element, fact.single, fact.pinned)
+            return shared3.value_type_in(^m, p, entry_carrier, laying)
+        }
+        if shared3.lineage_id_head(name) {
+            fact: shared3.lineage_fact(m, p, tid_child(m, p, ty, 0))
+            id_carrier: shared3.lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
+            return shared3.value_type_in(^m, p, id_carrier, laying)
+        }
+        if type_views.type_name_is_confined_shared(name) {
+            // A local Cell is an owned native cell, confined: every copy of the
+            // handle aliases the one cell, and its own entries count its owners
+            // with no lock (JetRuntime Shared.jet jet_rt_native_cell_drop).
+            return Val(shared3.owned_row2(^m, shared3.tid_carrier_identity(m, p, ty), shared3.TypeKind2.Pointer, tid, "jet_rt_native_cell_drop", "jet_rt_native_cell_clone"))
+        }
+        if name == "View" || name == "ViewMut" {
+            if name == "View" && shared3.string_view(m, p, ty) { return shared3.type_row2(^m, foundation.TYPE_ID_STRING) }
+            element4: tid_child(m, p, ty, 0)
+            if !foundation.type_is_none(element4) {
+                // A View of a List is carried as the List's header.
+                if !pointee_lays_out(^m, p, element4, laying) { return None }
+                return Val(shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
+            }
+        }
+        if name == "Shared.Weak" {
+            // `Shared.Weak<T>`: the JetShared cell's address, owning one weak
+            // count; a copy takes another (jet_rt_native_shared_downgrade of a
+            // live weak), a drop gives it back.
+            return Val(shared3.owned_row2(^m, shared3.tid_carrier_identity(m, p, ty), shared3.TypeKind2.Pointer, tid, "jet_rt_native_shared_weak_drop", "jet_rt_native_shared_downgrade"))
+        }
+        if name == "Iter" || name == "Stream" || name == "ViewIter" {
+            element5: shared3.iter_element(m, p, ty)
+            if !foundation.type_is_none(element5) {
+                // An owned native iterator handle that only moves.
+                if !pointee_lays_out(^m, p, element5, laying) { return None }
+                return Val(shared3.iter_handle_row(^m, p, ty))
+            }
+        }
+        if (name == "Set" || name.ends_with(".Set")) && shared3.bit_set_def(m, p, ty) != None {
+            // A Set of a small fieldless enum: one word of case bits, owning
+            // nothing (BuildEnumSets.jet ir_bit_set_def).
+            return Val(shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
+        }
+        if name == "Task" && !foundation.type_is_none(shared3.task_element(m, p, ty)) { return Val(shared3.task_row2(^m, p, ty)) }
+        if name == "Sender" && !foundation.type_is_none(tid_child(m, p, ty, 0)) {
+            return Val(shared3.owned_row2(^m, shared3.tid_carrier_identity(m, p, ty), shared3.TypeKind2.Pointer, tid, "jet_rt_native_sender_drop", "jet_rt_native_sender_clone"))
+        }
+        if name == "Receiver" && !foundation.type_is_none(tid_child(m, p, ty, 0)) {
+            return Val(shared3.owned_row2(^m, shared3.tid_carrier_identity(m, p, ty), shared3.TypeKind2.Pointer, tid, "jet_rt_native_receiver_drop", "jet_rt_native_receiver_clone"))
+        }
+        if foundation.atomic_carrier_named(name) {
+            scalar: tid_child(m, p, ty, 0)
+            if shared3.atomic_lane(m, p, scalar) == .Val(lane) {
+                return Val(atomic_row(^m, p, ty, lane))
+            }
+        }
+        // A raw pointer `*T` is a bare address: no drop and no copy fixup. A
+        // `Pin<T>` is the pinned place's address, which it never owns.
+        if name == "Ptr" || name == "Pin" || core_pin(p, name) {
+            return Val(shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())))
+        }
+    } else if count == 2 {
+        // `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>` as BuildLineage.jet
+        // lays them out: the ID's index as wide as T's stores need, a 32-bit
+        // lineage stamp (64-bit when pinned/conservative), and no stamp when T
+        // has one lineage.
+        if name.ends_with("Slots") && types_mod.slots_parts(shared3.tid_syntax(m, p, ty)) != None {
+            element_id: tid_child(m, p, ty, 0)
+            fact: shared3.lineage_fact(m, p, element_id)
+            pool_carrier: shared3.lineage_slots_carrier(^m, p, element_id, fact.single, fact.pinned)
+            return shared3.value_type_in(^m, p, pool_carrier, laying)
+        }
+        if name == "SharedSnapshot" {
+            first: tid_child(m, p, ty, 0)
+            second: tid_child(m, p, ty, 1)
+            snapshot_carrier: shared3.shared_snapshot_carrier(^m, p, first, second)
+            return shared3.value_type_in(^m, p, snapshot_carrier, laying)
+        }
+    } else if name.ends_with("Slots") && types_mod.slots_parts(shared3.tid_syntax(m, p, ty)) != None {
+        element_id: tid_child(m, p, ty, 0)
+        fact: shared3.lineage_fact(m, p, element_id)
+        pool_carrier: shared3.lineage_slots_carrier(^m, p, element_id, fact.single, fact.pinned)
+        return shared3.value_type_in(^m, p, pool_carrier, laying)
+    }
+    ^args: [foundation.TypeID]{}
+    args.try_reserve(count) !! ()
+    loop index in 0..<count { args.push(tid_child(m, p, ty, index)) }
+    value_type_decl_finish(^m, p, ty, tid, foundation.TypeKind.Apply, name, name_hash, args, laying)
+}
+
+value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, tid: foundation.TypeID, laying: [String]) -> Int? {
+    if shared3.tid_kind(m, p, ty) == {
+        .Named -> {
+            if shared3.interner_live(p.interner) {
+                name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, ty)
+                local: type_i_ds.types_name_local(m.type_delta, name_ref)
+                if local > 0 {
+                    dname: m.type_delta[0].names.texts[local].copy()
+                    dhash: m.type_delta[0].names.hashes[local]
+                    return value_type_named_finish(^m, p, ty, tid, dname, dhash, laying)
+                }
+                head_id: Int{name_ref.id}
+                return value_type_named_finish(^m, p, ty, tid, p.interner.names.texts[head_id], p.interner.names.hashes[head_id], laying)
+            }
+            name: tid_head(m, p, ty)
+            return value_type_named_finish(^m, p, ty, tid, name, names_mod.name_text_hash(name), laying)
+        }
+        .Apply -> {
+            if shared3.interner_live(p.interner) {
+                name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, ty)
+                local: type_i_ds.types_name_local(m.type_delta, name_ref)
+                if local > 0 {
+                    dname: m.type_delta[0].names.texts[local].copy()
+                    dhash: m.type_delta[0].names.hashes[local]
+                    return value_type_apply_finish(^m, p, ty, tid, dname, dhash, laying)
+                }
+                head_id: Int{name_ref.id}
+                return value_type_apply_finish(^m, p, ty, tid, p.interner.names.texts[head_id], p.interner.names.hashes[head_id], laying)
+            }
+            name: tid_head(m, p, ty)
+            return value_type_apply_finish(^m, p, ty, tid, name, names_mod.name_text_hash(name), laying)
+        }
+        .List -> {
+            element: tid_a(m, p, ty)
+            // The address of an inline header: len at 0, cap at 8, element data
+            // at 16; cap 0 is a frozen buffer.
+            if !pointee_lays_out(^m, p, element, laying) { return None }
+            interned: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+            // The element's row, for the list's DWARF type. Outside a struct's
+            // layout it is the row the check above just laid out.
+            ^elem_row: -1
+            if laying.len() == 0 && m.list_elements.get(interned) == None {
+                elem_row = shared3.value_type_in(^m, p, element, laying) ?? -1
+                m.list_elements[interned] = elem_row
+            } else if !m.alloc_types && m.types[interned].drop.id == U32{0} {
+                elem_row = pointee_row_in(^m, p, element, laying) ?? -1
+            }
+            return Val(shared3.mark_counted_in(^m, p, interned, elem_row))
+        }
+        .Option -> {
+            inner: tid_a(m, p, ty)
+            if !pointee_lays_out(^m, p, inner, laying) { return None }
+            plan: option_layout(^m, p, inner, laying)
+            if plan.storage == .Niche {
+                null_niche: plan.sentinel == Val(0)
+                drop: if plan.bytes.needs_drop { shared3.name_of(^m, "jet_rt_int_drop") } else { names_mod.name_empty() }
+                ^word: shared3.layout2(shared3.TypeKind2.Word, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Integer, !null_niche && plan.bytes.size == 8, plan.bytes.size * 8, drop)
+                if plan.bytes.needs_drop { word.clone = shared3.name_of(^m, "jet_rt_int_clone") }
+                word.option_word = true
+                word.option_null = null_niche
+                word.option_sentinel = plan.sentinel ?? 0
+                return Val(shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), word))
+            }
+            // A box pointer, null when absent; its payload lies at offset 0.
+            boxed: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
+            // Mark concrete first so any cyclic self-reference through `inner`
+            // observes a non-POD drop before `pointee_row_in` finishes, then
+            // upgrade to a canonical POD box only when `inner` is acyclic & POD.
+            marked: shared3.mark_box(^m, boxed)
+            if !m.alloc_types {
+                if pointee_row_in(^m, p, inner, laying) == .Val(inner_row) && shared3.is_pod_row(^m, p, inner_row) {
+                    m.types[boxed].drop = names_mod.name_empty()
+                    return Val(shared3.mark_box_pod(^m, boxed, shared3.align8(m.types[inner_row].size)))
+                }
+            }
+            return Val(marked)
+        }
+        .Result -> {
+            ok: tid_a(m, p, ty)
+            err: tid_b(m, p, ty)
+            // A view Result (an allocator view's Ok) is a row of its own: its box
+            // owns no Ok payload and keeps the storage's address after the
+            // payloads (ir_view_result_tail).
+            if !pointee_lays_out(^m, p, ok, laying) || !pointee_lays_out(^m, p, err, laying) {
+                return None
+            }
+            is_view: shared3.allocator_view_type(m, p, ok)
+            key: if is_view { "view:{shared3.tid_carrier_identity(m, p, ty)}" } else { shared3.tid_carrier_identity(m, p, ty) }
+            // A recursive arm cannot supply a finite independent row. The
+            // allocator view also carries a hidden storage address in its box.
+            ^ok_row: -1
+            ^err_row: -1
+            if !is_view {
+                ok_row = pointee_row_in(^m, p, ok, laying) ?? -1
+                if ok_row >= 0 {
+                    err_row = pointee_row_in(^m, p, err, laying) ?? -1
+                    if err_row >= 0 {
+                        left: layout_mod.ByteLayout{size: m.types[ok_row].size, alignment: m.types[ok_row].align, stride: m.types[ok_row].size, needs_drop: m.types[ok_row].drop.id != U32{0}}
+                        right: layout_mod.ByteLayout{size: m.types[err_row].size, alignment: m.types[err_row].align, stride: m.types[err_row].size, needs_drop: m.types[err_row].drop.id != U32{0}}
+                        candidate: layout_mod.jet_target_layout_inline_result(left, right)
+                        if candidate.storage == .InlineTagged {
+                            bytes: candidate.bytes
+                            ^carrier: shared3.layout2(shared3.TypeKind2.Aggregate, tid, bytes.size, bytes.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty())
+                            carrier.result_inline = true
+                            inline_row: shared3.intern_type(^m, key, carrier)
+                            // A recursive descent may have interned the boxed
+                            // carrier before its enclosing record finished.
+                            if !m.types[inline_row].result_inline { return Val(inline_row) }
+                            if bytes.needs_drop {
+                                glue: shared3.drop_name(^m, inline_row)
+                                m.types[inline_row].drop = glue
+                            }
+                            return Val(inline_row)
+                        }
+                    }
+                }
+            }
+            plan: layout_mod.jet_target_layout_result()
+            boxed: shared3.intern_type(^m, key, shared3.layout2(shared3.TypeKind2.Pointer, tid, plan.bytes.size, plan.bytes.alignment, shared3.Class.Pointer, false, plan.bytes.size * 8, names_mod.name_empty()))
+            marked: shared3.mark_box(^m, boxed)
+            if !m.alloc_types && !is_view && ok_row >= 0 && err_row >= 0 {
+                if shared3.is_pod_row(^m, p, ok_row) && shared3.is_pod_row(^m, p, err_row) {
+                    ok_sz: m.types[ok_row].size
+                    err_sz: m.types[err_row].size
+                    payload_sz: if ok_sz > err_sz { ok_sz } else { err_sz }
+                    m.types[boxed].drop = names_mod.name_empty()
+                    return Val(shared3.mark_box_pod(^m, boxed, plan.payload_offsets[0] + shared3.align8(payload_sz)))
+                }
+            }
+            return Val(marked)
+        }
+        .Tagged -> {
+            if !foundation.type_is_none(shared3.shared_guard_inner(m, p, ty)) {
+                drop: "jet_rt_native_shared_guard_drop"
+                layout: shared3.owned_layout(shared3.TypeKind2.Pointer, tid, shared3.name_of(^m, drop), names_mod.name_empty())
+                return Val(shared3.intern_type(^m, "{drop}:{shared3.tid_carrier_identity(m, p, ty)}", layout))
+            }
+            inner: tid_a(m, p, ty)
+            return shared3.value_type_in(^m, p, inner, laying)
+        }
+        .InlineRange -> {
+            inner: tid_a(m, p, ty)
+            return shared3.value_type_in(^m, p, inner, laying)
+        }
+        .Map -> {
+            key: tid_a(m, p, ty)
+            value: tid_b(m, p, ty)
+            map_row: shared3.map_struct_def(p) ?? return None
+            map_args: [foundation.TypeID]{key, value}
+            identity: shared3.instance_identity(m, p, p.types[map_row].key, map_args)
+            return struct_row2(^m, p, ty, map_row, map_args, identity, laying)
+        }
+        // A counted closure box pointer (BuildCoreClosures.jet ir_closure_row).
+        .Fn -> return Val(shared3.closure_row(^m, p, ty))
+        .TraitObject -> {
+            // A counted trait value box pointer: the concrete payload's key word
+            // at 0, the payload from 8. Its last owner drops the payload
+            // (BuildTraits.jet ir_trait_drop_body); a copy is a box of its own
+            // (BuildOwn.jet ir_trait_copy_helper).
+            interned: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+            return Val(shared3.mark_trait(^m, interned))
+        }
+        .Tuple -> {
+            if shared3.type_view2(m, p, ty) == .Tuple(fields) {
+                laid: tuple_members_in(^m, p, fields, laying) ?? return None
+                members: ^^laid.members
+                interned: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+                marked: shared3.mark_members_in(^m, p, interned, members)
+                debug_members_keep(^m, interned, ^^members)
+                return Val(marked)
+            }
+            return None
+        }
+        .Union -> {
+            // A box of its structural enum, one payload per member
+            // (ir_add_union_types).
+            row: shared3.type_def(p, shared3.union_key2(m, p, ty)) ?? return None
+            // Spelled with its members in layout order whatever order the union
+            // that reached the row first was written in (`A | B` or `B | A`), so
+            // every part of a parallel build holds one type, and one DWARF name,
+            // for one row. The layout's own type is reordered in place.
+            ordered_tid: union_layout_ordered(^m, p, ty)
+            layout: shared3.layout2(shared3.TypeKind2.Pointer, ordered_tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty())
+            boxed: shared3.intern_type(^m, "enum:{p.types[row].key}", layout)
+            return Val(shared3.mark_box(^m, boxed))
+        }
+        .FixedList -> {
+            element: tid_a(m, p, ty)
+            measure: if shared3.interner_live(p.interner) { type_views.types_measure(p.interner, m.type_delta, ty) } else { type_views.types_measure(m.interner[0], [foundation.InternerDelta]{}, ty) }
+            // `[T#N]` of plain elements is carried inline (ir_fixed_shape); any
+            // other is the List of its N elements.
+            if foundation.measure_literal_value(measure) == .Val(count) {
+                if shared3.value_type_in(^m, p, element, laying) == .Val(element_row) {
+                    if fixed_plain(m, element_row) && !shared3.copy_needs(^m, p, element_row) {
+                        size: shared3.align8(count * shared3.list_stride(m, element_row))
+                        fixed_row: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, tid, size, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+                        m.fixed_counts[fixed_row] = count
+                        return Val(fixed_row)
+                    }
+                }
+            }
+            list_id2: shared3.type_make2(^m, p, foundation.TypeView.List{element: element})
+            return shared3.value_type_in(^m, p, list_id2, laying)
+        }
+        .Shared -> {
+            inner: tid_a(m, p, ty)
+            // An owned runtime JetShared handle.
+            interned: shared3.owned_row2(^m, shared3.tid_carrier_identity(m, p, ty), shared3.TypeKind2.Pointer, tid, "jet_rt_native_shared_drop", "jet_rt_native_shared_clone")
+            // The value's row, for the handle's DWARF type: its cell holds the
+            // value as a List's data holds an element.
+            if laying.len() == 0 && m.list_elements.get(interned) == None {
+                m.list_elements[interned] = shared3.value_type_in(^m, p, inner, laying) ?? -1
+            }
+            return Val(interned)
+        }
+        .Never -> {
+            return value_type_decl_finish(^m, p, ty, tid, foundation.TypeKind.Never, "Never", names_mod.name_text_hash("Never"), [foundation.TypeID]{}, laying)
+        }
+        .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .Case | .Quantity | .Measure -> {}
+    }
+    None
+}
+
 // Whether `definition` is a Core declaration its module exports as a type
 // (a Core.rows `module … types { … }` row). A Core declaration whose
 // identity names no Core module counts as exported.
@@ -581,7 +704,7 @@ core_exported_type: fn(definition: foundation.TTypeDef) -> Bool {
 // whose value is its storage address; an Atomic<Int> drops through its glue
 // (ir_drop_glue).
 atomic_row: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, lane: String) -> Int {
-    row: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, ty, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    row: shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, ty, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
     if lane == "int" && m.types[row].drop.id == U32{0} { m.types[row].drop = shared3.drop_name(^m, row) }
     row
 }
@@ -591,7 +714,7 @@ atomic_row: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, la
 // owns nothing, so it drops nothing.
 atomic_word_row: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, bits: Int) -> Int {
     bytes: bits /% 8
-    shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, ty, bytes, bytes, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    shared3.intern_type(^m, shared3.tid_carrier_identity(m, p, ty), shared3.layout2(shared3.TypeKind2.Aggregate, ty, bytes, bytes, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
 }
 
 // The row of struct declaration `row` applied to `args` (`identity`), None
@@ -606,16 +729,17 @@ struct_row2: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, r
         return None
     }
     memo: "struct:{identity}"
-    known: names_mod.name_column_value(m.layouts_keys, m.layouts, memo) ?? -2
+    memo_hash: names_mod.name_text_hash(memo)
+    known: names_mod.name_column_get_hashed(m.layouts_keys, m.layouts, memo, memo_hash) ?? -2
     if known >= 0 { return Val(known) }
     if known == -1 { return None }
     depth: laying.len()
     outer: m.layout_low
     m.layout_low = depth
-    found: struct_row_laid(^m, p, ty, row, args, identity, laying)
+    found: struct_row_laid(^m, p, ty, row, args, identity, laying, memo)
     touched: m.layout_low
     m.layout_low = if touched < outer { touched } else { outer }
-    if touched >= depth { names_mod.name_column_set(^m.layouts_keys, ^m.layouts, memo, found ?? -1) }
+    if touched >= depth { names_mod.name_column_set_hashed(^m.layouts_keys, ^m.layouts, memo, memo_hash, found ?? -1) }
     found
 }
 
@@ -627,18 +751,23 @@ struct_row2: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, r
 // pointer whatever it holds, so it names no row. The integer ranges its
 // `#Check` and `Int(lo..hi)` rules leave its members are kept once per row
 // for OptRange (IRModule.field_ranges), before the members move.
-struct_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, row: Int, args: [foundation.TypeID], identity: String, laying: [String]) -> Int? {
-    laid: struct_members_in(^m, p, row, args, laying, false) ?? return None
+struct_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, row: Int, args: [foundation.TypeID], identity: String, laying: [String], known_memo: String{""}) -> Int? {
+    laid: struct_members_in(^m, p, row, args, laying, false, known_identity: identity) ?? return None
     members: ^^laid.members
     // copy: the row owns its spelling; the program keeps the declaration's key.
-    key: p.types[row].key
-    keyed_tid: if args.len() == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: key.copy()}) } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: key.copy(), args: shared3.type_args2(m, p, ty)}) }
-    interned: shared3.intern_type(^m, "struct:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    ty_kind: shared3.tid_kind(m, p, ty)
+    keyed_tid: if args.len() == 0 {
+        if ty_kind == foundation.TypeKind.Named && tid_head_eq(m, p, ty, p.types[row].key) { ty } else { shared3.type_make2(^m, p, foundation.TypeView.Named{name: p.types[row].key.copy()}) }
+    } else {
+        if ty_kind == foundation.TypeKind.Apply && tid_head_eq(m, p, ty, p.types[row].key) { ty } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: p.types[row].key.copy(), args: args.copy()}) }
+    }
+    interned: shared3.intern_type(^m, if known_memo != "" { known_memo } else { "struct:{identity}" }, shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
     marked: shared3.mark_members_in(^m, p, interned, members)
     if p.types[row].predicates.len() > 0 && m.debug_members.get(interned) == None {
-        m.field_ranges.extend(shared3.range_collect_struct_predicates(m, interned, p.types[row].predicates, members))
+        ranges: shared3.range_collect_struct_predicates(m, interned, p.types[row].predicates, members)
+        if ranges.len() > 0 { m.field_ranges.extend(^^ranges) }
     }
-    debug_members_keep(^m, interned, members)
+    debug_members_keep(^m, interned, ^^members)
     Val(marked)
 }
 
@@ -671,8 +800,8 @@ laying_at: fn(laying: [String], identity: String) -> Int {
 // The index in `laying` of any instance of declaration `key`, -1 when
 // absent: a pointer to one breaks the cycle whatever its arguments.
 laying_decl_at: fn(laying: [String], key: String) -> Int {
-    loop (index, laid) in laying {
-        if laid == key || laid.starts_with("{key}<") { return index }
+    loop index in 0..<laying.len() {
+        if laying[index] == key || laying[index].starts_with("{key}<") { return index }
     }
     -1
 }
@@ -688,61 +817,68 @@ laying_touch: fn(m: ^shared3.Module, at: Int) {
 // carries under its key that has no record schema or native shape; None for
 // any type the program lays out itself. It rests on `name` alone (the row
 // interns under its runtime's key), so it is kept in m.handle_rows.
-handle_row2: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Int? {
-    known: names_mod.name_column_value(m.handle_rows_keys, m.handle_rows, name) ?? -2
-    if known >= 0 { return Val(known) }
-    if known == -1 { return None }
-    found: handle_row_laid(^m, p, ty, name)
-    names_mod.name_column_set(^m.handle_rows_keys, ^m.handle_rows, name, found ?? -1)
-    found
+priv handle_runtime_with_def: fn(p: shared3.Program, name: String, found: Int?) -> runtime_handles.IRRuntimeHandle? {
+    if found == .Val(row) {
+        if p.types[row].compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr)) {
+            return runtime_routes.runtime_handle("Err")
+        }
+    }
+    runtime_routes.runtime_handle(name)
 }
 
-// Whether nominal type `name` is laid out as its runtime's opaque handle, not
-// by a declaration's own fields or cases.
-priv handle_opaque: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Bool {
-    found: shared3.type_def(p, name)
-    handle: shared3.handle_runtime(p, name) ?? return false
-    // A bare `Group` is the task group handle (sema types `#Task(.Group)`'s
-    // binding so); Core's data `Group` is always applied to its arguments.
-    // A private Core part's nominal is never what a bare spelling names: the
-    // part is internal, so a bare `Field` is core.reflect's handle, not a
-    // private part's type of the same name.
-    // A bare `Path` is the builtin `JetPath` handle (`core.files`), whereas
-    // `core.files.path.Path` is a source-owned byte-backed struct.
+priv handle_opaque_with_def: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String, found: Int?, handle: runtime_handles.IRRuntimeHandle) -> Bool {
     if found == .Val(row) && name != "Group" && name != "Path" && (name == p.types[row].key || !core_modules.core_source_part_owns_type(p.types[row].key)) {
-        definition: p.types[row]
-        builtin_err: definition.compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr))
-        // A compiler-owned row (its key is its bare name) is no program type:
-        // a bare spelling takes its runtime row before any declaration. The
-        // canonical Dyn enum is the exception: it is declared in place and
-        // routes convert it to the runtime tree.
+        builtin_err: p.types[row].compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr))
         if shared3.dyn_def(m, p, ty) != None { return false }
-        // The table carries a declaration, Core's or a package's alike, by a
-        // row under the declaration's own key.
-        carried: runtime_routes.runtime_handle(definition.key) != None || definition.key == definition.name
-        // A bare spelling of a carried declaration is that declaration: both
-        // spellings take the row its key does.
-        if !builtin_err && !runtime_layouts.ir_handle_laid_opaque(handle, name, definition.key, carried) {
+        carried: runtime_routes.runtime_handle(p.types[row].key) != None || p.types[row].key == p.types[row].name
+        if !builtin_err && !runtime_layouts.ir_handle_laid_opaque(handle, name, p.types[row].key, carried) {
             return false
         }
     }
     true
 }
 
-handle_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Int? {
-    if !handle_opaque(m, p, ty, name) { return None }
-    handle: shared3.handle_runtime(p, name) ?? return None
+priv handle_row_laid_with_def: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String, found: Int?) -> Int? {
+    handle: handle_runtime_with_def(p, name, found) ?? return None
+    if !handle_opaque_with_def(m, p, ty, name, found, handle) { return None }
     atom: runtime_routes.runtime_abi_atom(handle.runtime)
     clone: if handle.clone { "jet_rt_handle_clone_{atom}" } else { "" }
     key: "handle:{handle.runtime}"
-    // Spelled by its runtime type's one table spelling whatever spelling
-    // reached the row first (a bare `FileReader` or its declaration's key),
-    // as a struct row is (ir_struct_row_laid), so every part of a parallel
-    // build holds one type, and one DWARF name, for one row. A plugin's
-    // interface argument goes too: every interface's plugin shares the row.
     spelled: runtime_routes.runtime_handle_spelled(handle.jet_name) ?? handle
     spelled_tid: shared3.intern_tid(^m, p, foundation.Type.Named{name: ^^spelled.jet_name})
     Val(shared3.owned_row2(^m, key, shared3.TypeKind2.Pointer, spelled_tid, "jet_rt_handle_drop_{atom}", clone))
+}
+
+priv handle_row2_with_def: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String, hash: Int, decl_row: Int?) -> Int? {
+    known: names_mod.name_column_get_hashed(m.handle_rows_keys, m.handle_rows, name, hash) ?? -2
+    if known >= 0 { return Val(known) }
+    if known == -1 { return None }
+    found: handle_row_laid_with_def(^m, p, ty, name, decl_row)
+    names_mod.name_column_set_hashed(^m.handle_rows_keys, ^m.handle_rows, name, hash, found ?? -1)
+    found
+}
+
+handle_row2: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Int? {
+    hash: names_mod.name_text_hash(name)
+    handle_row2_with_def(^m, p, ty, name, hash, names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, name, hash))
+}
+
+// Whether nominal type `name` is laid out as its runtime's opaque handle, not
+// by a declaration's own fields or cases.
+priv handle_opaque: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Bool {
+    found: shared3.type_def(p, name)
+    handle: handle_runtime_with_def(p, name, found) ?? return false
+    handle_opaque_with_def(m, p, ty, name, found, handle)
+}
+
+handle_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, name: String) -> Int? {
+    handle_row_laid_with_def(^m, p, ty, name, shared3.type_def(p, name))
+}
+
+priv host_value_type_with_def: fn(name: String, decl_row: Int?) -> String? {
+    leaf: foundation.ir_host_value_leaf(name) ?? return None
+    if leaf != name || decl_row == None { return Val(leaf) }
+    None
 }
 
 // The compiler value type `name` names in `p`, if any (ir_host_value_leaf):
@@ -771,10 +907,9 @@ host_err_name: fn(m: shared3.Module, p: shared3.Program, row: Int) -> String? {
 type_value: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> Bool {
     plain: shared3.untag2(m, p, ty)
     if shared3.tid_kind(m, p, plain) == foundation.TypeKind.Named {
-        name: tid_head(m, p, plain)
-        if name != "Type" { return false }
-        row: shared3.type_def(p, name) ?? return false
-        return p.types[row].key == name
+        if !tid_head_eq(m, p, plain, "Type") { return false }
+        row: shared3.type_def(p, "Type") ?? return false
+        return p.types[row].key == "Type"
     }
     false
 }
@@ -846,24 +981,24 @@ priv host_constant_scan: fn(m: shared3.Module, p: shared3.Program, ty: foundatio
             state.seen.push(key.copy())
             if p.types[def_idx].kind == {
                 .Struct(fields, _) -> {
-                    loop field in fields {
-                        if field.computed { skip }
-                        host_constant_scan(m, p, field.ty, ^state)
+                    loop fi in 0..<fields.len() {
+                        if fields[fi].computed { skip }
+                        host_constant_scan(m, p, fields[fi].ty, ^state)
                     }
                 }
                 .Enum(variants, _) -> {
-                    loop field in p.types[def_idx].enum_fields {
-                        if field.computed { skip }
-                        host_constant_scan(m, p, field.ty, ^state)
+                    loop fi in 0..<p.types[def_idx].enum_fields.len() {
+                        if p.types[def_idx].enum_fields[fi].computed { skip }
+                        host_constant_scan(m, p, p.types[def_idx].enum_fields[fi].ty, ^state)
                     }
-                    loop variant in variants {
-                        if variant.payload == {
+                    loop vi in 0..<variants.len() {
+                        if variants[vi].payload == {
                             .Unit -> {}
                             .Single(inner) -> host_constant_scan(m, p, inner, ^state)
                             .Named(fields) -> {
-                                loop field in fields {
-                                    if field.computed { skip }
-                                    host_constant_scan(m, p, field.ty, ^state)
+                                loop fi in 0..<fields.len() {
+                                    if fields[fi].computed { skip }
+                                    host_constant_scan(m, p, fields[fi].ty, ^state)
                                 }
                             }
                         }
@@ -1045,8 +1180,8 @@ record_in_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, 
     shared3.emit2(^a.f, shared3.Op2.Store, -1, target, 0, none, a.line)
     word_row: shared3.word_row2(^m)
     runtime_tag: shared3.runtime3(^m, ^a, "jet_rt_record_tag_{atom}", [Int]{handle}, word_row)
-    loop (index, variant) in variants {
-        ordinal: runtime_layouts.ir_record_variant_position(schema, variant.name) ?? return shared3.fail(^a, span, "variant {variant.name} outside the {schema.jet_name} record schema")
+    loop index in 0..<variants.len() {
+        ordinal: runtime_layouts.ir_record_variant_position(schema, variants[index].name) ?? return shared3.fail(^a, span, "variant {variants[index].name} outside the {schema.jet_name} record schema")
         expected: shared3.word_const(^m, ^a, ordinal)
         selected: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, runtime_tag, expected)
         shared3.open_if(^a.f, selected, a.line)
@@ -1062,10 +1197,10 @@ record_in_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, 
             free: shared3.box_free_helper(^m, p, ^a, row)
             if free >= 0 { shared3.hold_statement_guard(^a, boxed, free, false) }
         }
-        single: variant.payload == .Single(_)
-        loop (position, member) in payloads[index] {
-            getter: if single { "jet_rt_record_get_{atom}_{runtime_routes.runtime_abi_atom(variant.name)}" } else { "jet_rt_record_get_{atom}_{runtime_routes.runtime_abi_atom(variant.name)}_{runtime_routes.runtime_abi_atom(shared3.name2(m, member.name))}" }
-            record_load_member(^m, p, ^a, handle, getter, boxed, member, position + 1 < payloads[index].len(), span)
+        single: variants[index].payload == .Single(_)
+        loop position in 0..<payloads[index].len() {
+            getter: if single { "jet_rt_record_get_{atom}_{runtime_routes.runtime_abi_atom(variants[index].name)}" } else { "jet_rt_record_get_{atom}_{runtime_routes.runtime_abi_atom(variants[index].name)}_{runtime_routes.runtime_abi_atom(shared3.name2(m, payloads[index][position].name))}" }
+            record_load_member(^m, p, ^a, handle, getter, boxed, payloads[index][position], position + 1 < payloads[index].len(), span)
         }
         loop a.statement_guards.len() > mark { _: a.statement_guards.pop() }
         shared3.emit2(^a.f, shared3.Op2.Store, -1, target, 0, boxed, a.line)
@@ -1116,8 +1251,8 @@ word_record_display: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     if !runtime_layouts.ir_record_schema(handle) { return -1 }
     symbol: shared3.render_handle_symbol(m, p, ty, shared3.Render.Display) ?? return -1
     if p.types[definition].kind == .Enum(variants, _) {
-        loop variant in variants {
-            if variant.payload == {
+        loop vi in 0..<variants.len() {
+            if variants[vi].payload == {
                 .Unit -> {}
                 .Single(_) | .Named(_) -> return -1
             }
@@ -1126,11 +1261,11 @@ word_record_display: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
         pointer_row: shared3.pointer_row2(^m)
         made: shared3.temp2(m, ^b, pointer_row)
         shared3.emit2(^b.f, shared3.Op2.Const, made, 0, -1, -1, b.line)
-        loop (index, variant) in variants {
+        loop index in 0..<variants.len() {
             expected: shared3.word_const(^m, ^b, index)
             selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, slot, expected)
             shared3.open_if(^b.f, selected, b.line)
-            record: shared3.runtime3(^m, ^b, "jet_rt_record_new_{atom}_{runtime_routes.runtime_abi_atom(variant.name)}", [Int]{}, pointer_row)
+            record: shared3.runtime3(^m, ^b, "jet_rt_record_new_{atom}_{runtime_routes.runtime_abi_atom(variants[index].name)}", [Int]{}, pointer_row)
             shared3.emit2(^b.f, shared3.Op2.Copy, made, record, -1, -1, b.line)
             shared3.end2(^b.f, b.line)
         }
@@ -1422,8 +1557,8 @@ pointee_lays_out: fn(m: ^shared3.Module, p: shared3.Program, written: foundation
         // As in ir_value_type_in, a scalar needs no path traversal.
         if type_row_in(^m, p, written, written) != None { return true }
         boundary: "?{written.id}"
-        loop (index, entry) in laying {
-            if entry == boundary {
+        loop index in 0..<laying.len() {
+            if laying[index] == boundary {
                 laying_touch(^m, index)
                 return true
             }
@@ -1450,8 +1585,8 @@ pointee_row_in: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.T
         }
         if type_row_in(^m, p, written, written) == .Val(scalar) { return Val(scalar) }
         boundary: "?{written.id}"
-        loop (index, entry) in laying {
-            if entry == boundary {
+        loop index in 0..<laying.len() {
+            if laying[index] == boundary {
                 laying_touch(^m, index)
                 return None
             }
@@ -1660,17 +1795,16 @@ render_debug_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
 // makes of `slot`.
 render_impl_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, slot: Int, row: Int, trait_short: String) -> Int {
     receiver_ty: shared3.row_ty2(m, p, b.f.slot_type[slot])
-    function: p.functions[row]
-    if function.generic_params.len() > 0 {
-        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "generic {trait_short} implementation {function.name}")
+    if p.functions[row].generic_params.len() > 0 {
+        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "generic {trait_short} implementation {p.functions[row].name}")
         return -1
     }
     // An implementation for a generic type is built for this instance.
-    owner_args: shared3.owner_args2(^m, p, function, receiver_ty) ?? {
-        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "{trait_short} implementation {function.name} for {shared3.type_name2(m, p, receiver_ty)}")
+    owner_args: shared3.owner_args2(^m, p, p.functions[row], receiver_ty) ?? {
+        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "{trait_short} implementation {p.functions[row].name} for {shared3.type_name2(m, p, receiver_ty)}")
         return -1
     }
-    returned: shared3.executable_return(m, p, function)
+    returned: shared3.executable_return(m, p, p.functions[row])
     if foundation.type_is_none(returned) { return -1 }
     result_row: shared3.value_type2(^m, p, returned) ?? return -1
     dst: shared3.fresh_temp(m, ^b, result_row)
@@ -1678,11 +1812,11 @@ render_impl_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     // a copy of a value the caller keeps rendering and using, or the
     // temporary itself, which the caller then no longer drops.
     ^receiver: slot
-    moved: shared3.receiver_access2(function.kind) == "move" && shared3.has_drop2(m, b, slot)
+    moved: shared3.receiver_access2(p.functions[row].kind) == "move" && shared3.has_drop2(m, b, slot)
     if moved && !b.fresh[slot] { receiver = shared3.copy_value(^m, p, ^b, slot, foundation.Span{start: 0, end: 0}) }
     start: shared3.args2(^b.f, [Int]{receiver})
     at: shared3.read_call(m, ^b, dst, -1, start, 1)
-    defer_owner_call(^b, at, function, ^^owner_args)
+    defer_owner_call(^b, at, p.functions[row], ^^owner_args)
     if moved {
         b.fresh[receiver] = false
         shared3.ledger_taken(^b, receiver)
@@ -1774,32 +1908,32 @@ render_nominal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
             // projection as a match; render only its active members.
             discriminant: shared3.enum_tag_of(p, ^m, ^b, slot)
             ^opened: 0
-            loop (index, variant) in variants {
+            loop index in 0..<variants.len() {
                 index_slot: shared3.temp_like(m, ^b, discriminant)
                 shared3.emit2(^b.f, shared3.Op2.Const, index_slot, index, -1, -1, b.line)
                 bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
                 test: shared3.temp2(m, ^b, bool_row)
                 shared3.emit2(^b.f, shared3.Op2.Eq, test, discriminant, index_slot, -1, b.line)
                 shared3.open_if(^b.f, test, b.line)
-                members: shared3.variant_members(^m, p, row, shared3.type_args2(m, p, ty), index) ?? return shared3.fail(^b, span, "display of variant {variant.name}")
-                if variant.payload == {
+                members: shared3.variant_members(^m, p, row, shared3.type_args2(m, p, ty), index) ?? return shared3.fail(^b, span, "display of variant {variants[index].name}")
+                if variants[index].payload == {
                     .Unit -> {
                         if members.len() > 0 {
-                            render_record(^m, p, ^b, builder, slot, variant.name, members, mode, span)
+                            render_record(^m, p, ^b, builder, slot, variants[index].name, members, mode, span)
                         } else {
-                            shared3.push_static(p, ^m, ^b, builder, render_name(variant.name))
+                            shared3.push_static(p, ^m, ^b, builder, render_name(variants[index].name))
                         }
                     }
                     .Single(_) -> {
                         value: shared3.member_value(^m, ^b, slot, members[0])
                         if held { render_push_value_member(^m, p, ^b, builder, value, mode, span) } else {
-                            shared3.push_static(p, ^m, ^b, builder, "{render_name(variant.name)}(")
+                            shared3.push_static(p, ^m, ^b, builder, "{render_name(variants[index].name)}(")
                             render_push_value_member(^m, p, ^b, builder, value, mode, span)
                             shared3.push_static(p, ^m, ^b, builder, ")")
                         }
                     }
                     .Named(_) -> {
-                        render_record(^m, p, ^b, builder, slot, variant.name, members, mode, span)
+                        render_record(^m, p, ^b, builder, slot, variants[index].name, members, mode, span)
                     }
                 }
                 shared3.else2(^b.f, b.line)
@@ -1828,31 +1962,31 @@ render_name: fn(name: String) -> String {
 // `resolve`, a recursive edge reaching one of them keeps type row -1 and
 // stays wrapped: only its 8 bytes count toward the layout, as they do for a
 // pointer the resolved edge may hold instead.
-struct_members_in: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], laying: [String], resolve: Bool) -> PlacedMembers? {
-    definition: p.types[row]
-    if definition.kind == .Struct(fields, _) {
+struct_members_in: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], laying: [String], resolve: Bool, known_identity: String{""}) -> PlacedMembers? {
+    if p.types[row].kind == .Struct(fields, _) {
         ^inner: laying
-        inner.push(shared3.instance_identity(m, p, definition.key, args))
+        inner.push(if known_identity != "" { known_identity.copy() } else { shared3.instance_identity(m, p, p.types[row].key, args) })
         if args.len() == 1 && shared3.rows_is_core_def(p, row) {
             if shared3.rows_struct_members_in(^m, p, args[0], inner, resolve) == .Val(col_members) {
                 return place_members(m, col_members, 0, false)
             }
         }
         ^members: [shared3.Member]{}
-        loop field in fields {
-            if field.computed { skip }
-            declared: shared3.type_def_instance_type(^m, p, p.types[row], args, field.ty)
-            field_ty: shared3.lineage_field_type(m, p, row, args, field.name, declared)
-            edge: definition.boxed_edges.contains(field.name)
+        members.try_reserve(fields.len()) !! ()
+        loop fi in 0..<fields.len() {
+            if fields[fi].computed { skip }
+            declared: shared3.type_def_instance_type(^m, p, p.types[row], args, fields[fi].ty)
+            field_ty: shared3.lineage_field_type(m, p, row, args, fields[fi].name, declared)
+            edge: p.types[row].boxed_edges.len() > 0 && p.types[row].boxed_edges.contains(fields[fi].name)
             ^ty: -1
             if edge && resolve { ty = shared3.value_type2(^m, p, field_ty) ?? return None } else if edge {
                 if !pointee_lays_out(^m, p, field_ty, inner) { return None }
                 ty = shared3.value_type_in(^m, p, field_ty, inner) ?? -1
             } else { ty = shared3.value_type_in(^m, p, field_ty, inner) ?? return None }
             boxed: edge && (!resolve || edge_wrapped(m, ty))
-            members.push(shared3.Member{name: shared3.name_of(^m, field.name), offset: 0, ty: ty, boxed: boxed, redact: field.redact})
+            members.push(shared3.Member{name: shared3.name_of(^m, fields[fi].name), offset: 0, ty: ty, boxed: boxed, redact: fields[fi].redact})
         }
-        return place_members(m, members, 0, definition.layout == None)
+        return place_members(m, members, 0, p.types[row].layout == None)
     }
     None
 }
@@ -1878,6 +2012,8 @@ priv place_members: fn(m: shared3.Module, members: ^^[shared3.Member], start: In
     word: layout_mod.JET_TARGET_LAYOUT_WORD_BYTES
     ^sizes: [Int]{}
     ^aligns: [Int]{}
+    sizes.try_reserve(members.len()) !! ()
+    aligns.try_reserve(members.len()) !! ()
     loop member in members {
         sizes.push(if member.boxed { word } else { m.types[member.ty].size })
         aligns.push(if member.boxed || (m.types[member.ty].kind == .Aggregate && !m.types[member.ty].result_inline) { word } else { m.types[member.ty].align })
@@ -1890,9 +2026,10 @@ priv place_members: fn(m: shared3.Module, members: ^^[shared3.Member], start: In
 
 tuple_members_in: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.TypeIDTupleField], laying: [String]) -> PlacedMembers? {
     ^members: [shared3.Member]{}
-    loop field in fields {
-        ty: shared3.value_type_in(^m, p, field.ty, laying) ?? return None
-        members.push(shared3.Member{name: shared3.name_of(^m, field.name), offset: 0, ty: ty})
+    members.try_reserve(fields.len()) !! ()
+    loop fi in 0..<fields.len() {
+        ty: shared3.value_type_in(^m, p, fields[fi].ty, laying) ?? return None
+        members.push(shared3.Member{name: shared3.name_of(^m, fields[fi].name), offset: 0, ty: ty})
     }
     place_members(m, members, 0, false)
 }
@@ -1965,20 +2102,19 @@ operator_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, o
     trait_short: operator_trait.name
     if names_mod.name_count(p.render_impls.names) <= 1 { return -1 }
     index: shared3.method_row(p.render_impls, trait_short, shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, left_ty), shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, right_ty)) ?? return -1
-    function: p.functions[index]
-    if function.generic_params.len() > 0 {
-        return shared3.fail_slot(^b, span, "generic {trait_short} implementation {function.name}")
+    if p.functions[index].generic_params.len() > 0 {
+        return shared3.fail_slot(^b, span, "generic {trait_short} implementation {p.functions[index].name}")
     }
-    if function.params[0].convention == .Write {
-        return shared3.fail_slot(^b, span, "{trait_short} hook {function.key} that writes its argument")
+    if p.functions[index].params[0].convention == .Write {
+        return shared3.fail_slot(^b, span, "{trait_short} hook {p.functions[index].key} that writes its argument")
     }
-    returned: shared3.executable_return(m, p, function)
-    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "{trait_short} implementation {function.name} without a result") }
+    returned: shared3.executable_return(m, p, p.functions[index])
+    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "{trait_short} implementation {p.functions[index].name} without a result") }
     result_row: shared3.value_type2(^m, p, returned) ?? return shared3.type_fail(m, p, ^b, span, returned)
     dst: shared3.temp2(m, ^b, result_row)
     start: shared3.args2(^b.f, [Int]{left, right})
     at: shared3.read_call(m, ^b, dst, -1, start, 2)
-    b.deferred.push(shared3.DeferredCall{at: at, key: function.key.copy()})
+    b.deferred.push(shared3.DeferredCall{at: at, key: p.functions[index].key.copy()})
     shared3.stop_check(^m, ^b)
     dst
 }
@@ -1989,7 +2125,8 @@ operator_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, o
 // does.
 fixed_power: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, left: Int, right: Int, site: Int, span: foundation.Span) -> Int {
     target: b.f.slot_type[left]
-    row: m.types[target]
+    target_bits: m.types[target].bits
+    target_signed: m.types[target].signed
     int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
     base: shared3.numeric_cast(^m, p, ^b, left, int_row, span)
     exponent: shared3.numeric_cast(^m, p, ^b, right, int_row, span)
@@ -2000,8 +2137,8 @@ fixed_power: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, lef
     shared3.release3(m, ^b, base)
     shared3.release3(m, ^b, exponent)
     // jet_int_checked_fixed's kinds: I8, I16, I32, I64, then U8 … U64.
-    width: if row.bits <= 8 { 0 } else if row.bits <= 16 { 1 } else if row.bits <= 32 { 2 } else { 3 }
-    kind_word: shared3.int_constant(p, ^m, ^b, int_row, if row.signed { width } else { width + 4 })
+    width: if target_bits <= 8 { 0 } else if target_bits <= 16 { 1 } else if target_bits <= 32 { 2 } else { 3 }
+    kind_word: shared3.int_constant(p, ^m, ^b, int_row, if target_signed { width } else { width + 4 })
     ^narrowed: [Int]{power, kind_word}
     loop arg in shared3.location2(p, ^m, ^b, site) { narrowed.push(arg) }
     result: shared3.runtime3(^m, ^b, shared3.route_export("jet_std.jet_int_checked_fixed"), narrowed, target)
@@ -2243,21 +2380,20 @@ order_into: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row:
 compare_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, left: Int, right: Int, span: foundation.Span) -> Int {
     if names_mod.name_count(p.render_impls.names) <= 1 { return -1 }
     index: shared3.method_row(p.render_impls, "Comparable", shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, shared3.row_ty2(m, p, row))) ?? return -1
-    function: p.functions[index]
-    if function.generic_params.len() > 0 {
-        return shared3.fail_slot(^b, span, "generic Comparable implementation {function.name}")
+    if p.functions[index].generic_params.len() > 0 {
+        return shared3.fail_slot(^b, span, "generic Comparable implementation {p.functions[index].name}")
     }
     // An implementation for a generic type is built for this instance.
-    owner_args: shared3.owner_args2(^m, p, function, shared3.row_ty2(m, p, row)) ?? {
-        return shared3.fail_slot(^b, span, "Comparable implementation {function.name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    owner_args: shared3.owner_args2(^m, p, p.functions[index], shared3.row_ty2(m, p, row)) ?? {
+        return shared3.fail_slot(^b, span, "Comparable implementation {p.functions[index].name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
     }
-    returned: shared3.executable_return(m, p, function)
-    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "Comparable implementation {function.name} without a result") }
+    returned: shared3.executable_return(m, p, p.functions[index])
+    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "Comparable implementation {p.functions[index].name} without a result") }
     result_row: shared3.value_type2(^m, p, returned) ?? return shared3.type_fail(m, p, ^b, span, returned)
     dst: shared3.temp2(m, ^b, result_row)
     start: shared3.args2(^b.f, [Int]{left, right})
     at: shared3.read_call(m, ^b, dst, -1, start, 2)
-    defer_owner_call(^b, at, function, ^^owner_args)
+    defer_owner_call(^b, at, p.functions[index], ^^owner_args)
     shared3.stop_check(^m, ^b)
     dst
 }
@@ -2287,8 +2423,7 @@ equal_impl_row: fn(m: shared3.Module, p: shared3.Program, row: Int) -> Int? {
 // slot; -1 when there is none.
 equal_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, left: Int, right: Int, span: foundation.Span) -> Int {
     index: equal_impl_row(m, p, row) ?? return -1
-    function: p.functions[index]
-    if function.name == "compare" {
+    if p.functions[index].name == "compare" {
         selected: compare_impl(^m, p, ^b, row, left, right, span)
         if selected < 0 { return -1 }
         ordering: shared3.type_def(p, "Ordering") ?? return shared3.fail_slot(^b, span, "Comparable result Ordering has no definition")
@@ -2297,18 +2432,18 @@ equal_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row:
         shared3.emit2(^b.f, shared3.Op2.Const, equal, equal_index, -1, -1, b.line)
         return shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selected, equal)
     }
-    if function.generic_params.len() > 0 {
-        return shared3.fail_slot(^b, span, "generic Equatable implementation {function.name}")
+    if p.functions[index].generic_params.len() > 0 {
+        return shared3.fail_slot(^b, span, "generic Equatable implementation {p.functions[index].name}")
     }
     // An implementation for a generic type is built for this instance.
-    owner_args: shared3.owner_args2(^m, p, function, shared3.row_ty2(m, p, row)) ?? {
-        return shared3.fail_slot(^b, span, "Equatable implementation {function.name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    owner_args: shared3.owner_args2(^m, p, p.functions[index], shared3.row_ty2(m, p, row)) ?? {
+        return shared3.fail_slot(^b, span, "Equatable implementation {p.functions[index].name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
     }
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     dst: shared3.temp2(m, ^b, bool_row)
     start: shared3.args2(^b.f, [Int]{left, right})
     at: shared3.read_call(m, ^b, dst, -1, start, 2)
-    defer_owner_call(^b, at, function, ^^owner_args)
+    defer_owner_call(^b, at, p.functions[index], ^^owner_args)
     shared3.stop_check(^m, ^b)
     dst
 }
@@ -2318,21 +2453,20 @@ equal_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row:
 key_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, value: Int, span: foundation.Span) -> Int {
     if names_mod.name_count(p.render_impls.names) <= 1 { return -1 }
     index: shared3.method_row(p.render_impls, "KeyBy", shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, shared3.row_ty2(m, p, row))) ?? return -1
-    function: p.functions[index]
-    if function.generic_params.len() > 0 {
-        return shared3.fail_slot(^b, span, "generic KeyBy implementation {function.name}")
+    if p.functions[index].generic_params.len() > 0 {
+        return shared3.fail_slot(^b, span, "generic KeyBy implementation {p.functions[index].name}")
     }
     // An implementation for a generic type is built for this instance.
-    owner_args: shared3.owner_args2(^m, p, function, shared3.row_ty2(m, p, row)) ?? {
-        return shared3.fail_slot(^b, span, "KeyBy implementation {function.name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    owner_args: shared3.owner_args2(^m, p, p.functions[index], shared3.row_ty2(m, p, row)) ?? {
+        return shared3.fail_slot(^b, span, "KeyBy implementation {p.functions[index].name} for {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
     }
-    returned: shared3.executable_return(m, p, function)
-    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "KeyBy implementation {function.name} without a result") }
+    returned: shared3.executable_return(m, p, p.functions[index])
+    if foundation.type_is_none(returned) { return shared3.fail_slot(^b, span, "KeyBy implementation {p.functions[index].name} without a result") }
     result_row: shared3.value_type2(^m, p, returned) ?? return shared3.type_fail(m, p, ^b, span, returned)
     dst: shared3.fresh_temp(m, ^b, result_row)
     start: shared3.args2(^b.f, [Int]{value})
     at: shared3.read_call(m, ^b, dst, -1, start, 1)
-    defer_owner_call(^b, at, function, ^^owner_args)
+    defer_owner_call(^b, at, p.functions[index], ^^owner_args)
     shared3.stop_check(^m, ^b)
     dst
 }
@@ -2578,6 +2712,14 @@ add_found_union_types: fn(interner: foundation.Interner, types: ^[foundation.TTy
     }
 }
 
+priv interner_has_union: fn(interner: foundation.Interner) -> Bool {
+    union_code: type_i_ds.type_kind_code(foundation.TypeKind.Union)
+    loop code in interner.types.kind {
+        if code == union_code { return true }
+    }
+    false
+}
+
 // The union types the non-generic `functions`' parameters and results name,
 // each union a value in their bodies has or holds directly (the elements of
 // an `[Int | String]{..}` no signature spells), and each failure union a
@@ -2586,6 +2728,7 @@ add_found_union_types: fn(interner: foundation.Interner, types: ^[foundation.TTy
 // `E = KeyError`) may be one no signature spells, and the callee's instance
 // fails with that same union.
 collect_signature_unions: fn(functions: [foundation.FnBody], interner: foundation.Interner, found: ^[foundation.TypeID], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    if !interner_has_union(interner) { return }
     count: functions.len()
     workers: threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, 0)
     if workers <= 1 {
@@ -2593,14 +2736,15 @@ collect_signature_unions: fn(functions: [foundation.FnBody], interner: foundatio
         found.extend(^^rows)
         return
     }
-    weights: [loop function in functions { 1 + function.params.len() + function.tree.expr_types.len() }]
+    weights: [loop i in 0..<count { 1 + functions[i].params.len() + functions[i].tree.expr_types.len() }]
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    parts: union_parts(functions, interner, bounds, 0)
+    parts: union_parts_tree(functions, interner, bounds, 0, bounds.len() - 1)
     // The first spelling owns the row. Join in source order and discard
     // repeated IDs before rendering any keys, independent of partitioning.
     ^seen: [U32:Bool]{}
-    loop part in parts {
-        loop ty in part {
+    loop pi in 0..<parts.len() {
+        loop ti in 0..<parts[pi].len() {
+            ty: parts[pi][ti]
             if seen.has_key(ty.id) { skip }
             seen[ty.id] = true
             found.push(ty)
@@ -2608,18 +2752,26 @@ collect_signature_unions: fn(functions: [foundation.FnBody], interner: foundatio
     }
 }
 
-priv union_parts: fn(functions: [foundation.FnBody], interner: foundation.Interner, bounds: [Int], at: Int) -> [[foundation.TypeID]] {
-    if at >= bounds.len() - 2 {
-        return [[foundation.TypeID]]{union_range(functions, interner, bounds[at], bounds[at + 1])}
+priv union_parts_tree: fn(functions: [foundation.FnBody], interner: foundation.Interner, bounds: [Int], first: Int, past: Int) -> [[foundation.TypeID]] {
+    if past - first <= 1 {
+        ^out: [[foundation.TypeID]]{}
+        if first < past {
+            out.push(union_range(functions, interner, bounds[first], bounds[first + 1]))
+        }
+        return out
     }
-    ^out: [[foundation.TypeID]]{}
+    mid: first + (past - first) /% 2
+    ^left: [[foundation.TypeID]]{}
+    ^right: [[foundation.TypeID]]{}
     ir_union_tasks: #Task(.Group) {
-        head: #Task union_range(functions, interner, bounds[at], bounds[at + 1])
-        rest: union_parts(functions, interner, bounds, at + 1)
-        out.push(threads_mod.compiler_threads_joined(head))
-        out.extend(^^rest)
+        tail: #Task union_parts_tree(functions, interner, bounds, mid, past)
+        left = union_parts_tree(functions, interner, bounds, first, mid)
+        right = threads_mod.compiler_threads_joined(tail)
     }
-    out
+    if right.len() > 0 {
+        if left.len() == 0 { left = ^^right } else { left.extend(^^right) }
+    }
+    left
 }
 
 priv union_range: fn(functions: [foundation.FnBody], interner: foundation.Interner, start: Int, end: Int) -> [foundation.TypeID] {
@@ -2637,7 +2789,7 @@ collect_function_unions: fn(function: foundation.FnBody, interner: foundation.In
     if function.generic_params.len() > 0 {
         return
     }
-    loop param in function.params { collect_union_once(interner, param.ty, ^seen_ids, ^found) }
+    loop pi in 0..<function.params.len() { collect_union_once(interner, function.params[pi].ty, ^seen_ids, ^found) }
     if !foundation.type_is_none(function.ret) { collect_union_once(interner, function.ret, ^seen_ids, ^found) }
     loop row in function.tree.expr_types {
         kind: foundation.type_kind(interner, row.ty)
@@ -2656,7 +2808,15 @@ priv collect_union_child: fn(interner: foundation.Interner, ty: foundation.TypeI
     if foundation.type_kind(interner, ty) == .Union { collect_union_once(interner, ty, ^seen, ^found) }
 }
 
+priv type_kind_holds_union: fn(kind: foundation.TypeKind) -> Bool {
+    if kind == {
+        .Union | .Tuple | .Apply | .Option | .List | .Shared | .Tagged | .Result | .Map | .Case -> true
+        .Int | .Float | .Bool | .String | .Char | .Fn | .Named | .Never | .TraitObject | .FixedList | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> false
+    }
+}
+
 priv collect_union_once: fn(interner: foundation.Interner, ty: foundation.TypeID, seen: ^[U32:Bool], found: ^[foundation.TypeID]) {
+    if !type_kind_holds_union(foundation.type_kind(interner, ty)) { return }
     if seen.has_key(ty.id) { return }
     seen[ty.id] = true
     collect_unions(interner, ty, ^found)
@@ -2866,19 +3026,18 @@ err_source_transient: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         }
     }
     if matched_row < 0 { return shared3.word_const(^m, ^b, 0) }
-    function: p.functions[matched_row]
-    if function.generic_params.len() > 0 || function.params.len() != 0 {
+    if p.functions[matched_row].generic_params.len() > 0 || p.functions[matched_row].params.len() != 0 {
         return shared3.word_const(^m, ^b, 0)
     }
-    owner_args: shared3.owner_args2(^m, p, function, source) ?? return shared3.word_const(^m, ^b, 0)
+    owner_args: shared3.owner_args2(^m, p, p.functions[matched_row], source) ?? return shared3.word_const(^m, ^b, 0)
     callee: shared3.function_row_id(^m, p, matched_row, owner_args) ?? return shared3.word_const(^m, ^b, 0)
-    returned: shared3.executable_return(m, p, function)
+    returned: shared3.executable_return(m, p, p.functions[matched_row])
     if foundation.type_is_none(returned) || returned != foundation.TYPE_ID_BOOL {
         return shared3.word_const(^m, ^b, 0)
     }
     bool_row: shared3.value_type2(^m, p, returned) ?? return shared3.word_const(^m, ^b, 0)
     ^receiver: payload
-    moved: shared3.receiver_access2(function.kind) == "move" && shared3.has_drop2(m, b, payload)
+    moved: shared3.receiver_access2(p.functions[matched_row].kind) == "move" && shared3.has_drop2(m, b, payload)
     if moved {
         receiver = shared3.copy_value(^m, p, ^b, payload, span)
         if shared3.failed2(b) { return -1 }
@@ -3146,9 +3305,8 @@ compiler_owned_def: fn(module_identity: names_mod.ModuleID, name: String, kind: 
 // Keep the active path across member queries. Indirect edges can stop at
 // the current declaration without forcing its row into the interner.
 priv generic_enum_layout: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], identity: String, laying: [String], count: Int) -> layout_mod.SumLayoutDescriptor? {
-    definition: p.types[row]
-    if definition.layout != None || definition.c_layout_tag != None || definition.enum_layout != None || definition.layout_alignment != None || names_mod.module_is_core(definition.module_identity) || definition.compiler_builtin != None || definition.key.starts_with("union:") || shared3.dyn_declaration(definition) { return None }
-    if definition.boxed_edges.len() > 0 || laying_at(laying, identity) >= 0 {
+    if p.types[row].layout != None || p.types[row].c_layout_tag != None || p.types[row].enum_layout != None || p.types[row].layout_alignment != None || names_mod.module_is_core(p.types[row].module_identity) || p.types[row].compiler_builtin != None || p.types[row].key.starts_with("union:") || shared3.dyn_declaration(p.types[row]) { return None }
+    if p.types[row].boxed_edges.len() > 0 || laying_at(laying, identity) >= 0 {
         return Val(layout_mod.jet_target_layout_sum(8, true, count, false, true))
     }
     ^inner: laying
@@ -3170,71 +3328,71 @@ priv generic_enum_layout: fn(m: ^shared3.Module, p: shared3.Program, row: Int, a
 
 variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, bound: [foundation.TypeID], identity: String, index: Int) -> shared3.VariantLayout? {
     memo: "{identity}#{index}"
-    if names_mod.name_column_value(m.variant_members_keys, m.variant_members, memo) == .Val(known) {
+    memo_hash: names_mod.name_text_hash(memo)
+    if names_mod.name_column_get_hashed(m.variant_members_keys, m.variant_members, memo, memo_hash) == .Val(known) {
         return Val(m.variant_layouts[known].copy())
     }
     found: variant_members_laid(^m, p, row, bound, index) ?? return None
     list: shared3.member_list_add(^m, found.members)
-    names_mod.name_column_set(^m.variant_members_keys, ^m.variant_members, memo, m.variant_layouts.len())
+    names_mod.name_column_set_hashed(^m.variant_members_keys, ^m.variant_members, memo, memo_hash, m.variant_layouts.len())
     layout: shared3.VariantLayout{list: list, size: found.size}
     m.variant_layouts.push(layout.copy())
     Val(layout)
 }
 
 variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], index: Int, laying: [String]{[String]{}}) -> PlacedMembers? {
-    definition: p.types[row]
     ^members: [shared3.Member]{}
-    if definition.kind == .Enum(variants, _) {
-        variant: variants[index]
+    if p.types[row].kind == .Enum(variants, _) {
         ^names: [String]{}
-        ^types: [foundation.Type]{}
+        ^types: [foundation.TypeID]{}
         ^edges: [String]{}
         ^redacts: [Bool]{}
         // Shared enum fields sit first (from byte 8 in written order) ahead of
         // every case's own payload, giving every case identical offsets so
         // `e.field` lowers to one branchless load.
-        loop shared in definition.enum_fields {
-            if shared.computed { skip }
-            names.push(shared.name.copy())
-            types.push(shared3.tid_syntax(m, p, shared.ty))
-            edges.push(shared.name.copy())
-            redacts.push(shared.redact)
+        loop si in 0..<p.types[row].enum_fields.len() {
+            if p.types[row].enum_fields[si].computed { skip }
+            names.push(p.types[row].enum_fields[si].name.copy())
+            types.push(p.types[row].enum_fields[si].ty)
+            edges.push(p.types[row].enum_fields[si].name.copy())
+            redacts.push(p.types[row].enum_fields[si].redact)
         }
-        if variant.payload == {
+        if variants[index].payload == {
             .Unit -> {}
             .Single(inner) -> {
-                names.push(variant.name.copy())
-                types.push(shared3.tid_syntax(m, p, inner))
-                edges.push(variant.name.copy())
+                names.push(variants[index].name.copy())
+                types.push(inner)
+                edges.push(variants[index].name.copy())
                 redacts.push(false)
             }
             .Named(fields) -> {
-                loop field in fields {
-                    if field.computed { skip }
-                    names.push(field.name.copy())
-                    types.push(shared3.tid_syntax(m, p, field.ty))
-                    edges.push("{variant.name}.{field.name}")
-                    redacts.push(field.redact)
+                loop fi in 0..<fields.len() {
+                    if fields[fi].computed { skip }
+                    names.push(fields[fi].name.copy())
+                    types.push(fields[fi].ty)
+                    edges.push("{variants[index].name}.{fields[fi].name}")
+                    redacts.push(fields[fi].redact)
                 }
             }
         }
-        loop (position, name) in names {
-            position_id: shared3.intern_tid(^m, p, types[position])
-            held: shared3.type_def_instance_type(^m, p, p.types[row], args, position_id)
+        is_dyn: shared3.dyn_declaration(p.types[row])
+        inline_bytes: p.types[row].enum_inline_bytes
+        loop position in 0..<names.len() {
+            held: shared3.type_def_instance_type(^m, p, p.types[row], args, types[position])
             // The Dyn enum's DateTime case holds Core's ZonedDateTime. A
             // program that never loads core.time cannot build one, so there
             // the case keeps an inert word: ir_dyn_schema then finds no
             // ZonedDateTime layout, and the runtime stops on any DateTime it
             // would bridge.
-            unloaded: shared3.dyn_declaration(definition) && core_type_unloaded(m, p, held)
+            unloaded: is_dyn && core_type_unloaded(m, p, held)
             ty: shared3.value_type_in(^m, p, if unloaded { foundation.TYPE_ID_INT } else { held }, laying) ?? return None
-            boxed: (definition.boxed_edges.contains(edges[position]) && edge_wrapped(m, ty)) || variant_member_outsized(m, definition, ty)
-            if boxed && args.len() == 0 && definition.enum_inline_bytes > 0 { return None }
-            members.push(shared3.Member{name: shared3.name_of(^m, name), offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
+            boxed: (p.types[row].boxed_edges.len() > 0 && p.types[row].boxed_edges.contains(edges[position]) && edge_wrapped(m, ty)) || variant_member_outsized(m, p.types[row], ty)
+            if boxed && args.len() == 0 && inline_bytes > 0 { return None }
+            members.push(shared3.Member{name: shared3.name_of(^m, names[position]), offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
         }
     }
     placed: place_members(m, members, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, false) ?? return None
-    if args.len() == 0 && definition.enum_inline_bytes > 0 && placed.size > definition.enum_inline_bytes { return None }
+    if args.len() == 0 && p.types[row].enum_inline_bytes > 0 && placed.size > p.types[row].enum_inline_bytes { return None }
     Val(placed)
 }
 
@@ -3262,7 +3420,8 @@ variant_member_outsized: fn(m: shared3.Module, definition: foundation.TTypeDef, 
 // Check the widest end against the declaration once, on first member use
 // rather than while interning (a List element can refer back to its enum).
 priv enum_storage_size_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], identity: String) -> Int? {
-    if names_mod.name_column_value(m.enum_sizes_keys, m.enum_sizes, identity) == .Val(known) {
+    id_hash: names_mod.name_text_hash(identity)
+    if names_mod.name_column_get_hashed(m.enum_sizes_keys, m.enum_sizes, identity, id_hash) == .Val(known) {
         return Val(known)
     }
     ^size: layout_mod.JET_TARGET_LAYOUT_WORD_BYTES
@@ -3277,7 +3436,7 @@ priv enum_storage_size_bound: fn(m: ^shared3.Module, p: shared3.Program, row: In
     // loaded), so small objects take no extra heap memory.
     if shared3.dyn_declaration(p.types[row]) && size < 40 { size = 40 }
     if args.len() == 0 && p.types[row].enum_inline_bytes > 0 && size != p.types[row].enum_inline_bytes { return None }
-    names_mod.name_column_set(^m.enum_sizes_keys, ^m.enum_sizes, identity, size)
+    names_mod.name_column_set_hashed(^m.enum_sizes_keys, ^m.enum_sizes, identity, id_hash, size)
     Val(size)
 }
 
@@ -3504,11 +3663,11 @@ print_style_int: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     ^opened: 0
     if p.types[enum_row].kind == .Enum(variants, _) {
-        loop (index, variant) in variants {
-            selector: print_base_selector(foundation.symbol_key_leaf(variant.name)) ?? skip
+        loop index in 0..<variants.len() {
+            selector: print_base_selector(foundation.symbol_key_leaf(variants[index].name)) ?? skip
             row: print_style_impl(m, p, selector, foundation.TYPE_ID_INT)
             if row < 0 {
-                return shared3.fail_slot(^b, span, "print style without the {variant.name} format implementation of Int")
+                return shared3.fail_slot(^b, span, "print style without the {variants[index].name} format implementation of Int")
             }
             index_slot: shared3.temp_like(m, ^b, tag)
             shared3.emit2(^b.f, shared3.Op2.Const, index_slot, index, -1, -1, b.line)
@@ -4161,12 +4320,11 @@ int_literal: fn(p: shared3.Program, b: shared3.Builder, expression: Int) -> Int?
             key: shared3.body_symbol_key(p, b, symbol)
             if shared3.function_row2(p, key) != None { return None }
             at: shared3.constant_row(p, key) ?? return None
-            definition: p.constant_defs[at]
-            if definition.ty != foundation.TYPE_ID_INT || definition.item_function != "" || definition.shared_holder || definition.is_storage || definition.persist {
+            if p.constant_defs[at].ty != foundation.TYPE_ID_INT || p.constant_defs[at].item_function != "" || p.constant_defs[at].shared_holder || p.constant_defs[at].is_storage || p.constant_defs[at].persist {
                 return None
             }
-            if definition.value == .Int(number) { return Val(number) }
-            if definition.value == .BigInt(decimal) {
+            if p.constant_defs[at].value == .Int(number) { return Val(number) }
+            if p.constant_defs[at].value == .BigInt(decimal) {
                 number: Int.parse(decimal) !! return None
                 return Val(number)
             }
@@ -4206,20 +4364,20 @@ shared3: module {
 // declaration row at its key's or name's id in `type_rows_keys`.
 render_type_key_in: fn(table: foundation.Interner, type_rows_keys: names_mod.NameTable, type_rows: [Int], types: [foundation.TTypeDef], ty: foundation.TypeID) -> String {
     plain: interner_untag(table, ty)
-    name: interner_nominal_name(table, plain) ?? return foundation.type_carrier_identity(foundation.type_syntax(table, plain))
+    name: interner_nominal_name(table, plain) ?? return type_id_ops.type_id_carrier_identity(table, plain)
     if name != "Path" && name != "Group" && names_mod.name_column_value(type_rows_keys, type_rows, name) == .Val(row) {
         return "decl:{types[row].key}"
     }
-    foundation.type_carrier_identity(foundation.type_syntax(table, plain))
+    type_id_ops.type_id_carrier_identity(table, plain)
 }
 
 render_type_key: fn(m: Module, p: Program, type_rows_keys: names_mod.NameTable, type_rows: [Int], types: [foundation.TTypeDef], ty: foundation.TypeID) -> String {
     plain: untag2(m, p, ty)
-    name: nominal_name(m, p, plain) ?? return foundation.type_carrier_identity(tid_syntax(m, p, plain))
+    name: nominal_name(m, p, plain) ?? return tid_carrier_identity(m, p, plain)
     if name != "Path" && name != "Group" && names_mod.name_column_value(type_rows_keys, type_rows, name) == .Val(row) {
         return "decl:{types[row].key}"
     }
-    foundation.type_carrier_identity(tid_syntax(m, p, plain))
+    tid_carrier_identity(m, p, plain)
 }
 
 // The path a `Type` of `ty` holds, `ty` being a type a generic body's
@@ -4247,7 +4405,7 @@ untag2: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
 
 raw_pointer: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     plain: untag2(m, p, ty)
-    tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && tid_head(m, p, plain) == "Ptr"
+    tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && tid_head_eq(m, p, plain, "Ptr")
 }
 
 // The pinned type `T` of a `Pin<T>`, spelled bare or naming Core's `Pin`
@@ -4255,8 +4413,8 @@ raw_pointer: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 pin_target2: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 {
-        name: tid_head(m, p, plain)
-        if name == "Pin" || core_pin(p, name) { return tid_child(m, p, plain, 0) }
+        if tid_head_eq(m, p, plain, "Pin") { return tid_child(m, p, plain, 0) }
+        if tid_head_ends_with(m, p, plain, ".Pin") && core_pin(p, tid_head(m, p, plain)) { return tid_child(m, p, plain, 0) }
     }
     foundation.type_none()
 }
@@ -4265,7 +4423,7 @@ pin_target2: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.Type
 // SEMA_SHARED_WEAK_TYPE).
 shared_weak: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     plain: untag2(m, p, ty)
-    tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && tid_head(m, p, plain) == "Shared.Weak"
+    tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && tid_head_eq(m, p, plain, "Shared.Weak")
 }
 
 never_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool { untag2(m, p, ty) == (foundation.TYPE_ID_NEVER) }
@@ -4275,7 +4433,7 @@ never_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool { untag2(m,
 shared_guard_editable: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool? {
     if tid_kind(m, p, ty) == foundation.TypeKind.Tagged && type_view2(m, p, ty) == .Tagged(marker, inner) {
         plain: untag2(m, p, inner)
-        if tid_kind(m, p, plain) != foundation.TypeKind.Apply || tid_count(m, p, plain) != 1 || tid_head(m, p, plain) != "SharedGuard" { return None }
+        if tid_kind(m, p, plain) != foundation.TypeKind.Apply || tid_count(m, p, plain) != 1 || !tid_head_eq(m, p, plain, "SharedGuard") { return None }
         if marker == .Internal(internal_tag) {
             if internal_tag == .SharedGuardRead { return Val(false) }
             if internal_tag == .SharedGuardEdit { return Val(true) }
@@ -4289,7 +4447,7 @@ shared_guard_editable: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool?
 // native Shared cell; None for any other type.
 local_cell_inner: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
     plain: untag2(m, p, ty)
-    if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && type_views.type_name_is_confined_shared(tid_head(m, p, plain)) {
+    if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 && tid_head_eq(m, p, plain, type_views.CONFINED_SHARED_TYPE_NAME) {
         return tid_child(m, p, plain, 0)
     }
     foundation.type_none()
@@ -4335,6 +4493,40 @@ tid_syntax: fn(m: Module, p: Program, tid: foundation.TypeID) -> foundation.Type
     module_tid_syntax(m, tid)
 }
 
+// Carrier identity of `tid` directly from the interner without allocating a
+// `foundation.Type` syntax tree when `tid` lives in the shared interner.
+tid_carrier_identity: fn(m: Module, p: Program, tid: foundation.TypeID) -> String {
+    if interner_live(p.interner) {
+        if Int{tid.id} < p.interner.types.kind.len() {
+            return type_id_ops.type_id_carrier_identity(p.interner, tid)
+        }
+        if m.type_delta.len() > 0 {
+            return foundation.type_carrier_identity(foundation.delta_type_syntax(p.interner, m.type_delta[0], tid))
+        }
+        return type_id_ops.type_id_carrier_identity(p.interner, tid)
+    }
+    if m.interner.len() > 0 {
+        return type_id_ops.type_id_carrier_identity(m.interner[0], tid)
+    }
+    foundation.type_carrier_identity(module_tid_syntax(m, tid))
+}
+
+tid_carrier_identity_grouped: fn(m: Module, p: Program, tid: foundation.TypeID) -> String {
+    if interner_live(p.interner) {
+        if Int{tid.id} < p.interner.types.kind.len() {
+            return type_id_ops.type_id_carrier_identity_grouped(p.interner, tid)
+        }
+        if m.type_delta.len() > 0 {
+            return types_mod.type_carrier_identity_grouped(foundation.delta_type_syntax(p.interner, m.type_delta[0], tid))
+        }
+        return type_id_ops.type_id_carrier_identity_grouped(p.interner, tid)
+    }
+    if m.interner.len() > 0 {
+        return type_id_ops.type_id_carrier_identity_grouped(m.interner[0], tid)
+    }
+    types_mod.type_carrier_identity_grouped(module_tid_syntax(m, tid))
+}
+
 // Written Type of layout row `row` in `m` against `p`.
 row_ty2: fn(m: Module, p: Program, row: Int) -> foundation.TypeID {
     m.types[row].ty
@@ -4360,6 +4552,7 @@ type_make2: fn(m: ^Module, p: Program, view: foundation.TypeView) -> foundation.
 // Instantiates `ty` under `definition`'s type parameters against the active
 // interner (`p.interner` during build, `m.interner[0]` post-merge/standalone).
 type_def_instance_type: fn(m: ^Module, p: Program, definition: foundation.TTypeDef, args: [foundation.TypeID], ty: foundation.TypeID) -> foundation.TypeID {
+    if args.len() == 0 { return ty }
     if interner_live(p.interner) {
         if args.len() > 0 && definition.generic_params.len() > 0 {
             ^names: [String]{}
@@ -4460,14 +4653,39 @@ type_row2: fn(m: ^Module, ty: foundation.TypeID) -> Int? {
 }
 
 type_row_in_program: fn(p: Program, m: ^Module, ty: foundation.TypeID) -> Int? {
-    code: scalar_code(m, p, ty)
-    if code >= 0 && code < m.scalar_rows.len() && m.scalar_rows[code] >= 0 {
-        return Val(m.scalar_rows[code])
+    id: Int{ty.id}
+    if id >= 1 && id <= 16 {
+        wk_code: WELL_KNOWN_SCALAR_CODES[id]
+        if wk_code < m.scalar_rows.len() && m.scalar_rows[wk_code] >= 0 {
+            return Val(m.scalar_rows[wk_code])
+        }
     }
     kind: tid_kind(m, p, ty)
     if kind == foundation.TypeKind.InlineRange || kind == foundation.TypeKind.Quantity || kind == foundation.TypeKind.Tagged {
         base: tid_a(m, p, ty)
         return type_row_in_program(p, ^m, base)
+    }
+    code: if kind == {
+        .Int -> 0
+        .Bool -> 1
+        .Float -> 2
+        .Float32 -> 3
+        .Char -> 4
+        .String -> 5
+        .Never -> 8
+        .Named -> {
+            if tid_head_eq(m, p, ty, "Unit") { 6 } else if tid_head_eq(m, p, ty, "()") { 7 } else { -1 }
+        }
+        .Tuple -> if tid_count(m, p, ty) == 0 { 9 } else { -1 }
+        .IntN -> {
+            if type_view2(m, p, ty) == .IntN(signed, bits) && bits >= 1 && bits <= 64 {
+                10 + (if signed { 64 } else { 0 }) + bits - 1
+            } else { -1 }
+        }
+        .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> -1
+    }
+    if code >= 0 && code < m.scalar_rows.len() && m.scalar_rows[code] >= 0 {
+        return Val(m.scalar_rows[code])
     }
     if code < 0 && kind != foundation.TypeKind.IntN { return None }
     wk: type_i_ds.type_id_well_known(tid_syntax(m, p, ty))
@@ -4505,7 +4723,7 @@ type_row_in_program: fn(p: Program, m: ^Module, ty: foundation.TypeID) -> Int? {
             return None
         }
     }
-    interned: intern_type(^m, foundation.type_carrier_identity(tid_syntax(m, p, ty)), row)
+    interned: intern_type(^m, tid_carrier_identity(m, p, ty), row)
     if code >= 0 {
         loop m.scalar_rows.len() <= code { m.scalar_rows.push(-1) }
         m.scalar_rows[code] = interned
@@ -4521,9 +4739,45 @@ value_type_id: fn(m: ^Module, p: Program, tid: foundation.TypeID) -> Int? {
         if known >= 0 { return Val(known) }
         if known == -1 { return None }
     }
-    ^found: type_row_in(^m, p, tid, tid)
-    if found == None { found = value_type_laid(^m, p, tid, tid, [String]{}) }
-    loop m.value_rows.len() <= index { m.value_rows.push(-2) }
+    kind: tid_kind(m, p, tid)
+    found: if kind == {
+        .Apply | .List | .Option | .Result | .Map | .Fn | .TraitObject | .Union | .FixedList | .Shared -> {
+            value_type_laid(^m, p, tid, tid, [String]{})
+        }
+        .Named -> {
+            if interner_live(p.interner) {
+                name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+                local: type_i_ds.types_name_local(m.type_delta, name_ref)
+                if local > 0 {
+                    dname: m.type_delta[0].names.texts[local].copy()
+                    if dname == "Unit" || dname == "()" {
+                        type_row_in_program(p, ^m, tid)
+                    } else {
+                        dhash: m.type_delta[0].names.hashes[local]
+                        value_type_named_finish(^m, p, tid, tid, dname, dhash, [String]{})
+                    }
+                } else {
+                    head_id: Int{name_ref.id}
+                    if p.interner.names.texts[head_id] == "Unit" || p.interner.names.texts[head_id] == "()" {
+                        type_row_in_program(p, ^m, tid)
+                    } else {
+                        value_type_named_finish(^m, p, tid, tid, p.interner.names.texts[head_id], p.interner.names.hashes[head_id], [String]{})
+                    }
+                }
+            } else {
+                row0: type_row_in(^m, p, tid, tid)
+                if row0 == None { value_type_laid(^m, p, tid, tid, [String]{}) } else { row0 }
+            }
+        }
+        .Int | .Bool | .Float | .Float32 | .Char | .String | .IntN | .InlineRange | .Quantity | .Never | .Tuple | .Tagged | .Case | .Measure -> {
+            row0: type_row_in(^m, p, tid, tid)
+            if row0 == None { value_type_laid(^m, p, tid, tid, [String]{}) } else { row0 }
+        }
+    }
+    if index >= m.value_rows.len() {
+        m.value_rows.try_reserve(index + 1 - m.value_rows.len()) !! ()
+        loop m.value_rows.len() <= index { m.value_rows.push(-2) }
+    }
     m.value_rows[index] = found ?? -1
     found
 }
@@ -4540,6 +4794,12 @@ value_type2: fn(m: ^Module, p: Program, written: foundation.TypeID) -> Int? {
 // uninterrupted inline path contributes to a value's physical width.
 // When `laying` is empty, caches directly in `m.value_rows` by `TypeID.id`.
 value_type_in: fn(m: ^Module, p: Program, ty: foundation.TypeID, laying: [String]) -> Int? {
+    idx: Int{ty.id}
+    if idx < m.value_rows.len() {
+        known: m.value_rows[idx]
+        if known >= 0 { return Val(known) }
+        if known == -1 && laying.len() == 0 { return None }
+    }
     if laying.len() == 0 { return value_type_id(^m, p, ty) }
     if type_row_in(^m, p, ty, ty) == .Val(row) { return Val(row) }
     value_type_laid(^m, p, ty, ty, laying)
@@ -4560,14 +4820,13 @@ priv prelayout_tid_concrete: fn(p: Program, tid: foundation.TypeID, memo: ^[U8])
         .Int | .Float | .Float32 | .Bool | .String | .Char | .Never -> true
         .IntN -> if type_views.type_view(p.interner, tid) == .IntN(_, bits) { bits <= 64 } else { false }
         .Named -> {
-            head: foundation.type_a_name(p.interner, tid)
-            name: p.interner.names.texts[Int{head.id}]
-            if name == "Unit" || name == "()" || name == "SharedRevisionError" {
+            head_id: Int{foundation.type_a_name(p.interner, tid).id}
+            if p.interner.names.texts[head_id] == "Unit" || p.interner.names.texts[head_id] == "()" || p.interner.names.texts[head_id] == "SharedRevisionError" {
                 true
-            } else if type_def(p, name) == .Val(def_row) {
+            } else if type_def(p, p.interner.names.texts[head_id]) == .Val(def_row) {
                 p.types[def_row].generic_params.len() == 0 && !(p.types[def_row].kind == .UnitFamily(_, _))
             } else {
-                handle_runtime(p, name) != None || host_value_type(p, name) != None || foundation.atomic_word_bits(name) > 0
+                handle_runtime(p, p.interner.names.texts[head_id]) != None || host_value_type(p, p.interner.names.texts[head_id]) != None || foundation.atomic_word_bits(p.interner.names.texts[head_id]) > 0
             }
         }
         .List | .Option | .Shared | .InlineRange | .Quantity | .Tagged -> {
@@ -4751,10 +5010,10 @@ atomic_lane: fn(m: Module, p: Program, scalar: foundation.TypeID) -> String? {
             }
         }
         .InlineRange(inner, _, _) | .Quantity(inner, _) -> return atomic_lane(m, p, inner)
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(tid_syntax(m, p, untag2(m, p, scalar)))
+        .Named(name) -> {
             if name == "Bool" { return Val("bool") }
         }
+        .Never -> {}
         .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> {}
     }
     None
@@ -4764,8 +5023,18 @@ atomic_lane: fn(m: Module, p: Program, scalar: foundation.TypeID) -> String? {
 atomic_scalar: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 {
-        name: tid_head(m, p, plain)
-        if !foundation.atomic_carrier_named(name) { return foundation.type_none() }
+        matched: if interner_live(p.interner) {
+            name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, plain)
+            local: type_i_ds.types_name_local(m.type_delta, name_ref)
+            if local > 0 {
+                foundation.atomic_carrier_named(m.type_delta[0].names.texts[local])
+            } else {
+                foundation.atomic_carrier_named(p.interner.names.texts[Int{name_ref.id}])
+            }
+        } else {
+            foundation.atomic_carrier_named(tid_head(m, p, plain))
+        }
+        if !matched { return foundation.type_none() }
         scalar: tid_child(m, p, plain, 0)
         if atomic_lane(m, p, scalar) != None { return scalar }
     }
@@ -4776,7 +5045,15 @@ atomic_scalar: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.Ty
 // for any other type.
 atomic_word_bits2: fn(m: Module, p: Program, ty: foundation.TypeID) -> Int {
     plain: untag2(m, p, ty)
-    if tid_kind(m, p, plain) == foundation.TypeKind.Named { return foundation.atomic_word_bits(tid_head(m, p, plain)) }
+    if tid_kind(m, p, plain) == foundation.TypeKind.Named {
+        if interner_live(p.interner) {
+            name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, plain)
+            local: type_i_ds.types_name_local(m.type_delta, name_ref)
+            if local > 0 { return foundation.atomic_word_bits(m.type_delta[0].names.texts[local]) }
+            return foundation.atomic_word_bits(p.interner.names.texts[Int{name_ref.id}])
+        }
+        return foundation.atomic_word_bits(tid_head(m, p, plain))
+    }
     0
 }
 
@@ -4797,7 +5074,9 @@ row_args: fn(m: Module, p: Program, ty: Int) -> [foundation.TypeID] {
 // The layout identity of declaration `key` applied to `args`.
 instance_identity: fn(m: Module, p: Program, key: String, args: [foundation.TypeID]) -> String {
     if args.len() == 0 { return key.copy() }
-    spelled: [loop arg in args { foundation.type_carrier_identity(tid_syntax(m, p, arg)) }]
+    if args.len() == 1 { return "{key}<{tid_carrier_identity(m, p, args[0])}>" }
+    if args.len() == 2 { return "{key}<{tid_carrier_identity(m, p, args[0])}, {tid_carrier_identity(m, p, args[1])}>" }
+    spelled: [loop arg in args { tid_carrier_identity(m, p, arg) }]
     "{key}<{spelled.join(", ")}>"
 }
 
@@ -4822,7 +5101,20 @@ host_value_held: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == {
         .Never -> return host_value_type(p, "Never") != None || type_handle(m, p, ty)
-        .Named -> return host_value_type(p, tid_head(m, p, plain)) != None || type_handle(m, p, ty)
+        .Named -> {
+            is_host: if interner_live(p.interner) {
+                name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, plain)
+                local: type_i_ds.types_name_local(m.type_delta, name_ref)
+                if local > 0 {
+                    host_value_type(p, m.type_delta[0].names.texts[local]) != None
+                } else {
+                    host_value_type(p, p.interner.names.texts[Int{name_ref.id}]) != None
+                }
+            } else {
+                host_value_type(p, tid_head(m, p, plain)) != None
+            }
+            return is_host || type_handle(m, p, ty)
+        }
         .List | .Option -> return host_value_held(m, p, tid_a(m, p, plain))
         .Result -> return host_value_held(m, p, tid_a(m, p, plain)) || host_value_held(m, p, tid_b(m, p, plain))
         .Tuple -> {
@@ -4849,7 +5141,15 @@ host_constant_eligible: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool
 host_value_row: fn(m: Module, p: Program, row: Int) -> String? {
     if m.types[row].kind != .Word { return None }
     tid: row_ty2(m, p, row)
-    if tid_kind(m, p, tid) == foundation.TypeKind.Named { return host_value_type(p, tid_head(m, p, tid)) }
+    if tid_kind(m, p, tid) == foundation.TypeKind.Named {
+        if interner_live(p.interner) {
+            name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+            local: type_i_ds.types_name_local(m.type_delta, name_ref)
+            if local > 0 { return host_value_type(p, m.type_delta[0].names.texts[local]) }
+            return host_value_type(p, p.interner.names.texts[Int{name_ref.id}])
+        }
+        return host_value_type(p, tid_head(m, p, tid))
+    }
     None
 }
 
@@ -4898,12 +5198,12 @@ TypeToken: struct {
 // must reach the same token for a type without seeing the others.
 type_token_of: fn(m: ^Module, value: foundation.TComptimeValue) -> Int? {
     if value == .Struct(struct_type_name, fields) && struct_type_name == "Type" {
-        loop field in fields {
-            if field.name == "identity" && field.value == .String(identity) {
+        loop fi in 0..<fields.len() {
+            if fields[fi].name == "identity" && fields[fi].value == .String(identity) {
                 token: Int{stable_id_mod.stable_id("type.token", identity) & U64{4611686018427387903}}
-                loop known in m.type_tokens {
-                    if known.token == token {
-                        if known.identity != identity { panic("Type tokens collide: `{known.identity}` and `{identity}`") }
+                loop ki in 0..<m.type_tokens.len() {
+                    if m.type_tokens[ki].token == token {
+                        if m.type_tokens[ki].identity != identity { panic("Type tokens collide: `{m.type_tokens[ki].identity}` and `{identity}`") }
                         return Val(token)
                     }
                 }
@@ -4927,11 +5227,11 @@ type_display_fill: fn(m: ^Module, p: Program, tokens: [TypeToken]) {
     token_row: value_type2(^m, p, token_ty) ?? word_row2(^m)
     value: new_slot(^a, token_row, SlotKind.Param, intern_name(^m, "value"))
     builder: new_slot(^a, pointer_row2(^m), SlotKind.Param, intern_name(^m, "builder"))
-    loop known in tokens {
-        token: word_const(^m, ^a, known.token)
+    loop ki in 0..<tokens.len() {
+        token: word_const(^m, ^a, tokens[ki].token)
         same: bool_op(p, ^m, ^a, Op2.Eq, value, token)
         open_if(^a.f, same, a.line)
-        push_static(p, ^m, ^a, builder, known.identity)
+        push_static(p, ^m, ^a, builder, tokens[ki].identity)
         emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
         end2(^a.f, a.line)
     }
@@ -4947,9 +5247,9 @@ type_tokens_union: fn(modules: ^[[Module]]) -> [TypeToken] {
         loop at in 0..<modules[part].len() {
             loop known in foundation.compiler_take_rows<TypeToken>(^modules[part][at].type_tokens) {
                 ^seen: false
-                loop held in all {
-                    if held.token == known.token {
-                        if held.identity != known.identity { panic("Type tokens collide: `{held.identity}` and `{known.identity}`") }
+                loop hi in 0..<all.len() {
+                    if all[hi].token == known.token {
+                        if all[hi].identity != known.identity { panic("Type tokens collide: `{all[hi].identity}` and `{known.identity}`") }
                         seen = true
                         break
                     }
@@ -5336,7 +5636,7 @@ guard_operand: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundati
         held: b.statement_guards[index]
         if held.slot == slot && held.while_fresh && held.glue >= 0 && statement_guard_held(b, held) { return -1 }
     }
-    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None || lent2(b, slot) || name2(m, m.types[b.f.slot_type[slot]].drop) != "jet_rt_native_task_drop" {
+    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None || lent2(b, slot) || m.types[b.f.slot_type[slot]].drop.id == U32{0} || m.names.texts[Int{m.types[b.f.slot_type[slot]].drop.id}] != "jet_rt_native_task_drop" {
         return guard_lent_handle_base(^m, p, ^b, slot, span)
     }
     at: b.statement_guards.len()
@@ -5410,11 +5710,11 @@ record_runtime: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> runtime_han
     row: value_type2(^m, p, ty) ?? return None
     if is_handle2(m, row) { return None }
     kind: m.types[row].kind
-    is_struct: p.types[definition].kind == .Struct(_, _)
-    is_enum: p.types[definition].kind == .Enum(_, _)
-    if !is_struct && !is_enum { return None }
-    if is_struct && kind != .Aggregate { return None }
-    if is_enum && !enum_boxed(m, p, row) { return None }
+    if p.types[definition].kind == {
+        .Struct(_, _) -> if kind != .Aggregate { return None }
+        .Enum(_, _) -> if !enum_boxed(m, p, row) { return None }
+        .Distinct(_, _) | .Alias(_) | .UnitFamily(_, _) -> return None
+    }
     // A bare spelling of a Core declaration (a Core signature's own
     // `VaultError`) is that declaration: its key names the runtime row.
     handle: handle_runtime(p, name) ?? handle_runtime(p, p.types[definition].key) ?? return None
@@ -5505,7 +5805,7 @@ record_out: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value
         made: temp2(m, ^b, pointer_row)
         emit2(^b.f, Op2.Const, made, 0, -1, -1, b.line)
         selector: load_word(p, ^m, ^b, value, 0)
-        loop (index, variant) in variants {
+        loop index in 0..<variants.len() {
             expected: word_const(^m, ^b, index)
             selected: bool_op(p, ^m, ^b, Op2.Eq, selector, expected)
             open_if(^b.f, selected, b.line)
@@ -5519,7 +5819,7 @@ record_out: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value
             // The constructor takes the nested handles before its poll.
             loop b.statement_guards.len() > mark { _: b.statement_guards.pop() }
             if args.len() != payloads[index].len() { return -1 }
-            handle: runtime3(^m, ^b, "jet_rt_record_new_{atom}_{runtime_routes.runtime_abi_atom(variant.name)}", args, pointer_row)
+            handle: runtime3(^m, ^b, "jet_rt_record_new_{atom}_{runtime_routes.runtime_abi_atom(variants[index].name)}", args, pointer_row)
             emit2(^b.f, Op2.Copy, made, handle, -1, -1, b.line)
             end2(^b.f, b.line)
         }
@@ -5537,7 +5837,7 @@ record_out: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value
         if entry == "" { skip }
         field: entry.split("=").to_list()[0].copy()
         loop member in members {
-            if name2(m, member.name) != field { skip }
+            if m.names.texts[Int{member.name.id}] != field { skip }
             arg: record_member_arg(^m, p, ^b, value, member, span)
             if arg < 0 {
                 loop b.statement_guards.len() > mark { _: b.statement_guards.pop() }
@@ -5560,7 +5860,7 @@ priv(package) ir_record_guard_value: fn(m: ^Module, a: ^Builder, base: Int, offs
 
 // Whether type row `row` is a runtime handle (ir_handle_row).
 is_handle2: fn(m: Module, row: Int) -> Bool {
-    m.types[row].kind == .Pointer && name2(m, m.types[row].drop).starts_with("jet_rt_handle_drop_")
+    m.types[row].kind == .Pointer && m.types[row].drop.id != U32{0} && m.names.texts[Int{m.types[row].drop.id}].starts_with("jet_rt_handle_drop_")
 }
 
 // Whether type row `row` is the handle of runtime type `runtime` (a
@@ -5640,12 +5940,17 @@ text_record: fn(m: Module, p: Program, row: Int) -> WordRecord? {
 // only the latter has an outer reference count.
 enum_inline: fn(m: Module, p: Program, ty: Int) -> Bool {
     if m.types[ty].kind != .Aggregate { return false }
+    tk_id: Int{m.type_key[ty].id}
+    if tk_id > 0 && !m.type_rows_keys.texts[tk_id].starts_with("enum:") { return false }
     row: enum_def(m, p, ty) ?? return false
     p.types[row].enum_inline_bytes > 0
 }
 
 enum_boxed: fn(m: Module, p: Program, ty: Int) -> Bool {
-    m.types[ty].kind == .Pointer && box_row2(m, ty) && enum_def(m, p, ty) != None
+    if m.types[ty].kind != .Pointer || !box_row2(m, ty) { return false }
+    tk_id: Int{m.type_key[ty].id}
+    if tk_id > 0 && !m.type_rows_keys.texts[tk_id].starts_with("enum:") { return false }
+    enum_def(m, p, ty) != None
 }
 
 enum_has_storage: fn(m: Module, p: Program, ty: Int) -> Bool {
@@ -5655,26 +5960,46 @@ enum_has_storage: fn(m: Module, p: Program, ty: Int) -> Bool {
 // Number of leading members common to every selector, excluding properties.
 enum_shared_count: fn(definition: foundation.TTypeDef) -> Int {
     ^count: 0
-    loop field in definition.enum_fields {
-        if !field.computed { count += 1 }
+    loop fi in 0..<definition.enum_fields.len() {
+        if !definition.enum_fields[fi].computed { count += 1 }
     }
     count
 }
 
 // The enum (including a structural union) an IR slot type stands for.
 enum_def: fn(m: Module, p: Program, ty: Int) -> Int? {
-    if tid_kind(m, p, untag2(m, p, row_ty2(m, p, ty))) == foundation.TypeKind.Union {
-        return type_def(p, union_key2(m, p, untag2(m, p, row_ty2(m, p, ty))))
-    }
+    tk_id: Int{m.type_key[ty].id}
+    if tk_id > 0 && m.type_rows_keys.texts[tk_id].starts_with("struct:") { return None }
     tid: row_ty2(m, p, ty)
-    name: if tid_kind(m, p, tid) == {
-        .Never -> "Never"
-        .Named | .Apply -> tid_head(m, p, tid)
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {
-            return None
+    kind: tid_kind(m, p, tid)
+    if kind == foundation.TypeKind.Tagged {
+        plain: untag2(m, p, tid)
+        if tid_kind(m, p, plain) == foundation.TypeKind.Union {
+            return type_def(p, union_key2(m, p, plain))
         }
+        return None
     }
-    row: type_def(p, name) ?? return None
+    if kind == foundation.TypeKind.Union {
+        return type_def(p, union_key2(m, p, tid))
+    }
+    row: if kind == {
+        .Never -> type_def(p, "Never")
+        .Named | .Apply -> {
+            if interner_live(p.interner) {
+                name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+                local: type_i_ds.types_name_local(m.type_delta, name_ref)
+                if local > 0 {
+                    names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, m.type_delta[0].names.texts[local], m.type_delta[0].names.hashes[local])
+                } else {
+                    head_id: Int{name_ref.id}
+                    names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, p.interner.names.texts[head_id], p.interner.names.hashes[head_id])
+                }
+            } else {
+                type_def(p, tid_head(m, p, tid))
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
+    } ?? return None
     if p.types[row].kind == .Enum(_, _) { return Val(row) }
     None
 }
@@ -5684,12 +6009,12 @@ enum_def: fn(m: Module, p: Program, ty: Int) -> Int? {
 // last segment of its key.
 variant_index2: fn(p: Program, row: Int, name: String) -> Int? {
     if p.types[row].kind == .Enum(variants, _) {
-        loop (index, variant) in variants {
-            if name == variant.name || foundation.symbol_key_names(name, variant.name) { return Val(index) }
+        loop index in 0..<variants.len() {
+            if name == variants[index].name || foundation.symbol_key_names(name, variants[index].name) { return Val(index) }
         }
         short: foundation.symbol_key_leaf(name)
-        loop (index, variant) in variants {
-            if variant.name == short { return Val(index) }
+        loop index in 0..<variants.len() {
+            if variants[index].name == short { return Val(index) }
         }
     }
     None
@@ -5702,8 +6027,8 @@ group_leaves: fn(p: Program, row: Int, group: String) -> [String] {
     ^leaves: [String]{}
     if p.types[row].kind == .Enum(variants, _) {
         prefix: "{group}."
-        loop variant in variants {
-            if variant.name.starts_with(prefix) { leaves.push(variant.name.copy()) }
+        loop vi in 0..<variants.len() {
+            if variants[vi].name.starts_with(prefix) { leaves.push(variants[vi].name.copy()) }
         }
     }
     leaves
@@ -5818,8 +6143,7 @@ render2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, slot: In
         styled: print_style_scalar(^m, p, ^b, slot, span)
         if styled != -2 { return styled }
     }
-    row: m.types[b.f.slot_type[slot]]
-    symbol: render_scalar_export(kind, row.signed, mode) ?? return fail_slot(^b, span, "display of {type_name2(m, p, ty)}")
+    symbol: render_scalar_export(kind, m.types[b.f.slot_type[slot]].signed, mode) ?? return fail_slot(^b, span, "display of {type_name2(m, p, ty)}")
     if kind == .Float32 {
         bits: float32_bits(p, ^m, ^b, slot)
         return runtime3(^m, ^b, symbol, [Int]{bits}, string_row)
@@ -5842,16 +6166,16 @@ render_scalar_route: fn(m: Module, p: Program, b: Builder, ty: foundation.TypeID
     }
     if !builtin || render_impl_row(m, p, b, slot, mode) != None { return "" }
     kind: kind_of(m, b, slot)
-    row: m.types[b.f.slot_type[slot]]
+    row_idx: b.f.slot_type[slot]
     // A print style restyles an Int, a signed or narrow integer and a Float.
     if mode == .Print && p.print_style != None {
-        if kind == .Int || kind == .Float || (kind == .Word && (row.signed || row.size < 8)) {
+        if kind == .Int || kind == .Float || (kind == .Word && (m.types[row_idx].signed || m.types[row_idx].size < 8)) {
             return ""
         }
     }
     if kind == {
         .Int -> "jet_rt_string_builder_push_int"
-        .Word -> if row.signed { "jet_rt_string_builder_push_i64" } else { "jet_rt_string_builder_push_u64" }
+        .Word -> if m.types[row_idx].signed { "jet_rt_string_builder_push_i64" } else { "jet_rt_string_builder_push_u64" }
         .Bool -> "jet_rt_string_builder_push_bool"
         .Char -> if mode == .Debug { "" } else { "jet_rt_string_builder_push_char" }
         .Float -> "jet_rt_string_builder_push_float"
@@ -6063,7 +6387,7 @@ render_push: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, slot: Int, mo
         // as a positional tuple's are.
         if fields.len() > 0 && fields[0].name != "" {
             ^names: [String]{}
-            loop field in fields { names.push(field.name.copy()) }
+            loop fi in 0..<fields.len() { names.push(fields[fi].name.copy()) }
             push_static(p, ^m, ^b, builder, "({names.join(",")}) {{ ")
             loop (index, field) in members {
                 if index > 0 { render_push_separator(^m, p, ^b, builder, mode, span) }
@@ -6143,16 +6467,52 @@ Member: struct {
 // struct without a `#Layout` by descending alignment (declaration order among
 // equals), a `#Layout` struct in declaration order, as the foreign side
 // declares them. None when a member cannot be laid out.
+// Zero-copy lookup returning the member-list id in `m.member_start`/`m.members`
+// for struct declaration `row` with `args` (accepting a precomputed hash of
+// `p.types[row].key` when `args` is empty and `known_hash >= 0`).
+struct_members_list_hashed: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID], known_hash: Int{-1}) -> Int? {
+    if args.len() == 0 {
+        memo_hash: if known_hash >= 0 { known_hash } else { names_mod.name_text_hash(p.types[row].key) }
+        if names_mod.name_column_get_hashed(m.struct_members_keys, m.struct_members, p.types[row].key, memo_hash) == .Val(known) {
+            return Val(known)
+        }
+        found: struct_members_in(^m, p, row, args, [String]{}, true, known_identity: p.types[row].key) ?? return None
+        list: member_list_add(^m, found.members)
+        names_mod.name_column_set_hashed(^m.struct_members_keys, ^m.struct_members, p.types[row].key, memo_hash, list)
+        return Val(list)
+    }
+    memo: instance_identity(m, p, p.types[row].key, args)
+    memo_hash: names_mod.name_text_hash(memo)
+    if names_mod.name_column_get_hashed(m.struct_members_keys, m.struct_members, memo, memo_hash) == .Val(known) {
+        return Val(known)
+    }
+    found: struct_members_in(^m, p, row, args, [String]{}, true, known_identity: memo) ?? return None
+    list: member_list_add(^m, found.members)
+    names_mod.name_column_set_hashed(^m.struct_members_keys, ^m.struct_members, memo, memo_hash, list)
+    Val(list)
+}
+
 struct_members: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID]) -> [Member]? {
     // Memoized by the instance's arguments in the terms of the instance
     // being built, as its member types are laid out.
+    if args.len() == 0 {
+        memo_hash: names_mod.name_text_hash(p.types[row].key)
+        if names_mod.name_column_get_hashed(m.struct_members_keys, m.struct_members, p.types[row].key, memo_hash) == .Val(known) {
+            return Val(member_list(m, known))
+        }
+        found: struct_members_in(^m, p, row, args, [String]{}, true, known_identity: p.types[row].key) ?? return None
+        list: member_list_add(^m, found.members)
+        names_mod.name_column_set_hashed(^m.struct_members_keys, ^m.struct_members, p.types[row].key, memo_hash, list)
+        return Val(^^found.members)
+    }
     memo: instance_identity(m, p, p.types[row].key, args)
-    if names_mod.name_column_value(m.struct_members_keys, m.struct_members, memo) == .Val(known) {
+    memo_hash: names_mod.name_text_hash(memo)
+    if names_mod.name_column_get_hashed(m.struct_members_keys, m.struct_members, memo, memo_hash) == .Val(known) {
         return Val(member_list(m, known))
     }
-    found: struct_members_in(^m, p, row, args, [String]{}, true) ?? return None
+    found: struct_members_in(^m, p, row, args, [String]{}, true, known_identity: memo) ?? return None
     list: member_list_add(^m, found.members)
-    names_mod.name_column_set(^m.struct_members_keys, ^m.struct_members, memo, list)
+    names_mod.name_column_set_hashed(^m.struct_members_keys, ^m.struct_members, memo, memo_hash, list)
     Val(^^found.members)
 }
 
@@ -6349,20 +6709,19 @@ unary_neg_impl: fn(m: ^Module, p: Program, b: ^Builder, operand_ty: foundation.T
     if names_mod.name_count(p.render_impls.names) <= 1 { return -1 }
     owner_key: render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, operand_ty)
     index: method_row(p.render_impls, "Neg", owner_key, owner_key) ?? return -1
-    function: p.functions[index]
-    if function.generic_params.len() > 0 {
-        return fail_slot(^b, span, "generic Neg implementation {function.name}")
+    if p.functions[index].generic_params.len() > 0 {
+        return fail_slot(^b, span, "generic Neg implementation {p.functions[index].name}")
     }
-    if function.params.len() != 0 {
-        return fail_slot(^b, span, "Neg hook {function.key} taking unexpected arguments")
+    if p.functions[index].params.len() != 0 {
+        return fail_slot(^b, span, "Neg hook {p.functions[index].key} taking unexpected arguments")
     }
-    returned: executable_return(m, p, function)
-    if foundation.type_is_none(returned) { return fail_slot(^b, span, "Neg implementation {function.name} without a result") }
+    returned: executable_return(m, p, p.functions[index])
+    if foundation.type_is_none(returned) { return fail_slot(^b, span, "Neg implementation {p.functions[index].name} without a result") }
     result_row: value_type2(^m, p, returned) ?? return type_fail(m, p, ^b, span, returned)
     dst: temp2(m, ^b, result_row)
     start: args2(^b.f, [Int]{value})
     at: read_call(m, ^b, dst, -1, start, 1)
-    b.deferred.push(DeferredCall{at: at, key: function.key.copy()})
+    b.deferred.push(DeferredCall{at: at, key: p.functions[index].key.copy()})
     stop_check(^m, ^b)
     dst
 }
@@ -6706,18 +7065,18 @@ equal_handle_symbol: fn(m: Module, p: Program, ty: foundation.TypeID) -> String?
 union_key_in: fn(interner: foundation.Interner, ty: foundation.TypeID) -> String {
     if foundation.type_kind(interner, ty) == foundation.TypeKind.Union {
         members: union_members_in(interner, ty)
-        names: [loop index in union_layout_order_in(interner, members) { types_mod.type_carrier_identity_grouped(foundation.type_syntax(interner, members[index])) }]
+        names: [loop index in union_layout_order_in(interner, members) { type_id_ops.type_id_carrier_identity_grouped(interner, members[index]) }]
         return "union:{names.join(" | ")}"
     }
-    "union:{foundation.type_carrier_identity(foundation.type_syntax(interner, ty))}"
+    "union:{type_id_ops.type_id_carrier_identity(interner, ty)}"
 }
 
 union_key2: fn(m: Module, p: Program, ty: foundation.TypeID) -> String {
     if tid_kind(m, p, ty) == foundation.TypeKind.Union && type_view2(m, p, ty) == .Union(members) {
-        names: [loop index in union_layout_order(m, p, members) { types_mod.type_carrier_identity_grouped(tid_syntax(m, p, members[index])) }]
+        names: [loop index in union_layout_order(m, p, members) { tid_carrier_identity_grouped(m, p, members[index]) }]
         return "union:{names.join(" | ")}"
     }
-    "union:{foundation.type_carrier_identity(tid_syntax(m, p, ty))}"
+    "union:{tid_carrier_identity(m, p, ty)}"
 }
 
 // The positions of union `members` in the order its structural enum lays out
@@ -6726,7 +7085,7 @@ union_key2: fn(m: Module, p: Program, ty: foundation.TypeID) -> String {
 // type with one layout, whichever order a signature, a call's failure or a
 // bound type parameter spells.
 union_layout_order: fn(m: Module, p: Program, members: [foundation.TypeID]) -> [Int] {
-    names: [loop member in members { types_mod.type_carrier_identity_grouped(tid_syntax(m, p, member)) }]
+    names: [loop member in members { tid_carrier_identity_grouped(m, p, member) }]
     ^order: [Int]{}
     loop index in 0..<members.len() {
         ^at: order.len()
@@ -6736,37 +7095,55 @@ union_layout_order: fn(m: Module, p: Program, members: [foundation.TypeID]) -> [
     order
 }
 
-// Adds the structural enum of each union type a signature or a declaration
-// names: one variant per member, named by its union member tag and carrying
-// the member.
-add_union_types: fn(types: ^[foundation.TTypeDef], functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
-    if types.len() == 0 {
-        return
-    }
+priv collect_decl_unions: fn(types: [foundation.TTypeDef], interner: foundation.Interner) -> [foundation.TypeID] {
     ^found: [foundation.TypeID]{}
-    collect_signature_unions(functions, interner, ^found, threads)
-    loop definition in types {
-        if definition.generic_params.len() > 0 { skip }
-        if definition.kind == {
+    ^seen_ids: [U32:Bool]{}
+    loop ti in 0..<types.len() {
+        if types[ti].generic_params.len() > 0 { skip }
+        if types[ti].kind == {
             .Struct(fields, _) -> {
-                loop field in fields { collect_unions(interner, field.ty, ^found) }
+                loop fi in 0..<fields.len() { collect_union_once(interner, fields[fi].ty, ^seen_ids, ^found) }
             }
             .Enum(variants, _) -> {
-                loop shared in definition.enum_fields {
-                    if !shared.computed { collect_unions(interner, shared.ty, ^found) }
+                loop fi in 0..<types[ti].enum_fields.len() {
+                    if !types[ti].enum_fields[fi].computed { collect_union_once(interner, types[ti].enum_fields[fi].ty, ^seen_ids, ^found) }
                 }
-                loop variant in variants {
-                    if variant.payload == {
+                loop vi in 0..<variants.len() {
+                    if variants[vi].payload == {
                         .Unit -> {}
-                        .Single(inner) -> { collect_unions(interner, inner, ^found) }
+                        .Single(inner) -> { collect_union_once(interner, inner, ^seen_ids, ^found) }
                         .Named(fields) -> {
-                            loop field in fields { collect_unions(interner, field.ty, ^found) }
+                            loop fi in 0..<fields.len() { collect_union_once(interner, fields[fi].ty, ^seen_ids, ^found) }
                         }
                     }
                 }
             }
             .Distinct(_, _) | .Alias(_) | .UnitFamily(_, _) -> {}
         }
+    }
+    found
+}
+
+// Adds the structural enum of each union type a signature or a declaration
+// names: one variant per member, named by its union member tag and carrying
+// the member.
+add_union_types: fn(types: ^[foundation.TTypeDef], functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    if types.len() == 0 || !interner_has_union(interner) {
+        return
+    }
+    ^found: [foundation.TypeID]{}
+    if threads_mod.compiler_threads_limit(threads) > 1 && functions.len() >= 1024 {
+        ^decl_found: [foundation.TypeID]{}
+        ir_add_union_group: #Task(.Group) {
+            decl_task: #Task collect_decl_unions(types, interner)
+            collect_signature_unions(functions, interner, ^found, threads)
+            decl_found = threads_mod.compiler_threads_joined(decl_task)
+        }
+        if found.len() == 0 { found = ^^decl_found } else { found.extend(^^decl_found) }
+    } else {
+        collect_signature_unions(functions, interner, ^found, threads)
+        decl_unions: collect_decl_unions(types, interner)
+        if found.len() == 0 { found = ^^decl_unions } else { found.extend(^^decl_unions) }
     }
     if found.len() == 0 {
         return
@@ -6783,8 +7160,8 @@ add_union_types: fn(types: ^[foundation.TTypeDef], functions: [foundation.FnBody
         pending_keep[id] = true
         keys.push(key)
     }
-    loop definition in types {
-        if names_mod.name_find(pending_names, definition.key) == .Val(found_id) {
+    loop ti in 0..<types.len() {
+        if names_mod.name_find(pending_names, types[ti].key) == .Val(found_id) {
             pending_keep[names_mod.name_index(found_id)] = false
         }
     }
@@ -6805,7 +7182,7 @@ add_union_types: fn(types: ^[foundation.TTypeDef], functions: [foundation.FnBody
 // that `types` lacks (`type_rows`: its rows by key and name, at their ids in
 // `type_rows_keys`, which the added ones join; a union's key is its name).
 add_signature_union_types: fn(types: ^[foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int], functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
-    if types.len() == 0 {
+    if types.len() == 0 || !interner_has_union(interner) {
         return
     }
     ^found: [foundation.TypeID]{}
@@ -6815,7 +7192,7 @@ add_signature_union_types: fn(types: ^[foundation.TTypeDef], type_rows_keys: ^na
 
 // ir_add_signature_union_types for the one function `function`.
 add_function_union_types: fn(types: ^[foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int], function: foundation.FnBody, interner: foundation.Interner) {
-    if types.len() == 0 {
+    if types.len() == 0 || !interner_has_union(interner) {
         return
     }
     ^found: [foundation.TypeID]{}
@@ -7084,7 +7461,23 @@ try_convert_typed: fn(m: ^Module, p: Program, b: ^Builder, payload: Int, source:
 
 // Whether `ty` is the compiler-owned default error `Err`.
 default_err: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
-    name: nominal_name(m, p, untag2(m, p, ty)) ?? return false
+    plain: untag2(m, p, ty)
+    if tid_kind(m, p, plain) != foundation.TypeKind.Named { return false }
+    if interner_live(p.interner) {
+        name_ref: type_i_ds.types_a_name(p.interner, m.type_delta, plain)
+        local: type_i_ds.types_name_local(m.type_delta, name_ref)
+        if local > 0 {
+            if m.type_delta[0].names.texts[local] != "Err" && !m.type_delta[0].names.texts[local].ends_with(".Err") { return false }
+            row: names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, m.type_delta[0].names.texts[local], m.type_delta[0].names.hashes[local]) ?? return false
+            return p.types[row].compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr))
+        }
+        head_id: Int{name_ref.id}
+        if p.interner.names.texts[head_id] != "Err" && !p.interner.names.texts[head_id].ends_with(".Err") { return false }
+        row: names_mod.name_column_get_hashed(p.type_rows_keys, p.type_rows, p.interner.names.texts[head_id], p.interner.names.hashes[head_id]) ?? return false
+        return p.types[row].compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr))
+    }
+    name: nominal_name(m, p, plain) ?? return false
+    if name != "Err" && !name.ends_with(".Err") { return false }
     row: type_def(p, name) ?? return false
     p.types[row].compiler_builtin == (Val(declarations_mod.TCompilerBuiltin.DefaultErr))
 }
@@ -7093,30 +7486,59 @@ default_err: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 // IR_COMPILER_OWNED_TYPE_ROWS order, each under its bare canonical key unless a
 // row already owns it. A plain Core enum leaf also yields to a single loaded
 // Core source declaring it, which then claims the bare name (ir_program_declared).
+priv types_flat_name_table: fn(expected: Int) -> names_mod.NameTable {
+    ^capacity: 4
+    want: expected * 2 + 2
+    loop capacity < want { capacity *= 2 }
+    mask: capacity - 1
+    ^slots: [Int]{}
+    slots.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { slots.push(0) }
+    slots[names_mod.NAME_EMPTY_HASH & mask] = (names_mod.NAME_EMPTY_HASH << 32) | 1
+    ^texts: [String]{}
+    ^hashes: [Int]{}
+    texts.try_reserve(expected + 1) !! ()
+    hashes.try_reserve(expected + 1) !! ()
+    texts.push("")
+    hashes.push(names_mod.NAME_EMPTY_HASH)
+    names_mod.NameTable{texts: ^^texts, bytes: [U8]{}, ends: [Int]{}, hashes: ^^hashes, slots: ^^slots, mask: mask}
+}
+
 add_compiler_owned_types: fn(types: ^[foundation.TTypeDef], table: ^foundation.Interner) {
     if types.len() == 0 {
         return
     }
     module_identity: types[0].module_identity
     owned_rows: compiler_owned_type_rows(^table)
-    ^declared: names_mod.name_column_table(types.len() + owned_rows.len())
-    ^core_enum_keys: names_mod.name_column_table()
-    ^core_enums: names_mod.name_column()
-    loop definition in types {
-        ^_: names_mod.name_intern(^declared, definition.key)
-        if names_mod.module_is_core(definition.module_identity) && definition.kind == .Enum(_, _) {
-            count: names_mod.name_column_get(core_enum_keys, core_enums, definition.name) ?? 0
-            names_mod.name_column_set(^core_enum_keys, ^core_enums, definition.name, count + 1)
+    // Index only the ~60 compiler-owned candidate names so checking all
+    // declared types is read-only hash probes instead of interning 15k keys.
+    ^owned_names: types_flat_name_table(owned_rows.len())
+    loop ri in 0..<owned_rows.len() {
+        ^_: names_mod.name_intern(^owned_names, owned_rows[ri].definition.name)
+    }
+    name_count: names_mod.name_count(owned_names)
+    ^taken: [loop _ in 0..<name_count { false }]
+    ^core_enum_counts: [loop _ in 0..<name_count { 0 }]
+    loop ti in 0..<types.len() {
+        if names_mod.name_find(owned_names, types[ti].key) == .Val(id) {
+            taken[names_mod.name_index(id)] = true
+        }
+        if names_mod.module_is_core(types[ti].module_identity) && types[ti].kind == .Enum(_, _) {
+            if names_mod.name_find(owned_names, types[ti].name) == .Val(id) {
+                idx: names_mod.name_index(id)
+                core_enum_counts[idx] += 1
+            }
         }
     }
-    loop row in owned_rows {
-        name: row.definition.name
-        if names_mod.name_find(declared, name) != None { skip }
-        if (row.class == .CoreEnum || row.class == .RuntimeEnum) && (names_mod.name_column_get(core_enum_keys, core_enums, name) ?? 0) == 1 {
+    loop ri in 0..<owned_rows.len() {
+        id: names_mod.name_find(owned_names, owned_rows[ri].definition.name) ?? skip
+        idx: names_mod.name_index(id)
+        if taken[idx] { skip }
+        if (owned_rows[ri].class == .CoreEnum || owned_rows[ri].class == .RuntimeEnum) && core_enum_counts[idx] == 1 {
             skip
         }
-        ^_: names_mod.name_intern(^declared, name)
-        ^definition: row.definition.copy()
+        taken[idx] = true
+        ^definition: owned_rows[ri].definition.copy()
         definition.module_identity = module_identity
         types.push(definition)
     }
@@ -7172,7 +7594,7 @@ enum_shared_member: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeI
             members: variant_members(^m, p, row, args, 0) ?? return None
             limit: if shared_count < members.len() { shared_count } else { members.len() }
             loop index in 0..<limit {
-                if name2(m, members[index].name) == name { return Val(members[index].copy()) }
+                if m.names.texts[Int{members[index].name.id}] == name { return Val(members[index].copy()) }
             }
         }
     }
@@ -7374,8 +7796,7 @@ list_item: fn(m: ^Module, p: Program, b: Builder, list: Int) -> Int? {
 string_view: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 {
-        name: tid_head(m, p, plain)
-        if name != "View" { return false }
+        if !tid_head_eq(m, p, plain, "View") { return false }
         return types_mod.type_is_string_view_element(tid_syntax(m, p, untag2(m, p, tid_child(m, p, plain, 0))))
     }
     false
@@ -7383,11 +7804,15 @@ string_view: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 
 // The element of a `View<T>` / `ViewMut<T>` other than text.
 view_element: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
-    if string_view(m, p, ty) { return foundation.type_none() }
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 {
-        name: tid_head(m, p, plain)
-        if (name == "View" || name == "ViewMut") {
+        if tid_head_eq(m, p, plain, "View") {
+            if types_mod.type_is_string_view_element(tid_syntax(m, p, untag2(m, p, tid_child(m, p, plain, 0)))) {
+                return foundation.type_none()
+            }
+            return tid_child(m, p, plain, 0)
+        }
+        if tid_head_eq(m, p, plain, "ViewMut") {
             return tid_child(m, p, plain, 0)
         }
     }
@@ -7421,8 +7846,7 @@ set_element: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.Type
 family_element: fn(m: Module, p: Program, ty: foundation.TypeID, family: String) -> foundation.TypeID {
     plain: untag2(m, p, ty)
     if tid_kind(m, p, plain) == foundation.TypeKind.Apply && tid_count(m, p, plain) == 1 {
-        name: tid_head(m, p, plain)
-        if name == family {
+        if tid_head_eq(m, p, plain, family) {
             return tid_child(m, p, plain, 0)
         }
     }
@@ -7536,7 +7960,7 @@ text_pattern_test: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, parts: 
     zero: word_const(^m, ^b, 0)
     test: bool_op(p, ^m, ^b, Op2.Ne, hit, zero)
     pattern_captures_hold(m, ^b, ^pending)
-    loop row in pending { b.pending.push(row) }
+    b.pending.extend(^^pending)
     test
 }
 

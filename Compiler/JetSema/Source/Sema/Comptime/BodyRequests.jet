@@ -6,6 +6,7 @@ use {
     applied_rules: jet_foundation.applied_rules
     body: jet_foundation.body
     comptime_mod: jet_foundation.comptime_mod
+    layout_mod: jet_foundation.layout
     names_mod: jet_foundation.names
     nodes: jet_foundation.nodes
     threads_mod: jet_foundation.threads
@@ -253,7 +254,8 @@ comptime_body_capture_site: fn(type_delta: ^[foundation.InternerDelta], type_tab
     if generic {
         prepared.push(shared3.ComptimePreparedLocal{name: COMPTIME_GENERIC_SITE_LOCAL, ty: foundation.TYPE_ID_BOOL, value: foundation.TComptimeValue.Bool{value: true}, span: source_span})
     }
-    prepared.extend(comptime_body_prepared_locals(scopes))
+    locals: comptime_body_prepared_locals(scopes)
+    prepared.extend(^^locals)
     ^expr_tables: nodes.ast_tables()
     copied_expr: views.ast_copy_expr(tables, own, expression, ^expr_tables)
     source: shared3.ComptimeBodySource{
@@ -282,12 +284,11 @@ comptime_body_capture_site: fn(type_delta: ^[foundation.InternerDelta], type_tab
 comptime_body_prepared_locals: fn(scopes: shared3.ScopeTable) -> [shared3.ComptimePreparedLocal] {
     start: if scopes.base_binding_count > 0 && scopes.base_binding_count <= scopes.bindings.len() { scopes.base_binding_count } else { 0 }
     prepared: [loop index in start..<scopes.bindings.len() {
-        binding: scopes.bindings[index]
-        if !shared3.binding_has_prepared(binding) { skip }
-        if shared3.scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
-        value: shared3.binding_prepared(binding) ?? skip
-        if foundation.type_is_none(binding.symbol.ty) { skip }
-        shared3.ComptimePreparedLocal{name: binding.symbol.name.copy(), ty: binding.symbol.ty, value: ^^value, span: binding.symbol.span, function_source: shared3.binding_function_source(binding)}
+        if !shared3.binding_has_prepared(scopes.bindings[index]) { skip }
+        if shared3.scope_resolve_index(scopes, scopes.bindings[index].symbol.name) != .Val(index) { skip }
+        value: shared3.binding_prepared(scopes.bindings[index]) ?? skip
+        if foundation.type_is_none(scopes.bindings[index].symbol.ty) { skip }
+        shared3.ComptimePreparedLocal{name: scopes.bindings[index].symbol.name.copy(), ty: scopes.bindings[index].symbol.ty, value: ^^value, span: scopes.bindings[index].symbol.span, function_source: shared3.binding_function_source(scopes.bindings[index])}
     }]
     prepared
 }
@@ -302,9 +303,8 @@ comptime_body_runtime_locals: fn(scopes: shared3.ScopeTable) -> [String] {
     start: if scopes.base_binding_count > 0 && scopes.base_binding_count <= scopes.bindings.len() { scopes.base_binding_count } else { 0 }
     names: [loop index in start..<scopes.bindings.len() {
         if scopes.bindings[index].frame == 0 || shared3.binding_has_prepared(scopes.bindings[index]) { skip }
-        name: scopes.bindings[index].symbol.name
-        if shared3.scope_resolve_index(scopes, name) != .Val(index) { skip }
-        name.copy()
+        if shared3.scope_resolve_index(scopes, scopes.bindings[index].symbol.name) != .Val(index) { skip }
+        scopes.bindings[index].symbol.name.copy()
     }]
     names
 }
@@ -360,9 +360,9 @@ comptime_body_value_find: fn(
 // One frontier for all rule and default requests in a native batch. Use
 // the same columns and recursive Type walk as sema_rule_target_types_cached.
 comptime_rule_type_roots: fn(prepared: [shared3.ComptimePreparedLocal], cache: ^shared3.RuleTargetCache, identities: ^[String]) {
-    loop local in prepared {
-        if shared3.sema_rule_type_column(local) {
-            shared3.sema_rule_collect_type_identities_seen(local.value, ^cache.seen_identities, ^identities)
+    loop li in 0..<prepared.len() {
+        if shared3.sema_rule_type_column(prepared[li]) {
+            shared3.sema_rule_collect_type_identities_seen(prepared[li].value, ^cache.seen_identities, ^identities)
         }
     }
 }
@@ -370,6 +370,13 @@ comptime_rule_type_roots: fn(prepared: [shared3.ComptimePreparedLocal], cache: ^
 priv RuleTypeJob: struct {
     canonical: Int,
     declaration: Int,
+}
+
+priv rule_alias_target: fn(item: foundation.Item, interner: foundation.Interner, types: ^[foundation.InternerDelta]) -> foundation.TypeID? {
+    if item == .TypeAlias(definition) {
+        return Val(foundation.types_intern_syntax(interner, ^types, definition.target))
+    }
+    None
 }
 
 // TypeInfo reflects the target of a type alias, with the same empty
@@ -384,16 +391,14 @@ priv rule_product_declaration: fn(graph: shared3.RegistrationGraph, packed: Int)
         m: row >> 32
         n: row & 0xffffffff
         if !shared3.registration_package_settled(graph, graph.modules[m].module_identity) { return None }
-        name: graph.modules[m].nominals[n].symbol.name
-        declaration: shared3.sema_comptime_reflection_module_declaration_row(graph, m, name) ?? return None
-        if graph.modules[m].declarations[declaration] == .TypeAlias(definition) {
+        declaration: shared3.sema_comptime_reflection_module_declaration_row(graph, m, graph.modules[m].nominals[n].symbol.name) ?? return None
+        if rule_alias_target(graph.modules[m].declarations[declaration], graph.interner, ^types) == .Val(target) {
             if seen.has_key(row) { return None }
             seen[row] = true
-            target: foundation.types_intern_syntax(graph.interner, ^types, definition.target)
             resolved: shared3.type_resolve_nominal_row_at(^types, graph, target, m) ?? return None
             row = (resolved.module_index << 32) | resolved.row
         } else {
-            nominal: shared3.sema_comptime_reflection_module_nominal_row(graph, m, name) ?? return None
+            nominal: shared3.sema_comptime_reflection_module_nominal_row(graph, m, graph.modules[m].nominals[n].symbol.name) ?? return None
             return Val(RuleTypeJob{canonical: (m << 32) | nominal, declaration: declaration})
         }
     }
@@ -404,128 +409,98 @@ priv RuleRegistryItem: struct {
     registry: shared3.MarkerRegistry?,
 }
 
-// Build each missing module's marker registry once, not once per worker
-// and frontier. Claim heaviest modules first to eliminate tail stragglers.
-priv rule_registry_worker: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], queue: shared3.CoreQueue) -> [RuleRegistryItem] {
-    ^types: [foundation.InternerDelta]{}
-    ^out: [RuleRegistryItem]{}
-    loop {
-        rank: shared3.core_claim(queue)
-        if rank >= order.len() { break }
-        m: modules[order[rank]]
-        out.push(RuleRegistryItem{module_row: m, registry: shared3.build_marker_registry(^types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog)})
-    }
-    out
-}
-
-priv rule_registry_parts: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleRegistryItem]]) {
-    if ways <= 1 {
-        parts.push(rule_registry_worker(graph, catalog, modules, order, queue))
-        return
-    }
-    registry_group: #Task(.Group) {
-        head: #Task rule_registry_worker(graph, catalog, modules, order, queue)
-        rule_registry_parts(graph, catalog, modules, order, queue, ways - 1, ^parts)
-        parts.push(threads_mod.compiler_threads_joined(^^head))
-    }
-}
-
-priv rule_build_registries: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], ways: Int) -> [[RuleRegistryItem]] {
-    queue: shared3.CoreQueue{next: 0}
-    ^parts: [[RuleRegistryItem]]{}
-    rule_registry_parts(graph, catalog, modules, order, queue, ways, ^parts)
-    parts
-}
-
-// The root names the types of one part show, by nominal row, kept across
-// the part (Reflection.jet comptime_reflection_root_name_kept).
-#ContextKey reflection_root_names: Shared<[Int:String]>?{None}
-
 priv RuleSourceItem: struct {
     module_row: Int,
     source: shared3.ComptimeReflectionSource,
 }
 
-// Read each module's text once for all its types, claiming largest files first.
-priv rule_source_worker: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], queue: shared3.CoreQueue) -> [RuleSourceItem] {
-    ^out: [RuleSourceItem]{}
+priv RULE_PREP_KIND_REG: 0
+priv RULE_PREP_KIND_SRC: 1
+priv RULE_PREP_KIND_IMPLS: 2
+
+priv RulePrepJob: struct {
+    kind: Int,
+    module_row: Int,
+}
+
+priv RulePrepWorkerOut: struct {
+    registries: [RuleRegistryItem]{[RuleRegistryItem]{}},
+    sources: [RuleSourceItem]{[RuleSourceItem]{}},
+    impls: [shared3.TraitImplIndex]{[shared3.TraitImplIndex]{}},
+}
+
+// Unified work-stealing worker for missing marker registries, doc sources,
+// and trait impl index: shares all cores without oversubscription or static
+// partitioning between registries and source lexing.
+priv rule_prepare_worker: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, jobs: [RulePrepJob], order: [Int], queue: shared3.CoreQueue) -> RulePrepWorkerOut {
+    ^types: [foundation.InternerDelta]{}
+    ^out: RulePrepWorkerOut{}
     loop {
         rank: shared3.core_claim(queue)
         if rank >= order.len() { break }
-        m: modules[order[rank]]
-        out.push(RuleSourceItem{module_row: m, source: shared3.comptime_reflection_doc_source(graph.modules[m].source, graph.modules[m].source_file)})
+        i: order[rank]
+        kind: jobs[i].kind
+        m: jobs[i].module_row
+        if kind == RULE_PREP_KIND_REG {
+            out.registries.push(RuleRegistryItem{module_row: m, registry: shared3.build_marker_registry(^types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog)})
+        } else if kind == RULE_PREP_KIND_SRC {
+            out.sources.push(RuleSourceItem{module_row: m, source: shared3.comptime_reflection_doc_source(graph.modules[m].source, graph.modules[m].source_file)})
+        } else {
+            out.impls.push(shared3.trait_impl_index(graph))
+        }
     }
-    out
+    ^^out
 }
 
-priv rule_source_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleSourceItem]]) {
+priv rule_prepare_workers: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, jobs: [RulePrepJob], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[RulePrepWorkerOut]) {
     if ways <= 1 {
-        parts.push(rule_source_worker(graph, modules, order, queue))
+        parts.push(rule_prepare_worker(graph, catalog, jobs, order, queue))
         return
     }
-    source_group: #Task(.Group) {
-        head: #Task rule_source_worker(graph, modules, order, queue)
-        rule_source_parts(graph, modules, order, queue, ways - 1, ^parts)
+    prep_group: #Task(.Group) {
+        head: #Task rule_prepare_worker(graph, catalog, jobs, order, queue)
+        rule_prepare_workers(graph, catalog, jobs, order, queue, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
 
-priv rule_build_sources: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], ways: Int) -> [[RuleSourceItem]] {
-    queue: shared3.CoreQueue{next: 0}
-    ^parts: [[RuleSourceItem]]{}
-    rule_source_parts(graph, modules, order, queue, ways, ^parts)
-    parts
+priv RuleRegBuildJob: struct {
+    module_row: Int,
+    copy_cached: Bool,
 }
 
-priv rule_prepare_run: fn(
-    graph: shared3.RegistrationGraph,
-    catalog: applied_rules.TAppliedRuleCatalog,
-    reg_modules: [Int],
-    reg_order: [Int],
-    reg_ways: Int,
-    src_modules: [Int],
-    src_order: [Int],
-    src_ways: Int,
-    need_impls: Bool,
-    threads: threads_mod.CompilerThreads,
-    reg_parts: ^[[RuleRegistryItem]],
-    src_parts: ^[[RuleSourceItem]],
-    impls_out: ^[shared3.TraitImplIndex],
-) {
-    if threads_mod.compiler_threads_limit(threads) >= 2 && (need_impls || (reg_modules.len() > 0 && src_modules.len() > 0)) {
-        if need_impls {
-            if reg_modules.len() > 0 {
-                sema_rule_prepare_all_group: #Task(.Group) {
-                    impls_task: #Task shared3.trait_impl_index(graph)
-                    reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
-                    if src_modules.len() > 0 {
-                        src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
-                    }
-                    reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
-                    impls_out.push(threads_mod.compiler_threads_joined(^^impls_task))
-                }
-            } else {
-                sema_rule_prepare_impls_group: #Task(.Group) {
-                    impls_task: #Task shared3.trait_impl_index(graph)
-                    if src_modules.len() > 0 {
-                        src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
-                    }
-                    impls_out.push(threads_mod.compiler_threads_joined(^^impls_task))
-                }
-            }
+priv rule_reg_build_worker: fn(graph: shared3.RegistrationGraph, catalog: [applied_rules.TAppliedRuleCatalog], existing: [shared3.MarkerRegistry?], jobs: [RuleRegBuildJob], order: [Int], queue: shared3.CoreQueue) -> [RuleRegistryItem] {
+    ^types: [foundation.InternerDelta]{}
+    ^out: [RuleRegistryItem]{}
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        i: order[rank]
+        m: jobs[i].module_row
+        if jobs[i].copy_cached {
+            out.push(RuleRegistryItem{module_row: m, registry: existing[m].copy()})
         } else {
-            sema_rule_prepare_io_group: #Task(.Group) {
-                reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
-                src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
-                reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
-            }
+            out.push(RuleRegistryItem{module_row: m, registry: shared3.build_marker_registry(^types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog[0])})
         }
+    }
+    out
+}
+
+priv rule_reg_build_workers: fn(graph: shared3.RegistrationGraph, catalog: [applied_rules.TAppliedRuleCatalog], existing: [shared3.MarkerRegistry?], jobs: [RuleRegBuildJob], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleRegistryItem]]) {
+    if ways <= 1 {
+        parts.push(rule_reg_build_worker(graph, catalog, existing, jobs, order, queue))
         return
     }
-    if reg_modules.len() > 0 { reg_parts = rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways) }
-    if src_modules.len() > 0 { src_parts = rule_build_sources(graph, src_modules, src_order, src_ways) }
-    if need_impls { impls_out.push(shared3.trait_impl_index(graph)) }
+    registry_group: #Task(.Group) {
+        head: #Task rule_reg_build_worker(graph, catalog, existing, jobs, order, queue)
+        rule_reg_build_workers(graph, catalog, existing, jobs, order, queue, ways - 1, ^parts)
+        parts.push(threads_mod.compiler_threads_joined(^^head))
+    }
 }
+
+// The root names the types of one part show, by nominal row, kept across
+// the reflection closure (Reflection.jet comptime_reflection_root_name_kept).
+#ContextKey reflection_root_names: Shared<[Int:String]>?{None}
 
 priv rule_graph_reads_doc_range: fn(graph: shared3.RegistrationGraph, needle: String, first: Int, last: Int) -> Bool {
     loop i in first..<last {
@@ -534,18 +509,33 @@ priv rule_graph_reads_doc_range: fn(graph: shared3.RegistrationGraph, needle: St
     false
 }
 
-priv rule_graph_reads_doc_parts: fn(graph: shared3.RegistrationGraph, needle: String, first: Int, ways: Int) -> Bool {
-    last: first + (graph.modules.len() - first + ways - 1) /% ways
-    if ways <= 1 || last >= graph.modules.len() {
-        return rule_graph_reads_doc_range(graph, needle, first, graph.modules.len())
+priv rule_graph_reads_doc_worker: fn(graph: shared3.RegistrationGraph, needle: String, order: [Int], queue: shared3.CoreQueue) -> Bool {
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        if graph.modules[order[rank]].source.contains(needle) { return true }
+    }
+    false
+}
+
+priv rule_graph_reads_doc_workers: fn(graph: shared3.RegistrationGraph, needle: String, order: [Int], queue: shared3.CoreQueue, ways: Int) -> Bool {
+    if ways <= 1 {
+        return rule_graph_reads_doc_worker(graph, needle, order, queue)
     }
     ^found: false
     rule_doc_group: #Task(.Group) {
-        head: #Task rule_graph_reads_doc_range(graph, needle, first, last)
-        found = rule_graph_reads_doc_parts(graph, needle, last, ways - 1)
+        head: #Task rule_graph_reads_doc_worker(graph, needle, order, queue)
+        found = rule_graph_reads_doc_workers(graph, needle, order, queue, ways - 1)
         if threads_mod.compiler_threads_joined(^^head) { found = true }
     }
     found
+}
+
+priv rule_doc_needle: fn() -> String {
+    // Construct the needle dynamically so this file's own source does not
+    // self-match when compiling the compiler itself.
+    dot: "."
+    "{dot}documentation"
 }
 
 // Whether any module in `graph` can observe the `documentation` field on a
@@ -553,13 +543,13 @@ priv rule_graph_reads_doc_parts: fn(graph: shared3.RegistrationGraph, needle: St
 // materialization keeps each module's `source_file` for `SourceSpan.file`
 // without re-lexing full source texts or scanning comment tokens per member.
 priv rule_graph_reads_doc: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> Bool {
-    // Construct the needle dynamically so this file's own source does not
-    // self-match when compiling the compiler itself.
-    dot: "."
-    needle: "{dot}documentation"
-    ways: threads_mod.compiler_threads_admit(threads, graph.modules.len(), graph.modules.len(), 16, 0, 0)
+    needle: rule_doc_needle()
+    ways: threads_mod.compiler_threads_admit(threads, graph.modules.len(), graph.modules.len(), 4, 0, 0)
     if ways <= 1 { return rule_graph_reads_doc_range(graph, needle, 0, graph.modules.len()) }
-    rule_graph_reads_doc_parts(graph, needle, 0, ways)
+    weights: [loop i in 0..<graph.modules.len() { 1 + graph.modules[i].source.count_bytes() }]
+    order: threads_mod.compiler_threads_heaviest_first(weights)
+    queue: shared3.CoreQueue{next: 0}
+    rule_graph_reads_doc_workers(graph, needle, order, queue, ways)
 }
 
 // Sentinel key in `cache.product_rows` (all real keys are `(m << 32) | n >= 0`)
@@ -584,15 +574,23 @@ priv rule_no_doc_source: fn(file: String) -> shared3.ComptimeReflectionSource {
 
 priv rule_collect_type_info_nested: fn(info: foundation.TComptimeValue, seen: ^names_mod.NameTable, nested: ^[String]) {
     if info == .Struct(st_name, fields) && st_name == "TypeInfo" {
-        loop field in fields {
-            if field.name == "name" || field.name == "path" || field.name == "module" || field.name == "span" || field.name == "location" || field.name == "documentation" || field.name == "layout" || field.name == "states" || field.name == "transitions" || field.name == "type_params" || field.name == "dimensions" || field.name == "bindings" {
+        loop fi in 0..<fields.len() {
+            if fields[fi].name == "name" || fields[fi].name == "path" || fields[fi].name == "module" || fields[fi].name == "span" || fields[fi].name == "location" || fields[fi].name == "documentation" || fields[fi].name == "layout" || fields[fi].name == "states" || fields[fi].name == "transitions" || fields[fi].name == "type_params" || fields[fi].name == "dimensions" || fields[fi].name == "bindings" {
                 skip
             }
-            shared3.sema_rule_collect_type_identities_seen(field.value, ^seen, ^nested)
+            shared3.sema_rule_collect_type_identities_seen(fields[fi].value, ^seen, ^nested)
         }
         return
     }
     shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
+}
+
+// Borrow `resolved` via an immutable parameter so walking nested type
+// identities never deep-copies the `TypeInfo` tree before moving it out.
+priv rule_collect_type_info_nested_opt: fn(resolved: foundation.TComptimeValue?, seen: ^names_mod.NameTable, nested: ^[String]) {
+    if resolved == .Val(info) {
+        rule_collect_type_info_nested(info, ^seen, ^nested)
+    }
 }
 
 priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool], reads_doc_override: Bool?{None}) Err! {
@@ -619,53 +617,48 @@ priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.Rule
             [loop i in 0..<graph.modules.len() { cache.type_info_cache[0].sources[i].file != "" }]
         }
     }
-    ^reg_modules: [Int]{}
-    ^reg_weights: [Int]{}
+    ^prep_jobs: [RulePrepJob]{}
+    ^prep_weights: [Int]{}
     ^reg_pending: [Int:Bool]{}
-    ^src_modules: [Int]{}
-    ^src_weights: [Int]{}
     ^src_pending: [Int:Bool]{}
-    loop job in jobs {
-        m: job.canonical >> 32
+    if !cache.type_info_cache[0].impls.built {
+        prep_jobs.push(RulePrepJob{kind: RULE_PREP_KIND_IMPLS, module_row: -1})
+        prep_weights.push(500000)
+    }
+    loop ji in 0..<jobs.len() {
+        m: jobs[ji].canonical >> 32
         if !cache.type_info_cache[0].registry_built[m] && !reg_pending.has_key(m) {
             reg_pending[m] = true
-            reg_modules.push(m)
-            reg_weights.push(1 + graph.modules[m].program.items.len())
+            prep_jobs.push(RulePrepJob{kind: RULE_PREP_KIND_REG, module_row: m})
+            prep_weights.push(1 + graph.modules[m].program.items.len() * 4)
         }
         if reads_doc && !sources_built[m] && !src_pending.has_key(m) {
             src_pending[m] = true
-            src_modules.push(m)
-            src_weights.push(1 + graph.modules[m].source.count_bytes())
+            prep_jobs.push(RulePrepJob{kind: RULE_PREP_KIND_SRC, module_row: m})
+            prep_weights.push(1 + graph.modules[m].source.count_bytes() /% 64)
         }
     }
-    need_impls: !cache.type_info_cache[0].impls.built
-    if !need_impls && reg_modules.len() == 0 && src_modules.len() == 0 { return }
-    reg_order: threads_mod.compiler_threads_heaviest_first(reg_weights)
-    src_order: threads_mod.compiler_threads_heaviest_first(src_weights)
-    reg_ways: if reg_modules.len() > 0 { threads_mod.compiler_threads_admit(threads, reg_modules.len(), reg_modules.len(), 1, graph.modules.len() * 256, 0) } else { 1 }
-    src_ways: if src_modules.len() > 0 { threads_mod.compiler_threads_admit(threads, src_modules.len(), src_modules.len(), 1, graph.modules.len() * 256, 0) } else { 1 }
-    ^reg_parts: [[RuleRegistryItem]]{}
-    ^src_parts: [[RuleSourceItem]]{}
-    ^impls_out: [shared3.TraitImplIndex]{}
-    rule_prepare_run(graph, cache.catalog[0], reg_modules, reg_order, reg_ways, src_modules, src_order, src_ways, need_impls, threads, ^reg_parts, ^src_parts, ^impls_out)
-    if impls_out.pop() == .Val(built_impls) {
-        cache.type_info_cache[0].impls = ^^built_impls
-    }
+    if prep_jobs.len() == 0 { return }
+    prep_order: threads_mod.compiler_threads_heaviest_first(prep_weights)
+    ways: threads_mod.compiler_threads_admit(threads, prep_jobs.len(), prep_jobs.len(), 1, graph.modules.len() * 256, 0)
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: [RulePrepWorkerOut]{}
+    rule_prepare_workers(graph, cache.catalog[0], prep_jobs, prep_order, queue, ways, ^parts)
     loop {
-        ^part: reg_parts.pop() ?? break
+        ^part: parts.pop() ?? break
+        if part.impls.pop() == .Val(built_impls) {
+            cache.type_info_cache[0].impls = ^^built_impls
+        }
         loop {
-            item: part.pop() ?? break
+            ^item: part.registries.pop() ?? break
             m: item.module_row
-            cache.type_info_cache[0].registries[m] = ^^item.registry
+            swap(^cache.type_info_cache[0].registries[m], ^item.registry)
             cache.type_info_cache[0].registry_built[m] = true
         }
-    }
-    loop {
-        ^part: src_parts.pop() ?? break
         loop {
-            item: part.pop() ?? break
+            ^item: part.sources.pop() ?? break
             m: item.module_row
-            cache.type_info_cache[0].sources[m] = ^^item.source
+            swap(^cache.type_info_cache[0].sources[m], ^item.source)
             sources_built[m] = true
         }
     }
@@ -678,61 +671,104 @@ priv RuleTypeItem: struct {
     nested: [String],
 }
 
+priv RuleRootNameEntry: struct {
+    packed: Int,
+    name: String,
+}
+
+priv RuleTypeWorkerOut: struct {
+    items: [RuleTypeItem],
+    new_roots: [RuleRootNameEntry],
+}
+
 priv RuleTypeRemapJob: struct {
     index: Int,
     info: foundation.TComptimeValue,
     remap: foundation.InternerRemap,
 }
 
+priv RuleTypeRemapDone: struct {
+    index: Int,
+    info: foundation.TComptimeValue,
+}
+
 // Borrow the prepared layout and registries. Claim heaviest declarations first
 // via work-stealing, keeping per-job deltas so interner merges stay in exact
-// discovery order regardless of thread count.
-priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue) -> [RuleTypeItem] {
+// discovery order regardless of thread count. Each worker holds an uncontended
+// thread-local `reflection_root_names` map seeded from prior frontiers so 20
+// cores never contend on a shared RwLock during root-name resolution.
+priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue, seed_roots: [Int:String]) -> RuleTypeWorkerOut {
     ^out: [RuleTypeItem]{}
     ^seen: names_mod.name_table_sized(32)
-    #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
-    loop {
-        rank: shared3.core_claim(queue)
-        if rank >= order.len() { break }
-        i: order[rank]
-        m: jobs[i].canonical >> 32
-        n: jobs[i].canonical & 0xffffffff
-        ^job_delta: [foundation.InternerDelta]{}
-        resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^job_delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
-        // Keep edges per declaration, not per worker. A later flush may
-        // need only one member of this part, in a different frontier.
-        ^nested: [String]{}
-        if resolved == .Val(info) {
-            rule_collect_type_info_nested(info, ^seen, ^nested)
-            names_mod.name_table_truncate(^seen, 1)
+    local_roots: Shared{[Int:String]{seed_roots.copy()}}
+    #Context(reflection_root_names: Val(local_roots.copy())) {
+        loop {
+            rank: shared3.core_claim(queue)
+            if rank >= order.len() { break }
+            i: order[rank]
+            m: jobs[i].canonical >> 32
+            n: jobs[i].canonical & 0xffffffff
+            ^job_delta: [foundation.InternerDelta]{}
+            resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^job_delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
+            // Keep edges per declaration, not per worker. A later flush may
+            // need only one member of this part, in a different frontier.
+            ^nested: [String]{}
+            if resolved != None {
+                rule_collect_type_info_nested_opt(resolved, ^seen, ^nested)
+                names_mod.name_table_truncate(^seen, 1)
+            }
+            out.push(RuleTypeItem{index: i, delta: ^^job_delta, info: ^^resolved, nested: ^^nested})
         }
-        out.push(RuleTypeItem{index: i, delta: ^^job_delta, info: ^^resolved, nested: ^^nested})
     }
+    ^new_roots: [RuleRootNameEntry]{}
+    if true {
+        guard: local_roots.guard_read()
+        if guard.value.len() > seed_roots.len() {
+            loop (k, v) in guard.value {
+                if !seed_roots.has_key(k) {
+                    new_roots.push(RuleRootNameEntry{packed: k, name: v.copy()})
+                }
+            }
+        }
+    }
+    RuleTypeWorkerOut{items: ^^out, new_roots: ^^new_roots}
+}
+
+priv rule_type_workers_ro: fn(graph: shared3.RegistrationGraph, cache: shared3.RuleTargetCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue, seed_roots: [Int:String], ways: Int) -> [RuleTypeWorkerOut] {
+    rule_type_workers(graph, cache.type_info_cache[0], jobs, order, queue, seed_roots, ways)
+}
+
+priv rule_type_workers: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue, seed_roots: [Int:String], ways: Int) -> [RuleTypeWorkerOut] {
+    if ways <= 1 {
+        return [RuleTypeWorkerOut]{rule_type_worker(graph, reflection, jobs, order, queue, seed_roots)}
+    }
+    left: ways /% 2
+    right: ways - left
+    ^out: [RuleTypeWorkerOut]{}
+    sema_rule_type_group: #Task(.Group) {
+        head: #Task rule_type_workers(graph, reflection, jobs, order, queue, seed_roots, left)
+        tail: rule_type_workers(graph, reflection, jobs, order, queue, seed_roots, right)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
     }
     out
 }
 
-priv rule_type_workers: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleTypeItem]]) {
-    if ways <= 1 {
-        parts.push(rule_type_worker(graph, reflection, jobs, order, queue))
-        return
+priv rule_type_remap_chunk: fn(jobs: ^^[RuleTypeRemapJob]) -> [RuleTypeRemapDone] {
+    owned: ^^jobs
+    ^done: [RuleTypeRemapDone]{}
+    done.try_reserve(owned.len()) !! ()
+    loop job_in in ^^owned {
+        ^job: ^^job_in
+        foundation.value_remap_types(^job.info, job.remap)
+        done.push(RuleTypeRemapDone{index: job.index, info: replace(^job.info, foundation.TComptimeValue.Unit)})
     }
-    sema_rule_type_group: #Task(.Group) {
-        head: #Task rule_type_worker(graph, reflection, jobs, order, queue)
-        rule_type_workers(graph, reflection, jobs, order, queue, ways - 1, ^parts)
-        parts.push(threads_mod.compiler_threads_joined(^^head))
-    }
+    done
 }
 
-priv rule_type_remap_chunk: fn(jobs: ^^[RuleTypeRemapJob]) -> [RuleTypeRemapJob] {
-    ^owned: ^^jobs
-    loop i in 0..<owned.len() {
-        foundation.value_remap_types(^owned[i].info, owned[i].remap)
-    }
-    owned
-}
-
-priv rule_type_remap_parts: fn(buckets: ^[[RuleTypeRemapJob]], done: ^[[RuleTypeRemapJob]]) {
+priv rule_type_remap_parts: fn(buckets: ^[[RuleTypeRemapJob]], done: ^[[RuleTypeRemapDone]]) {
     bucket: buckets.pop() ?? return
     if buckets.len() == 0 {
         done.push(rule_type_remap_chunk(^^bucket))
@@ -745,9 +781,461 @@ priv rule_type_remap_parts: fn(buckets: ^[[RuleTypeRemapJob]], done: ^[[RuleType
     }
 }
 
+// Parallel whole-graph TargetLayoutEngine extraction matching
+// Reflection.jet `registration_layout_engine(..., -1, boxed)` in exact
+// module/nominal order so T1 == T20.
+priv rule_source_is_ast: fn(source: shared3.RegistrationNominalSource) -> Bool {
+    source == .SourceAST(_)
+}
+
+priv rule_source_is_index_enum: fn(source: shared3.RegistrationNominalSource) -> Bool {
+    if source == .SourceAST(item) { return layout_mod.jet_layout_index_item(item) }
+    false
+}
+
+priv rule_layout_item_name: fn(ast_names: names_mod.NameTable, item: foundation.Item) -> String? {
+    if item == {
+        .Struct(value) -> Val(names_mod.ast_name_text(ast_names, value.name))
+        .Enum(value) -> Val(names_mod.ast_name_text(ast_names, value.name))
+        .Distinct(value) -> Val(names_mod.ast_name_text(ast_names, value.name))
+        .TypeAlias(value) -> Val(names_mod.ast_name_text(ast_names, value.name))
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> None
+    }
+}
+
+priv rule_layout_item_slim: fn(item: foundation.Item) -> foundation.Item {
+    if item == {
+        .Struct(definition) -> foundation.Item.Struct{
+            value: foundation.StructDef{
+                span: definition.span,
+                is_pub: definition.is_pub,
+                is_package_pub: definition.is_package_pub,
+                name: definition.name,
+                name_span: definition.name_span,
+                type_params: definition.type_params.copy(),
+                fields: definition.fields.copy(),
+                state: None,
+                methods: [foundation.Func]{},
+                cli_bindings: [foundation.CLICommandBinding]{},
+                trait_impls: [foundation.TraitImplBlock]{},
+                derives: [foundation.NamedSpan]{},
+                auto_derive_default: definition.auto_derive_default,
+                is_published_schema: definition.is_published_schema,
+                published_schema_span: None,
+                is_linear: definition.is_linear,
+                linear_span: None,
+                is_must_use: definition.is_must_use,
+                must_use_span: None,
+                layout: definition.layout.copy(),
+                layout_span: definition.layout_span.copy(),
+                layout_alignment_span: definition.layout_alignment_span.copy(),
+                serde_markers: [foundation.Marker]{},
+                type_markers: definition.type_markers.copy(),
+            },
+        }
+        .Enum(definition) -> foundation.Item.Enum{
+            value: foundation.EnumDef{
+                span: definition.span,
+                is_pub: definition.is_pub,
+                is_package_pub: definition.is_package_pub,
+                name: definition.name,
+                name_span: definition.name_span,
+                type_params: definition.type_params.copy(),
+                variants: definition.variants.copy(),
+                methods: [foundation.Func]{},
+                trait_impls: [foundation.TraitImplBlock]{},
+                derives: [foundation.NamedSpan]{},
+                auto_derive_default: definition.auto_derive_default,
+                is_linear: definition.is_linear,
+                linear_span: None,
+                is_must_use: definition.is_must_use,
+                must_use_span: None,
+                serde_markers: [foundation.Marker]{},
+                type_markers: definition.type_markers.copy(),
+                groups: [foundation.EnumGroup]{},
+                fields: definition.fields.copy(),
+                c_tag: definition.c_tag.copy(),
+            },
+        }
+        .Distinct(_) | .TypeAlias(_) | .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> item.copy()
+    }
+}
+
+priv rule_layout_type_resolution_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, owner: String, source_name: String, generic_params: [foundation.TypeParam], seen: ^names_mod.NameTable, resolutions: ^[layout_mod.TargetLayoutNameResolution]) {
+    loop pi in 0..<generic_params.len() {
+        if shared3.graph_name_text(graph, generic_params[pi].name) == source_name {
+            return
+        }
+    }
+    seen_key: "{owner}\n{source_name}"
+    if names_mod.name_find(seen, seen_key) != None { return }
+    ^_: names_mod.name_intern(^seen, seen_key)
+    named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: source_name.copy()})
+    if shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) == .Val(target) {
+        identity: shared3.module_key2(names_mod.module_text(graph.module_table, graph.modules[target.module_index].module_identity), graph.modules[target.module_index].nominals[target.row].symbol.name)
+        resolutions.push(layout_mod.TargetLayoutNameResolution{owner_qualified_name: owner.copy(), source_name: source_name.copy(), qualified_name: identity})
+        return
+    }
+    qualified: shared3.type_resolve_declared(^type_delta, graph, named_id, module_identity)
+    view: foundation.types_view(graph.interner, type_delta, qualified)
+    qualified_name: if view == .Named(name) { name } else if view == .IntN(_, _) {
+        foundation.type_name(foundation.types_syntax(graph.interner, type_delta, qualified))
+    } else { return }
+    if qualified_name == source_name { return }
+    resolutions.push(layout_mod.TargetLayoutNameResolution{owner_qualified_name: owner.copy(), source_name: source_name.copy(), qualified_name: qualified_name})
+}
+
+priv rule_layout_index_enum: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.Type) -> Bool {
+    named_id: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+    target: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    rule_source_is_index_enum(graph.modules[target.module_index].nominals[target.row].source)
+}
+
+priv rule_layout_ast_type_resolutions: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, owner: String, generic_params: [foundation.TypeParam], ty: foundation.Type, seen: ^names_mod.NameTable, resolutions: ^[layout_mod.TargetLayoutNameResolution]) {
+    if ty == {
+        .Named(name) -> {
+            rule_layout_type_resolution_seen(^type_delta, graph, module_identity, owner, name, generic_params, ^seen, ^resolutions)
+        }
+        .Apply(name, args) -> {
+            rule_layout_type_resolution_seen(^type_delta, graph, module_identity, owner, name, generic_params, ^seen, ^resolutions)
+            loop ai in 0..<args.len() {
+                rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, generic_params, args[ai], ^seen, ^resolutions)
+            }
+        }
+        .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Quantity(inner, _) -> {
+            rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, generic_params, inner, ^seen, ^resolutions)
+        }
+        .Tuple(fields) -> {
+            loop fi in 0..<fields.len() {
+                rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, generic_params, fields[fi].ty, ^seen, ^resolutions)
+            }
+        }
+        .Option(inner) -> {
+            if inner == .Named(name) && rule_layout_index_enum(^type_delta, graph, module_identity, inner) {
+                rule_layout_type_resolution_seen(^type_delta, graph, module_identity, owner, name, generic_params, ^seen, ^resolutions)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> {}
+    }
+}
+
+priv rule_layout_item_resolutions_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, owner: String, item: foundation.Item, seen: ^names_mod.NameTable, resolutions: ^[layout_mod.TargetLayoutNameResolution]) {
+    if item == {
+        .Struct(definition) -> {
+            loop fi in 0..<definition.fields.len() {
+                if definition.fields[fi].computed != None { skip }
+                rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, definition.type_params, definition.fields[fi].ty, ^seen, ^resolutions)
+            }
+        }
+        .Enum(definition) -> {
+            loop fi in 0..<definition.fields.len() {
+                if definition.fields[fi].computed != None { skip }
+                rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, definition.type_params, definition.fields[fi].ty, ^seen, ^resolutions)
+            }
+            loop vi in 0..<definition.variants.len() {
+                if definition.variants[vi].payload == {
+                    .Unit -> {}
+                    .Single(ty, _) -> {
+                        rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, definition.type_params, ty, ^seen, ^resolutions)
+                    }
+                    .Named(fields) -> {
+                        loop fi in 0..<fields.len() {
+                            rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, definition.type_params, fields[fi].ty, ^seen, ^resolutions)
+                        }
+                    }
+                }
+            }
+        }
+        .Distinct(definition) -> {
+            rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, [foundation.TypeParam]{}, definition.base, ^seen, ^resolutions)
+        }
+        .TypeAlias(definition) -> {
+            rule_layout_ast_type_resolutions(^type_delta, graph, module_identity, owner, definition.type_params, definition.target, ^seen, ^resolutions)
+        }
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+    }
+}
+
+priv rule_layout_extract_nominal: fn(
+    type_delta: ^[foundation.InternerDelta],
+    graph: shared3.RegistrationGraph,
+    module_index: Int,
+    row: Int,
+    source: shared3.RegistrationNominalSource,
+    seen: ^names_mod.NameTable,
+    items: ^[layout_mod.TargetLayoutQualifiedItem],
+    symbols: ^[U32],
+    resolutions: ^[layout_mod.TargetLayoutNameResolution],
+) {
+    if source == .SourceAST(item) {
+        name: rule_layout_item_name(graph.interner.names, item) ?? return
+        module_identity: graph.modules[module_index].module_identity
+        qualified_name: shared3.module_key2(names_mod.module_text(graph.module_table, module_identity), name)
+        items.push(layout_mod.TargetLayoutQualifiedItem{
+            qualified_name: qualified_name.copy(),
+            core: names_mod.module_is_core(module_identity),
+            compiler_owned: graph.modules[module_index].nominals[row].compiler_owned,
+            recursive: false,
+            item: rule_layout_item_slim(item),
+        })
+        symbols.push(graph.modules[module_index].nominals[row].symbol.id.id)
+        rule_layout_item_resolutions_seen(^type_delta, graph, module_identity, qualified_name, item, ^seen, ^resolutions)
+    }
+}
+
+priv RULE_WARM_KIND_BOXED: 0
+priv RULE_WARM_KIND_IMPLS: 1
+priv RULE_WARM_KIND_DOC: 2
+priv RULE_WARM_KIND_LAYOUT: 3
+priv RULE_WARM_KIND_REG: 4
+
+priv RuleWarmJob: struct {
+    kind: Int,
+    module_row: Int,
+    slot: Int,
+}
+
+priv RuleLayoutModuleOut: struct {
+    module_row: Int,
+    delta: [foundation.InternerDelta],
+    items: [layout_mod.TargetLayoutQualifiedItem],
+    symbols: [U32],
+    resolutions: [layout_mod.TargetLayoutNameResolution],
+}
+
+priv RuleWarmWorkerOut: struct {
+    has_boxed: Bool{false},
+    boxed_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
+    boxed: [U32:[String]]{[U32:[String]]{}},
+    impls: [shared3.TraitImplIndex]{[shared3.TraitImplIndex]{}},
+    has_doc: Bool{false},
+    reads_doc: Bool{false},
+    layouts: [RuleLayoutModuleOut]{[RuleLayoutModuleOut]{}},
+    registries: [RuleRegistryItem]{[RuleRegistryItem]{}},
+}
+
+priv RuleWarmCoreResult: struct {
+    layout_delta: [foundation.InternerDelta],
+    type_info: [shared3.ComptimeReflectionTypeInfoCache],
+    registries: [RuleRegistryItem],
+    reads_doc: Bool,
+}
+
+priv rule_warm_worker: fn(
+    graph: shared3.RegistrationGraph,
+    catalog: [applied_rules.TAppliedRuleCatalog],
+    mod_rows: [[Int]],
+    jobs: [RuleWarmJob],
+    order: [Int],
+    doc_needle: String,
+    queue: shared3.CoreQueue,
+) -> RuleWarmWorkerOut {
+    ^reg_types: [foundation.InternerDelta]{}
+    ^out: RuleWarmWorkerOut{}
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        i: order[rank]
+        kind: jobs[i].kind
+        if kind == RULE_WARM_KIND_BOXED {
+            ^boxed_delta: [foundation.InternerDelta]{}
+            out.boxed = shared3.program_boxed_edges(^boxed_delta, graph)
+            out.boxed_delta = ^^boxed_delta
+            out.has_boxed = true
+        } else if kind == RULE_WARM_KIND_IMPLS {
+            out.impls.push(shared3.trait_impl_index(graph))
+        } else if kind == RULE_WARM_KIND_DOC {
+            out.reads_doc = rule_graph_reads_doc_range(graph, doc_needle, 0, graph.modules.len())
+            out.has_doc = true
+        } else if kind == RULE_WARM_KIND_LAYOUT {
+            m: jobs[i].module_row
+            slot: jobs[i].slot
+            ^mod_delta: [foundation.InternerDelta]{}
+            ^seen_res: names_mod.name_table_sized(64)
+            ^items: [layout_mod.TargetLayoutQualifiedItem]{}
+            items.try_reserve(mod_rows[slot].len()) !! ()
+            ^symbols: [U32]{}
+            symbols.try_reserve(mod_rows[slot].len()) !! ()
+            ^resolutions: [layout_mod.TargetLayoutNameResolution]{}
+            loop ri in 0..<mod_rows[slot].len() {
+                row: mod_rows[slot][ri]
+                rule_layout_extract_nominal(^mod_delta, graph, m, row, graph.modules[m].nominals[row].source, ^seen_res, ^items, ^symbols, ^resolutions)
+            }
+            out.layouts.push(RuleLayoutModuleOut{module_row: m, delta: ^^mod_delta, items: ^^items, symbols: ^^symbols, resolutions: ^^resolutions})
+        } else {
+            m: jobs[i].module_row
+            out.registries.push(RuleRegistryItem{module_row: m, registry: shared3.build_marker_registry(^reg_types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog[0])})
+        }
+    }
+    ^^out
+}
+
+priv rule_warm_workers: fn(
+    graph: shared3.RegistrationGraph,
+    catalog: [applied_rules.TAppliedRuleCatalog],
+    mod_rows: [[Int]],
+    jobs: [RuleWarmJob],
+    order: [Int],
+    doc_needle: String,
+    queue: shared3.CoreQueue,
+    ways: Int,
+) -> [RuleWarmWorkerOut] {
+    if ways <= 1 {
+        return [RuleWarmWorkerOut]{rule_warm_worker(graph, catalog, mod_rows, jobs, order, doc_needle, queue)}
+    }
+    left: ways /% 2
+    right: ways - left
+    ^out: [RuleWarmWorkerOut]{}
+    warm_group: #Task(.Group) {
+        head: #Task rule_warm_workers(graph, catalog, mod_rows, jobs, order, doc_needle, queue, left)
+        tail: rule_warm_workers(graph, catalog, mod_rows, jobs, order, doc_needle, queue, right)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+// Unified 20-core work-stealing builder for whole-graph `TargetLayoutEngine`,
+// `TraitImplIndex`, and optional cold-init marker registries / doc scan.
+priv rule_warm_build_core: fn(
+    graph: shared3.RegistrationGraph,
+    catalog: [applied_rules.TAppliedRuleCatalog],
+    reg_modules: [Int],
+    scan_doc: Bool,
+    threads: threads_mod.CompilerThreads,
+) -> RuleWarmCoreResult {
+    ^seen_sym: [U32:Bool]{}
+    ^mod_rows: [[Int]]{}
+    mod_rows.try_reserve(graph.modules.len()) !! ()
+    ^warm_jobs: [RuleWarmJob]{}
+    ^warm_weights: [Int]{}
+    warm_jobs.push(RuleWarmJob{kind: RULE_WARM_KIND_BOXED, module_row: -1, slot: -1})
+    warm_weights.push(1000000)
+    warm_jobs.push(RuleWarmJob{kind: RULE_WARM_KIND_IMPLS, module_row: -1, slot: -1})
+    warm_weights.push(500000)
+    if scan_doc {
+        warm_jobs.push(RuleWarmJob{kind: RULE_WARM_KIND_DOC, module_row: -1, slot: -1})
+        warm_weights.push(200000)
+    }
+    loop m in 0..<graph.modules.len() {
+        nom_count: graph.modules[m].nominals.len()
+        if nom_count == 0 { skip }
+        ^rows: [Int]{}
+        loop r in 0..<nom_count {
+            if !rule_source_is_ast(graph.modules[m].nominals[r].source) { skip }
+            sym: graph.modules[m].nominals[r].symbol.id.id
+            if seen_sym.has_key(sym) { skip }
+            seen_sym[sym] = true
+            rows.push(r)
+        }
+        if rows.len() > 0 {
+            slot: mod_rows.len()
+            count: rows.len()
+            mod_rows.push(^^rows)
+            warm_jobs.push(RuleWarmJob{kind: RULE_WARM_KIND_LAYOUT, module_row: m, slot: slot})
+            warm_weights.push(1 + count * 8)
+        }
+    }
+    if catalog.len() > 0 {
+        loop ri in 0..<reg_modules.len() {
+            m: reg_modules[ri]
+            warm_jobs.push(RuleWarmJob{kind: RULE_WARM_KIND_REG, module_row: m, slot: -1})
+            warm_weights.push(1 + graph.modules[m].program.items.len() * 4)
+        }
+    }
+    order: threads_mod.compiler_threads_heaviest_first(warm_weights)
+    ways: threads_mod.compiler_threads_admit(threads, warm_jobs.len(), warm_jobs.len(), 1, graph.modules.len() * 256, 0)
+    queue: shared3.CoreQueue{next: 0}
+    doc_needle: if scan_doc { rule_doc_needle() } else { "" }
+    ^parts: rule_warm_workers(graph, catalog, mod_rows, warm_jobs, order, doc_needle, queue, ways)
+    ^boxed: [U32:[String]]{}
+    ^boxed_delta: [foundation.InternerDelta]{}
+    ^impls_out: [shared3.TraitImplIndex]{}
+    ^reads_doc: false
+    ^by_module: [loop _ in 0..<graph.modules.len() { RuleLayoutModuleOut?{None} }]
+    ^registries: [RuleRegistryItem]{}
+    ^total_items: 0
+    ^total_resolutions: 0
+    loop {
+        ^part: parts.pop() ?? break
+        if part.has_boxed {
+            boxed = replace(^part.boxed, [U32:[String]]{})
+            boxed_delta = replace(^part.boxed_delta, [foundation.InternerDelta]{})
+        }
+        if part.impls.pop() == .Val(built_impls) {
+            impls_out.push(^^built_impls)
+        }
+        if part.has_doc {
+            reads_doc = part.reads_doc
+        }
+        loop {
+            reg_item: part.registries.pop() ?? break
+            registries.push(^^reg_item)
+        }
+        loop {
+            mod_out: part.layouts.pop() ?? break
+            m: mod_out.module_row
+            total_items += mod_out.items.len()
+            total_resolutions += mod_out.resolutions.len()
+            by_module[m] = Val(^^mod_out)
+        }
+    }
+    ^layout_deltas: [foundation.InternerDelta]{}
+    if boxed_delta.pop() == .Val(bd) {
+        if type_id_ops.delta_has_rows(bd) {
+            layout_deltas.push(^^bd)
+        }
+    }
+    ^qualified_items: [layout_mod.TargetLayoutQualifiedItem]{}
+    ^resolutions: [layout_mod.TargetLayoutNameResolution]{}
+    loop m in 0..<by_module.len() {
+        ^mod_out: replace(^by_module[m], None) ?? skip
+        if mod_out.delta.pop() == .Val(md) {
+            if type_id_ops.delta_has_rows(md) {
+                layout_deltas.push(^^md)
+            }
+        }
+        loop k in 0..<mod_out.items.len() {
+            if boxed.has_key(mod_out.symbols[k]) {
+                mod_out.items[k].recursive = true
+            }
+        }
+        if mod_out.items.len() > 0 {
+            if qualified_items.len() == 0 {
+                qualified_items = ^^mod_out.items
+                rem_items: total_items - qualified_items.len()
+                if rem_items > 0 { qualified_items.try_reserve(rem_items) !! () }
+            } else {
+                qualified_items.extend(^^mod_out.items)
+            }
+        }
+        if mod_out.resolutions.len() > 0 {
+            if resolutions.len() == 0 {
+                resolutions = ^^mod_out.resolutions
+                rem_res: total_resolutions - resolutions.len()
+                if rem_res > 0 { resolutions.try_reserve(rem_res) !! () }
+            } else {
+                resolutions.extend(^^mod_out.resolutions)
+            }
+        }
+    }
+    engine: layout_mod.jet_target_layout_engine_with_registry(graph.interner.names, [foundation.Item]{}, ^^qualified_items, ^^resolutions, layout_mod.jet_target_layout_from_machine(graph.target_machine))
+    ^ti: shared3.ComptimeReflectionTypeInfoCache{
+        engine: ^^engine,
+        registry_built: [loop _ in 0..<graph.modules.len() { false }],
+        registries: [loop _ in 0..<graph.modules.len() { shared3.MarkerRegistry?{None} }],
+    }
+    if impls_out.pop() == .Val(built_impls) {
+        ti.impls = ^^built_impls
+    }
+    RuleWarmCoreResult{layout_delta: ^^layout_deltas, type_info: [shared3.ComptimeReflectionTypeInfoCache]{^^ti}, registries: ^^registries, reads_doc: reads_doc}
+}
+
 ComptimeRuleWarmState: struct {
     layout_delta: [foundation.InternerDelta],
-    type_info: shared3.ComptimeReflectionTypeInfoCache,
+    type_info: [shared3.ComptimeReflectionTypeInfoCache],
 }
 
 // Validates `cache`, ensures its nominal and catalog indexes exist, and
@@ -760,42 +1248,30 @@ comptime_rule_type_warm_needed: fn(graph: shared3.RegistrationGraph, cache: ^sha
 }
 
 // Builds the whole-graph `TargetLayoutEngine` and `TraitImplIndex` concurrently
-// against read-only `graph`, ready to be overlapped with `rule_resolve` and
-// `rule_materialize_functions` before interner merges.
+// across all admitted cores against read-only `graph`, ready to be overlapped
+// with `rule_resolve` and `rule_materialize_functions` before interner merges.
 comptime_rule_type_warm_build: fn(graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) -> ComptimeRuleWarmState {
-    ^layout_delta: [foundation.InternerDelta]{}
-    ^ti_out: [shared3.ComptimeReflectionTypeInfoCache]{}
-    ^impls_out: [shared3.TraitImplIndex]{}
-    if threads_mod.compiler_threads_limit(threads) >= 2 {
-        rule_warm_build_group: #Task(.Group) {
-            impls_task: #Task shared3.trait_impl_index(graph)
-            ti_out.push(shared3.comptime_reflection_type_info_cache(^layout_delta, graph))
-            impls_out.push(threads_mod.compiler_threads_joined(^^impls_task))
-        }
-    } else {
-        ti_out.push(shared3.comptime_reflection_type_info_cache(^layout_delta, graph))
-        impls_out.push(shared3.trait_impl_index(graph))
-    }
-    ^ti: ti_out.pop() ?? panic("missing warmed rule type info cache")
-    if impls_out.pop() == .Val(built_impls) {
-        ti.impls = ^^built_impls
-    }
-    ComptimeRuleWarmState{layout_delta: ^^layout_delta, type_info: ^^ti}
+    ^built: rule_warm_build_core(graph, [applied_rules.TAppliedRuleCatalog]{}, [Int]{}, false, threads)
+    ComptimeRuleWarmState{layout_delta: replace(^built.layout_delta, [foundation.InternerDelta]{}), type_info: replace(^built.type_info, [shared3.ComptimeReflectionTypeInfoCache]{})}
 }
 
 // Installs a pre-warmed whole-graph `TypeInfo` cache into `cache`, merging its
-// temporary layout delta into `graph.interner` in deterministic order.
+// temporary layout deltas into `graph.interner` in deterministic order.
 comptime_rule_type_warm_install: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, warm: ^^ComptimeRuleWarmState) {
     ^owned: ^^warm
-    if owned.layout_delta.pop() == .Val(delta) {
+    owned.layout_delta.reverse()
+    loop {
+        delta: owned.layout_delta.pop() ?? break
         if type_id_ops.delta_has_rows(delta) {
             ^mut_delta: delta
             ^_: foundation.interner_merge_delta(^graph.interner, ^mut_delta)
         }
     }
     if cache.type_info_cache.len() == 0 {
-        cache.type_info_cache.push(^^owned.type_info)
-        cache.type_info_builds += 1
+        if owned.type_info.pop() == .Val(ti) {
+            cache.type_info_cache.push(^^ti)
+            cache.type_info_builds += 1
+        }
     }
     cache.floor = Val(foundation.interner_marks(graph.interner))
 }
@@ -807,14 +1283,15 @@ comptime_rule_type_modules: fn(graph: shared3.RegistrationGraph, cache: shared3.
     ^seen: [Int:Bool]{}
     ^modules: [Int]{}
     has_ti: cache.type_info_cache.len() > 0
-    loop m in extra_modules {
+    loop ei in 0..<extra_modules.len() {
+        m: extra_modules[ei]
         if m < 0 || m >= graph.modules.len() || seen.has_key(m) { skip }
         if has_ti && m < cache.type_info_cache[0].registry_built.len() && cache.type_info_cache[0].registry_built[m] { skip }
         seen[m] = true
         modules.push(m)
     }
-    loop identity in identities {
-        requested: shared3.sema_rule_target_nominal(cache, identity) ?? skip
+    loop ii in 0..<identities.len() {
+        requested: shared3.sema_rule_target_nominal(cache, identities[ii]) ?? skip
         m: requested >> 32
         if m < 0 || m >= graph.modules.len() || seen.has_key(m) { skip }
         if has_ti && m < cache.type_info_cache[0].registry_built.len() && cache.type_info_cache[0].registry_built[m] { skip }
@@ -825,32 +1302,49 @@ comptime_rule_type_modules: fn(graph: shared3.RegistrationGraph, cache: shared3.
 }
 
 // Builds per-module `MarkerRegistry` rows once in parallel across `modules`
-// (heaviest first) into a dense array indexed by module row so both function
-// reflection workers and `comptime_rule_type_targets` reuse them without
-// duplicate construction.
+// (and copies any already-cached `copy_existing` rows in the same work-stealing
+// pool) into a dense array indexed by module row so both function reflection
+// workers and `comptime_rule_type_targets` reuse them without duplicate work.
 comptime_rule_build_registries: fn(graph: shared3.RegistrationGraph, cache: shared3.RuleTargetCache, modules: [Int], threads: threads_mod.CompilerThreads, copy_existing: [Int]{[Int]{}}) -> [shared3.MarkerRegistry?] {
     ^out: [loop _ in 0..<graph.modules.len() { shared3.MarkerRegistry?{None} }]
-    if cache.type_info_cache.len() > 0 && copy_existing.len() > 0 {
-        loop m in copy_existing {
-            if m >= 0 && m < out.len() && m < cache.type_info_cache[0].registry_built.len() && cache.type_info_cache[0].registry_built[m] && out[m] == None {
-                out[m] = cache.type_info_cache[0].registries[m].copy()
-            }
+    ^jobs: [RuleRegBuildJob]{}
+    ^weights: [Int]{}
+    ^seen_mod: [Int:Bool]{}
+    if cache.catalog.len() > 0 {
+        loop mi in 0..<modules.len() {
+            m: modules[mi]
+            if m < 0 || m >= graph.modules.len() || seen_mod.has_key(m) { skip }
+            seen_mod[m] = true
+            jobs.push(RuleRegBuildJob{module_row: m, copy_cached: false})
+            weights.push(1 + graph.modules[m].program.items.len() * 4)
         }
     }
-    if modules.len() == 0 || cache.catalog.len() == 0 { return out }
-    ^weights: [Int]{}
-    weights.try_reserve(modules.len()) !! ()
-    loop m in modules { weights.push(1 + graph.modules[m].program.items.len()) }
+    if cache.type_info_cache.len() > 0 && copy_existing.len() > 0 {
+        loop ci in 0..<copy_existing.len() {
+            m: copy_existing[ci]
+            if m < 0 || m >= out.len() || m >= cache.type_info_cache[0].registry_built.len() || !cache.type_info_cache[0].registry_built[m] || seen_mod.has_key(m) { skip }
+            seen_mod[m] = true
+            jobs.push(RuleRegBuildJob{module_row: m, copy_cached: true})
+            weights.push(1 + graph.modules[m].program.items.len())
+        }
+    }
+    if jobs.len() == 0 { return out }
     order: threads_mod.compiler_threads_heaviest_first(weights)
-    ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, graph.modules.len() * 256, 0)
-    ^parts: rule_build_registries(graph, cache.catalog[0], modules, order, ways)
+    ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, graph.modules.len() * 256, 0)
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: [[RuleRegistryItem]]{}
+    if cache.type_info_cache.len() > 0 {
+        rule_reg_build_workers(graph, cache.catalog, cache.type_info_cache[0].registries, jobs, order, queue, ways, ^parts)
+    } else {
+        rule_reg_build_workers(graph, cache.catalog, [shared3.MarkerRegistry?]{}, jobs, order, queue, ways, ^parts)
+    }
     loop {
         ^part: parts.pop() ?? break
         loop {
-            item: part.pop() ?? break
+            ^item: part.pop() ?? break
             m: item.module_row
             if m >= 0 && m < out.len() {
-                out[m] = ^^item.registry
+                swap(^out[m], ^item.registry)
             }
         }
     }
@@ -862,7 +1356,8 @@ comptime_rule_build_registries: fn(graph: shared3.RegistrationGraph, cache: shar
 comptime_rule_install_registries: fn(cache: ^shared3.RuleTargetCache, modules: [Int], built: ^^[shared3.MarkerRegistry?]) {
     if cache.type_info_cache.len() == 0 || modules.len() == 0 { return }
     ^owned: ^^built
-    loop m in modules {
+    loop mi in 0..<modules.len() {
+        m: modules[mi]
         if m >= 0 && m < owned.len() && m < cache.type_info_cache[0].registries.len() && !cache.type_info_cache[0].registry_built[m] {
             reg: replace(^owned[m], shared3.MarkerRegistry?{None})
             cache.type_info_cache[0].registries[m] = ^^reg
@@ -871,139 +1366,353 @@ comptime_rule_install_registries: fn(cache: ^shared3.RuleTargetCache, modules: [
     }
 }
 
-priv rule_cold_init_run: fn(
-    graph: shared3.RegistrationGraph,
-    catalog: applied_rules.TAppliedRuleCatalog,
-    reg_modules: [Int],
-    reg_order: [Int],
-    reg_ways: Int,
-    threads: threads_mod.CompilerThreads,
-    reads_doc_override: Bool?,
-    cache: ^shared3.RuleTargetCache,
-    layout_delta: ^[foundation.InternerDelta],
-    built_impls: ^[shared3.TraitImplIndex],
-    reg_parts: ^[[RuleRegistryItem]],
-    reads_doc: ^Bool,
-) {
-    if reads_doc_override == .Val(flag) {
-        reads_doc = flag
-        if reg_modules.len() > 0 {
-            rule_cold_init_no_doc_reg_group: #Task(.Group) {
-                impls_task: #Task shared3.trait_impl_index(graph)
-                reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
-                shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
-                reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
-                built_impls.push(threads_mod.compiler_threads_joined(^^impls_task))
-            }
-        } else {
-            rule_cold_init_no_doc_group: #Task(.Group) {
-                impls_task: #Task shared3.trait_impl_index(graph)
-                shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
-                built_impls.push(threads_mod.compiler_threads_joined(^^impls_task))
-            }
-        }
-    } else if reg_modules.len() > 0 {
-        rule_cold_init_reg_group: #Task(.Group) {
-            impls_task: #Task shared3.trait_impl_index(graph)
-            doc_task: #Task rule_graph_reads_doc(graph, threads)
-            reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
-            shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
-            reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
-            built_impls.push(threads_mod.compiler_threads_joined(^^impls_task))
-            reads_doc = threads_mod.compiler_threads_joined(^^doc_task)
-        }
-    } else {
-        rule_cold_init_group: #Task(.Group) {
-            impls_task: #Task shared3.trait_impl_index(graph)
-            doc_task: #Task rule_graph_reads_doc(graph, threads)
-            shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
-            built_impls.push(threads_mod.compiler_threads_joined(^^impls_task))
-            reads_doc = threads_mod.compiler_threads_joined(^^doc_task)
-        }
-    }
-}
-
 priv rule_cold_init: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, layout_delta: ^[foundation.InternerDelta], reads_doc_override: Bool?{None}) {
-    // Overlap whole-graph layout engine, trait impl index, per-module marker
-    // registries for `jobs`, and doc-read scan on cold rule-target
-    // materialization; `graph` is read-only here.
+    // Build whole-graph layout engine, trait impl index, per-module marker
+    // registries for `jobs`, and optional doc-read scan in one unified
+    // work-stealing pool; `graph` is read-only here.
     shared3.sema_rule_target_cache_ensure_catalog(^cache)
     ^reg_modules: [Int]{}
-    ^reg_weights: [Int]{}
     ^reg_pending: [Int:Bool]{}
-    loop job in jobs {
-        m: job.canonical >> 32
+    loop ji in 0..<jobs.len() {
+        m: jobs[ji].canonical >> 32
         if !reg_pending.has_key(m) {
             reg_pending[m] = true
             reg_modules.push(m)
-            reg_weights.push(1 + graph.modules[m].program.items.len())
         }
     }
-    reg_order: threads_mod.compiler_threads_heaviest_first(reg_weights)
-    reg_ways: if reg_modules.len() > 0 { threads_mod.compiler_threads_admit(threads, reg_modules.len(), reg_modules.len(), 1, graph.modules.len() * 256, 0) } else { 1 }
-    catalog: cache.catalog[0]
-    ^built_impls: [shared3.TraitImplIndex]{}
-    ^reg_parts: [[RuleRegistryItem]]{}
-    ^reads_doc: false
-    rule_cold_init_run(graph, catalog, reg_modules, reg_order, reg_ways, threads, reads_doc_override, ^cache, ^layout_delta, ^built_impls, ^reg_parts, ^reads_doc)
-    if cache.type_info_cache.len() > 0 {
-        if !cache.type_info_cache[0].impls.built {
-            if built_impls.pop() == .Val(impls) {
-                cache.type_info_cache[0].impls = ^^impls
-            }
+    scan_doc: reads_doc_override == None
+    ^built: rule_warm_build_core(graph, cache.catalog, reg_modules, scan_doc, threads)
+    reads_doc: if reads_doc_override == .Val(flag) { flag } else { built.reads_doc }
+    layout_delta = replace(^built.layout_delta, [foundation.InternerDelta]{})
+    ^regs: replace(^built.registries, [RuleRegistryItem]{})
+    if cache.type_info_cache.len() == 0 {
+        if built.type_info.pop() == .Val(ti) {
+            cache.type_info_cache.push(^^ti)
+            cache.type_info_builds += 1
         }
+    }
+    if cache.type_info_cache.len() > 0 {
         loop {
-            ^part: reg_parts.pop() ?? break
-            loop {
-                item: part.pop() ?? break
-                m: item.module_row
-                cache.type_info_cache[0].registries[m] = ^^item.registry
-                cache.type_info_cache[0].registry_built[m] = true
-            }
+            ^item: regs.pop() ?? break
+            m: item.module_row
+            swap(^cache.type_info_cache[0].registries[m], ^item.registry)
+            cache.type_info_cache[0].registry_built[m] = true
         }
     }
     cache.product_rows[RULE_READS_DOC_CACHE_KEY] = if reads_doc { 1 } else { 0 }
 }
 
+priv rule_decl_is_reflectable: fn(item: foundation.Item) -> Bool {
+    if item == {
+        .Struct(_) | .Enum(_) | .Distinct(_) -> true
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
+    }
+}
+
+priv rule_resolve_type_name_nominal: fn(
+    graph: shared3.RegistrationGraph,
+    module_index: Int,
+    type_delta: ^[foundation.InternerDelta],
+    cache: shared3.RuleTargetCache,
+    ty: foundation.TypeID,
+    name: String,
+) -> Int? {
+    if names_mod.name_column_get(cache.nominal_by_key.names, cache.nominal_by_key.rows, name) == .Val(packed) {
+        return Val(packed)
+    }
+    if module_index >= 0 && module_index < graph.modules.len() {
+        if !name.contains(".") {
+            local_key: "{graph.modules[module_index].module_name}.{name}"
+            if names_mod.name_column_get(cache.nominal_by_key.names, cache.nominal_by_key.rows, local_key) == .Val(packed) {
+                return Val(packed)
+            }
+        }
+        if shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, module_index) == .Val(resolved) {
+            return Val((resolved.module_index << 32) | resolved.row)
+        }
+    }
+    None
+}
+
+priv rule_collect_type_id_nominals: fn(
+    graph: shared3.RegistrationGraph,
+    module_index: Int,
+    type_delta: ^[foundation.InternerDelta],
+    cache: shared3.RuleTargetCache,
+    ty: foundation.TypeID,
+    visited_ty: ^[U32:Bool],
+    raw_seen: ^[Int:Bool],
+    out: ^[Int],
+) {
+    if foundation.type_is_none(ty) || visited_ty.has_key(ty.id) { return }
+    visited_ty[ty.id] = true
+    view: foundation.types_view(graph.interner, type_delta, ty)
+    if view == {
+        .Named(name) -> {
+            if rule_resolve_type_name_nominal(graph, module_index, ^type_delta, cache, ty, name) == .Val(packed) {
+                if !raw_seen.has_key(packed) {
+                    raw_seen[packed] = true
+                    out.push(packed)
+                }
+            }
+        }
+        .Apply(name, args) -> {
+            if rule_resolve_type_name_nominal(graph, module_index, ^type_delta, cache, ty, name) == .Val(packed) {
+                if !raw_seen.has_key(packed) {
+                    raw_seen[packed] = true
+                    out.push(packed)
+                }
+            }
+            loop ai in 0..<args.len() {
+                rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, args[ai], ^visited_ty, ^raw_seen, ^out)
+            }
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> {
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, inner, ^visited_ty, ^raw_seen, ^out)
+        }
+        .Result(ok, err) -> {
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, ok, ^visited_ty, ^raw_seen, ^out)
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, err, ^visited_ty, ^raw_seen, ^out)
+        }
+        .Map(k, _, v) -> {
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, k, ^visited_ty, ^raw_seen, ^out)
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, v, ^visited_ty, ^raw_seen, ^out)
+        }
+        .Tuple(fields) -> {
+            loop fi in 0..<fields.len() {
+                rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, fields[fi].ty, ^visited_ty, ^raw_seen, ^out)
+            }
+        }
+        .Union(members) -> {
+            loop mi in 0..<members.len() {
+                rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, members[mi], ^visited_ty, ^raw_seen, ^out)
+            }
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop pi in 0..<params.len() {
+                rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, params[pi], ^visited_ty, ^raw_seen, ^out)
+            }
+            rule_collect_type_id_nominals(graph, module_index, ^type_delta, cache, ret, ^visited_ty, ^raw_seen, ^out)
+        }
+        .Int | .Float | .Float32 | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Measure(_) -> {}
+    }
+}
+
+priv rule_closure_walk_range: fn(
+    graph: shared3.RegistrationGraph,
+    cache: shared3.RuleTargetCache,
+    jobs: [RuleTypeJob],
+    first: Int,
+    last: Int,
+) -> [Int] {
+    ^local_delta: [foundation.InternerDelta]{}
+    ^local_raw_seen: [Int:Bool]{}
+    ^out: [Int]{}
+    loop ji in first..<last {
+        m: jobs[ji].canonical >> 32
+        n: jobs[ji].canonical & 0xffffffff
+        d: jobs[ji].declaration
+        if m < 0 || m >= graph.modules.len() || n < 0 || n >= graph.modules[m].nominals.len() { skip }
+        ^visited_ty: [U32:Bool]{}
+        field_count: graph.modules[m].nominals[n].fields.len()
+        loop fi in 0..<field_count {
+            if graph.modules[m].nominals[n].fields[fi].computed { skip }
+            rule_collect_type_id_nominals(graph, m, ^local_delta, cache, graph.modules[m].nominals[n].fields[fi].ty, ^visited_ty, ^local_raw_seen, ^out)
+        }
+        var_count: graph.modules[m].nominals[n].variants.len()
+        loop vi in 0..<var_count {
+            rule_collect_type_id_nominals(graph, m, ^local_delta, cache, graph.modules[m].nominals[n].variants[vi].payload_type, ^visited_ty, ^local_raw_seen, ^out)
+        }
+        meth_count: graph.modules[m].nominals[n].methods.len()
+        loop mi in 0..<meth_count {
+            if graph.modules[m].nominals[n].methods[mi].declaration.compiler_generated || graph.modules[m].nominals[n].methods[mi].declaration.marker_check { skip }
+            rule_collect_type_id_nominals(graph, m, ^local_delta, cache, graph.modules[m].nominals[n].methods[mi].signature, ^visited_ty, ^local_raw_seen, ^out)
+        }
+        if d >= 0 && d < graph.modules[m].declarations.len() && graph.modules[m].declarations[d] == .Distinct(_) {
+            rule_collect_type_id_nominals(graph, m, ^local_delta, cache, graph.modules[m].nominals[n].ty, ^visited_ty, ^local_raw_seen, ^out)
+        }
+    }
+    out
+}
+
+priv rule_closure_walk_parts: fn(
+    graph: shared3.RegistrationGraph,
+    cache: shared3.RuleTargetCache,
+    jobs: [RuleTypeJob],
+    first: Int,
+    last: Int,
+    ways: Int,
+    parts: ^[[Int]],
+) {
+    cut: first + (last - first + ways - 1) /% ways
+    if ways <= 1 || cut >= last {
+        parts.push(rule_closure_walk_range(graph, cache, jobs, first, last))
+        return
+    }
+    closure_walk_group: #Task(.Group) {
+        head: #Task rule_closure_walk_range(graph, cache, jobs, first, cut)
+        rule_closure_walk_parts(graph, cache, jobs, cut, last, ways - 1, ^parts)
+        parts.push(threads_mod.compiler_threads_joined(^^head))
+    }
+}
+
+// Deterministically pre-discover the transitive closure of uncached reflectable
+// nominal declarations reachable from `jobs` through already-resolved field,
+// variant, method, and distinct base `TypeID`s so `rule_prepare_all` and
+// `rule_type_workers` execute in one unified 20-core wave instead of many
+// shrinking sequential BFS frontiers.
+priv rule_expand_closure_jobs: fn(
+    graph: shared3.RegistrationGraph,
+    cache: shared3.RuleTargetCache,
+    jobs: ^[RuleTypeJob],
+    threads: threads_mod.CompilerThreads,
+) {
+    if jobs.len() == 0 { return }
+    ^seen_canon: [Int:Bool]{}
+    ^raw_seen: [Int:Bool]{}
+    loop ji in 0..<jobs.len() {
+        c: jobs[ji].canonical
+        seen_canon[c] = true
+        raw_seen[c] = true
+    }
+    ^type_delta: [foundation.InternerDelta]{}
+    ^scan_cursor: 0
+    loop scan_cursor < jobs.len() {
+        batch_end: jobs.len()
+        batch_len: batch_end - scan_cursor
+        ^next_raw: [Int]{}
+        walk_ways: if batch_len >= 4 && threads_mod.compiler_threads_limit(threads) >= 2 {
+            threads_mod.compiler_threads_admit(threads, batch_len, batch_len, 2, 0, 0)
+        } else { 1 }
+        if walk_ways <= 1 {
+            loop ji in scan_cursor..<batch_end {
+                m: jobs[ji].canonical >> 32
+                n: jobs[ji].canonical & 0xffffffff
+                d: jobs[ji].declaration
+                if m < 0 || m >= graph.modules.len() || n < 0 || n >= graph.modules[m].nominals.len() { skip }
+                ^visited_ty: [U32:Bool]{}
+                field_count: graph.modules[m].nominals[n].fields.len()
+                loop fi in 0..<field_count {
+                    if graph.modules[m].nominals[n].fields[fi].computed { skip }
+                    rule_collect_type_id_nominals(graph, m, ^type_delta, cache, graph.modules[m].nominals[n].fields[fi].ty, ^visited_ty, ^raw_seen, ^next_raw)
+                }
+                var_count: graph.modules[m].nominals[n].variants.len()
+                loop vi in 0..<var_count {
+                    rule_collect_type_id_nominals(graph, m, ^type_delta, cache, graph.modules[m].nominals[n].variants[vi].payload_type, ^visited_ty, ^raw_seen, ^next_raw)
+                }
+                meth_count: graph.modules[m].nominals[n].methods.len()
+                loop mi in 0..<meth_count {
+                    if graph.modules[m].nominals[n].methods[mi].declaration.compiler_generated || graph.modules[m].nominals[n].methods[mi].declaration.marker_check { skip }
+                    rule_collect_type_id_nominals(graph, m, ^type_delta, cache, graph.modules[m].nominals[n].methods[mi].signature, ^visited_ty, ^raw_seen, ^next_raw)
+                }
+                if d >= 0 && d < graph.modules[m].declarations.len() && graph.modules[m].declarations[d] == .Distinct(_) {
+                    rule_collect_type_id_nominals(graph, m, ^type_delta, cache, graph.modules[m].nominals[n].ty, ^visited_ty, ^raw_seen, ^next_raw)
+                }
+            }
+        } else {
+            ^walk_parts: [[Int]]{}
+            rule_closure_walk_parts(graph, cache, jobs, scan_cursor, batch_end, walk_ways, ^walk_parts)
+            loop {
+                part: walk_parts.pop() ?? break
+                loop pi in 0..<part.len() {
+                    packed: part[pi]
+                    if !raw_seen.has_key(packed) {
+                        raw_seen[packed] = true
+                        next_raw.push(packed)
+                    }
+                }
+            }
+        }
+        scan_cursor = batch_end
+        if next_raw.len() == 0 { break }
+        ^to_resolve: [Int]{}
+        loop ri in 0..<next_raw.len() {
+            req: next_raw[ri]
+            if cache.product_rows.get(req) == .Val(slot) {
+                if cache.products[slot].info != None { skip }
+                canon: cache.products[slot].canonical
+                if !seen_canon.has_key(canon) { to_resolve.push(canon) }
+                skip
+            }
+            to_resolve.push(req)
+        }
+        if to_resolve.len() == 0 { break }
+        ^resolved_decls: [Int:RuleTypeJob]{}
+        ^used_parallel: false
+        if to_resolve.len() >= 2 && threads_mod.compiler_threads_limit(threads) >= 2 {
+            resolve_ways: threads_mod.compiler_threads_admit(threads, to_resolve.len(), to_resolve.len(), 1, 0, 0)
+            if resolve_ways > 1 {
+                used_parallel = true
+                decl_queue: shared3.CoreQueue{next: 0}
+                ^decl_parts: rule_resolve_decl_workers(graph, to_resolve, decl_queue, resolve_ways)
+                loop {
+                    ^part: decl_parts.pop() ?? break
+                    loop {
+                        item: part.pop() ?? break
+                        if item.job == .Val(found_job) {
+                            resolved_decls[item.requested] = found_job
+                        }
+                    }
+                }
+            }
+        }
+        loop ri in 0..<to_resolve.len() {
+            req: to_resolve[ri]
+            job: (if used_parallel { resolved_decls.get(req) } else { rule_product_declaration(graph, req) }) ?? skip
+            canon: job.canonical
+            if seen_canon.has_key(canon) { skip }
+            if cache.product_rows.get(canon) == .Val(slot) && cache.products[slot].info != None { skip }
+            cm: canon >> 32
+            if cm < 0 || cm >= graph.modules.len() || job.declaration < 0 || job.declaration >= graph.modules[cm].declarations.len() { skip }
+            if !rule_decl_is_reflectable(graph.modules[cm].declarations[job.declaration]) { skip }
+            seen_canon[canon] = true
+            raw_seen[canon] = true
+            jobs.push(job)
+        }
+    }
+}
+
 // Only misses require the whole-graph layout engine. Land each delta in
 // job order and remap every handle before making any record reusable.
-priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool], reads_doc_override: Bool?{None}) Err! {
+priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool], root_names: ^[Int:String], reads_doc_override: Bool?{None}) Err! {
     if jobs.len() == 0 { return }
     ^layout_delta: [foundation.InternerDelta]{}
-    cold_cache: cache.type_info_cache.len() == 0
-    if cold_cache && threads_mod.compiler_threads_limit(threads) >= 2 {
+    if cache.type_info_cache.len() == 0 {
         rule_cold_init(graph, ^cache, jobs, threads, ^layout_delta, reads_doc_override)
-    } else {
-        shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
     }
-    if layout_delta.pop() == .Val(delta) {
+    loop delta in ^^layout_delta {
         if type_id_ops.delta_has_rows(delta) {
-            ^owned: delta
+            ^owned: ^^delta
             ^_: foundation.interner_merge_delta(^graph.interner, ^owned)
         }
     }
     rule_prepare_all(graph, ^cache, jobs, threads, ^sources_built, reads_doc_override)!
-    weights: [loop job in jobs {
-        m: job.canonical >> 32
-        n: job.canonical & 0xffffffff
-        nom: graph.modules[m].nominals[n]
-        1 + nom.fields.len() + nom.variants.len() + nom.methods.len()
+    weights: [loop ji in 0..<jobs.len() {
+        m: jobs[ji].canonical >> 32
+        n: jobs[ji].canonical & 0xffffffff
+        1 + graph.modules[m].nominals[n].fields.len() * 6 + graph.modules[m].nominals[n].variants.len() * 10 + graph.modules[m].nominals[n].methods.len() * 16 + graph.modules[m].program.items.len() /% 8
     }]
     order: threads_mod.compiler_threads_heaviest_first(weights)
     ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, graph.modules.len() * 256, 0)
     queue: shared3.CoreQueue{next: 0}
-    ^parts: [[RuleTypeItem]]{}
-    rule_type_workers(graph, cache.type_info_cache[0], jobs, order, queue, ways, ^parts)
+    ^parts: rule_type_workers_ro(graph, cache, jobs, order, queue, root_names, ways)
     ^ordered: [loop _ in 0..<jobs.len() { RuleTypeItem{index: -1, delta: [foundation.InternerDelta]{}, info: None, nested: [String]{}} }]
     loop {
         ^part: parts.pop() ?? break
         loop {
-            item: part.pop() ?? break
+            entry: part.new_roots.pop() ?? break
+            if !root_names.has_key(entry.packed) {
+                root_names[entry.packed] = ^^entry.name
+            }
+        }
+        loop {
+            item: part.items.pop() ?? break
             idx: item.index
             ordered[idx] = ^^item
         }
     }
     ^remap_jobs: [RuleTypeRemapJob]{}
+    ^remap_weights: [Int]{}
     loop i in 0..<ordered.len() {
         if ordered[i].delta.pop() == .Val(delta) {
             if !type_id_ops.delta_has_rows(delta) { skip }
@@ -1012,6 +1721,7 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             if !type_id_ops.interner_remap_types_is_identity(remap) {
                 if replace(^ordered[i].info, None) == .Val(info) {
                     remap_jobs.push(RuleTypeRemapJob{index: i, info: ^^info, remap: ^^remap})
+                    remap_weights.push(weights[i])
                 }
             }
         }
@@ -1023,26 +1733,33 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 foundation.value_remap_types(^remap_jobs[i].info, remap_jobs[i].remap)
             }
             loop {
-                done_job: remap_jobs.pop() ?? break
+                ^done_job: remap_jobs.pop() ?? break
                 idx: done_job.index
-                ordered[idx].info = Val(^^done_job.info)
+                ordered[idx].info = Val(replace(^done_job.info, foundation.TComptimeValue.Unit))
             }
         } else {
+            remap_order: threads_mod.compiler_threads_heaviest_first(remap_weights)
+            ^remap_slots: [loop job in ^^remap_jobs { RuleTypeRemapJob?{Val(^^job)} }]
             ^buckets: [loop _ in 0..<remap_ways { [RuleTypeRemapJob]{} }]
-            ^b: 0
-            loop {
-                job: remap_jobs.pop() ?? break
-                buckets[b].push(^^job)
-                b = (b + 1) % remap_ways
+            ^bucket_weights: [loop _ in 0..<remap_ways { 0 }]
+            loop oi in 0..<remap_order.len() {
+                pos: remap_order[oi]
+                ^best_b: 0
+                loop b in 1..<remap_ways {
+                    if bucket_weights[b] < bucket_weights[best_b] { best_b = b }
+                }
+                job: replace(^remap_slots[pos], None) ?? skip
+                buckets[best_b].push(^^job)
+                bucket_weights[best_b] += remap_weights[pos]
             }
-            ^done_remaps: [[RuleTypeRemapJob]]{}
+            ^done_remaps: [[RuleTypeRemapDone]]{}
             rule_type_remap_parts(^buckets, ^done_remaps)
             loop {
                 ^chunk: done_remaps.pop() ?? break
                 loop {
-                    done_job: chunk.pop() ?? break
+                    ^done_job: chunk.pop() ?? break
                     idx: done_job.index
-                    ordered[idx].info = Val(^^done_job.info)
+                    ordered[idx].info = Val(replace(^done_job.info, foundation.TComptimeValue.Unit))
                 }
             }
         }
@@ -1068,27 +1785,106 @@ priv RuleDeclResolved: struct {
     job: RuleTypeJob?,
 }
 
-priv rule_resolve_decl_range: fn(graph: shared3.RegistrationGraph, requests: [Int], first: Int, last: Int) -> [RuleDeclResolved] {
+priv rule_resolve_decl_worker: fn(graph: shared3.RegistrationGraph, requests: [Int], queue: shared3.CoreQueue) -> [RuleDeclResolved] {
     ^out: [RuleDeclResolved]{}
-    out.try_reserve(last - first) !! ()
-    loop i in first..<last {
+    loop {
+        i: shared3.core_claim(queue)
+        if i >= requests.len() { break }
         req: requests[i]
         out.push(RuleDeclResolved{requested: req, job: rule_product_declaration(graph, req)})
     }
     out
 }
 
-priv rule_resolve_decl_parts: fn(graph: shared3.RegistrationGraph, requests: [Int], first: Int, ways: Int, parts: ^[[RuleDeclResolved]]) {
-    last: first + (requests.len() - first + ways - 1) /% ways
-    if ways <= 1 || last >= requests.len() {
-        parts.push(rule_resolve_decl_range(graph, requests, first, requests.len()))
-        return
+priv rule_resolve_decl_workers: fn(graph: shared3.RegistrationGraph, requests: [Int], queue: shared3.CoreQueue, ways: Int) -> [[RuleDeclResolved]] {
+    if ways <= 1 {
+        return [[RuleDeclResolved]]{rule_resolve_decl_worker(graph, requests, queue)}
     }
+    left: ways /% 2
+    right: ways - left
+    ^out: [[RuleDeclResolved]]{}
     sema_rule_decl_group: #Task(.Group) {
-        head: #Task rule_resolve_decl_range(graph, requests, first, last)
-        rule_resolve_decl_parts(graph, requests, last, ways - 1, ^parts)
-        parts.push(threads_mod.compiler_threads_joined(^^head))
+        head: #Task rule_resolve_decl_workers(graph, requests, queue, left)
+        tail: rule_resolve_decl_workers(graph, requests, queue, right)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
     }
+    out
+}
+
+priv rule_resolve_nominal_range: fn(cache: shared3.RuleTargetCache, identities: [String], base: Int, first: Int, last: Int) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(last - first) !! ()
+    loop i in first..<last {
+        out.push(shared3.sema_rule_target_nominal(cache, identities[base + i]) ?? -1)
+    }
+    out
+}
+
+priv rule_resolve_nominal_parts: fn(cache: shared3.RuleTargetCache, identities: [String], base: Int, first: Int, last: Int, ways: Int) -> [[Int]] {
+    if ways <= 1 || last - first <= 1 {
+        return [[Int]]{rule_resolve_nominal_range(cache, identities, base, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [[Int]]{}
+    nom_group: #Task(.Group) {
+        head: #Task rule_resolve_nominal_parts(cache, identities, base, first, mid, left)
+        tail: rule_resolve_nominal_parts(cache, identities, base, mid, last, ways - left)
+        first_parts: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_parts
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv RuleTargetCloneJob: struct {
+    key: String,
+    slot: Int,
+}
+
+priv RuleTargetCloned: struct {
+    index: Int,
+    key: String,
+    value: foundation.TComptimeValue,
+}
+
+priv rule_clone_product_info: fn(info: foundation.TComptimeValue?) -> foundation.TComptimeValue? {
+    info.copy()
+}
+
+priv rule_clone_target_worker: fn(products: [shared3.SemaRuleTypeProduct], jobs: [RuleTargetCloneJob], order: [Int], queue: shared3.CoreQueue) -> [RuleTargetCloned] {
+    ^out: [RuleTargetCloned]{}
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        i: order[rank]
+        if rule_clone_product_info(products[jobs[i].slot].info) == .Val(cloned) {
+            out.push(RuleTargetCloned{index: i, key: jobs[i].key.copy(), value: ^^cloned})
+        }
+    }
+    out
+}
+
+priv rule_clone_target_workers: fn(products: [shared3.SemaRuleTypeProduct], jobs: [RuleTargetCloneJob], order: [Int], queue: shared3.CoreQueue, ways: Int) -> [[RuleTargetCloned]] {
+    if ways <= 1 {
+        return [[RuleTargetCloned]]{rule_clone_target_worker(products, jobs, order, queue)}
+    }
+    left: ways /% 2
+    right: ways - left
+    ^out: [[RuleTargetCloned]]{}
+    clone_group: #Task(.Group) {
+        head: #Task rule_clone_target_workers(products, jobs, order, queue, left)
+        tail: rule_clone_target_workers(products, jobs, order, queue, right)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
 }
 
 // Reflection uses empty specialization args. Group exact keys by declaring
@@ -1111,18 +1907,28 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
     ^aliases: [[String]]{}
     ^ordered: [Int]{}
     ^sources_built: [Bool]{}
+    ^root_names: [Int:String]{}
     ^cursor: 0
     loop cursor < identities.len() {
         first: ordered.len()
+        frontier_base: cursor
+        frontier_end: identities.len()
+        frontier_len: frontier_end - frontier_base
+        ^req_rows: [Int]{}
+        req_rows.try_reserve(frontier_len) !! ()
+        loop i in frontier_base..<frontier_end {
+            req_rows.push(shared3.sema_rule_target_nominal(cache, identities[i]) ?? -1)
+        }
         ^jobs: [RuleTypeJob]{}
         ^forward: [Int:Int]{}
         ^resolved_decls: [Int:RuleTypeJob]{}
         ^resolved_tried: [Int:Bool]{}
-        if identities.len() - cursor >= 16 && threads_mod.compiler_threads_limit(threads) >= 2 {
+        if frontier_len >= 2 && threads_mod.compiler_threads_limit(threads) >= 2 {
             ^to_resolve: [Int]{}
             ^resolve_seen: [Int:Bool]{}
-            loop i in cursor..<identities.len() {
-                req: shared3.sema_rule_target_nominal(cache, identities[i]) ?? skip
+            loop idx in 0..<frontier_len {
+                req: req_rows[idx]
+                if req < 0 { skip }
                 if cache.product_rows.get(req) == .Val(slot) {
                     if cache.products[slot].info == None {
                         canon: cache.products[slot].canonical
@@ -1138,11 +1944,11 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                     to_resolve.push(req)
                 }
             }
-            if to_resolve.len() >= 16 {
-                resolve_ways: threads_mod.compiler_threads_admit(threads, to_resolve.len(), to_resolve.len(), 4, 0, 0)
+            if to_resolve.len() >= 2 {
+                resolve_ways: threads_mod.compiler_threads_admit(threads, to_resolve.len(), to_resolve.len(), 1, 0, 0)
                 if resolve_ways > 1 {
-                    ^decl_parts: [[RuleDeclResolved]]{}
-                    rule_resolve_decl_parts(graph, to_resolve, 0, resolve_ways, ^decl_parts)
+                    decl_queue: shared3.CoreQueue{next: 0}
+                    ^decl_parts: rule_resolve_decl_workers(graph, to_resolve, decl_queue, resolve_ways)
                     loop {
                         ^part: decl_parts.pop() ?? break
                         loop {
@@ -1156,10 +1962,9 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 }
             }
         }
-        loop cursor < identities.len() {
-            identity: identities[cursor]
-            cursor += 1
-            requested: shared3.sema_rule_target_nominal(cache, identity) ?? skip
+        loop idx in 0..<frontier_len {
+            requested: req_rows[idx]
+            if requested < 0 { skip }
             packed: if cache.product_rows.get(requested) == .Val(slot) {
                 // A warm alias and its target share the same expansion,
                 // just as they did when this product was built.
@@ -1179,7 +1984,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 canonical
             }
             if rows.get(packed) == .Val(row) {
-                aliases[row].push(identity.copy())
+                aliases[row].push(identities[frontier_base + idx].copy())
                 skip
             }
             if cache.product_rows.get(packed) == .Val(existing) && cache.products[existing].info == None {
@@ -1193,10 +1998,14 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 jobs.push(^^job)
             }
             rows[packed] = aliases.len()
-            aliases.push([String]{identity.copy()})
+            aliases.push([String]{identities[frontier_base + idx].copy()})
             ordered.push(packed)
         }
-        rule_type_materialize(^graph, ^cache, jobs, threads, ^sources_built, reads_doc_override)!
+        cursor = frontier_end
+        if jobs.len() > 0 {
+            rule_expand_closure_jobs(graph, cache, ^jobs, threads)
+            rule_type_materialize(^graph, ^cache, jobs, threads, ^sources_built, ^root_names, reads_doc_override)!
+        }
         // Replay hits and misses in discovery order, including all-hit
         // frontiers. A failed reflection is not a persistent negative hit.
         loop (requested, canonical) in forward {
@@ -1208,29 +2017,68 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         loop row in first..<ordered.len() {
             slot: cache.product_rows.get(ordered[row]) ?? skip
             if cache.products[slot].info == None { skip }
-            loop id in cache.products[slot].nested {
-                shared3.sema_rule_add_identity(id, ^cache.seen_identities, ^identities)
+            nested_len: cache.products[slot].nested.len()
+            loop ni in 0..<nested_len {
+                shared3.sema_rule_add_identity(cache.products[slot].nested[ni], ^cache.seen_identities, ^identities)
             }
         }
     }
     // Retain parsed reflection doc-comment sources across flushes within this
     // compile so repeated rule waves do not re-parse the same source texts.
+    // Clone aliased/specialized TypeInfo trees in parallel across all cores
+    // before moving the lent last owner per canonical product into `targets`.
+    ^clone_jobs: [RuleTargetCloneJob]{}
+    ^clone_weights: [Int]{}
+    ^lend_jobs: [RuleTargetCloneJob]{}
     loop ordered.len() > 0 {
         ^keys: aliases.pop() ?? break
         packed: ordered.pop() ?? break
         slot: cache.product_rows.get(packed) ?? skip
+        if cache.products[slot].info == None { skip }
         keys.reverse()
         loop {
             key: keys.pop() ?? break
             if lend && keys.len() == 0 {
-                value: replace(^cache.products[slot].info, None) ?? break
-                targets[key] = ^^value
-            } else if cache.products[slot].info == .Val(info) {
-                // Only a second owner (another exact key or the warm
-                // cache) requires a distinct tree.
-                targets[key] = info.copy()
+                lend_jobs.push(RuleTargetCloneJob{key: ^^key, slot: slot})
+            } else {
+                clone_jobs.push(RuleTargetCloneJob{key: ^^key, slot: slot})
+                clone_weights.push(1 + cache.products[slot].nested.len())
             }
         }
+    }
+    if clone_jobs.len() > 0 {
+        clone_ways: threads_mod.compiler_threads_admit(threads, clone_jobs.len(), clone_jobs.len(), 1, 0, 0)
+        if clone_ways <= 1 {
+            loop i in 0..<clone_jobs.len() {
+                if rule_clone_product_info(cache.products[clone_jobs[i].slot].info) == .Val(cloned) {
+                    key: replace(^clone_jobs[i].key, "")
+                    targets[^^key] = ^^cloned
+                }
+            }
+        } else {
+            clone_order: threads_mod.compiler_threads_heaviest_first(clone_weights)
+            clone_queue: shared3.CoreQueue{next: 0}
+            ^clone_parts: rule_clone_target_workers(cache.products, clone_jobs, clone_order, clone_queue, clone_ways)
+            ^cloned_ordered: [loop _ in 0..<clone_jobs.len() { RuleTargetCloned?{None} }]
+            loop {
+                ^part: clone_parts.pop() ?? break
+                loop {
+                    item: part.pop() ?? break
+                    idx: item.index
+                    cloned_ordered[idx] = Val(^^item)
+                }
+            }
+            loop i in 0..<cloned_ordered.len() {
+                ^item: replace(^cloned_ordered[i], None) ?? skip
+                key: replace(^item.key, "")
+                val: replace(^item.value, foundation.TComptimeValue.Unit)
+                targets[^^key] = ^^val
+            }
+        }
+    }
+    loop job in ^^lend_jobs {
+        value: replace(^cache.products[job.slot].info, None) ?? skip
+        targets[^^job.key] = ^^value
     }
     targets
 }
@@ -1239,11 +2087,11 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
 // back per declaration after the last reader leaves. An alias has the same
 // unspecialised value, and an unresolved identity owns no product.
 comptime_rule_type_return: fn(cache: ^shared3.RuleTargetCache, identities: [String], targets: ^[String:foundation.TComptimeValue]) {
-    loop identity in identities {
-        requested: shared3.sema_rule_target_nominal(cache, identity) ?? skip
+    loop ii in 0..<identities.len() {
+        requested: shared3.sema_rule_target_nominal(cache, identities[ii]) ?? skip
         slot: cache.product_rows.get(requested) ?? skip
         if cache.products[slot].info != None { skip }
-        info: targets.remove(identity) ?? skip
+        info: targets.remove(identities[ii]) ?? skip
         cache.products[slot].info = Val(^^info)
     }
 }
@@ -1987,8 +2835,8 @@ comptime_generic_site_params: fn(type_delta: [foundation.InternerDelta], type_ta
         tid: context.generic_reflections[index]
         if foundation.types_view(type_table, type_delta, tid) == .Named(_) {
             ^seen: false
-            loop param in params {
-                if param == tid { seen = true }
+            loop pi in 0..<params.len() {
+                if params[pi] == tid { seen = true }
             }
             if !seen { params.push(tid) }
         }
@@ -2102,9 +2950,8 @@ comptime_body_capture_eval: fn(
 // would read the local as a run-time value (E0640).
 comptime_reads_pending_local: fn(check: BodyCheck, reference_start: Int) -> Bool {
     loop index in reference_start..<check.context.name_references.len() {
-        reference: check.context.name_references[index]
-        if reference.kind != Val(types_mod.SymbolKind.Local) { skip }
-        position: scope_resolve_index(check.scopes, reference.symbol.name) ?? skip
+        if check.context.name_references[index].kind != Val(types_mod.SymbolKind.Local) { skip }
+        position: scope_resolve_index(check.scopes, check.context.name_references[index].symbol.name) ?? skip
         if binding_flag(check.scopes.bindings[position], BINDING_FLAG_PENDING_PREPARED) { return true }
     }
     false

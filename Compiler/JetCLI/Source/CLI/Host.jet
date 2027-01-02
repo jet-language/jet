@@ -46,11 +46,13 @@ use {
     comptime: jet_foundation.comptime
     comptime_inputs: jet_driver.comptime_inputs
     comptime_json: jet_foundation.comptime_json
+    descriptor: jet_plugin.descriptor
     dev_patch
     dev_world
     dev_queries: jet_driver.dev_queries
     diagnostic_mod: jet_foundation.diagnostic
     diagnostics_mod: jet_foundation.diagnostics
+    effect_budget: jet_pkg_model.effect_budget
     effect_scope: jet_foundation.effect_scope
     elf: jet_backend.elf
     emission: jet_backend.emission
@@ -91,6 +93,7 @@ use {
     policy_mod: jet_foundation.policy
     program_filter: jet_backend.program_filter
     render: jet_foundation.render
+    run_receipt: jet_driver.run_receipt
     runtime_pack: jet_backend.runtime_pack
     session_host: jet_backend.session_host
     sha256: jet_foundation.sha256
@@ -274,6 +277,95 @@ compile_core_check: fn(core: String, folder: String, color: Bool, quiet: Bool, t
 // the process with them, the last compile still held, as
 // jet_cli_compile_check does. `style` adds the style checks to each
 // member's check.
+priv check_workspace_snapshot: fn(files: [String], pending: [Int], color: Bool, trace_sink: shared5.TraceSink?, outputs: ^[verbs.VerbOutput?], members: ^[Int], entry_paths: ^[String]) -> shared4.AuthorizedSourceSnapshot {
+    ^merged: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""}
+    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
+    loop index in pending {
+        if shared5.prepare_snapshot_with_held(files[index], files[index], [source_documents.SourceDocument]{}, color, merged.roots) == {
+            .Refused(refusal) -> { outputs[index] = Val(refusal) }
+            .Held(held) -> {
+                entry_paths.push(held.entry_path.copy())
+                if members.len() == 0 { merged = held } else { shared5.join_snapshot(^merged, held) }
+                members.push(index)
+            }
+        }
+    }
+    if trace_sink == .Val(sink) { sink.end("sources", shared5.snapshot_file_count(merged)) }
+    ^^merged
+}
+
+priv check_workspace_report: fn(files: [String], sources: [String], members: [Int], entry_paths: [String], result: shared4.CompileResult, view: ^shared4.AuthorizedSourceSnapshot, color: Bool, quiet: Bool, json: Bool, style: Bool, elapsed: Int, selected: String, severity: String, outputs: ^[verbs.VerbOutput?], pending: ^[Int]) {
+    outputs[members[0]] = Val(shared5.check_root_outcome(files[members[0]], sources[members[0]], result.diagnostics, result, view, result.run_member_paths, true, color, quiet, true, json, false, style, elapsed, selected, severity))
+    // Each other root is presented from its own root: the view
+    // names it the entry while its outcome is made.
+    entry_identity: replace(^view.entry_root_identity, "")
+    entry_path: replace(^view.entry_path, "")
+    loop report in result.co_root_reports {
+        loop (at, path) in entry_paths {
+            if at == 0 || path != report.entry_path { skip }
+            member: members[at]
+            view.entry_root_identity = view.co_entries[at - 1].root_identity.copy()
+            view.entry_path = path.copy()
+            outputs[member] = Val(shared5.check_root_outcome(files[member], sources[member], report.diagnostics, result, view, report.run_member_paths, false, color, quiet, true, json, false, style, elapsed, selected, severity))
+        }
+    }
+    view.entry_root_identity = ^^entry_identity
+    view.entry_path = ^^entry_path
+    // A member neither reported nor deferred is one whose load
+    // stopped before it, on an error the entry's outcome holds.
+    loop (at, member) in members {
+        if outputs[member] == None && result.deferred_entries.contains(entry_paths[at]) { pending.push(member) }
+    }
+}
+
+priv check_workspace_release_aside: fn(result: ^^shared4.CompileResult, view: ^^shared4.AuthorizedSourceSnapshot) {
+    owned_result: ^^result
+    if ^^owned_result.held == .Val(state) {
+        checked: state.functions.len()
+        pipeline.release_aside(checked, state)
+    }
+    held: CompileHeld{
+        diagnostics: ^^owned_result.diagnostics,
+        _generated: ^^owned_result.generated_source_files,
+        _structure_facts: ^^owned_result.structure_facts,
+        _comptime_values: ^^owned_result.comptime_values,
+        _doc_modules: ^^owned_result.doc_modules,
+        _snapshot: ^^view,
+    }
+    released: #Task ^^held { held.diagnostics.len() }
+    released.detach()
+}
+
+priv check_workspace_round: fn(files: [String], sources: [String], pending: ^[Int], color: Bool, quiet: Bool, threads: Int?, json: Bool, settings: [build_options.BuildSettingOverride], profile: String, style: Bool, trace_sink: shared5.TraceSink?, finish: Bool, severity: String, selected: String, watch: cli_time.Stopwatch, outputs: ^[verbs.VerbOutput?]) -> Bool Err! {
+    // The members this compile checks, its entry first, in the order of
+    // `entry_paths`, the snapshot's spelling of each one's entry.
+    ^members: [Int]{}
+    ^entry_paths: [String]{}
+    merged: check_workspace_snapshot(files, pending, color, trace_sink, ^outputs, ^members, ^entry_paths)
+    pending = [Int]{}
+    if members.len() == 0 { return false }
+    prepared: shared5.prepare_request_owned(^^merged, color, threads, shared4.CompileMode.Check)
+    compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: finish, release_state_aside: !finish)!
+    if ^^compiled == {
+        // The request every member shares was refused: it is said once.
+        .Refused(refusal) -> { outputs[members[0]] = Val(^^refusal) }
+        .Compiled(result, snapshot) -> {
+            ^view: ^^snapshot
+            elapsed: watch.elapsed_millis()
+            check_workspace_report(files, sources, members, entry_paths, result, ^view, color, quiet, json, style, elapsed, selected, severity, ^outputs, ^pending)
+            if pending.len() == 0 && finish {
+                shared5.finish3(workspace_outcome(outputs), trace_sink)
+            }
+            if pending.len() > 0 {
+                // Another compile follows: this one's state drops on
+                // detached tasks meanwhile.
+                check_workspace_release_aside(^^result, ^^view)
+            }
+        }
+    }
+    true
+}
+
 check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool, threads: Int?, json: Bool, settings: [build_options.BuildSettingOverride], profile: String, style: Bool, trace_sink: shared5.TraceSink?, finish: Bool, severity: String{""}) -> verbs.VerbOutput Err! {
     watch: cli_time.start()
     selected: if profile == "" { build_options.JET_BUILD_DEFAULT_PROFILE } else { profile.copy() }
@@ -284,77 +376,7 @@ check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool
         pending.push(index)
     }
     loop pending.len() > 0 {
-        // The members this compile checks, its entry first, in the order of
-        // `entry_paths`, the snapshot's spelling of each one's entry.
-        ^members: [Int]{}
-        ^entry_paths: [String]{}
-        ^merged: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""}
-        if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
-        loop index in pending {
-            if shared5.prepare_snapshot_with_held(files[index], files[index], [source_documents.SourceDocument]{}, color, merged.roots) == {
-                .Refused(refusal) -> { outputs[index] = Val(refusal) }
-                .Held(held) -> {
-                    entry_paths.push(held.entry_path.copy())
-                    if members.len() == 0 { merged = held } else { shared5.join_snapshot(^merged, held) }
-                    members.push(index)
-                }
-            }
-        }
-        if trace_sink == .Val(sink) { sink.end("sources", shared5.snapshot_file_count(merged)) }
-        pending = [Int]{}
-        if members.len() == 0 { break }
-        prepared: shared5.prepare_request_owned(^^merged, color, threads, shared4.CompileMode.Check)
-        compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: finish, release_state_aside: !finish)!
-        if ^^compiled == {
-            // The request every member shares was refused: it is said once.
-            .Refused(refusal) -> { outputs[members[0]] = Val(^^refusal) }
-            .Compiled(result, snapshot) -> {
-                ^view: ^^snapshot
-                elapsed: watch.elapsed_millis()
-                outputs[members[0]] = Val(shared5.check_root_outcome(files[members[0]], sources[members[0]], result.diagnostics, result, view, result.run_member_paths, true, color, quiet, true, json, false, style, elapsed, selected, severity))
-                // Each other root is presented from its own root: the view
-                // names it the entry while its outcome is made.
-                entry_identity: ^^view.entry_root_identity
-                entry_path: ^^view.entry_path
-                loop report in result.co_root_reports {
-                    loop (at, path) in entry_paths {
-                        if at == 0 || path != report.entry_path { skip }
-                        member: members[at]
-                        view.entry_root_identity = view.co_entries[at - 1].root_identity.copy()
-                        view.entry_path = path
-                        outputs[member] = Val(shared5.check_root_outcome(files[member], sources[member], report.diagnostics, result, view, report.run_member_paths, false, color, quiet, true, json, false, style, elapsed, selected, severity))
-                    }
-                }
-                view.entry_root_identity = entry_identity
-                view.entry_path = entry_path
-                // A member neither reported nor deferred is one whose load
-                // stopped before it, on an error the entry's outcome holds.
-                loop (at, member) in members {
-                    if outputs[member] == None && result.deferred_entries.contains(entry_paths[at]) { pending.push(member) }
-                }
-                if pending.len() == 0 && finish {
-                    shared5.finish3(workspace_outcome(outputs), trace_sink)
-                }
-                if pending.len() > 0 {
-                    // Another compile follows: this one's state drops on
-                    // detached tasks meanwhile.
-                    if ^^result.held == .Val(state) {
-                        checked: state.functions.len()
-                        pipeline.release_aside(checked, state)
-                    }
-                    held: CompileHeld{
-                        diagnostics: ^^result.diagnostics,
-                        _generated: ^^result.generated_source_files,
-                        _structure_facts: ^^result.structure_facts,
-                        _comptime_values: ^^result.comptime_values,
-                        _doc_modules: ^^result.doc_modules,
-                        _snapshot: ^^view,
-                    }
-                    released: #Task ^^held { held.diagnostics.len() }
-                    released.detach()
-                }
-            }
-        }
+        if !check_workspace_round(files, sources, ^pending, color, quiet, threads, json, settings, profile, style, trace_sink, finish, severity, selected, watch, ^outputs)! { break }
     }
     outcome: workspace_outcome(outputs)
     if finish { shared5.finish3(outcome, trace_sink) }
@@ -646,8 +668,8 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
     layouts: shared3.program_new([foundation.FnBody]{}, types.DeclTable{}, types.symbol_table(), type_i_ds.interner_empty(), declarations.type_defs.copy(), [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{})
     // A failure the evaluator reports points at `run`.
     ^span: foundation.Span{start: 0, end: 0}
-    loop function in checked.functions {
-        if function.key == entry_key { span = function.source_span.copy() }
+    loop fi in 0..<checked.functions.len() {
+        if checked.functions[fi].key == entry_key { span = checked.functions[fi].source_span.copy() }
     }
     ^checks: build_mod.checks_stock()
     checks.pool_pins = ^^checked.pool_pins
@@ -917,8 +939,8 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
     // web, and deep-checks builds build every Core function they call.
     ^has_core_stand_in: false
     if result.core_built_in && base == backend.LINK_BASE {
-        loop function in checked.functions {
-            if function.stand_in && (function.module_name.starts_with("core.") || function.module_name.starts_with("__core_")) {
+        loop fi in 0..<checked.functions.len() {
+            if checked.functions[fi].stand_in && (checked.functions[fi].module_name.starts_with("core.") || checked.functions[fi].module_name.starts_with("__core_")) {
                 has_core_stand_in = true
                 break
             }
@@ -1077,6 +1099,13 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
     loop input in ^^closure.bytes { bytes.push(input) }
     // A link step links these inputs itself (LinkStep.jet).
     if shared5.link_hooked(options) { return NativeLinkStatus.Inputs{names: ^^names, bytes: ^^bytes} }
+    // Release already-dead link-prep allocations before `native.link` so no
+    // detached teardown task contends with `native.write`'s `mmap`/`sha256`.
+    release_prelink_garbage_aside(PreLinkGarbage{
+        imports: ^^built.imports,
+        runtime_exports: ^^runtime_exports,
+        first_facts: ^^first_facts,
+    })
     input_count: names.len()
     // copy: only a C closure can refuse LINK_RUN_BASE, and the retry at LINK_RUN_LOW_BASE needs the inputs again.
     retry: if base != backend.LINK_BASE && has_closure { Val(bytes.copy()) } else { None }
@@ -1091,7 +1120,7 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
         route: if sections.len() > 0 { "direct" } else { "objects" }
         sink.begin("native.link.image", route, -1, -1)
     }
-    linked: link_image_traced(names, bytes, sections, retry, base, link_threads, debug_info, debug_link, link_roots, trace_sink)
+    linked: link_image_traced(names, ^^bytes, ^^sections, ^^retry, base, link_threads, debug_info, debug_link, link_roots, trace_sink)
     errors: ^^linked.errors
     undefined: ^^linked.undefined
     ^executable: ^^linked.executable
@@ -1125,28 +1154,35 @@ native_executable_into: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowe
     native_append_command(^executable, result.command_record)
     native_append_plugin_parts(^executable, has_plugin_load, plugin_needs, plugin_sources)
     if trace_sink == .Val(sink) { sink.end("native.finish.append", executable.tail.len()) }
-    release_link_garbage_aside(LinkGarbage{
-        _plugin_sources: ^^plugin_sources,
-        _plugin_needs: ^^plugin_needs,
-        imports: ^^built.imports,
-        runtime_exports: ^^runtime_exports,
-        names: ^^names,
-        link_roots: ^^link_roots,
-        first_facts: ^^first_facts,
-    })
+    if link_roots.len() > 256 {
+        release_link_garbage_aside(LinkGarbage{
+            _plugin_sources: ^^plugin_sources,
+            _plugin_needs: ^^plugin_needs,
+            names: ^^names,
+            link_roots: ^^link_roots,
+        })
+    }
     out_exe = ^^executable
     if trace_sink == .Val(sink) { sink.end("native.finish", -1) }
     NativeLinkStatus.Image
 }
 
+priv PreLinkGarbage: struct {
+    imports: [String],
+    runtime_exports: shared5.RuntimeExports,
+    first_facts: shared4.ForeignLinkFacts,
+}
+
+priv release_prelink_garbage_aside: fn(garbage: ^^PreLinkGarbage) {
+    released: #Task ^^garbage { garbage.imports.len() }
+    released.detach()
+}
+
 priv LinkGarbage: struct {
     _plugin_sources: [String],
     _plugin_needs: [String],
-    imports: [String],
-    runtime_exports: shared5.RuntimeExports,
     names: [String],
     link_roots: [String],
-    first_facts: shared4.ForeignLinkFacts,
 }
 
 priv release_link_garbage_aside: fn(garbage: ^^LinkGarbage) {
@@ -1656,9 +1692,9 @@ ir_checks: fn(result: shared4.CompileResult, inputs: ^shared4.LoweringInputs, op
     dead_code: build_options.options_value(options, "dead_code")
     ^modules: [U32:Bool]{}
     if dead_code == "keep" {
-        loop graph_module in inputs.modules {
-            if graph_module.package_identity == result.package_identity {
-                modules[graph_module.module_identity.id] = true
+        loop mi in 0..<inputs.modules.len() {
+            if inputs.modules[mi].package_identity == result.package_identity {
+                modules[inputs.modules[mi].module_identity.id] = true
             }
         }
     }
@@ -1709,9 +1745,10 @@ ir_checks: fn(result: shared4.CompileResult, inputs: ^shared4.LoweringInputs, op
     // parses argv itself: its words are no unknown jobs.
     if inputs.jobs.len() > 0 && inputs.entry_key == .Val(entry_key) {
         checks.unknown_jobs = true
-        loop function in inputs.functions {
-            if function.key == entry_key && function.toolchain_entry {
+        loop fi in 0..<inputs.functions.len() {
+            if inputs.functions[fi].key == entry_key && inputs.functions[fi].toolchain_entry {
                 checks.unknown_jobs = false
+                break
             }
         }
     }
@@ -1929,16 +1966,79 @@ priv publish_build_lock: fn(file: String, options: build_options.BuildOptions, r
     ^^rows
 }
 
-// The direct output and its assets have passed all checks. The receipt
-// reads the immutable image and snapshot. Only the opener touches the lock
-// and trace sink, and effect rows still precede the strict lock read.
-priv record_direct_receipt: fn(file: String, path: String, options: build_options.BuildOptions, snapshot: shared4.AuthorizedSourceSnapshot, tail: [U8], recorded: [emission.X64DebugSource], digest: String, result: shared4.CompileResult, color: Bool, json: Bool, core: ^^shared5_mod.LockedCore?, inputs: ^^[shared5_mod.ComptimeInput]?) -[FS, Env, IO, Exec, Time, State]> verbs.VerbOutput {
-    ^rows: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
-    receipt_and_lock: #Task(.Group) {
-        receipt: #Task shared5.build_receipt_bytes(file, path, options, snapshot, tail, recorded, digest)
-        rows = publish_build_lock(file, options, result, snapshot, color, json, ^^core, ^^inputs)
-        receipt.join() !! panic("the build receipt worker failed")
+priv DirectLockArgs: struct {
+    file: String,
+    entry_root: String,
+    options: build_options.BuildOptions,
+    package_effects: [effect_budget.PackageEffects],
+    fallback_inputs: [shared4.ComptimeInputRecord],
+    threads: threads_mod.CompilerThreads,
+    color: Bool,
+    json: Bool,
+    core: shared5_mod.LockedCore?,
+    inputs: [shared5_mod.ComptimeInput]?,
+}
+
+priv make_direct_lock_args: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, json: Bool, core: ^^shared5_mod.LockedCore?, inputs: ^^[shared5_mod.ComptimeInput]?) -> DirectLockArgs {
+    has_prepared: inputs != None
+    fallback: if has_prepared { [shared4.ComptimeInputRecord]{} } else { result.comptime_inputs.copy() }
+    DirectLockArgs{
+        file: file.copy(),
+        entry_root: shared4.entry_root_path(snapshot),
+        options: options.copy(),
+        package_effects: result.package_effects.copy(),
+        fallback_inputs: ^^fallback,
+        threads: result.compiler_threads.copy(),
+        color: color,
+        json: json,
+        core: ^^core,
+        inputs: ^^inputs,
     }
+}
+
+priv build_lock_inputs_direct: fn(file: String, fallback_inputs: [shared4.ComptimeInputRecord], threads: threads_mod.CompilerThreads, color: Bool, prepared_core: ^^shared5_mod.LockedCore?, prepared_inputs: ^^[shared5_mod.ComptimeInput]?) -[IO, FS, Env, Exec, Time, State]> verbs.VerbOutput {
+    recorded: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    root: shared5.manifest_root(shared5.parent2(file) ?? ".") ?? return recorded
+    n: fallback_inputs.len()
+    workers: threads_mod.compiler_threads_admit(threads, n, n, 64, 65536, n * 128)
+    projected: prepared_inputs != None
+    ^inputs: ^^prepared_inputs ?? [shared5_mod.ComptimeInput]{}
+    lock: if !projected && workers > 1 {
+        build_lock_read(root, fallback_inputs, workers, ^inputs) !! return shared5.lock_refusal(err, color)
+    } else {
+        lock_reader.pkg_lock_load_strict_reported(root) !! return shared5.lock_refusal(err, color)
+    }
+    if !projected && workers <= 1 {
+        inputs = build_lock_project(root, fallback_inputs, 1)
+    }
+    if lock == None && inputs.len() == 0 { return recorded }
+    core: ^^prepared_core ?? shared5.selected_core(file)
+    if verify_mod.pkg_lock_record_build_inputs(root, ^^lock, inputs, core) == .Err(error) {
+        return shared5.lock_refusal(error, color)
+    }
+    recorded
+}
+
+priv publish_build_lock_direct: fn(args_in: ^^DirectLockArgs) -[FS, Env, IO, Exec, Time, State]> verbs.VerbOutput {
+    args: ^^args_in
+    shared5.record_build_options(args.entry_root, args.options)
+    if args.options.locked { return verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} }
+    ^rows: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    if args.package_effects.len() > 0 {
+        if shared5.manifest_root(shared5.parent2(args.file) ?? ".") == .Val(root) {
+            gains: effect_budget.pkg_lock_record_effect_rows(root, args.package_effects, false) !! return shared5.lock_refusal(err, args.color)
+            if !args.json {
+                loop gain in gains {
+                    loop reach in gain.reaches {
+                        rows.stderr = "{rows.stderr}{effect_budget.pkg_lock_widened_note(gain.name, reach)}"
+                    }
+                }
+            }
+        }
+    }
+    if rows.exit_code != verbs.EXIT_OK2 { return ^^rows }
+    read: build_lock_inputs_direct(args.file, args.fallback_inputs, args.threads, args.color, ^^args.core, ^^args.inputs)
+    if read.exit_code != verbs.EXIT_OK2 { return ^^read }
     ^^rows
 }
 
@@ -2197,12 +2297,21 @@ priv source_has_code_on_marker: fn(source: String) -> Bool {
 
 priv fast_moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [tool_stages.MomentHook] {
     if snapshot.roots.len() == 0 { return [tool_stages.MomentHook]{} }
-    loop file in snapshot.roots[0].files {
-        if file.relative_path.ends_with(".jet") && source_has_code_on_marker(file.source) {
+    file_count: snapshot.roots[0].files.len()
+    loop fi in 0..<file_count {
+        if snapshot.roots[0].files[fi].relative_path.ends_with(".jet") && source_has_code_on_marker(snapshot.roots[0].files[fi].source) {
             return tool_stages.moment_hooks(snapshot)
         }
     }
     [tool_stages.MomentHook]{}
+}
+
+priv take_snapshotted_into: fn(snapshotted: ^shared5.Snapshotted, out: ^shared4.AuthorizedSourceSnapshot) -> Bool {
+    if snapshotted.in_place() == .Held(snap) {
+        out = replace(^snap, shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""})
+        return true
+    }
+    false
 }
 
 compile_build: fn(file: String, source: String, color: Bool, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: shared5.TraceSink?, finish: Bool{true}) -> verbs.VerbOutput Err! {
@@ -2220,7 +2329,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     if trace_sink == .Val(sink) { sink.end("cli.startup", -1) }
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
-    snapshotted: shared5.build_snapshot(file, color, threads, options)
+    ^snapshotted: shared5.build_snapshot(file, color, threads, options)
     if trace_sink == .Val(sink) {
         file_count: if snapshotted == {
             .Held(snap) -> shared5.snapshot_file_count(snap)
@@ -2228,9 +2337,12 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         sink.end("sources", file_count)
     }
-    snapshot: if ^^snapshotted == {
-        .Refused(refusal) -> return refusal
-        .Held(snap) -> snap
+    ^snapshot: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{}, entry_root_identity: "", entry_path: ""}
+    if !take_snapshotted_into(^snapshotted, ^snapshot) {
+        if ^^snapshotted == {
+            .Refused(refusal) -> return refusal
+            .Held(_) -> {}
+        }
     }
     inc_root: shared5.root3(snapshot)
     inc_dir: shared5.dir2(inc_root)
@@ -2358,15 +2470,30 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     // with `output_hooked` and `core.jci` header lending in one `#Task(.Group)`.
     if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
     cached_moment_hooks: fast_moment_hooks(snapshot)
-    pending: shared5.prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Program)
+    ^prepared: shared5.prepare_request_owned(^^snapshot, color, threads, shared4.CompileMode.Program)
     dw_save_path: if dw_eligible { "{dev_world.graph_path(inc_dir, target_binary)}.{cli_sys.pid()}.{build_cache_key}.pending" } else { "" }
     #Defer {
         if dw_save_path != "" { cli_files.remove(dw_save_path).drop("discard unpublished graph") }
     }
-    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
+    if (body_scope != "" && inc_dir != "" && build_compiler_id != "") || dw_save_path != "" {
+        if prepared.in_place() == .Prepared(selected, _) {
+            if body_scope != "" && inc_dir != "" && build_compiler_id != "" && selected.incremental_dir == "" && selected.receipt_dir == inc_dir && selected.receipt_context != "" && selected.incremental_compiler_identity == build_compiler_id {
+                if selected.host_facts.compiler_identity == .Val(stamp) {
+                    if stamp == build_compiler_id {
+                        selected.target_body_dir = inc_dir.copy()
+                        prefix: if selected.mode == shared4.CompileMode.Test { "test-v1" } else { "direct-v1" }
+                        selected.target_body_identity = "{prefix}:{body_scope}"
+                    }
+                }
+            }
+            if dw_save_path != "" {
+                selected.dev_world_save_path = dw_save_path.copy()
+            }
+        }
+    }
     if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
-    ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None }, known_moment_hooks: Val(cached_moment_hooks))!
+    ^compiled: shared5.compile_executable(^^prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None }, known_moment_hooks: Val(cached_moment_hooks))!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
     ^checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }
@@ -2388,9 +2515,9 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
                     if ch_in.companions.len() == 0 && ch_in.plugin_bytes.len() == 0 && ch_in.c_exports.len() == 0 && ch_in.jobs.len() == 0 && ch_in.deep_checks.len() == 0 {
                         ^dw_entry_src: ""
                         dw_ek: ch_in.entry_key.copy() ?? ""
-                        loop fn_row in ch_in.functions {
-                            if fn_row.key == dw_ek {
-                                dw_entry_src = fn_row.source_file.copy()
+                        loop fi in 0..<ch_in.functions.len() {
+                            if ch_in.functions[fi].key == dw_ek {
+                                dw_entry_src = ch_in.functions[fi].source_file.copy()
                                 break
                             }
                         }
@@ -2937,8 +3064,9 @@ run_result: fn(file: String, source: String, color: Bool, options: build_options
     designations: shared5.designations2(result.command_record, program_args, ^scope)
     ^authorized_files: [String]{}
     if dev_mode || options.capture_code {
-        loop root in snapshot.roots {
-            loop src in root.files { authorized_files.push("{src.path}") }
+        loop ri in 0..<snapshot.roots.len() {
+            file_count: snapshot.roots[ri].files.len()
+            loop fi in 0..<file_count { authorized_files.push("{snapshot.roots[ri].files[fi].path}") }
         }
     }
     built: run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
@@ -3127,8 +3255,9 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
     ^replay_record: shared5.ReplayRecord?{None}
     if test_settings.settings_get(options.settings, "record") == .Val(name) {
         ^files: [String]{}
-        loop authorized in snapshot.roots {
-            loop authorized_file in authorized.files { files.push(authorized_file.path.copy()) }
+        loop ri in 0..<snapshot.roots.len() {
+            file_count: snapshot.roots[ri].files.len()
+            loop fi in 0..<file_count { files.push(snapshot.roots[ri].files[fi].path.copy()) }
         }
         begun: shared5.replay_record_begin(file, files, name, options.profile, options.build.settings) !! return TestBuilt.Stopped{output: shared5.refused3(err, color, options.json)}
         replay_record = Val(begun)
@@ -3572,12 +3701,13 @@ test_inventory: fn(snapshot: shared4.AuthorizedSourceSnapshot, only_file: Bool, 
     if snapshot.roots.len() == 0 || snapshot.roots[0].identity != snapshot.entry_root_identity { return None }
     ^names: [String]{}
     ^paths: [String]{}
-    loop file in snapshot.roots[0].files {
-        if file.relative_path == "package.jet" || !file.relative_path.ends_with(".jet") { skip }
-        if only_file && file.path != snapshot.entry_path { skip }
-        carrier: shared4.inline_package(file.source)
+    loop fi in 0..<snapshot.roots[0].files.len() {
+        rel_path: snapshot.roots[0].files[fi].relative_path
+        if rel_path == "package.jet" || !rel_path.ends_with(".jet") { skip }
+        if only_file && snapshot.roots[0].files[fi].path != snapshot.entry_path { skip }
+        carrier: shared4.inline_package(snapshot.roots[0].files[fi].source)
         if carrier.found || carrier.error != None { return None }
-        parsed: shared5.parsed_program(file.source) ?? return None
+        parsed: shared5.parsed_program(snapshot.roots[0].files[fi].source) ?? return None
         if parsed.program.policy_declarations.len() > 0 || parsed.program.script_body.len() > 0 { return None }
         if only_file && parsed.program.imports.len() > 0 { return None }
         ^local_names: [String:Bool]{}
@@ -3592,9 +3722,9 @@ test_inventory: fn(snapshot: shared4.AuthorizedSourceSnapshot, only_file: Bool, 
                 name: names_mod.ast_name_text(parsed.names, test.name)
                 if local_names.get(name) != None { return None }
                 local_names[name] = true
-                if filter == .Val(needle) && !name.contains(needle) && shared5.stem2(file.path) != needle { skip }
+                if filter == .Val(needle) && !name.contains(needle) && shared5.stem2(snapshot.roots[0].files[fi].path) != needle { skip }
                 names.push(name.copy())
-                paths.push(file.path.copy())
+                paths.push(snapshot.roots[0].files[fi].path.copy())
             } else { return None }
         }
     }
@@ -3959,17 +4089,18 @@ focus_fixture_snapshot: fn(root: String, entry: String) -> shared4.AuthorizedSou
 // root-joined path, so each spelling of the entry counts.
 test_entry_tests: fn(selected: [shared5.JetNativeTestCase], functions: [foundation.FnBody], snapshot: shared4.AuthorizedSourceSnapshot) -> [shared5.JetNativeTestCase] {
     ^spellings: [String]{snapshot.entry_path.copy()}
-    loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity { skip }
-        loop file in root.files {
-            if file.path != snapshot.entry_path { skip }
-            spellings.push(file.relative_path.copy())
-            spellings.push("{root.canonical_path}/{file.relative_path}")
+    loop ri in 0..<snapshot.roots.len() {
+        if snapshot.roots[ri].identity != snapshot.entry_root_identity { skip }
+        file_count: snapshot.roots[ri].files.len()
+        loop fi in 0..<file_count {
+            if snapshot.roots[ri].files[fi].path != snapshot.entry_path { skip }
+            spellings.push(snapshot.roots[ri].files[fi].relative_path.copy())
+            spellings.push("{snapshot.roots[ri].canonical_path}/{snapshot.roots[ri].files[fi].relative_path}")
         }
     }
     ^entry_keys: [String:Bool]{}
-    loop function in functions {
-        if spellings.contains(function.source_file) { entry_keys[function.key] = true }
+    loop fi in 0..<functions.len() {
+        if spellings.contains(functions[fi].source_file) { entry_keys[functions[fi].key] = true }
     }
     ^kept: [shared5.JetNativeTestCase]{}
     loop test in selected {
@@ -4796,7 +4927,12 @@ completion_program: fn(shell: String, program: String, name: String) -> shared5.
         want: COMPLETION_PROGRAM_MAX + 1 - bytes.len()
         chunk: reader.read_bytes(if want < COMPLETION_READ_CHUNK { want } else { COMPLETION_READ_CHUNK }) !! return shared5.program_completion_error(program, "the opened program could not be read ({shared5.io_error_text(err)})")
         if chunk.len() == 0 { break }
-        bytes.extend(chunk)
+        if bytes.len() == 0 {
+            bytes.push(chunk[0])
+            if chunk.len() > 1 { bytes.extend(chunk[1..<chunk.len()]) }
+        } else {
+            bytes.extend(^^chunk)
+        }
     }
     if bytes.len() > COMPLETION_PROGRAM_MAX {
         return shared5.program_completion_error(program, "the program grew beyond the 512 MiB metadata-reader limit while being read")
@@ -5800,8 +5936,9 @@ dev_loop: fn(file: String, entry: String?, color: Bool, options: build_options.B
                 designations: shared5.designations2(result.command_record, program_args, ^scope)
                 if configured && shared5.dev_inputs_current(read) && shared5.dev_stamp(root, config.watch) == stamp {
                     ^authorized_files: [String]{}
-                    loop snap_root in snapshot.roots {
-                        loop src in snap_root.files { authorized_files.push("{src.path}") }
+                    loop ri in 0..<snapshot.roots.len() {
+                        file_count: snapshot.roots[ri].files.len()
+                        loop fi in 0..<file_count { authorized_files.push("{snapshot.roots[ri].files[fi].path}") }
                     }
                     dev_cap: shared5.begin2(file, authorized_files, options, dev_no_capture)
                     replay_time_ms: if dev_cap.active { Int?{Val(dev_cap.time_ms)} } else { Int?{None} }
@@ -6099,24 +6236,55 @@ manifest_sentries: fn(source: String, path: String) -> Bool {
     facts.policy.harden || contained.len() > 0
 }
 
+priv package_sentries_range: fn(snapshot: shared4.AuthorizedSourceSnapshot, start: Int, end: Int) -> Bool {
+    loop root_index in start..<end {
+        file_count: snapshot.roots[root_index].files.len()
+        loop fi in 0..<file_count {
+            if snapshot.roots[root_index].files[fi].relative_path == "package.jet" && manifest_sentries(snapshot.roots[root_index].files[fi].source, snapshot.roots[root_index].files[fi].path) { return true }
+        }
+    }
+    false
+}
+
+priv package_sentries_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, bounds: [Int], at: Int) -> Bool {
+    last: bounds.len() - 2
+    if at > last { return false }
+    if at == last { return package_sentries_range(snapshot, bounds[at], bounds[at + 1]) }
+    ^fenced: false
+    sentry_group: #Task(.Group) {
+        head: #Task package_sentries_range(snapshot, bounds[at], bounds[at + 1])
+        rest: package_sentries_parts(snapshot, bounds, at + 1)
+        head_hit: threads_mod.compiler_threads_joined(head)
+        fenced = head_hit || rest
+    }
+    fenced
+}
+
 package_sentries: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
     ^packaged: false
-    loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity { skip }
-        loop file in root.files {
-            if file.relative_path == "package.jet" { packaged = true }
+    loop ri in 0..<snapshot.roots.len() {
+        if snapshot.roots[ri].identity != snapshot.entry_root_identity { skip }
+        file_count: snapshot.roots[ri].files.len()
+        loop fi in 0..<file_count {
+            if snapshot.roots[ri].files[fi].relative_path == "package.jet" {
+                packaged = true
+                break
+            }
         }
     }
     if !packaged { return false }
     if snapshot.workspace_manifest == .Val(doc) {
         if manifest_sentries(doc.source, doc.path) { return true }
     }
-    loop root in snapshot.roots {
-        loop file in root.files {
-            if file.relative_path == "package.jet" && manifest_sentries(file.source, file.path) { return true }
-        }
+    root_count: snapshot.roots.len()
+    if root_count < 4 {
+        return package_sentries_range(snapshot, 0, root_count)
     }
-    false
+    raw_parts: root_count /% 2
+    parts: if raw_parts > 8 { 8 } else { raw_parts }
+    ^bounds: [Int]{}
+    loop k in 0..<(parts + 1) { bounds.push(root_count * k /% parts) }
+    package_sentries_parts(snapshot, bounds, 0)
 }
 
 // A dependency or enclosing workspace can change its policy outside the
@@ -6125,10 +6293,11 @@ dev_watch_manifests: fn(snapshot: shared4.AuthorizedSourceSnapshot, read: ^[shar
     if snapshot.workspace_manifest == .Val(doc) {
         read.push(shared4.ComptimeInputRecord{file: doc.path.copy(), path: doc.path.copy(), sha256: sha256.hex2(doc.source), glob: ""})
     }
-    loop root in snapshot.roots {
-        loop file in root.files {
-            if file.relative_path == "package.jet" {
-                read.push(shared4.ComptimeInputRecord{file: file.path.copy(), path: file.path.copy(), sha256: sha256.hex2(file.source), glob: ""})
+    loop ri in 0..<snapshot.roots.len() {
+        file_count: snapshot.roots[ri].files.len()
+        loop fi in 0..<file_count {
+            if snapshot.roots[ri].files[fi].relative_path == "package.jet" {
+                read.push(shared4.ComptimeInputRecord{file: snapshot.roots[ri].files[fi].path.copy(), path: snapshot.roots[ri].files[fi].path.copy(), sha256: sha256.hex2(snapshot.roots[ri].files[fi].source), glob: ""})
             }
         }
     }
@@ -6681,56 +6850,103 @@ native_write_hashed: fn(path: String, executable: backend.X64Executable, threads
 
 native_tail_sha256: fn(executable: backend.X64Executable) -> String { sha256.hex_of_bytes(executable.tail) }
 
-priv native_tail_sha256_built: fn(built: Shared<Built>) -> String {
-    guard: built.guard_read()
-    if guard.value == .Image(executable, _) { native_tail_sha256(executable) } else { "" }
+priv native_tail_sha256_built: fn(exe: Shared<backend.X64Executable>) -> String {
+    guard: exe.guard_read()
+    sha256.hex_of_bytes(guard.value.tail)
 }
 
-priv native_debug_sha256_built: fn(built: Shared<Built>) -> String {
-    guard: built.guard_read()
-    if guard.value == .Image(executable, _) { sha256.hex_of_bytes(executable.debug_file) } else { "" }
+priv native_debug_sha256_built: fn(exe: Shared<backend.X64Executable>) -> String {
+    guard: exe.guard_read()
+    sha256.hex_of_bytes(guard.value.debug_file)
 }
 
-// Like `native_write_hashed`, borrowing the linked executable through `Shared`
-// so the concurrent SHA-256 task never deep-copies the 300+ MB image buffer.
-priv native_write_hashed_built: fn(path: String, built: Shared<Built>, threads: threads_mod.CompilerThreads) -[FS, Env, FFI, State.Read, State.Replace]> NativeWritten {
+// Like `native_write_hashed`, borrowing the linked executable directly through
+// `Shared<X64Executable>` so neither the concurrent SHA-256 task nor an enum
+// pattern match ever deep-copies the 300+ MB image buffer.
+priv native_write_hashed_built: fn(path: String, exe: Shared<backend.X64Executable>, threads: threads_mod.CompilerThreads) -[FS, Env, FFI, State.Read, State.Replace]> NativeWritten {
     ^written: NativeWritten{failure: None, sha256: ""}
     ^whole: false
     if true {
-        guard: built.guard_read()
-        if guard.value == .Image(executable, _) {
-            if executable.image_end != 0 {
-                written.failure = native_write(path, executable, threads)
-                return written
-            }
-            whole = true
+        guard: exe.guard_read()
+        if guard.value.image_end != 0 {
+            written.failure = native_write(path, guard.value, threads)
+            return written
         }
+        whole = true
     }
     if !whole { return written }
+    write_threads: threads_mod.compiler_threads_beside(threads, 1)
     native_writing: #Task(.Group) {
-        hashing: #Task native_tail_sha256_built(built)
+        hashing: #Task native_tail_sha256_built(exe)
         if true {
-            guard: built.guard_read()
-            if guard.value == .Image(executable, _) {
-                written.failure = native_write(path, executable, threads)
-            }
+            guard: exe.guard_read()
+            written.failure = native_write(path, guard.value, write_threads)
         }
         written.sha256 = threads_mod.compiler_threads_joined(hashing)
     }
     written
 }
 
+priv native_write_hashed_with_debug: fn(path: String, exe: Shared<backend.X64Executable>, threads: threads_mod.CompilerThreads, debug_sha: ^String) -[FS, Env, FFI, State.Read, State.Replace]> NativeWritten {
+    ^written: NativeWritten{failure: None, sha256: ""}
+    write_and_debug: #Task(.Group) {
+        debug_hash: #Task native_debug_sha256_built(exe)
+        written = native_write_hashed_built(path, exe, threads_mod.compiler_threads_beside(threads, 1))
+        debug_sha = threads_mod.compiler_threads_joined(debug_hash)
+    }
+    written
+}
+
+// Direct sequential `write(2)` via `cli_files.write_bytes`: avoids the
+// 80k `MAP_SHARED` minor page faults, `i_pages` XArray lock contention, and
+// `munmap` TLB shootdowns of `write_mapped`, leaving the concurrent SHA-256
+// worker uncontended.
+priv native_write_bytes_fast: fn(path: String, bytes: [U8]) -[FS]> String {
+    cli_files.write_bytes(path, bytes) !! return "{err:Debug}"
+    ""
+}
+
 // Write the linked executable `executable` as the file `path`, and a split
-// link's side debug file as `path`.debug. The image is written to a new file
-// beside `path` and renamed over it: a program still running from the old
-// file keeps that file busy (ETXTBSY), and the rename never opens it.
+// link's side debug file as `path`.debug. Both images are staged in a private
+// sibling directory (in parallel when split debug is active) and renamed into
+// place atomically: a program still running from the old file keeps that file
+// busy (ETXTBSY), and a symbol-store hardlinked debug file is never written
+// through.
 native_write: fn(path: String, executable: backend.X64Executable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -[FS, Env, FFI, State.Read, State.Replace]> NativeFailure? {
     stage_dir: build_stage_dir_beside(path) !! return Val(NativeFailure.Write{what: "couldn't reserve staging directory for {path}: {err:Debug}"})
     staged: cli_files.join(stage_dir, "out")
-    failure: loader.x64_executable_write(executable, staged, threads)
+    has_debug: executable.debug_file.len() > 0
+    staged_debug: if has_debug { cli_files.join(stage_dir, "debug") } else { "" }
+    ^failure: ""
+    ^debug_failure: ""
+    if has_debug && threads_mod.compiler_threads_limit(threads) >= 2 {
+        main_threads: threads_mod.compiler_threads_beside(threads, 1)
+        native_write_split_group: #Task(.Group) {
+            debug_task: #Task native_write_bytes_fast(staged_debug.copy(), executable.debug_file)
+            failure = if executable.image_end == 0 {
+                native_write_bytes_fast(staged, executable.tail)
+            } else {
+                loader.x64_executable_write(executable, staged, main_threads)
+            }
+            debug_failure = threads_mod.compiler_threads_joined(debug_task)
+        }
+    } else {
+        failure = if executable.image_end == 0 {
+            native_write_bytes_fast(staged, executable.tail)
+        } else {
+            loader.x64_executable_write(executable, staged, threads)
+        }
+        if failure == "" && has_debug {
+            debug_failure = native_write_bytes_fast(staged_debug, executable.debug_file)
+        }
+    }
     if failure != "" {
         cli_files.remove_all(stage_dir).drop("a partial image is never named `path`")
         return Val(NativeFailure.Write{what: "couldn't write {path}: {failure}"})
+    }
+    if debug_failure != "" {
+        cli_files.remove_all(stage_dir).drop("a partial image is never named `path`")
+        return Val(NativeFailure.Write{what: "couldn't write {path}.debug: {debug_failure}"})
     }
     if cli_files.set_mode(staged, 0o755) == .Err(err) {
         cli_files.remove_all(stage_dir).drop("a partial image is never named `path`")
@@ -6740,12 +6956,15 @@ native_write: fn(path: String, executable: backend.X64Executable, threads: threa
         cli_files.remove_all(stage_dir).drop("a failed rename never leaves a staged image behind")
         return Val(NativeFailure.Write{what: "couldn't write {path}: {err:Debug}"})
     }
-    cli_files.remove_all(stage_dir).drop("staging directory is now empty")
-    if executable.debug_file.len() > 0 {
+    if has_debug {
         // A side file the last build linked to the symbol store
         // (jet_cli_symbols_file) is replaced atomically, never written through.
-        cli_files.write_atomic("{path}.debug", executable.debug_file) !! return Val(NativeFailure.Write{what: "couldn't write {path}.debug: {err:Debug}"})
+        if cli_files.rename(staged_debug, "{path}.debug") == .Err(err) {
+            cli_files.remove_all(stage_dir).drop("a failed rename never leaves a staged debug image behind")
+            return Val(NativeFailure.Write{what: "couldn't write {path}.debug: {err:Debug}"})
+        }
     }
+    cli_files.remove_dir(stage_dir).drop("staging directory is now empty")
     None
 }
 
@@ -6983,9 +7202,9 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
         checks.syscalls = program_filter.x64_program_filter(result.entry_effects, own_files)
     }
     ^entry_source: ""
-    loop function in checked.functions {
-        if function.key == entry_key {
-            entry_source = function.source_file.copy()
+    loop fi in 0..<checked.functions.len() {
+        if checked.functions[fi].key == entry_key {
+            entry_source = checked.functions[fi].source_file.copy()
             break
         }
     }
@@ -6995,8 +7214,8 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     if trace_sink == .Val(sink) {
         if sink.functions() {
             total: checked.functions.len()
-            loop (index, function) in checked.functions {
-                sink.begin("ir.function", function.name, index, total)
+            loop index in 0..<total {
+                sink.begin("ir.function", checked.functions[index].name, index, total)
                 sink.end("ir.function", 1)
             }
         }
@@ -7296,9 +7515,30 @@ debug_directory: fn(file: String, source: String, cwd: String) -> String {
 // image and writes it (jet_cli_link_step), its effects granted by
 // `invocation` beside the package's and the workspace's policy. The image
 // records the sources `recorded` (jet_cli_build_digests).
-build_native: fn(file: String, command: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, recorded: [emission.X64DebugSource], output_inputs: BuildInputSet?{None}, dev_meta_out: ^dev_patch.ProgramMeta?, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+// Status returned by `build_native_into` and `build_binary_into`, which write
+// any linked executable directly into the caller's `out_exe` so the 236+ MB
+// image buffer is never boxed in an outsized enum variant (`Built.Image`) and
+// deep-copied on match unpack or aside release.
+priv BuiltStatus: enum {
+    Image(path: String),
+    Failed(output: verbs.VerbOutput),
+}
+
+priv built_into_status: fn(built: ^^Built, out_exe: ^backend.X64Executable) -> BuiltStatus {
+    ^owned: ^^built
+    if owned.in_place() == .Image(exe, path) {
+        out_exe = replace(^exe, memory_link.x64_executable_whole([U8]{}))
+        return BuiltStatus.Image{path: replace(^path, "")}
+    }
+    if ^^owned == {
+        .Failed(output) -> BuiltStatus.Failed{output: ^^output}
+        .Image(_, path) -> BuiltStatus.Image{path: ^^path}
+    }
+}
+
+priv build_native_into: fn(file: String, command: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, recorded: [emission.X64DebugSource], output_inputs: BuildInputSet?, dev_meta_out: ^dev_patch.ProgramMeta?, out_exe: ^backend.X64Executable, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> BuiltStatus {
     if result.trace_sink == .Val(sink) { sink.begin("native.sources", "", -1, -1) }
-    sources: native_c_sources(snapshot, options) !! return Built.Failed{output: build_failed("couldn't realize C dependencies for `{file}`: {err.message}", why3("E2105"), "check the declared C source/library paths and the installed C toolchain", color)}
+    sources: native_c_sources(snapshot, options) !! return BuiltStatus.Failed{output: build_failed("couldn't realize C dependencies for `{file}`: {err.message}", why3("E2105"), "check the declared C source/library paths and the installed C toolchain", color)}
     if result.trace_sink == .Val(sink) { sink.end("native.sources", -1) }
     ^census: [shared4.Row]{}
     base: if command == "run" { backend.LINK_RUN_BASE } else { backend.LINK_BASE }
@@ -7310,16 +7550,24 @@ build_native: fn(file: String, command: String, options: build_options.BuildOpti
         debug_link = Val("{cli_files.basename(binary)}.debug")
     }
     sentries: known_sentries ?? package_sentries(snapshot)
-    ^out_exe: memory_link.x64_executable_whole([U8]{})
     status: native_executable_into(result, ^^inputs, None, sources, options, runtime_dir2(), binary, base, ^census, file, shared4.entry_root_path(snapshot), hot, debug_link, recorded, sentries, ^dev_meta_out, ^out_exe, pending_digests: pending_digests)
     if census.len() > 0 {
-        release_executable_aside(^^out_exe)
-        return Built.Failed{output: ice_census(file, census)}
+        release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+        return BuiltStatus.Failed{output: ice_census(file, census)}
     }
     if ^^status == {
-        .Image -> Built.Image{executable: ^^out_exe, path: binary.copy()}
-        .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names, bytes, invocation, color, output_inputs)
-        .Failed(failure) -> Built.Failed{output: native_report(file, command, failure, color)}
+        .Image -> BuiltStatus.Image{path: binary.copy()}
+        .Inputs(names, bytes) -> built_into_status(link_step(file, options, result, snapshot, binary, names, bytes, invocation, color, output_inputs), ^out_exe)
+        .Failed(failure) -> BuiltStatus.Failed{output: native_report(file, command, failure, color)}
+    }
+}
+
+build_native: fn(file: String, command: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, recorded: [emission.X64DebugSource], output_inputs: BuildInputSet?{None}, dev_meta_out: ^dev_patch.ProgramMeta?, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+    ^out_exe: memory_link.x64_executable_whole([U8]{})
+    status: build_native_into(file, command, options, result, ^^inputs, snapshot, binary, invocation, color, recorded, output_inputs, ^dev_meta_out, ^out_exe, known_sentries: known_sentries, pending_digests: pending_digests)
+    if ^^status == {
+        .Image(path) -> Built.Image{executable: ^^out_exe, path: ^^path}
+        .Failed(output) -> Built.Failed{output: ^^output}
     }
 }
 
@@ -7469,40 +7717,327 @@ patched_receipt: fn(file: String, path: String, options: build_options.BuildOpti
 // (jet_cli_post_link_steps), with the effects `invocation` grants. The
 // image records the sources `recorded` (jet_cli_build_digests). An image
 // written as linked leaves its SHA-256 in `written_sha256`, for the receipt.
-build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String, output_inputs: BuildInputSet?{None}, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
-    if result.internal_problem == .Val(problem) {
-        return Built.Failed{output: ice2(problem)}
+// In-flight `build_input_set` computation overlapped with native lowering
+// and resolved before any output write or error surface.
+priv PendingInputSet: struct {
+    rx: Receiver<BuildInputSet>?,
+    done: Bool{false},
+    values: BuildInputSet,
+}
+
+priv InputSetTaskArgs: struct {
+    options: build_options.BuildOptions,
+    ct_inputs: [shared4.ComptimeInputRecord],
+    foreign_link: shared4.ForeignLinkFacts,
+    tx: Sender<BuildInputSet>,
+}
+
+priv TailHashTaskArgs: struct {
+    req_rx: Receiver<Shared<backend.X64Executable>?>,
+    res_tx: Sender<String>,
+}
+
+priv compute_build_input_set: fn(file: String, args: ^^InputSetTaskArgs, snapshot: shared4.AuthorizedSourceSnapshot) {
+    a: ^^args
+    computed: build_input_set_from_parts(file, a.options, a.ct_inputs, a.foreign_link, snapshot)
+    a.tx.send(computed) !! ()
+}
+
+priv pending_input_set_take_rx: fn(box: Shared<PendingInputSet>) -[State]> Receiver<BuildInputSet>? {
+    ^g: box.guard_edit()
+    if g.value.done { return None }
+    replace(^g.value.rx, None)
+}
+
+priv pending_input_set_wait: fn(box: Shared<PendingInputSet>) -[Time.Wait, State]> {
+    taken: pending_input_set_take_rx(box)
+    if ^^taken == .Val(rx) {
+        computed: rx.receive() !! build_input_set_empty()
+        ^g: box.guard_edit()
+        g.value.values = ^^computed
+        g.value.done = true
     }
-    if !result.complete {
-        return Built.Failed{output: ice2("the Jet compiler stopped before finishing `{file}`")}
+}
+
+priv pending_outputs_check: fn(planned: [String], checked_inputs: BuildInputSet, pending_inputs: Shared<PendingInputSet>?, color: Bool) -[FS.Read, Time.Wait, State]> verbs.VerbOutput? {
+    if pending_inputs == .Val(box) {
+        pending_input_set_wait(box)
+        g: box.guard_read()
+        return build_outputs_check(planned, g.value.values, color)
     }
-    if build_option_gate_refusal(file, snapshot.roots[0].canonical_path, result, options, color) == .Val(refused) {
-        return Built.Failed{output: refused}
+    build_outputs_check(planned, checked_inputs, color)
+}
+
+priv pending_symbols_file: fn(root: String, exe: backend.X64Executable, write_path: String, checked_inputs: BuildInputSet, pending_inputs: Shared<PendingInputSet>?) -[FS, Env, Time.Wait, State]> NativeFailure? {
+    if pending_inputs == .Val(box) {
+        pending_input_set_wait(box)
+        g: box.guard_read()
+        return symbols_file(root, exe, write_path, g.value.values)
     }
-    if result.trace_sink == .Val(sink) { sink.begin("cli.native.inputs", "", -1, -1) }
-    ^checked: if ^^inputs == .Val(rows) {
-        ^^rows
-    } else {
-        if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", 0) }
-        return Built.Failed{output: ice2("the Jet compiler finished `{file}` without its checked functions")}
+    symbols_file(root, exe, write_path, checked_inputs)
+}
+
+priv take_pending_input_set: fn(pending: Shared<PendingInputSet>?) -[Time.Wait, State]> BuildInputSet {
+    if pending == .Val(box) {
+        pending_input_set_wait(box)
+        ^g: box.guard_edit()
+        return replace(^g.value.values, build_input_set_empty())
     }
-    if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", checked.functions.len()) }
-    build_dir: if command == "build" { output_dir_path(snapshot, options) !! return Built.Failed{output: build_failed(err.what, err.why, err.fix, color)} } else { build_dir_path(snapshot) !! return Built.Failed{output: build_failed(err.what, err.why, err.fix, color)} }
-    binary: "{build_dir}/{name}"
-    if command == "run" {
-        ^run_dev_meta: dev_patch.ProgramMeta?{None}
-        return build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, None, ^run_dev_meta, known_sentries: known_sentries)
+    build_input_set_empty()
+}
+
+// Conservative pre-filter for `foreign_deps.c_dependencies(snapshot)`: a
+// package manifest or loose entry without `"c@"` cannot declare a `c@` dep.
+priv snapshot_may_have_c_deps: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
+    if snapshot.workspace_manifest == .Val(doc) && doc.source.contains("c@") { return true }
+    loop ri in 0..<snapshot.roots.len() {
+        file_count: snapshot.roots[ri].files.len()
+        ^has_manifest: false
+        loop fi in 0..<file_count {
+            if snapshot.roots[ri].files[fi].relative_path == "package.jet" {
+                has_manifest = true
+                if snapshot.roots[ri].files[fi].source.contains("c@") { return true }
+                break
+            }
+        }
+        if !has_manifest {
+            loop fi in 0..<file_count {
+                if snapshot.roots[ri].files[fi].source.contains("c@") { return true }
+            }
+        }
     }
-    checked_inputs: if output_inputs == .Val(known) { known } else { build_input_set(file, options, result, snapshot) }
+    false
+}
+
+// Input-only portion of a build receipt precomputed beside native compilation
+// (`ir.build`..`native.link`), leaving only the output digest, record index
+// append, and immutable receipt file write inside `cli.receipt`.
+priv PreparedReceiptIdentity: struct {
+    root: String,
+    entry_rel: String,
+    input_sha256: String,
+    inputs_json: String,
+    triple: String,
+}
+
+priv compute_receipt_prep: fn(file: String, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env, Time.Wait]> PreparedReceiptIdentity? {
+    entry_abs: cli_files.realpath(file) !! return None
+    ^est: 0
+    loop ri in 0..<snapshot.roots.len() { est += snapshot.roots[ri].files.len() }
+    ^inputs: [run_receipt.Input]{}
+    if est > 0 { inputs.try_reserve(est) !! () }
+    loop ri in 0..<snapshot.roots.len() {
+        file_count: snapshot.roots[ri].files.len()
+        loop fi in 0..<file_count {
+            if !snapshot.roots[ri].files[fi].path.starts_with("/") { skip }
+            inputs.push(run_receipt.Input{path: snapshot.roots[ri].files[fi].path.copy(), digest: sha256.hex2(snapshot.roots[ri].files[fi].source)})
+        }
+    }
+    if inputs.len() == 0 {
+        observed: receipt_observe_input(run_receipt.Input{path: "{entry_abs}", digest: ""}) !! return None
+        inputs.push(observed)
+    }
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
+    canonical: receipt_target_identity(^cache, entry_abs, inputs, rooted: true) !! return None
+    root: "{canonical.authority_root}"
+    entry_rel: build_rel_path(root, entry_abs)
+    ^input_parts: [String]{}
+    input_parts.try_reserve(canonical.members.len()) !! ()
+    loop mi in 0..<canonical.members.len() {
+        input_parts.push("{{\"path\":{json_mod.quote2(canonical.members[mi].path)},\"sha256\":{json_mod.quote2(canonical.members[mi].digest)}}}")
+    }
+    inputs_json: "[{input_parts.join(",")}]"
+    triple: prove_triple()
+    Val(PreparedReceiptIdentity{root: ^^root, entry_rel: ^^entry_rel, input_sha256: canonical.input_sha256.copy(), inputs_json: ^^inputs_json, triple: ^^triple})
+}
+
+priv compute_receipt_prep_if: fn(enabled: Bool, file: String, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env, Time.Wait]> PreparedReceiptIdentity? {
+    if !enabled { return None }
+    compute_receipt_prep(file, snapshot)
+}
+
+priv build_receipt_publish_prepared: fn(output_path: String, options: build_options.BuildOptions, output_bytes: [U8], known_sha256: String, prep: PreparedReceiptIdentity, index_in: ^^RecordIndex) -[FS, Env, Time]> {
+    output_sha256: if known_sha256 == "" { sha256.hex_of_bytes(output_bytes) } else { known_sha256.copy() }
+    output_size: output_bytes.len()
+    output_abs: cli_files.realpath(output_path) !! output_path.copy()
+    output_rel: build_rel_path(prep.root, output_abs)
+    ^settings_sorted: [build_options.BuildSettingOverride]{}
+    loop si in 0..<options.settings.len() {
+        settings_sorted.push(build_options.BuildSettingOverride{name: "{options.settings[si].name}", value: "{options.settings[si].value}"})
+    }
+    settings_sorted.sort_by(fn(left: build_options.BuildSettingOverride, right: build_options.BuildSettingOverride) { left.name <=> right.name })
+    ^setting_parts: [String]{}
+    loop si in 0..<settings_sorted.len() {
+        setting_parts.push("{{\"name\":{json_mod.quote2(settings_sorted[si].name)},\"value\":{json_mod.quote2(settings_sorted[si].value)}}}")
+    }
+    settings_json: "[{setting_parts.join(",")}]"
+    ^plugin: ""
+    if elf.x64_executable_part(output_bytes, "jet.plugin.sources") == .Val(sources) {
+        translator: elf.x64_executable_part(output_bytes, "jet.plugin.translator") ?? return
+        needs: elf.x64_executable_part(output_bytes, "jet.plugin.needs") ?? return
+        assets: "{{\"authority_sha256\":\"{sha256.hex_of_bytes(needs)}\",\"translator_path_sha256\":\"{sha256.hex_of_bytes(translator)}\"}}"
+        plugin = "\"plugin\":{{\"abi\":{descriptor.PLUG_DESC_VERSION},\"binary_sha256\":\"{output_sha256}\",\"component_sources_sha256\":\"{sha256.hex_of_bytes(sources)}\",\"native_libraries\":\"trusted-in-process\",\"panic_containment\":\"component-only\",\"runtime\":\"JetRuntime\",\"source_sha256\":\"{prep.input_sha256}\",\"system_assets\":{assets},\"target\":{json_mod.quote2(prep.triple)},\"toolchain\":{json_mod.quote2(shared4_mod.JET_VERSION)}}},"
+    }
+    changed: if options.changed.len() == 0 { "" } else { "\"changed\":{build_reports.output_changes_json(options.changed)}," }
+    body_text: "{{{changed}\"entry\":{json_mod.quote2(prep.entry_rel)},\"inputs\":{prep.inputs_json},\"output_path\":{json_mod.quote2(output_rel)},\"output_sha256\":{json_mod.quote2(output_sha256)},\"output_size\":{output_size},{plugin}\"profile\":{json_mod.quote2(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{json_mod.quote2(prep.input_sha256)},\"target_triple\":{json_mod.quote2(prep.triple)},\"tool_version\":{json_mod.quote2(shared4_mod.JET_VERSION)},\"version\":1}}\n"
+    bytes: body_text.bytes()
+    artifact_id: sha256.hex_of_bytes(bytes)
+    held: RootedDirectory.open_cache(prep.root, [String]{".jet", "build", "receipts"}, true) !! return
+    _: held.publish_immutable("{artifact_id}.json", bytes, Val(0o600), 268435456) !! return
+    ^index: ^^index_in
+    record_id: RecordIdentity{target_inputs_sha256: "{prep.input_sha256}", tool_version: shared4_mod.JET_VERSION, engine: "jet-build-v1"}
+    relative: ".jet/build/receipts/{artifact_id}.json"
+    row: comparison_index_entry(index, record_id, "receipt", artifact_id, relative, bytes.len(), [run_receipt.RecordLink]{}, [run_receipt.RecordLink]{}, true) !! return
+    publish_and_store(^index, prep.root, row) !! return
+}
+
+priv build_receipt_pending_prepared: fn(output_path: String, options: build_options.BuildOptions, tail_box: Shared<PendingTailHash>, prep: PreparedReceiptIdentity) -[FS, Env, Time, State]> {
+    // Load and decode the record index before waiting on the in-flight tail
+    // SHA-256 worker so index I/O overlaps any remaining hash tail.
+    index: load2(prep.root, record_budget_bytes()) !! return
+    digest: pending_tail_hash_wait(tail_box)
+    if pending_tail_hash_exe(tail_box) == .Val(shared_exe) {
+        guard: shared_exe.guard_read()
+        build_receipt_publish_prepared(output_path, options, guard.value.tail, digest, prep, ^^index)
+    }
+}
+
+priv build_receipt_bytes_prepared: fn(output_path: String, options: build_options.BuildOptions, output_bytes: [U8], known_sha256: String, prep: PreparedReceiptIdentity) -[FS, Env, Time]> {
+    index: load2(prep.root, record_budget_bytes()) !! return
+    build_receipt_publish_prepared(output_path, options, output_bytes, known_sha256, prep, ^^index)
+}
+
+priv PendingTailHash: struct {
+    req_tx: Sender<Shared<backend.X64Executable>?>?,
+    res_rx: Receiver<String>?,
+    exe: Shared<backend.X64Executable>?,
+    digest: String{""},
+    started: Bool{false},
+    done: Bool{false},
+}
+
+priv pending_tail_hash_worker: fn(args: ^^TailHashTaskArgs) -[Time.Wait, State]> {
+    a: ^^args
+    if a.req_rx.receive() == .Ok(.Val(exe)) {
+        digest: native_tail_sha256_built(exe)
+        a.res_tx.send(digest) !! ()
+    }
+}
+
+priv pending_tail_hash_start: fn(box: Shared<PendingTailHash>, exe: Shared<backend.X64Executable>) -[Time.Wait, State]> {
+    ^tx_out: Sender<Shared<backend.X64Executable>?>?{None}
+    if true {
+        ^g: box.guard_edit()
+        g.value.exe = Val(exe.copy())
+        if !g.value.started {
+            tx_out = replace(^g.value.req_tx, None)
+            if tx_out != None { g.value.started = true }
+        }
+    }
+    if ^^tx_out == .Val(tx) {
+        tx.send(Val(exe)) !! ()
+    }
+}
+
+priv pending_tail_hash_take_rx: fn(box: Shared<PendingTailHash>, out_digest: ^String) -[State]> Receiver<String>? {
+    ^g: box.guard_edit()
+    if g.value.done {
+        out_digest = g.value.digest.copy()
+        return None
+    }
+    if !g.value.started { return None }
+    replace(^g.value.res_rx, None)
+}
+
+priv pending_tail_hash_wait: fn(box: Shared<PendingTailHash>) -[Time.Wait, State]> String {
+    ^known: ""
+    taken: pending_tail_hash_take_rx(box, ^known)
+    if ^^taken == .Val(rx) {
+        computed: rx.receive() !! ""
+        ^g: box.guard_edit()
+        g.value.digest = computed.copy()
+        g.value.done = true
+        return ^^computed
+    }
+    known
+}
+
+priv pending_tail_hash_exe: fn(box: Shared<PendingTailHash>) -[State]> Shared<backend.X64Executable>? {
+    g: box.guard_read()
+    g.value.exe.copy()
+}
+
+priv pending_tail_hash_close: fn(box: Shared<PendingTailHash>) -[Time.Wait, State]> {
+    ^tx_out: Sender<Shared<backend.X64Executable>?>?{None}
+    if true {
+        ^g: box.guard_edit()
+        tx_out = replace(^g.value.req_tx, None)
+    }
+    if ^^tx_out == .Val(tx) {
+        tx.send(None) !! ()
+    }
+}
+
+priv pending_tail_hash_release_exe: fn(box: Shared<PendingTailHash>) -[State]> {
+    ^exe_out: Shared<backend.X64Executable>?{None}
+    if true {
+        ^g: box.guard_edit()
+        exe_out = replace(^g.value.exe, None)
+    }
+    if ^^exe_out == .Val(shared_exe) {
+        release_executable_aside(take_shared_built(shared_exe))
+    }
+}
+
+priv record_direct_receipt: fn(file: String, path: String, options: build_options.BuildOptions, snapshot: shared4.AuthorizedSourceSnapshot, tail: [U8], recorded: [emission.X64DebugSource], digest: String, result: shared4.CompileResult, color: Bool, json: Bool, core: ^^shared5_mod.LockedCore?, inputs: ^^[shared5_mod.ComptimeInput]?, prepared_receipt: PreparedReceiptIdentity?) -[FS, Env, IO, Exec, Time, State]> verbs.VerbOutput {
+    lock_args: make_direct_lock_args(file, options, result, snapshot, color, json, ^^core, ^^inputs)
+    ^rows: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    receipt_and_lock: #Task(.Group) {
+        locking: #Task ^^lock_args { publish_build_lock_direct(^^lock_args) }
+        if prepared_receipt == .Val(ready) {
+            build_receipt_bytes_prepared(path, options, tail, digest, ready)
+        } else {
+            build_receipt_bytes(file, path, options, snapshot, tail, recorded, digest)
+        }
+        rows = threads_mod.compiler_threads_joined(locking)
+    }
+    ^^rows
+}
+
+priv record_direct_receipt_pending: fn(file: String, path: String, options: build_options.BuildOptions, snapshot: shared4.AuthorizedSourceSnapshot, tail_box: Shared<PendingTailHash>, recorded: [emission.X64DebugSource], result: shared4.CompileResult, color: Bool, json: Bool, core: ^^shared5_mod.LockedCore?, inputs: ^^[shared5_mod.ComptimeInput]?, prepared_receipt: PreparedReceiptIdentity?) -[FS, Env, IO, Exec, Time, State]> verbs.VerbOutput {
+    lock_args: make_direct_lock_args(file, options, result, snapshot, color, json, ^^core, ^^inputs)
+    ^rows: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    receipt_and_lock: #Task(.Group) {
+        locking: #Task ^^lock_args { publish_build_lock_direct(^^lock_args) }
+        if prepared_receipt == .Val(ready) {
+            build_receipt_pending_prepared(path, options, tail_box, ready)
+        } else {
+            digest: pending_tail_hash_wait(tail_box)
+            if pending_tail_hash_exe(tail_box) == .Val(shared_exe) {
+                guard: shared_exe.guard_read()
+                build_receipt_bytes(file, path, options, snapshot, guard.value.tail, recorded, digest)
+            }
+        }
+        rows = threads_mod.compiler_threads_joined(locking)
+    }
+    ^^rows
+}
+
+priv build_binary_after_inputs: fn(file: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, checked_in: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, build_dir: String, binary: String, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String, out_exe: ^backend.X64Executable, checked_inputs: BuildInputSet, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}, pending_inputs: Shared<PendingInputSet>?{None}, pending_tail: Shared<PendingTailHash>?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> BuiltStatus {
+    ^checked: ^^checked_in
     ^planned: [String]{binary.copy()}
     if build_options.options_value(options, "debug_info") == "split" {
         planned.push("{binary}.debug")
     }
-    if build_outputs_check(planned, checked_inputs, color) == .Val(refused) {
-        return Built.Failed{output: refused}
-    }
-    if build_dir2(build_dir, color) == .Val(refused) {
-        return Built.Failed{output: refused}
+    ^checked_early: false
+    if pending_inputs == None {
+        if build_outputs_check(planned, checked_inputs, color) == .Val(refused) {
+            return BuiltStatus.Failed{output: refused}
+        }
+        if build_dir2(build_dir, color) == .Val(refused) {
+            return BuiltStatus.Failed{output: refused}
+        }
+        checked_early = true
     }
     // Incremental ELF patching for O0 development builds. If a prior
     // build wrote `binary` with matching world signatures, recompile and patch
@@ -7512,10 +8047,10 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
     ^dp_prep: dev_patch.Prep?{None}
     entry_root: shared4.entry_root_path(snapshot)
     sentries: known_sentries ?? package_sentries(snapshot)
-    dp_eligible: command == "build" && native_level(options) <= 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && build_options.options_value(options, "debug_info") != "split" && build_options.options_value(options, "os") == "linux" && build_options.options_value(options, "dead_code") != "keep" && !sentries && checked.companions.len() == 0 && checked.plugin_bytes.len() == 0 && !options.dev_state && foreign_deps.c_dependencies(snapshot).len() == 0
-    if dp_eligible {
+    dp_pre: command == "build" && native_level(options) <= 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && build_options.options_value(options, "debug_info") != "split" && build_options.options_value(options, "os") == "linux" && build_options.options_value(options, "dead_code") != "keep" && !sentries && checked.companions.len() == 0 && checked.plugin_bytes.len() == 0 && !options.dev_state
+    if dp_pre {
         dp_config = x64_incremental(entry_root, options)
-        if dp_config.cache_dir != "" && dp_config.compiler_identity != "" && !dp_config.compare {
+        if dp_config.cache_dir != "" && dp_config.compiler_identity != "" && !dp_config.compare && (!snapshot_may_have_c_deps(snapshot) || foreign_deps.c_dependencies(snapshot).len() == 0) {
             rt_dir: runtime_dir2()
             dp_runtime_key = runtime_key2(rt_dir) ?? ""
             if dp_runtime_key != "" {
@@ -7529,26 +8064,39 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
                     if !dp_checks.release && !dp_checks.harden && !dp_checks.unchecked && dp_checks.hooks.len() == 0 && names_mod.name_count(dp_checks.deep_keys) <= 1 {
                         ^entry_src: ""
                         entry_key_dp: checked.entry_key.copy() ?? ""
-                        loop fn_row in checked.functions {
-                            if fn_row.key == entry_key_dp {
-                                entry_src = fn_row.source_file.copy()
+                        loop fi in 0..<checked.functions.len() {
+                            if checked.functions[fi].key == entry_key_dp {
+                                entry_src = checked.functions[fi].source_file.copy()
                                 break
                             }
                         }
                         dp_dir: debug_directory(file, entry_src, cli_files.cwd() !! "")
                         dp_dbg: build_options.options_value(options, "debug_info") != "false"
                         prep_val: dev_patch.prepare(dp_config, dp_checks, dp_dbg, dp_dir, checked.interner, checked.symbols, checked.sources, checked.modules, checked.type_reflections, checked.functions, result.compiler_threads, result.trace_sink)
-                        dp_recorded: resolve_pending_digests(recorded, pending_digests)
                         // Direct shells can seed a manifest. Only the DevWorld
                         // recheck supplies ordinary bodies for patch lowering.
-                        if checked.core_kept.len() == 0 && dev_patch.try_patch(dp_config, binary, dp_runtime_key, rt_exports.threads, prep_val, ^checked.functions, checked.decls, checked.symbols, checked.interner, ^checked.sources, checked.modules, checked.type_reflections, dp_checks, opt_options2(0, options), dp_dir, dp_recorded, result.command_record, result.compiler_threads, result.trace_sink) == .Patched(patched_sha) {
-                            written_sha256 = patched_sha.copy()
-                            if patched_sha != "" && result.build_log == .Val(log) {
-                                log.send(shared4.ComptimeInputRecord{path: "{binary}", file: "{binary}", sha256: "{patched_sha}"}) !! ()
+                        if checked.core_kept.len() == 0 {
+                            binary_exists: cli_files.exists(binary)
+                            if binary_exists && !checked_early {
+                                if pending_outputs_check(planned, checked_inputs, pending_inputs, color) == .Val(refused) {
+                                    return BuiltStatus.Failed{output: refused}
+                                }
+                                if build_dir2(build_dir, color) == .Val(refused) {
+                                    return BuiltStatus.Failed{output: refused}
+                                }
+                                checked_early = true
                             }
-                            ^patched_exec: memory_link.x64_executable_whole([U8]{})
-                            patched_exec.image_end = 1
-                            return Built.Image{executable: ^^patched_exec, path: binary.copy()}
+                            dp_recorded: if binary_exists { resolve_pending_digests(recorded, pending_digests) } else { recorded.copy() }
+                            if dev_patch.try_patch(dp_config, binary, dp_runtime_key, rt_exports.threads, prep_val, ^checked.functions, checked.decls, checked.symbols, checked.interner, ^checked.sources, checked.modules, checked.type_reflections, dp_checks, opt_options2(0, options), dp_dir, dp_recorded, result.command_record, result.compiler_threads, result.trace_sink) == .Patched(patched_sha) {
+                                written_sha256 = patched_sha.copy()
+                                if patched_sha != "" && result.build_log == .Val(log) {
+                                    log.send(shared4.ComptimeInputRecord{path: "{binary}", file: "{binary}", sha256: "{patched_sha}"}) !! ()
+                                }
+                                ^patched_exec: memory_link.x64_executable_whole([U8]{})
+                                patched_exec.image_end = 1
+                                out_exe = ^^patched_exec
+                                return BuiltStatus.Image{path: binary.copy()}
+                            }
                         }
                         dp_prep = Val(prep_val)
                     }
@@ -7557,75 +8105,164 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         }
     }
     ^dev_meta: dev_patch.ProgramMeta?{None}
-    ^native_built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs), ^dev_meta, known_sentries: Val(sentries), pending_digests: pending_digests)
-    ^built_failed: false
-    ^write_path: ""
-    ^split_debug: false
-    if native_built == {
-        .Failed(_) -> { built_failed = true }
-        .Image(image, p) -> {
-            write_path = p.copy()
-            split_debug = image.debug_file.len() > 0
+    link_inputs_opt: if link_hooked(options) { Val(checked_inputs.copy()) } else { None }
+    native_status: build_native_into(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, link_inputs_opt, ^dev_meta, ^out_exe, known_sentries: Val(sentries), pending_digests: pending_digests)
+    ^shared_tail_exe: Shared<backend.X64Executable>?{None}
+    if pending_tail == .Val(tbox) && !link_hooked(options) && (result.build_log == None || out_exe.debug_file.len() == 0) && out_exe.image_end == 0 && out_exe.tail.len() > 0 {
+        // Start hashing the finished executable image on the structured
+        // group worker immediately so it overlaps pending output checks,
+        // staging, sequential `write(2)`, asset shipping, and lock update.
+        exe_handle: Shared{replace(^out_exe, memory_link.x64_executable_whole([U8]{}))}
+        pending_tail_hash_start(tbox, exe_handle.copy())
+        shared_tail_exe = Val(^^exe_handle)
+    }
+    if !checked_early {
+        if pending_outputs_check(planned, checked_inputs, pending_inputs, color) == .Val(refused) {
+            if shared_tail_exe == None {
+                release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+            }
+            return BuiltStatus.Failed{output: refused}
+        }
+        if build_dir2(build_dir, color) == .Val(refused) {
+            if shared_tail_exe == None {
+                release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+            }
+            return BuiltStatus.Failed{output: refused}
         }
     }
-    if built_failed { return ^^native_built }
+    ^write_path: ""
+    if ^^native_status == {
+        .Failed(output) -> return BuiltStatus.Failed{output: ^^output}
+        .Image(p) -> {
+            write_path = ^^p
+        }
+    }
     if !link_hooked(options) {
-        if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
-        shared_built: Shared{^^native_built}
-        // A split debug file is immutable too. Hash it alongside publication
-        // while the shared image is still available to both readers.
-        ^debug_sha: ""
-        ^written: NativeWritten{failure: None, sha256: ""}
-        if result.build_log == .Val(_) && split_debug && threads_mod.compiler_threads_limit(result.compiler_threads) >= 3 {
-            write_and_debug: #Task(.Group) {
-                debug_hash: #Task native_debug_sha256_built(shared_built)
-                written = native_write_hashed_built(write_path, shared_built, threads_mod.compiler_threads_beside(result.compiler_threads, 1))
-                debug_sha = threads_mod.compiler_threads_joined(debug_hash)
+        if shared_tail_exe == .Val(shared_built) {
+            if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
+            ^tail_len: 0
+            ^write_fail: NativeFailure?{None}
+            write_threads: threads_mod.compiler_threads_beside(result.compiler_threads, 1)
+            if true {
+                guard: shared_built.guard_read()
+                tail_len = guard.value.tail.len()
+                write_fail = native_write(write_path, guard.value, write_threads)
             }
-        } else {
-            written = native_write_hashed_built(write_path, shared_built, result.compiler_threads)
-        }
-        native_built = take_shared_built(shared_built)
-        written_sha256 = written.sha256.copy()
-        ^tail_len: 0
-        if native_built == .Image(executable, path) {
-            tail_len = executable.tail.len()
-            if result.build_log == .Val(log) {
-                log.send(shared4.ComptimeInputRecord{path: "{path}", file: if written.sha256 == "" { "" } else { "{path}" }, sha256: "{written.sha256}"}) !! ()
-                if executable.debug_file.len() > 0 {
-                    log.send(shared4.ComptimeInputRecord{path: "{path}.debug", file: "{path}.debug", sha256: if debug_sha == "" { sha256.hex_of_bytes(executable.debug_file) } else { debug_sha.copy() }}) !! ()
-                }
+            if result.trace_sink == .Val(sink) { sink.end("native.write", tail_len) }
+            if write_fail == .Val(failure) {
+                return BuiltStatus.Failed{output: native_report(file, command, failure, color)}
             }
-        }
-        if result.trace_sink == .Val(sink) { sink.end("native.write", tail_len) }
-        if written.failure == .Val(failure) {
-            release_built_aside(^^native_built)
-            return Built.Failed{output: native_report(file, command, failure, color)}
-        }
-        ^sym_fail: NativeFailure?{None}
-        if native_built == .Image(executable, path) {
-            sym_fail = symbols_file(snapshot.roots[0].canonical_path, executable, path, checked_inputs)
+            ^sym_fail: NativeFailure?{None}
+            if true {
+                guard: shared_built.guard_read()
+                sym_fail = pending_symbols_file(snapshot.roots[0].canonical_path, guard.value, write_path, checked_inputs, pending_inputs)
+            }
             if sym_fail == None {
                 if replace(^dp_prep, dev_patch.Prep?{None}) == .Val(pv) && replace(^dev_meta, dev_patch.ProgramMeta?{None}) == .Val(mv) {
-                    dev_patch.save_manifest(dp_config.cache_dir, path, dp_runtime_key, written.sha256, pv, mv, executable.tail)
+                    if pending_tail == .Val(tbox) {
+                        written_sha256 = pending_tail_hash_wait(tbox)
+                    }
+                    guard: shared_built.guard_read()
+                    dev_patch.save_manifest(dp_config.cache_dir, write_path, dp_runtime_key, written_sha256, pv, mv, guard.value.tail)
                 }
             }
-        }
-        if sym_fail == .Val(failure) {
-            release_built_aside(^^native_built)
-            return Built.Failed{output: native_report(file, command, failure, color)}
+            if sym_fail == .Val(failure) {
+                return BuiltStatus.Failed{output: native_report(file, command, failure, color)}
+            }
+        } else {
+            split_debug: out_exe.debug_file.len() > 0
+            if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
+            tail_len: out_exe.tail.len()
+            shared_built: Shared{replace(^out_exe, memory_link.x64_executable_whole([U8]{}))}
+            // A split debug file is immutable too. Hash it alongside publication
+            // while the shared image is still available to both readers.
+            ^debug_sha: ""
+            ^written: NativeWritten{failure: None, sha256: ""}
+            if result.build_log == .Val(_) && split_debug && threads_mod.compiler_threads_limit(result.compiler_threads) >= 3 {
+                written = native_write_hashed_with_debug(write_path, shared_built, result.compiler_threads, ^debug_sha)
+            } else {
+                written = native_write_hashed_built(write_path, shared_built, result.compiler_threads)
+            }
+            out_exe = take_shared_built(shared_built)
+            written_sha256 = written.sha256.copy()
+            if result.build_log == .Val(log) {
+                log.send(shared4.ComptimeInputRecord{path: "{write_path}", file: if written.sha256 == "" { "" } else { "{write_path}" }, sha256: "{written.sha256}"}) !! ()
+                if split_debug {
+                    log.send(shared4.ComptimeInputRecord{path: "{write_path}.debug", file: "{write_path}.debug", sha256: if debug_sha == "" { sha256.hex_of_bytes(out_exe.debug_file) } else { debug_sha.copy() }}) !! ()
+                }
+            }
+            if result.trace_sink == .Val(sink) { sink.end("native.write", tail_len) }
+            if written.failure == .Val(failure) {
+                release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+                return BuiltStatus.Failed{output: native_report(file, command, failure, color)}
+            }
+            sym_fail: pending_symbols_file(snapshot.roots[0].canonical_path, out_exe, write_path, checked_inputs, pending_inputs)
+            if sym_fail == None {
+                if replace(^dp_prep, dev_patch.Prep?{None}) == .Val(pv) && replace(^dev_meta, dev_patch.ProgramMeta?{None}) == .Val(mv) {
+                    dev_patch.save_manifest(dp_config.cache_dir, write_path, dp_runtime_key, written.sha256, pv, mv, out_exe.tail)
+                }
+            }
+            if sym_fail == .Val(failure) {
+                release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+                return BuiltStatus.Failed{output: native_report(file, command, failure, color)}
+            }
         }
     }
     if build_options.options_value(options, "post_link") == "" {
-        return ^^native_built
+        return BuiltStatus.Image{path: ^^write_path}
     }
-    release_built_aside(^^native_built)
-    post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs))
+    release_executable_aside(replace(^out_exe, memory_link.x64_executable_whole([U8]{})))
+    built_into_status(post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs.copy())), ^out_exe)
 }
 
-priv take_shared_built: fn(shared_built: Shared<Built>) -> Built {
-    ^guard: shared_built.guard_edit()
-    replace(^guard.value, Built.Failed{output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}})
+priv build_binary_into: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String, out_exe: ^backend.X64Executable, has_known_inputs: Bool, known_inputs: BuildInputSet, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}, pending_inputs: Shared<PendingInputSet>?{None}, pending_tail: Shared<PendingTailHash>?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> BuiltStatus {
+    if result.internal_problem == .Val(problem) {
+        return BuiltStatus.Failed{output: ice2(problem)}
+    }
+    if !result.complete {
+        return BuiltStatus.Failed{output: ice2("the Jet compiler stopped before finishing `{file}`")}
+    }
+    if build_option_gate_refusal(file, snapshot.roots[0].canonical_path, result, options, color) == .Val(refused) {
+        return BuiltStatus.Failed{output: refused}
+    }
+    if result.trace_sink == .Val(sink) { sink.begin("cli.native.inputs", "", -1, -1) }
+    checked: if ^^inputs == .Val(rows) {
+        ^^rows
+    } else {
+        if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", 0) }
+        return BuiltStatus.Failed{output: ice2("the Jet compiler finished `{file}` without its checked functions")}
+    }
+    if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", checked.functions.len()) }
+    build_dir: if command == "build" { output_dir_path(snapshot, options) !! return BuiltStatus.Failed{output: build_failed(err.what, err.why, err.fix, color)} } else { build_dir_path(snapshot) !! return BuiltStatus.Failed{output: build_failed(err.what, err.why, err.fix, color)} }
+    binary: "{build_dir}/{name}"
+    if command == "run" {
+        ^run_dev_meta: dev_patch.ProgramMeta?{None}
+        return build_native_into(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, None, ^run_dev_meta, ^out_exe, known_sentries: known_sentries)
+    }
+    if has_known_inputs || pending_inputs != None {
+        return build_binary_after_inputs(file, command, color, options, result, ^^checked, snapshot, build_dir, binary, invocation, recorded, ^written_sha256, ^out_exe, known_inputs, known_sentries: known_sentries, pending_digests: pending_digests, pending_inputs: pending_inputs, pending_tail: pending_tail)
+    }
+    computed_inputs: build_input_set(file, options, result, snapshot)
+    build_binary_after_inputs(file, command, color, options, result, ^^checked, snapshot, build_dir, binary, invocation, recorded, ^written_sha256, ^out_exe, computed_inputs, known_sentries: known_sentries, pending_digests: pending_digests, pending_tail: pending_tail)
+}
+
+build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String, output_inputs: BuildInputSet?{None}, known_sentries: Bool?{None}, pending_digests: Shared<PendingDigests>?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+    ^out_exe: memory_link.x64_executable_whole([U8]{})
+    status: if output_inputs == .Val(known) {
+        build_binary_into(file, name, command, color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, ^out_exe, true, known, known_sentries: known_sentries, pending_digests: pending_digests)
+    } else {
+        empty_inputs: build_input_set_empty()
+        build_binary_into(file, name, command, color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, ^out_exe, false, empty_inputs, known_sentries: known_sentries, pending_digests: pending_digests)
+    }
+    if ^^status == {
+        .Image(path) -> Built.Image{executable: ^^out_exe, path: ^^path}
+        .Failed(output) -> Built.Failed{output: ^^output}
+    }
+}
+
+priv take_shared_built: fn(shared_exe: Shared<backend.X64Executable>) -> backend.X64Executable {
+    ^guard: shared_exe.guard_edit()
+    replace(^guard.value, memory_link.x64_executable_whole([U8]{}))
 }
 
 // Where `jet build` writes its executables: the `output_dir` build option,
@@ -7715,13 +8352,6 @@ priv release_executable_aside: fn(executable: ^^backend.X64Executable) {
     released.detach()
 }
 
-// Drop the whole `Built` box off the main thread via a direct-local move so
-// `executable` is never copied out of an enum pattern match.
-priv release_built_aside: fn(built: ^^Built) {
-    released: #Task ^^built { if built == .Image(_, _) { 1 } else { 0 } }
-    released.detach()
-}
-
 priv BuildAuxHeld: struct {
     _inputs: BuildInputSet,
     recorded: [emission.X64DebugSource],
@@ -7738,15 +8368,231 @@ priv release_build_aux_aside: fn(inputs: ^^BuildInputSet, recorded: ^^[emission.
 // Only the immutable input column crosses the group boundary. Resolve
 // paths and select Core during the native build, without publishing a lock
 // for a failed write. The opener keeps the compile result and trace sink.
-priv build_beside_lock: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, written_sha256: ^String, output_inputs: BuildInputSet?, known_sentries: Bool?, pending: Shared<PendingDigests>?, read: [shared4.ComptimeInputRecord], prepared: ^PreparedReceiptLock) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+priv build_beside_lock_into: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, written_sha256: ^String, out_exe: ^backend.X64Executable, output_inputs: BuildInputSet, known_sentries: Bool?, pending: Shared<PendingDigests>?, pending_inputs: Shared<PendingInputSet>?, read: [shared4.ComptimeInputRecord], prepared: ^PreparedReceiptLock, pending_tail: Shared<PendingTailHash>?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> BuiltStatus {
     threads: threads_mod.compiler_threads_capped(result.compiler_threads, 3)
-    ^built: [Built]{}
+    ^built: [BuiltStatus]{}
     build_with_projection: #Task(.Group) {
         projection: #Task prepare_receipt_lock(file, read, threads)
-        built.push(build_binary(file, name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, output_inputs, known_sentries: known_sentries, pending_digests: pending))
+        built.push(build_binary_into(file, name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, ^out_exe, pending_inputs == None, output_inputs, known_sentries: known_sentries, pending_digests: pending, pending_inputs: pending_inputs, pending_tail: pending_tail))
         prepared = threads_mod.compiler_threads_joined(projection)
     }
     threads_mod.compiler_threads_taken(^built)
+}
+
+priv build_native_output: fn(file: String, source: String, effective_name: String, color: Bool, use_json: Bool, verbose: Bool, quiet: Bool, sbom: Bool, hooks: [tool_stages.MomentHook], options: ^build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, known_sentries: Bool?, pending_tail: Shared<PendingTailHash>?, log: ^String, emitted: ^compiler_events.CompilerEventRecord?, built: ^verbs.VerbOutput, prepared_core: ^shared5_mod.LockedCore?, prepared_inputs: ^[shared5_mod.ComptimeInput]?, direct_rows: ^verbs.VerbOutput?) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput? {
+    if verbose {
+        log = "[build] runtime   -> packaged {runtime_key2(runtime_dir2()) ?? "missing"}\n"
+    }
+    want_digests: build_options.options_value(options, "debug_info") != "false"
+    ^output_inputs: build_input_set_empty()
+    ^written_sha256: ""
+    ^built_exe: memory_link.x64_executable_whole([U8]{})
+    ^binary_built_box: [BuiltStatus]{}
+    ^early_refused: verbs.VerbOutput?{None}
+    ^pending_box: Shared<PendingDigests>?{None}
+    ^pending_inputs_box: Shared<PendingInputSet>?{None}
+    ^prepared_receipt: PreparedReceiptIdentity?{None}
+    // A stripped image still needs source identities for its receipt.
+    // Keep these out of the object and patch debug records.
+    if want_digests || threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
+        { sender: digest_tx, receiver: digest_rx }: channel<[emission.X64DebugSource]>(capacity: 1)
+        box: Shared{PendingDigests{rx: Val(digest_rx)}}
+        pending_box = Val(box)
+        raw_digest_threads: threads_mod.compiler_threads_limit(result.compiler_threads) /% 8
+        digest_cap: if raw_digest_threads < 1 { 1 } else if raw_digest_threads > 2 { 2 } else { raw_digest_threads }
+        digest_threads: threads_mod.CompilerThreads{cap: Val(digest_cap), cores: digest_cap, memory_available: result.compiler_threads.memory_available.copy()}
+        defer_inputs: !sbom && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && threads_mod.compiler_threads_limit(result.compiler_threads) > 1
+        if defer_inputs {
+            { sender: input_set_tx, receiver: input_set_rx }: channel<BuildInputSet>(capacity: 1)
+            ibox: Shared{PendingInputSet{rx: Val(input_set_rx), values: build_input_set_empty()}}
+            pending_inputs_box = Val(ibox)
+            input_set_args: InputSetTaskArgs{
+                options: options.copy(),
+                ct_inputs: result.comptime_inputs.copy(),
+                foreign_link: result.foreign_link.copy(),
+                tx: ^^input_set_tx,
+            }
+            want_receipt_prep: hooks.len() == 0
+            build_digest_and_inputs_group: #Task(.Group) {
+                digest_task: #Task ^^digest_tx { compute_build_digests(snapshot, digest_threads, digest_tx) }
+                input_set_task: #Task ^^input_set_args { compute_build_input_set(file, ^^input_set_args, snapshot) }
+                receipt_prep_task: #Task compute_receipt_prep_if(want_receipt_prep, file, snapshot)
+                if !options.locked && hooks.len() == 0 && threads_mod.compiler_threads_limit(result.compiler_threads) >= 3 && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) {
+                    ^prepared: PreparedReceiptLock{core: None, inputs: None}
+                    binary_built_box.push(build_beside_lock_into(file, effective_name, color, options, result, ^^inputs, snapshot, invocation, ^written_sha256, ^built_exe, output_inputs, known_sentries, if want_digests { pending_box } else { None }, pending_inputs_box, result.comptime_inputs, ^prepared, pending_tail: pending_tail))
+                    prepared_core = ^^prepared.core
+                    prepared_inputs = ^^prepared.inputs
+                } else {
+                    binary_built_box.push(build_binary_into(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, ^built_exe, false, output_inputs, known_sentries: known_sentries, pending_digests: if want_digests { pending_box } else { None }, pending_inputs: pending_inputs_box, pending_tail: pending_tail))
+                }
+                input_set_task.join().drop("build_input_set finishes with the build group")
+                digest_task.join().drop("build_digests finishes with the build group")
+                prepared_receipt = threads_mod.compiler_threads_joined(receipt_prep_task)
+            }
+            output_inputs = take_pending_input_set(pending_inputs_box)
+        } else {
+            build_digest_group: #Task(.Group) {
+                digest_task: #Task ^^digest_tx { compute_build_digests(snapshot, digest_threads, digest_tx) }
+                output_inputs = build_input_set(file, options, result, snapshot)
+                if sbom {
+                    if output_dir_path(snapshot, options) == {
+                        .Ok(initial_dir) -> {
+                            if build_output_check("{initial_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) {
+                                early_refused = Val(refused)
+                            }
+                        }
+                        .Err(err) -> { early_refused = Val(build_failed(err.what, err.why, err.fix, color)) }
+                    }
+                }
+                if early_refused == None {
+                    if !options.locked && !sbom && hooks.len() == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && threads_mod.compiler_threads_limit(result.compiler_threads) >= 3 && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) {
+                        ^prepared: PreparedReceiptLock{core: None, inputs: None}
+                        binary_built_box.push(build_beside_lock_into(file, effective_name, color, options, result, ^^inputs, snapshot, invocation, ^written_sha256, ^built_exe, output_inputs, known_sentries, if want_digests { pending_box } else { None }, None, result.comptime_inputs, ^prepared, pending_tail: pending_tail))
+                        prepared_core = ^^prepared.core
+                        prepared_inputs = ^^prepared.inputs
+                    } else {
+                        binary_built_box.push(build_binary_into(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, ^built_exe, true, output_inputs, known_sentries: known_sentries, pending_digests: if want_digests { pending_box } else { None }, pending_tail: pending_tail))
+                    }
+                }
+                digest_task.join().drop("build_digests finishes with the build group")
+            }
+        }
+    } else {
+        output_inputs = build_input_set(file, options, result, snapshot)
+        if sbom {
+            initial_dir: output_dir_path(snapshot, options) !! return Val(build_failed(err.what, err.why, err.fix, color))
+            if build_output_check("{initial_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return Val(refused) }
+        }
+        binary_built_box.push(build_binary_into(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, ^built_exe, true, output_inputs, known_sentries: known_sentries))
+    }
+    recorded: take_pending_digests(pending_box)
+    if ^^early_refused == .Val(refused) {
+        release_build_aux_aside(^^output_inputs, ^^recorded)
+        return Val(^^refused)
+    }
+    binary_built: binary_built_box.pop() ?? panic("build_result lost its built binary")
+    ^sbom_dir: ""
+    ^sbom_path: ""
+    if ^^binary_built == {
+        .Failed(failure) -> {
+            release_executable_aside(^^built_exe)
+            release_build_aux_aside(^^output_inputs, ^^recorded)
+            return Val(^^failure)
+        }
+        .Image(written_path) -> {
+            // A link or post-link hook may still move the file.
+            if output_changed(result, effective_name, ^options, color) == .Val(refused) {
+                output_removed(written_path, output_inputs)
+                release_executable_aside(^^built_exe)
+                release_build_aux_aside(^^output_inputs, ^^recorded)
+                return Val(refused)
+            }
+            directory: output_dir_path(snapshot, options) !! {
+                release_executable_aside(^^built_exe)
+                release_build_aux_aside(^^output_inputs, ^^recorded)
+                return Val(build_failed(err.what, err.why, err.fix, color))
+            }
+            path: "{directory}/{effective_name}"
+            if path != written_path && output_moved(written_path, path, output_inputs, color) == .Val(refused) {
+                release_executable_aside(^^built_exe)
+                release_build_aux_aside(^^output_inputs, ^^recorded)
+                return Val(refused)
+            }
+            if use_json {
+                emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
+            }
+            if hooks.len() > 0 {
+                written: [compiler_events.CompilerEventRecord]{
+                    compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
+                    compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_AFTER_WRITE, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
+                }
+                stopped: moment_hooks_run(file, hooks, written, color, output_given(result, effective_name, options))
+                if stopped == .Val(report) {
+                    output_removed(path, output_inputs)
+                    release_executable_aside(replace(^built_exe, memory_link.x64_executable_whole([U8]{})))
+                    return Val(report)
+                }
+                // Every option is fixed by now, so a change is refused.
+                if output_changed(result, effective_name, ^options, color) == .Val(report) {
+                    output_removed(path, output_inputs)
+                    release_executable_aside(replace(^built_exe, memory_link.x64_executable_whole([U8]{})))
+                    return Val(report)
+                }
+            }
+            assets: ship_assets(result.comptime_inputs, "{path}.assets", false, color)
+            if assets.failure == .Val(failure) {
+                output_removed(path, output_inputs)
+                release_executable_aside(replace(^built_exe, memory_link.x64_executable_whole([U8]{})))
+                return Val(failure)
+            }
+            if assets.warning != "" { cli_term.eprint(assets.warning) }
+            if verbose { log = "{log}{assets_note(assets)}" }
+            if result.trace_sink == .Val(sink) { sink.begin("cli.receipt", "", -1, -1) }
+            // Only the direct, unpatched write publishes tail verbatim.
+            // A linker or a hook may have replaced the file.
+            ^used_pending_tail: false
+            if pending_tail == .Val(tbox) && pending_tail_hash_exe(tbox) != None && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 {
+                used_pending_tail = true
+                if !options.locked && !sbom && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) && threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
+                    direct_rows = Val(record_direct_receipt_pending(file, path, options, snapshot, tbox, recorded, result, color, use_json, replace(^prepared_core, None), replace(^prepared_inputs, None), prepared_receipt))
+                } else if prepared_receipt == .Val(ready) {
+                    build_receipt_pending_prepared(path, options, tbox, ready)
+                } else {
+                    digest: pending_tail_hash_wait(tbox)
+                    if pending_tail_hash_exe(tbox) == .Val(shared_exe) {
+                        guard: shared_exe.guard_read()
+                        build_receipt_bytes(file, path, options, snapshot, guard.value.tail, recorded, digest)
+                    }
+                }
+                if result.build_log == .Val(blog) {
+                    tail_digest: pending_tail_hash_wait(tbox)
+                    blog.send(shared4.ComptimeInputRecord{path: "{path}", file: if tail_digest == "" { "" } else { "{path}" }, sha256: "{tail_digest}"}) !! ()
+                }
+            }
+            if !used_pending_tail {
+                if built_exe.image_end == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 {
+                    if !options.locked && !sbom && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) && threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
+                        direct_rows = Val(record_direct_receipt(file, path, options, snapshot, built_exe.tail, recorded, written_sha256, result, color, use_json, replace(^prepared_core, None), replace(^prepared_inputs, None), prepared_receipt))
+                    } else if prepared_receipt == .Val(ready) {
+                        build_receipt_bytes_prepared(path, options, built_exe.tail, written_sha256, ready)
+                    } else {
+                        build_receipt_bytes(file, path, options, snapshot, built_exe.tail, recorded, written_sha256)
+                    }
+                } else {
+                    ^receipt_sha: ""
+                    if built_exe.image_end == 1 && prepared_core == None && !options.locked && !sbom && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) && threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
+                        patched_receipt_and_core: #Task(.Group) {
+                            selecting: #Task shared5.selected_core(file)
+                            receipt_sha = patched_receipt(file, path, options, snapshot, recorded, result.trace_sink)
+                            prepared_core = Val(threads_mod.compiler_threads_joined(selecting))
+                        }
+                    } else {
+                        receipt_sha = if built_exe.image_end == 1 { patched_receipt(file, path, options, snapshot, recorded, result.trace_sink) } else { build_receipt_record_hashed(file, path, options, snapshot, recorded) }
+                    }
+                    if built_exe.image_end == 1 && written_sha256 == "" && receipt_sha != "" && result.build_log == .Val(blog) {
+                        blog.send(shared4.ComptimeInputRecord{path: "{path}", file: "{path}", sha256: "{receipt_sha}"}) !! ()
+                    }
+                }
+            }
+            if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
+            if sbom {
+                sbom_dir = directory.copy()
+                sbom_path = path.copy()
+            }
+            if !used_pending_tail {
+                release_executable_aside(^^built_exe)
+            }
+        }
+    }
+    if sbom {
+        if build_output_check("{sbom_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) {
+            release_build_aux_aside(^^output_inputs, ^^recorded)
+            return Val(refused)
+        }
+        built = build_sbom(file, effective_name, source, sbom_path, color, quiet)
+    }
+    release_build_aux_aside(^^output_inputs, ^^recorded)
+    None
 }
 
 build_result: fn(file: String, name: String, source: String, color: Bool, asked: build_options.BuildOptions, invocation: InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, known_hooks: [tool_stages.MomentHook]?{None}, known_sentries: Bool?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput {
@@ -7845,155 +8691,25 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
             built = build_web(file, color, options, result, ^^inputs, snapshot)
         }
         else -> {
-            if verbose {
-                log = "[build] runtime   -> packaged {runtime_key2(runtime_dir2()) ?? "missing"}\n"
-            }
-            want_digests: build_options.options_value(options, "debug_info") != "false"
-            ^output_inputs: build_input_set_empty()
-            ^written_sha256: ""
-            ^binary_built_box: [Built]{}
-            ^early_refused: verbs.VerbOutput?{None}
-            ^pending_box: Shared<PendingDigests>?{None}
-            // A stripped image still needs source identities for its receipt.
-            // Keep these out of the object and patch debug records.
-            if want_digests || threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
-                { sender: digest_tx, receiver: digest_rx }: channel<[emission.X64DebugSource]>(capacity: 1)
-                box: Shared{PendingDigests{rx: Val(digest_rx)}}
-                pending_box = Val(box)
-                raw_digest_threads: threads_mod.compiler_threads_limit(result.compiler_threads) /% 8
-                digest_cap: if raw_digest_threads < 1 { 1 } else if raw_digest_threads > 2 { 2 } else { raw_digest_threads }
-                digest_threads: threads_mod.CompilerThreads{cap: Val(digest_cap), cores: digest_cap, memory_available: result.compiler_threads.memory_available.copy()}
-                build_digest_group: #Task(.Group) {
-                    digest_task: #Task compute_build_digests(snapshot, digest_threads, digest_tx)
-                    output_inputs = build_input_set(file, options, result, snapshot)
-                    if sbom {
-                        if output_dir_path(snapshot, options) == {
-                            .Ok(initial_dir) -> {
-                                if build_output_check("{initial_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) {
-                                    early_refused = Val(refused)
-                                }
-                            }
-                            .Err(err) -> { early_refused = Val(build_failed(err.what, err.why, err.fix, color)) }
-                        }
-                    }
-                    if early_refused == None {
-                        if !options.locked && !sbom && hooks.len() == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && threads_mod.compiler_threads_limit(result.compiler_threads) >= 3 && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) {
-                            ^prepared: PreparedReceiptLock{core: None, inputs: None}
-                            binary_built_box.push(build_beside_lock(file, effective_name, color, options, result, ^^inputs, snapshot, invocation, ^written_sha256, Val(output_inputs), known_sentries, if want_digests { pending_box } else { None }, result.comptime_inputs, ^prepared))
-                            prepared_core = ^^prepared.core
-                            prepared_inputs = ^^prepared.inputs
-                        } else {
-                            binary_built_box.push(build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, Val(output_inputs), known_sentries: known_sentries, pending_digests: if want_digests { pending_box } else { None }))
-                        }
-                    }
-                    digest_task.join().drop("build_digests finishes with the build group")
+            defer_tail_hash: !sbom && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 && (result.build_log == None || build_options.options_value(options, "debug_info") != "split") && threads_mod.compiler_threads_limit(result.compiler_threads) > 1
+            if defer_tail_hash {
+                { sender: tail_req_tx, receiver: tail_req_rx }: channel<Shared<backend.X64Executable>?>(capacity: 1)
+                { sender: tail_res_tx, receiver: tail_res_rx }: channel<String>(capacity: 1)
+                tail_box: Shared{PendingTailHash{req_tx: Val(tail_req_tx), res_rx: Val(tail_res_rx), exe: None}}
+                ^early_out: verbs.VerbOutput?{None}
+                tail_args: TailHashTaskArgs{req_rx: ^^tail_req_rx, res_tx: ^^tail_res_tx}
+                tail_hash_group: #Task(.Group) {
+                    tail_worker: #Task ^^tail_args { pending_tail_hash_worker(^^tail_args) }
+                    early_out = build_native_output(file, source, effective_name, color, use_json, verbose, quiet, sbom, hooks, ^options, result, ^^inputs, snapshot, invocation, known_sentries, Val(tail_box), ^log, ^emitted, ^built, ^prepared_core, ^prepared_inputs, ^direct_rows)
+                    pending_tail_hash_close(tail_box)
+                    tail_worker.join().drop("tail hash worker joins with the build group")
                 }
+                pending_tail_hash_release_exe(tail_box)
+                if ^^early_out == .Val(stop) { return ^^stop }
             } else {
-                output_inputs = build_input_set(file, options, result, snapshot)
-                if sbom {
-                    initial_dir: output_dir_path(snapshot, options) !! return build_failed(err.what, err.why, err.fix, color)
-                    if build_output_check("{initial_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
-                }
-                binary_built_box.push(build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, [emission.X64DebugSource]{}, ^written_sha256, Val(output_inputs), known_sentries: known_sentries))
+                early_out: build_native_output(file, source, effective_name, color, use_json, verbose, quiet, sbom, hooks, ^options, result, ^^inputs, snapshot, invocation, known_sentries, None, ^log, ^emitted, ^built, ^prepared_core, ^prepared_inputs, ^direct_rows)
+                if ^^early_out == .Val(stop) { return ^^stop }
             }
-            recorded: take_pending_digests(pending_box)
-            if ^^early_refused == .Val(refused) {
-                release_build_aux_aside(^^output_inputs, ^^recorded)
-                return ^^refused
-            }
-            binary_built: binary_built_box.pop() ?? panic("build_result lost its built binary")
-            ^sbom_dir: ""
-            ^sbom_path: ""
-            if binary_built == {
-                .Failed(failure) -> {
-                    release_build_aux_aside(^^output_inputs, ^^recorded)
-                    return failure.copy()
-                }
-                .Image(executable, written_path) -> {
-                    // A link or post-link hook may still move the file.
-                    if output_changed(result, effective_name, ^options, color) == .Val(refused) {
-                        output_removed(written_path, output_inputs)
-                        release_build_aux_aside(^^output_inputs, ^^recorded)
-                        return refused
-                    }
-                    directory: output_dir_path(snapshot, options) !! {
-                        release_build_aux_aside(^^output_inputs, ^^recorded)
-                        return build_failed(err.what, err.why, err.fix, color)
-                    }
-                    path: "{directory}/{effective_name}"
-                    if path != written_path && output_moved(written_path, path, output_inputs, color) == .Val(refused) {
-                        release_build_aux_aside(^^output_inputs, ^^recorded)
-                        return refused
-                    }
-                    if use_json {
-                        emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
-                    }
-                    if hooks.len() > 0 {
-                        written: [compiler_events.CompilerEventRecord]{
-                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
-                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_AFTER_WRITE, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
-                        }
-                        stopped: moment_hooks_run(file, hooks, written, color, output_given(result, effective_name, options))
-                        if stopped == .Val(report) {
-                            output_removed(path, output_inputs)
-                            release_build_aux_aside(^^output_inputs, ^^recorded)
-                            return report
-                        }
-                        // Every option is fixed by now, so a change is refused.
-                        if output_changed(result, effective_name, ^options, color) == .Val(report) {
-                            output_removed(path, output_inputs)
-                            release_build_aux_aside(^^output_inputs, ^^recorded)
-                            return report
-                        }
-                    }
-                    assets: ship_assets(result.comptime_inputs, "{path}.assets", false, color)
-                    if assets.failure == .Val(failure) {
-                        output_removed(path, output_inputs)
-                        release_build_aux_aside(^^output_inputs, ^^recorded)
-                        return failure
-                    }
-                    if assets.warning != "" { cli_term.eprint(assets.warning) }
-                    if verbose { log = "{log}{assets_note(assets)}" }
-                    if result.trace_sink == .Val(sink) { sink.begin("cli.receipt", "", -1, -1) }
-                    // Only the direct, unpatched write publishes tail verbatim.
-                    // A linker or a hook may have replaced the file.
-                    if executable.image_end == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 {
-                        if !options.locked && !sbom && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) && threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
-                            direct_rows = Val(record_direct_receipt(file, path, options, snapshot, executable.tail, recorded, written_sha256, result, color, use_json, replace(^prepared_core, None), replace(^prepared_inputs, None)))
-                        } else {
-                            build_receipt_bytes(file, path, options, snapshot, executable.tail, recorded, written_sha256)
-                        }
-                    } else {
-                        ^receipt_sha: ""
-                        if executable.image_end == 1 && prepared_core == None && !options.locked && !sbom && (result.comptime_inputs.len() > 0 || result.package_effects.len() > 0) && threads_mod.compiler_threads_limit(result.compiler_threads) > 1 {
-                            patched_receipt_and_core: #Task(.Group) {
-                                selecting: #Task shared5.selected_core(file)
-                                receipt_sha = patched_receipt(file, path, options, snapshot, recorded, result.trace_sink)
-                                prepared_core = Val(threads_mod.compiler_threads_joined(selecting))
-                            }
-                        } else {
-                            receipt_sha = if executable.image_end == 1 { patched_receipt(file, path, options, snapshot, recorded, result.trace_sink) } else { build_receipt_record_hashed(file, path, options, snapshot, recorded) }
-                        }
-                        if executable.image_end == 1 && written_sha256 == "" && receipt_sha != "" && result.build_log == .Val(blog) {
-                            blog.send(shared4.ComptimeInputRecord{path: "{path}", file: "{path}", sha256: "{receipt_sha}"}) !! ()
-                        }
-                    }
-                    if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
-                    if sbom {
-                        sbom_dir = directory.copy()
-                        sbom_path = path.copy()
-                    }
-                }
-            }
-            release_built_aside(^^binary_built)
-            if sbom {
-                if build_output_check("{sbom_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) {
-                    release_build_aux_aside(^^output_inputs, ^^recorded)
-                    return refused
-                }
-                built = build_sbom(file, effective_name, source, sbom_path, color, quiet)
-            }
-            release_build_aux_aside(^^output_inputs, ^^recorded)
         }
     }
     if built.exit_code == verbs.EXIT_OK2 {

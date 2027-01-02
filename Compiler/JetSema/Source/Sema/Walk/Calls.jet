@@ -54,9 +54,37 @@ argument_name: fn(file: File, names: names_mod.NameTable, tables: foundation.AST
     if tables.extra[base + 7] != U32{0} { return U32{0} }
     receiver: Int{tables.extra[base] - tables.expr_base}
     if tables.expr_tag[receiver] != .Ident { return U32{0} }
-    method: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
-    if method != "copy" && method != "move" && method != "freeze" { return U32{0} }
+    mid: Int{tables.extra[base + 1]}
+    if names.texts[mid] != "copy" && names.texts[mid] != "move" && names.texts[mid] != "freeze" { return U32{0} }
     tables.expr_a[receiver]
+}
+
+argument_name_fast: fn(ready: Bool, id_copy: U32, id_move: U32, id_freeze: U32, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> U32 {
+    tag: tables.expr_tag[row]
+    if tag == .Ident { return tables.expr_a[row] }
+    if tag == .Place {
+        if foundation.ast_dec_place_access(tables.expr_b[row]) != foundation.PlaceAccess.Take { return U32{0} }
+        inner: Int{tables.expr_a[row] - tables.expr_base}
+        if tables.expr_tag[inner] == .Ident { return tables.expr_a[inner] }
+        return U32{0}
+    }
+    if tag != .MethodCall { return U32{0} }
+    base: Int{tables.expr_a[row]}
+    if tables.extra[base + 7] != U32{0} { return U32{0} }
+    receiver: Int{tables.extra[base] - tables.expr_base}
+    if tables.expr_tag[receiver] != .Ident { return U32{0} }
+    mid: tables.extra[base + 1]
+    if ready {
+        if mid != id_copy && mid != id_move && mid != id_freeze { return U32{0} }
+    } else {
+        mi: Int{mid}
+        if names.texts[mi] != "copy" && names.texts[mi] != "move" && names.texts[mi] != "freeze" { return U32{0} }
+    }
+    tables.expr_a[receiver]
+}
+
+argument_name_ids: fn(ids: WalkNameIDs, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> U32 {
+    argument_name_fast(ids.ready, ids.id_copy, ids.id_move, ids.id_freeze, names, tables, row)
 }
 
 // E0773. Follow same-type label edges without allocating a graph. Only
@@ -92,13 +120,208 @@ moved_name: fn(names: names_mod.NameTable, tables: foundation.ASTTables, row: In
     }
     if tables.expr_tag[row] != .MethodCall { return false }
     base: Int{tables.expr_a[row]}
-    tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] == .Ident && names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) == "move"
+    tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] == .Ident && names.texts[Int{tables.extra[base + 1]}] == "move"
+}
+
+moved_name_fast: fn(ready: Bool, id_move: U32, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Bool {
+    tag: tables.expr_tag[row]
+    if tag == .Place {
+        return foundation.ast_dec_place_access(tables.expr_b[row]) == foundation.PlaceAccess.Take && tables.expr_tag[Int{tables.expr_a[row] - tables.expr_base}] == .Ident
+    }
+    if tag != .MethodCall { return false }
+    base: Int{tables.expr_a[row]}
+    if tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] != .Ident { return false }
+    if ready { tables.extra[base + 1] == id_move } else { names.texts[Int{tables.extra[base + 1]}] == "move" }
+}
+
+moved_name_ids: fn(ids: WalkNameIDs, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Bool {
+    moved_name_fast(ids.ready, ids.id_move, names, tables, row)
+}
+
+decl_at_cached: fn(body: ^Body, program: Program, file: File, tables: foundation.ASTTables, node: U32) -> U32 {
+    row: Int{node - tables.expr_base}
+    tag: tables.expr_tag[row]
+    if tag == .Ident {
+        name_id: tables.expr_a[row]
+        return if body.name_local[Int{name_id}] != U32{0} { U32{0} } else { file_decl_cached(^body, program, file, name_id) }
+    }
+    if tag != .Field { return U32{0} }
+    base: Int{tables.expr_a[row] - tables.expr_base}
+    if tables.expr_tag[base] != .Ident || body.name_local[Int{tables.expr_a[base]}] != U32{0} { return U32{0} }
+    mod_num: file_alias_cached(^body, file, tables.expr_a[base])
+    if mod_num == U32{0} { return U32{0} }
+    member_lookup_cached(^body, program, mod_num, tables.expr_b[row])
+}
+
+// Fast path for non-generic calls with no written type arguments: avoids
+// allocating/copying `written_types` map on >98% of all calls.
+expr_arguments_plain: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32, place: Int, from: Int) -> Int {
+    result: program.func_result[function]
+    if result == TYPE_NONE {
+        return expr_arguments(^body, ^program, file, names, tables, function, arguments, offset, count, node, [U32:U32]{}, place, from)
+    }
+    head: if place < 0 { 0 } else { 1 }
+    first: Int{program.func_start[function]} + head
+    if program.func_extended[function] { body.extended_signature = true }
+    if program.func_marks[function] & ~(MARK_ROW | MARK_INLINE) != MARK_KNOWN && !marker_call(^body, program, function) { return -1 }
+    arity: Int{program.func_start[function + 1]} - first
+    if count > arity { return refuse(^body, 130) }
+    if count == 0 && arity == 0 {
+        start: body.list.len()
+        if place >= 0 {
+            body.list.push(U32{place})
+            into: program.param_type[first - 1]
+            ^written: false
+            if into & PARAM_WRITE != U32{0} {
+                own_add(^body, OWN_CHANGE, 137, U32{from}, U32{place}, U32{body.first_node})
+                changes(^body, place, 134)
+                written = true
+            }
+            if into & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{place}, body.block, U32{2 * body.first_node}) }
+            if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{from}, U32{0}) }
+        }
+        fact(^body, FACT_CALLS, U32{function}, node)
+        return node_add(^body, NODE_CALL, result, U32{start}, U32{function}, node)
+    }
+    labelled: count > 0 && arguments[offset + count - 1].label != None
+    before: if place < 0 { body.node_kind.len() } else { from }
+    start: reserve_children(^body, arity + head) + head
+    if labelled || count < arity { loop idx in start..<start + arity { body.list[idx] = FIELD_OPEN } }
+    ^named: false
+    ^previous: before - 1
+    ^written: false
+    if place >= 0 {
+        body.list[start - 1] = U32{place}
+        into: program.param_type[first - 1]
+        if into & PARAM_WRITE != U32{0} {
+            own_add(^body, OWN_CHANGE, 137, U32{from}, U32{place}, U32{body.first_node})
+            changes(^body, place, 134)
+            written = true
+        }
+        if into & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{place}, body.block, U32{2 * body.first_node}) }
+        previous = place
+    }
+    ^displaced: 0
+    ^bare: 0
+    ^positional: 0
+    loop index in 0..<count {
+        arg_idx: offset + index
+        ^at: 0
+        if arguments[arg_idx].label == .Val(given) {
+            named = true
+            loop at < arity && program.param_label[first + at] != given.name.id { at += 1 }
+            if at == arity { return refuse(^body, 13104) }
+            if body.list[start + at] != FIELD_OPEN { return refuse(^body, 13105) }
+        } else {
+            if named { return refuse(^body, 13106) }
+            loop positional < arity && program.param_type[first + positional] & PARAM_NAMED != U32{0} { positional += 1 }
+            if positional == arity { return refuse(^body, 13107) }
+            at = positional
+            positional += 1
+            bare = index + 1
+        }
+        into: program.param_type[first + at]
+        // Fast path for plain read parameters (>80% of all call arguments).
+        if into & (PARAM_NAMED | PARAM_WRITE | PARAM_TAKE) == U32{0} && into != TYPE_NONE && !arguments[arg_idx].spread && arguments[arg_idx].mark == None && arguments[arg_idx].convention == foundation.AccessConvention.Read {
+            argument: arguments[arg_idx].expr.id
+            label: program.param_label[first + at]
+            if label != U32{0} && count > 1 && displaced < 2 {
+                arow: Int{argument - tables.expr_base}
+                atag: tables.expr_tag[arow]
+                name: if atag == .Ident { tables.expr_a[arow] } else if atag == .Place || atag == .MethodCall { argument_name_fast(body.name_ids.ready, body.name_ids.id_copy, body.name_ids.id_move, body.name_ids.id_freeze, names, tables, arow) } else { U32{0} }
+                if name != U32{0} && name != label { displaced += 1 }
+            }
+            ^value: if into >= TYPE_USER && program.type_kind[Int{into}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, into, fn_last(tables, arguments, arg_idx + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, into) }
+            if value < 0 { return -1 }
+            if body.node_kind[value] == NODE_FN { written = true }
+            if body.node_type[value] != into || into == TYPE_ABSENT {
+                if !seen_as(program, body, value, into) {
+                    raw_value: value
+                    value = lifted(^body, program, tables, value, into)
+                    if value < 0 && trait_impl_known(body, body.node_type[raw_value], into) {
+                        value = node_add(^body, NODE_CONVERT, into, U32{raw_value}, U32{1}, body.node_expr[raw_value])
+                    }
+                    if value < 0 || !fits(program, ^body, tables, value, into) { return refuse(^body, 1331) }
+                }
+            }
+            body.list[start + at] = U32{value}
+            previous = value
+            skip
+        }
+        fresh_write: into & PARAM_WRITE != U32{0} && result == TYPE_UNIT && arguments[arg_idx].mark == None && arguments[arg_idx].convention == foundation.AccessConvention.Read && empty_collection_literal(tables, arguments[arg_idx].expr.id)
+        argument: checked_argument(^body, arguments[arg_idx], if fresh_write { into & ~PARAM_WRITE } else { into })
+        if argument == U32{0} { return refuse(^body, 13108) }
+        ty: into & PARAM_TYPE
+        if ty == TYPE_NONE { return refuse(^body, 125) }
+        label: program.param_label[first + at]
+        if label != U32{0} && count > 1 && displaced < 2 {
+            arow: Int{argument - tables.expr_base}
+            atag: tables.expr_tag[arow]
+            name: if atag == .Ident { tables.expr_a[arow] } else if atag == .Place || atag == .MethodCall { argument_name_fast(body.name_ids.ready, body.name_ids.id_copy, body.name_ids.id_move, body.name_ids.id_freeze, names, tables, arow) } else { U32{0} }
+            if name != U32{0} && name != label { displaced += 1 }
+        }
+        writes: into & PARAM_WRITE != U32{0}
+        if into & PARAM_TAKE != U32{0} {
+            arow: Int{argument - tables.expr_base}
+            atag: tables.expr_tag[arow]
+            if (arguments[arg_idx].mark != None || arguments[arg_idx].convention == foundation.AccessConvention.Move) && atag != .Ident { return refuse(^body, 136) }
+            if (atag == .Place || atag == .MethodCall) && moved_name_fast(body.name_ids.ready, body.name_ids.id_move, names, tables, arow) { return refuse(^body, 136) }
+        }
+        ^value: if ty >= TYPE_USER && program.type_kind[Int{ty}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, ty, fn_last(tables, arguments, arg_idx + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, ty) }
+        if value < 0 { return -1 }
+        if body.node_kind[value] == NODE_FN { written = true }
+        if body.node_type[value] != ty || ty == TYPE_ABSENT {
+            if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} || !seen_as(program, body, value, ty) {
+                raw_value: value
+                if !writes && arguments[arg_idx].mark == None && arguments[arg_idx].convention != foundation.AccessConvention.Move { value = lifted(^body, program, tables, value, ty) }
+                if !writes && (value < 0 || !fits(program, ^body, tables, value, ty)) && trait_impl_known(body, body.node_type[raw_value], ty) {
+                    if into & PARAM_TAKE != U32{0} {
+                        own_add(^body, OWN_TAKE, 136, U32{raw_value}, body.block, if arguments[arg_idx].mark != None || arguments[arg_idx].convention == foundation.AccessConvention.Move { U32{2 * body.first_node + 1} } else { U32{2 * body.first_node} })
+                        value = node_add(^body, NODE_CONVERT, ty, U32{raw_value}, U32{0}, body.node_expr[raw_value])
+                    } else {
+                        value = node_add(^body, NODE_CONVERT, ty, U32{raw_value}, U32{1}, body.node_expr[raw_value])
+                    }
+                }
+                if value < 0 || !fits(program, ^body, tables, value, ty) { return refuse(^body, if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} { 1332 } else { 1331 }) }
+            }
+        }
+        if fresh_write {
+            listed: program.type_kind[Int{ty}] == KIND_LIST && (body.node_kind[value] == NODE_LIST || body.node_kind[value] == NODE_VALUE)
+            if (!listed && body.node_kind[value] != NODE_MAP) || body.node_b[value] != U32{0} || body.node_type[value] != ty { return refuse(^body, 132) }
+        } else if writes {
+            own_add(^body, OWN_CHANGE, 137, U32{previous + 1}, U32{value}, U32{body.first_node})
+            changes(^body, value, 134)
+            written = true
+        }
+        if into & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{value}, body.block, if arguments[arg_idx].mark != None || arguments[arg_idx].convention == foundation.AccessConvention.Move { U32{2 * body.first_node + 1} } else { U32{2 * body.first_node} }) }
+        body.list[start + at] = U32{value}
+        previous = value
+    }
+    if count < arity {
+        loop at in 0..<arity {
+            if body.list[start + at] != FIELD_OPEN { skip }
+            into: program.param_type[first + at]
+            if program.param_default[first + at] == U32{0} || into & PARAM_WRITE != U32{0} { return refuse(^body, 130) }
+            if program.param_default[first + at] & DEFAULT_CALLS != U32{0} { fact(^body, FACT_OPEN, U32{0}, node) }
+            value: node_add(^body, NODE_DEFAULT, into & PARAM_TYPE, U32{first + at}, U32{1}, node)
+            if into & PARAM_TAKE != U32{0} { own_add(^body, OWN_TAKE, 136, U32{value}, body.block, U32{2 * body.first_node}) }
+            body.list[start + at] = U32{value}
+        }
+    }
+    if displaced >= 2 && positional != bare { return refuse(^body, 140) }
+    if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, bare) { return refuse(^body, 140) }
+    if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0}) }
+    fact(^body, FACT_CALLS, U32{function}, node)
+    node_add(^body, NODE_CALL, result, U32{start - head}, U32{function}, node)
 }
 
 // The arguments of function `function`; -1 or the node of the call. `place` is
 // the row of a method's receiver, worked out from row `from` on, or -1.
 expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32, written_types: [U32:U32], place: Int, from: Int) -> Int {
     ^result: program.func_result[function]
+    if result != TYPE_NONE && written_types.len() == 0 {
+        return expr_arguments_plain(^body, ^program, file, names, tables, function, arguments, offset, count, node, place, from)
+    }
     head: if place < 0 { 0 } else { 1 }
     first: Int{program.func_start[function]} + head
     // What a generic function's result is made of; the arguments settle it.
@@ -110,7 +333,7 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     }
     ^bound: written_types.copy()
     if program.func_extended[function] { body.extended_signature = true }
-    if !marker_call(^body, program, function) { return -1 }
+    if program.func_marks[function] & ~(MARK_ROW | MARK_INLINE) != MARK_KNOWN && !marker_call(^body, program, function) { return -1 }
     arity: Int{program.func_start[function + 1]} - first
     if count > arity { return refuse(^body, 130) }
     // No bare argument follows a labelled one, so the last one tells.
@@ -170,17 +393,19 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         if label != U32{0} {
             row: Int{argument - tables.expr_base}
             if count > 1 && displaced < 2 {
-                name: argument_name(file, names, tables, row)
+                name: argument_name_fast(body.name_ids.ready, body.name_ids.id_copy, body.name_ids.id_move, body.name_ids.id_freeze, names, tables, row)
                 if name != U32{0} && name != label { displaced += 1 }
             }
         }
         writes: into & PARAM_WRITE != U32{0}
-        if into & PARAM_TAKE != U32{0} && (arguments[offset + index].mark != None || arguments[offset + index].convention == foundation.AccessConvention.Move) {
+        if into & PARAM_TAKE != U32{0} {
+            arow: Int{argument - tables.expr_base}
+            atag: tables.expr_tag[arow]
             // `^^` marks a whole name (E0225), and ends even a plain one.
-            if tables.expr_tag[Int{argument - tables.expr_base}] != .Ident { return refuse(^body, 136) }
+            if (arguments[offset + index].mark != None || arguments[offset + index].convention == foundation.AccessConvention.Move) && atag != .Ident { return refuse(^body, 136) }
+            // E0225 requires a prefix take mark (CallMarks.jet).
+            if (atag == .Place || atag == .MethodCall) && moved_name_fast(body.name_ids.ready, body.name_ids.id_move, names, tables, arow) { return refuse(^body, 136) }
         }
-        // E0225 requires a prefix take mark (CallMarks.jet).
-        if into & PARAM_TAKE != U32{0} && moved_name(names, tables, Int{argument - tables.expr_base}) { return refuse(^body, 136) }
         ^value: if program.type_kind[Int{ty}] == KIND_FN { fn_given(^body, ^program, file, names, tables, argument, ty, fn_last(tables, arguments, offset + index + 1, offset + count)) } else { expr(^body, ^program, file, names, tables, argument, ty) }
         if value < 0 { return -1 }
         // The names in its header count as handed over to be changed.
@@ -190,9 +415,20 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             if !generic_bind(program, written_type, ty, ^bound) { return refuse(^body, 125) }
         }
         // Read parameters lift `T -> T?` and `View<T> <-> [T]`; unmarked `^^` parameters also lift `T -> T?`.
-        if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} || open || !seen_as(program, body, value, ty) {
-            if into & PARAM_WRITE == U32{0} && arguments[offset + index].mark == None && arguments[offset + index].convention != foundation.AccessConvention.Move { value = lifted(^body, program, tables, value, ty) }
-            if value < 0 || !fits(program, ^body, tables, value, ty) { return refuse(^body, if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} { 1332 } else { 1331 }) }
+        if body.node_type[value] != ty || ty == TYPE_NONE || ty == TYPE_ABSENT {
+            if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} || open || !seen_as(program, body, value, ty) {
+                raw_value: value
+                if into & PARAM_WRITE == U32{0} && arguments[offset + index].mark == None && arguments[offset + index].convention != foundation.AccessConvention.Move { value = lifted(^body, program, tables, value, ty) }
+                if !open && !writes && (value < 0 || !fits(program, ^body, tables, value, ty)) && trait_impl_known(body, body.node_type[raw_value], ty) {
+                    if into & PARAM_TAKE != U32{0} {
+                        own_add(^body, OWN_TAKE, 136, U32{raw_value}, body.block, if arguments[offset + index].mark != None || arguments[offset + index].convention == foundation.AccessConvention.Move { U32{2 * body.first_node + 1} } else { U32{2 * body.first_node} })
+                        value = node_add(^body, NODE_CONVERT, ty, U32{raw_value}, U32{0}, body.node_expr[raw_value])
+                    } else {
+                        value = node_add(^body, NODE_CONVERT, ty, U32{raw_value}, U32{1}, body.node_expr[raw_value])
+                    }
+                }
+                if value < 0 || !fits(program, ^body, tables, value, ty) { return refuse(^body, if into & (PARAM_WRITE | PARAM_TAKE) != U32{0} { 1332 } else { 1331 }) }
+            }
         }
         if fresh_write {
             listed: program.type_kind[Int{ty}] == KIND_LIST && (body.node_kind[value] == NODE_LIST || body.node_kind[value] == NODE_VALUE)
@@ -236,47 +472,65 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
 
 expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
     at: Int{tables.expr_a[row]}
-    name: Int{tables.calls[at].name.id}
+    name_id: tables.calls[at].name.id
+    name: Int{name_id}
     if body.name_local[name] != U32{0} { return fn_call(^body, ^program, file, names, tables, at, Int{body.name_local[name]} - 1, node) }
-    decl: file_decl(program, file, U32{name})
+    decl: file_decl_cached(^body, program, file, name_id)
     if decl & U32{7} == DECL_FUNC {
+        fn_row: Int{decl >> 3}
+        if tables.calls[at].type_args.len() == 0 {
+            return expr_arguments_plain(^body, ^program, file, names, tables, fn_row, tables.calls[at].args, 0, tables.calls[at].args.len(), node, -1, 0)
+        }
         program.resolving = true
-        given_opt: generic_given(^program, file, names, Int{decl >> 3}, tables.calls[at].type_args)
+        given_opt: generic_given(^program, file, names, fn_row, tables.calls[at].type_args)
         program.resolving = false
         given: given_opt ?? return refuse(^body, 138)
-        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given, -1, 0)
+        return expr_arguments(^body, ^program, file, names, tables, fn_row, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given, -1, 0)
     }
     if tables.calls[at].type_args.len() > 0 {
-        if decl != U32{0} || file_alias(file, U32{name}) != U32{0} || names_mod.name_text(names, tables.calls[at].name) != "channel" { return refuse(^body, 138) }
+        is_channel: if body.name_ids.ready { name_id == body.name_ids.id_channel } else { names.texts[name] == "channel" }
+        if decl != U32{0} || file_alias_cached(^body, file, name_id) != U32{0} || !is_channel { return refuse(^body, 138) }
         return channel_made(^body, ^program, file, names, tables, at, node)
     }
-    if decl == U32{0} && tables.calls[at].args.len() == 1 && names_mod.name_text(names, tables.calls[at].name) == "Val" {
-        inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
-        return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
+    if decl == U32{0} && tables.calls[at].args.len() == 1 {
+        is_val: if body.name_ids.ready { name_id == body.name_ids.id_val } else { names.texts[name] == "Val" }
+        if is_val {
+            inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
+            return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
+        }
     }
-    if decl != U32{0} || file_alias(file, U32{name}) != U32{0} { return refuse(^body, 128) }
+    if decl != U32{0} || file_alias_cached(^body, file, name_id) != U32{0} { return refuse(^body, 128) }
     count: tables.calls[at].args.len()
-    text: names_mod.name_text(names, tables.calls[at].name)
+    ids_ready: body.name_ids.ready
+    is_approx: if ids_ready { name_id == body.name_ids.id_approx } else { names.texts[name] == "approx" }
     // Explicit approximation uses the rounding cast, including for wide Int.
     // Keep ordinary numeric constructors on their exactness-checked path.
-    if text == "approx" && count == 1 && argument_plain(tables.calls[at].args[0]) {
+    if is_approx && count == 1 && argument_plain(tables.calls[at].args[0]) {
         operand: expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_NONE)
         if operand < 0 { return -1 }
         if !type_number(body.node_type[operand]) { return refuse(^body, 139) }
         return node_add(^body, NODE_CONVERT, TYPE_FLOAT, U32{operand}, U32{0}, node)
     }
-    if text == "panic" && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
-    if program.memory_linked && count == 2 && (text == "swap" || text == "replace") { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], text == "swap", node) }
+    is_panic: if ids_ready { name_id == body.name_ids.id_panic } else { names.texts[name] == "panic" }
+    if is_panic && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_panic(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node) }
+    if program.memory_linked && count == 2 {
+        is_swap: if ids_ready { name_id == body.name_ids.id_swap } else { names.texts[name] == "swap" }
+        is_replace: if ids_ready { name_id == body.name_ids.id_replace } else { names.texts[name] == "replace" }
+        if is_swap || is_replace { return call_exchange(^body, ^program, file, names, tables, tables.calls[at].args[0], tables.calls[at].args[1], is_swap, node) }
+    }
     name_read: tables.calls[at].name
     if (name_read == names_mod.NAME_ASSERT && (count == 1 || count == 2)) || (name_read == names_mod.NAME_ASSERT_EQ && count == 2) {
         if !argument_plain(tables.calls[at].args[0]) || (count == 2 && !argument_plain(tables.calls[at].args[1])) { return refuse(^body, 139) }
         return call_assert(^body, ^program, file, names, tables, at, count, name_read == names_mod.NAME_ASSERT_EQ, node)
     }
-    if text == "print" && file.core_words.get(U32{name}) == None { return call_print(^body, ^program, file, names, tables, at, node) }
-    word: if {
-        text == "checked" -> 0
-        text == "wrapping" -> 1
-        text == "saturating" -> 2
+    is_print: if ids_ready { name_id == body.name_ids.id_print } else { names.texts[name] == "print" }
+    if is_print && file.core_words.get(name_id) == None { return call_print(^body, ^program, file, names, tables, at, node) }
+    word: if ids_ready {
+        if name_id == body.name_ids.id_checked { 0 } else if name_id == body.name_ids.id_wrapping { 1 } else if name_id == body.name_ids.id_saturating { 2 } else { -1 }
+    } else if {
+        names.texts[name] == "checked" -> 0
+        names.texts[name] == "wrapping" -> 1
+        names.texts[name] == "saturating" -> 2
         else -> -1
     }
     if word >= 0 && count == 1 && argument_plain(tables.calls[at].args[0]) { return call_overflow(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, word, node) }
@@ -317,8 +571,7 @@ ends_settled: fn(names: names_mod.NameTable, tables: foundation.ASTTables, list:
         if tables.stmt_tag[last] == .Switch {
             base: Int{tables.stmt_a[last]}
             loop nth in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} {
-                arm: tables.list_switch_arm[nth].body
-                if ends_settled(names, tables, arm, 0, arm.len(), U32{0}) { return true }
+                if ends_settled(names, tables, tables.list_switch_arm[nth].body, 0, tables.list_switch_arm[nth].body.len(), U32{0}) { return true }
             }
             return false
         }
@@ -327,8 +580,8 @@ ends_settled: fn(names: names_mod.NameTable, tables: foundation.ASTTables, list:
     }
     row: Int{at - tables.expr_base}
     if tables.expr_tag[row] == .Call {
-        text: names_mod.name_text(names, tables.calls[Int{tables.expr_a[row]}].name)
-        return text == "Ok" || text == "Err"
+        cid: Int{tables.calls[Int{tables.expr_a[row]}].name.id}
+        return names.texts[cid] == "Ok" || names.texts[cid] == "Err"
     }
     if tables.expr_tag[row] != .If { return false }
     base: Int{tables.expr_a[row]}
@@ -353,13 +606,13 @@ call_print: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         value: expr(^body, ^program, file, names, tables, tables.calls[at].args[index].expr.id, TYPE_NONE)
         if value < 0 { return -1 }
         ty: body.node_type[value]
-        if !shown(program, ty, 8) {
+        if !shown_cached(^body, program, ty) {
             // Text and what only a loop reads say more than this in E0112.
             if ty != TYPE_UNIT { return refuse(^body, 30601) }
             told(^body, "E0112", row_span(tables, tables.calls[at].args[index].expr.id), "`print` doesn't know how to show `Unit`", "print shows values that have a display", "print one of its parts instead")
             failed = true
         }
-        if ty >= TYPE_USER && shows_own(program, names, ty, false, 8) { own = true }
+        if ty >= TYPE_USER && shows_own_cached(^body, program, names, ty, false) { own = true }
         body.list[start + index] = U32{value}
     }
     if failed { return mistake(^body) }
@@ -390,8 +643,7 @@ call_assert: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         }
     }
     if equal {
-        ^remaining: 4096
-        if !type_number(ty) && ty != TYPE_STRING && !has_equality(program, ty, ^remaining) { return refuse(^body, 127) }
+        if !type_number(ty) && ty != TYPE_STRING && !has_equality_cached(^body, program, ty) { return refuse(^body, 127) }
     } else if ty != TYPE_BOOL { return refuse(^body, 127) }
     if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
     node_add(^body, NODE_EXCHANGE, TYPE_UNIT, U32{start}, U32{if equal { 5 } else { 2 + count }}, node)
@@ -412,11 +664,11 @@ call_exchange: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     // The intrinsic keeps source order. Other label orders need the full binder.
     if first.label == .Val(label) {
         expected: if swaps { "a" } else { "target" }
-        if second.label == None || names_mod.name_text(names, label.name) != expected { return refuse(^body, 13109) }
+        if second.label == None || names.texts[Int{label.name.id}] != expected { return refuse(^body, 13109) }
     }
     if second.label == .Val(label) {
         expected: if swaps { "b" } else { "value" }
-        if names_mod.name_text(names, label.name) != expected { return refuse(^body, 13110) }
+        if names.texts[Int{label.name.id}] != expected { return refuse(^body, 13110) }
     }
     start: reserve_children(^body, 2)
     before: body.node_kind.len()
@@ -461,13 +713,29 @@ exchange_place: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     place
 }
 
+// 1 = Shared, 2 = Dyn, 3 = Ordering, 0 = other.
+core_word_kind_fast: fn(ready: Bool, id_shared: U32, id_dyn: U32, id_ordering: U32, names: names_mod.NameTable, id: U32) -> Int {
+    if ready {
+        if id == id_shared { 1 } else if id == id_dyn { 2 } else if id == id_ordering { 3 } else { 0 }
+    } else {
+        idx: Int{id}
+        if names.texts[idx] == "Shared" { 1 } else if names.texts[idx] == "Dyn" { 2 } else if names.texts[idx] == "Ordering" { 3 } else { 0 }
+    }
+}
+
+core_word_kind_ids: fn(ids: WalkNameIDs, names: names_mod.NameTable, id: U32) -> Int {
+    core_word_kind_fast(ids.ready, ids.id_shared, ids.id_dyn, ids.id_ordering, names, id)
+}
+
 // `Dyn`, `Ordering` or `Shared` where no name of the program's hides it; ""
 // for anything else.
 core_word: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> String {
-    if tables.expr_tag[row] != .Ident || body.name_local[Int{tables.expr_a[row]}] != U32{0} { return "" }
-    text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]})
-    if (text != "Dyn" && text != "Ordering" && text != "Shared") || name_declared(program, file, names, text) { return "" }
-    text.copy()
+    if tables.expr_tag[row] != .Ident { return "" }
+    id: tables.expr_a[row]
+    if body.name_local[Int{id}] != U32{0} { return "" }
+    wk: core_word_kind_fast(body.name_ids.ready, body.name_ids.id_shared, body.name_ids.id_dyn, body.name_ids.id_ordering, names, id)
+    if wk == 0 || file_decl_peek(body, program, file, id) != U32{0} || file_alias_peek(body, file, id) != U32{0} { return "" }
+    if wk == 1 { "Shared" } else if wk == 2 { "Dyn" } else { "Ordering" }
 }
 
 ORDERINGS: [String]{"Less", "Equal", "Greater"}
@@ -476,14 +744,14 @@ ORDERINGS: [String]{"Less", "Equal", "Greater"}
 // slot of what it holds, b the case's place in ORDERINGS or DYN_CASES.
 // `value` is 0 where nothing is written.
 core_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, member: U32, value: U32, node: U32) -> Int {
-    text: names_mod.name_text(names, names_mod.Name{id: member})
+    member_idx: Int{member}
     body.extended_literal = true
     if ty != TYPE_DYN {
         if ty == TYPE_NONE || value != U32{0} { return refuse(^body, 143) }
-        at: ORDERINGS.index_of(text) ?? return refuse(^body, 143)
+        at: ORDERINGS.index_of(names.texts[member_idx]) ?? return refuse(^body, 143)
         return node_add(^body, NODE_VALUE, ty, U32{0}, U32{at}, node)
     }
-    held: if text == {
+    held: if names.texts[member_idx] == {
         "Null" -> TYPE_NONE
         "Bool" -> TYPE_BOOL
         "Int" -> TYPE_INT
@@ -500,7 +768,7 @@ core_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         else -> { return refuse(^body, 143) }
     }
     if (held == TYPE_NONE) != (value == U32{0}) { return refuse(^body, 143) }
-    case: DYN_CASES.index_of(text) ?? return refuse(^body, 143)
+    case: DYN_CASES.index_of(names.texts[member_idx]) ?? return refuse(^body, 143)
     if case == 0 { return node_add(^body, NODE_VALUE, TYPE_DYN, U32{0}, U32{0}, node) }
     start: reserve_children(^body, 1)
     ^given: expr(^body, ^program, file, names, tables, value, held)
@@ -543,41 +811,78 @@ shared_made: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
 
 expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
     base: Int{tables.expr_a[row]}
-    types: Int{tables.extra[base + 4]}..<Int{tables.extra[base + 4] + tables.extra[base + 5]}
     if tables.extra[base + 3] != U32{0} { return refuse(^body, 598) }
+    member_id: tables.extra[base + 1]
     count: Int{tables.extra[base + 7]}
     first: Int{tables.extra[base + 6]}
     receiver: Int{tables.extra[base] - tables.expr_base}
-    if tables.expr_tag[receiver] == .Ident && body.name_local[Int{tables.expr_a[receiver]}] == U32{0} && file_alias(file, tables.expr_a[receiver]) != U32{0} {
+    rtag: tables.expr_tag[receiver]
+    is_ident: rtag == .Ident
+    recv_name: if is_ident { tables.expr_a[receiver] } else { U32{0} }
+    recv_local: if is_ident { body.name_local[Int{recv_name}] } else { U32{0} }
+    mod_alias: if is_ident && recv_local == U32{0} { file_alias_cached(^body, file, recv_name) } else { U32{0} }
+    if mod_alias != U32{0} {
         // `module.function(…)`
-        decl: decl_member(program, file, tables.expr_a[receiver], tables.extra[base + 1])
+        decl: member_lookup_cached(^body, program, mod_alias, member_id)
         if decl & U32{7} != DECL_FUNC { return if tables.extra[base + 5] != U32{0} { refuse(^body, 598) } else { core_call(^body, ^program, file, names, tables, node) } }
+        fn_row: Int{decl >> 3}
+        if tables.extra[base + 5] == U32{0} {
+            return expr_arguments_plain(^body, ^program, file, names, tables, fn_row, tables.list_call_arg, first, count, node, -1, 0)
+        }
         program.resolving = true
-        given_opt: generic_given(^program, file, names, Int{decl >> 3}, tables.list_type[types])
+        given_opt: generic_given_range(^program, file, names, fn_row, tables.list_type, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]})
         program.resolving = false
         given: given_opt ?? return refuse(^body, 138)
-        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node, given, -1, 0)
+        return expr_arguments(^body, ^program, file, names, tables, fn_row, tables.list_call_arg, first, count, node, given, -1, 0)
     }
     // A `#Root` function of that name may take the same value (E0105).
-    if program.root_names.get(tables.extra[base + 1]) != None { return refuse(^body, 599) }
+    is_root: if body.worker_cache.len() == 1 && Int{member_id} < body.worker_cache[0].member_flags.len() {
+        (body.worker_cache[0].member_flags[Int{member_id}] & FLAG_ROOT_NAME) != U8{0}
+    } else {
+        program.root_names.len() > 0 && program.root_names.get(member_id) != None
+    }
+    if is_root { return refuse(^body, 599) }
     if tables.extra[base + 5] != U32{0} { return refuse(^body, 598) }
-    if tables.expr_tag[receiver] == .Ident && tables.expr_a[receiver] == names_mod.NAME_TASK_FORM_RECEIVER.id { return task_spawn(^body, ^program, file, names, tables, base, node) }
-    owner: decl_at(program, body, file, tables, tables.extra[base])
+    if is_ident && recv_name == names_mod.NAME_TASK_FORM_RECEIVER.id { return task_spawn(^body, ^program, file, names, tables, base, node) }
+    owner: if recv_local != U32{0} {
+        U32{0}
+    } else if is_ident {
+        file_decl_cached(^body, program, file, recv_name)
+    } else if rtag == .Field {
+        decl_at_cached(^body, program, file, tables, tables.extra[base])
+    } else {
+        U32{0}
+    }
     made: owner & U32{7} == DECL_TYPE || owner & U32{7} == DECL_OPAQUE
     if made {
         // `Shape.unit()`
-        if type_function_row(program, file, owner >> 3, tables.extra[base + 1]) == .Val(function) { return expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, first, count, node, [U32:U32]{}, -1, 0) }
+        owner_ty: owner >> 3
+        ^tfn: OWN_METHOD_NONE
+        if body.worker_cache.len() == 1 && Int{member_id} < body.worker_cache[0].member_flags.len() {
+            mflags: body.worker_cache[0].member_flags[Int{member_id}]
+            if (mflags & FLAG_METHOD_LOOSE) == U8{0} && (mflags & FLAG_OWN_METHOD) != U8{0} {
+                raw_m: own_method_lookup_cached(^body, program, owner_ty, member_id)
+                if raw_m != OWN_METHOD_NONE && raw_m != METHOD_OTHER && (raw_m & METHOD_OF_TYPE) != U32{0} {
+                    cand: raw_m & ~METHOD_OF_TYPE
+                    home: program.method_home[Int{cand - program.method_first}]
+                    if home == U32{0} || method_open(program, file, owner_ty, cand) { tfn = cand }
+                }
+            }
+        } else if type_function_row(program, file, owner_ty, member_id) == .Val(found_tfn) {
+            tfn = found_tfn
+        }
+        if tfn != OWN_METHOD_NONE { return expr_arguments_plain(^body, ^program, file, names, tables, Int{tfn}, tables.list_call_arg, first, count, node, -1, 0) }
         // Core type static methods (`Condition.new()`, `Hasher.new()`, `Duration.milliseconds(...)`, etc.).
-        if program.core_home.get(owner >> 3) == .Val(home) {
-            if names_mod.name_find(names, "Self.{names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})}") == .Val(said) {
-                srow: method_row(program.methods, OWNER_NAMED + home, said.id, count)
+        if program.core_home.get(owner_ty) == .Val(home) {
+            if names_mod.name_find(names, "Self.{names.texts[Int{member_id}]}") == .Val(said) {
+                srow: method_row_cached(^body, program.methods, OWNER_NAMED + home, said.id, count)
                 if srow >= 0 { return core_given(^body, ^program, file, names, tables, node, -1, srow) }
             }
         }
     }
     if owner & U32{7} == DECL_TYPE {
         // `Shape.Box(side)` or `Shape.Box(side: x)` (named payloads in any order)
-        variant: variant_row(program, owner >> 3, tables.extra[base + 1])
+        variant: variant_row_cached(^body, program, owner >> 3, member_id)
         if variant < 0 { return refuse(^body, 142) }
         payload: Int{program.payload_start[variant]}
         if count != Int{program.payload_start[variant + 1]} - payload { return refuse(^body, 116) }
@@ -611,39 +916,64 @@ expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
         return node_add(^body, NODE_VALUE, owner >> 3, U32{start}, U32{variant}, node)
     }
     if owner != U32{0} && owner & U32{7} != DECL_CONST { return refuse(^body, 143) }
-    if owner == U32{0} && tables.expr_tag[receiver] == .Ident && body.name_local[Int{tables.expr_a[receiver]}] == U32{0} {
+    if owner == U32{0} && is_ident && recv_local == U32{0} {
         // `Dyn.Int(n)` and `Shared{value}`, which the parser writes `Shared.new(value)`.
-        word: core_word(body, program, file, names, tables, receiver)
-        if word != "" {
+        // `owner == 0` and the alias check above already proved `recv_name` is undeclared.
+        word_kind: core_word_kind_fast(body.name_ids.ready, body.name_ids.id_shared, body.name_ids.id_dyn, body.name_ids.id_ordering, names, recv_name)
+        if word_kind != 0 {
             // `Shared{value}` marks its operand as moved in; `Shared.new(^^x)` carries an explicit take mark.
             is_take: if count == 1 {
                 if tables.list_call_arg[first].mark == .Val(m) { m.access == foundation.PlaceAccess.Take } else { tables.list_call_arg[first].convention == foundation.AccessConvention.Move }
             } else { false }
-            shared_take: word == "Shared" && count == 1 && !tables.list_call_arg[first].spread && tables.list_call_arg[first].label == None && (tables.list_call_arg[first].flags.shared_operand || is_take)
+            shared_take: word_kind == 1 && count == 1 && !tables.list_call_arg[first].spread && tables.list_call_arg[first].label == None && (tables.list_call_arg[first].flags.shared_operand || is_take)
             if count != 1 || !(argument_plain(tables.list_call_arg[first]) || shared_take) { return refuse(^body, 143) }
             value: tables.list_call_arg[first].expr.id
-            if word != "Shared" { return core_case(^body, ^program, file, names, tables, if word == "Dyn" { TYPE_DYN } else { TYPE_NONE }, tables.extra[base + 1], value, node) }
-            if names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) != "new" { return refuse(^body, 143) }
+            if word_kind != 1 { return core_case(^body, ^program, file, names, tables, if word_kind == 2 { TYPE_DYN } else { TYPE_NONE }, member_id, value, node) }
+            is_new: if body.name_ids.ready { member_id == body.name_ids.id_new } else { names.texts[Int{member_id}] == "new" }
+            if !is_new { return refuse(^body, 143) }
             explicit_take: !tables.list_call_arg[first].flags.shared_operand && is_take
             if explicit_take && tables.expr_tag[Int{value - tables.expr_base}] != .Ident { return refuse(^body, 136) }
             return shared_made(^body, ^program, file, names, tables, value, node, want, explicit_take)
         }
         // `Int.parse(text)`
-        static: static_call_row(program.methods, tables.expr_a[receiver], tables.extra[base + 1], count)
-        if static >= 0 { return core_given(^body, ^program, file, names, tables, node, -1, static) }
+        static_raw: method_row_cached(^body, program.methods, OWNER_NAMED + recv_name, member_id, count)
+        if static_raw >= program.methods.static_first && static_raw < program.methods.static_end { return core_given(^body, ^program, file, names, tables, node, -1, static_raw) }
     }
     from: body.node_kind.len()
     place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
     if place < 0 { return -1 }
-    if type_method_row(program, file, body.node_type[place], tables.extra[base + 1]) == .Val(function) {
-        if function == METHOD_OTHER { return refuse(^body, 144) }
-        // A map's item has no place to change; only a whole name is given away.
-        access: program.param_type[Int{program.func_start[Int{function}]}]
-        if access & PARAM_WRITE != U32{0} && body.node_kind[place] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[place]}]}] != KIND_LIST { return refuse(^body, 144) }
-        if access & PARAM_TAKE != U32{0} && body.node_kind[place] != NODE_LOCAL { return refuse(^body, 144) }
-        return expr_arguments(^body, ^program, file, names, tables, Int{function}, tables.list_call_arg, first, count, node, [U32:U32]{}, place, from)
+    place_ty: body.node_type[place]
+    place_kind: if place_ty >= TYPE_USER { program.type_kind[Int{place_ty}] } else { U8{0} }
+    if place_kind == KIND_STRUCT || place_kind == KIND_ENUM || place_kind == KIND_OPAQUE {
+        ^mrow: OWN_METHOD_NONE
+        if body.worker_cache.len() == 1 && Int{member_id} < body.worker_cache[0].member_flags.len() {
+            mflags: body.worker_cache[0].member_flags[Int{member_id}]
+            if (mflags & FLAG_METHOD_LOOSE) != U8{0} {
+                mrow = METHOD_OTHER
+            } else if (mflags & FLAG_OWN_METHOD) != U8{0} {
+                mrow = own_method_lookup_cached(^body, program, place_ty, member_id)
+                if mrow != OWN_METHOD_NONE && mrow != METHOD_OTHER {
+                    if (mrow & METHOD_OF_TYPE) != U32{0} {
+                        mrow = METHOD_OTHER
+                    } else {
+                        home: program.method_home[Int{mrow - program.method_first}]
+                        if home != U32{0} && !method_open(program, file, place_ty, mrow) { mrow = METHOD_OTHER }
+                    }
+                }
+            }
+        } else if type_method_row(program, file, place_ty, member_id) == .Val(found_fn) {
+            mrow = found_fn
+        }
+        if mrow != OWN_METHOD_NONE {
+            if mrow == METHOD_OTHER { return refuse(^body, 144) }
+            // A map's item has no place to change; only a whole name is given away.
+            access: program.param_type[Int{program.func_start[Int{mrow}]}]
+            if access & PARAM_WRITE != U32{0} && body.node_kind[place] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[place]}]}] != KIND_LIST { return refuse(^body, 144) }
+            if access & PARAM_TAKE != U32{0} && body.node_kind[place] != NODE_LOCAL { return refuse(^body, 144) }
+            return expr_arguments_plain(^body, ^program, file, names, tables, Int{mrow}, tables.list_call_arg, first, count, node, place, from)
+        }
     }
-    method_call(^body, ^program, file, names, tables, node, place, tables.extra[base + 1], first, count)
+    method_call(^body, ^program, file, names, tables, node, place, member_id, first, count)
 }
 
 // A call of row `row`: a function of a Core module or of a built-in type
@@ -656,7 +986,7 @@ core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     count: Int{tables.extra[base + 7]}
     if program.methods.row_judge[row] != U8{0} { return refuse(^body, 397) }
     shape: program.methods.row_result[row]
-    result: shape_type(^program, shape, [U32]{})
+    result: shape_type_args(^program, shape, U32{0}, U32{0}, 0)
     if result == TYPE_NONE || !core_owned(program, result, row) { return refuse(^body, 393) }
     arity: Int{program.methods.row_max[row]}
     access: program.methods.row_access[row]
@@ -684,13 +1014,11 @@ core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         if tables.list_call_arg[first + index].spread { return refuse(^body, 392) }
         aaccess: program.methods.arg_access[arg]
         if aaccess == ACCESS_TAKE {
-            into: shape_type(^program, program.methods.arg_shape[arg], [U32]{})
+            into: shape_type_args(^program, program.methods.arg_shape[arg], U32{0}, U32{0}, 0)
             if into == TYPE_NONE { return refuse(^body, 392) }
             // Slot lookup above already checked the label. Keep every
             // ownership mark when checking the argument as a positional one.
-            ^given: tables.list_call_arg[first + index].copy()
-            given.label = None
-            value: kept_argument(^body, ^program, file, names, tables, given, into)
+            value: kept_argument_inner(^body, ^program, file, names, tables, tables.list_call_arg[first + index], into, true)
             if value < 0 { return -1 }
             if text_window(body, program, value) || (body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0}) { return refuse(^body, 392) }
             body.list[start + at + 1] = U32{value}
@@ -700,7 +1028,7 @@ core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         if aaccess == ACCESS_CHANGE {
             is_write: if tables.list_call_arg[first + index].mark == .Val(m) { m.access == foundation.PlaceAccess.Write } else { tables.list_call_arg[first + index].convention == foundation.AccessConvention.Write }
             if !is_write { return refuse(^body, 392) }
-            into: shape_type(^program, program.methods.arg_shape[arg], [U32]{})
+            into: shape_type_args(^program, program.methods.arg_shape[arg], U32{0}, U32{0}, 0)
             if into == TYPE_NONE { return refuse(^body, 392) }
             value: expr(^body, ^program, file, names, tables, argument, into)
             if value < 0 { return -1 }
@@ -716,8 +1044,10 @@ core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
         value: core_argument(^body, ^program, file, names, tables, argument, program.methods.arg_shape[arg])
         if value < 0 { return -1 }
         // Two names that stand at each other's places may be swapped (E0773).
-        name: argument_name(file, names, tables, Int{argument - tables.expr_base})
-        if !named && name != U32{0} && name != program.methods.arg_label[arg] { displaced += 1 }
+        if !named && count > 1 && displaced < 2 {
+            name: argument_name_fast(body.name_ids.ready, body.name_ids.id_copy, body.name_ids.id_move, body.name_ids.id_freeze, names, tables, Int{argument - tables.expr_base})
+            if name != U32{0} && name != program.methods.arg_label[arg] { displaced += 1 }
+        }
         // A part of a text is no text of its own yet (E0120).
         if body.node_kind[value] == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] != U8{0} && program.methods.arg_shape[arg] != TYPE_STRING { return refuse(^body, 392) }
         body.list[start + at + 1] = U32{value}
@@ -735,23 +1065,27 @@ core_given: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
 
 // Whether `ty` is a value of Core's own that is held, handed on and asked
 // through its methods, never looked into: an open file, a command, a child.
-core_handle: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_home.get(ty) != None }
+core_handle: fn(program: Program, ty: U32) -> Bool {
+    if program.type_kind[Int{ty}] != KIND_CORE { return false }
+    row: Int{program.type_row[Int{ty}]}
+    program.core_start[row] == program.core_start[row + 1] && program.core_home.get(ty) != None
+}
 
 // The types of Core's modules that core_records left out: enums of bare words
 // as enums, records that hold a resource or something unknown as handles.
 core_enums: fn(program: ^Program, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
-    loop item in parsed.program.items {
-        if item == .Enum(def) {
+    loop ii in 0..<parsed.program.items.len() {
+        if parsed.program.items[ii] == .Enum(def) {
             if !def.is_pub || def.type_params.len() > 0 || def.is_linear || def.is_must_use || def.groups.len() > 0 || def.fields.len() > 0 || def.type_markers.len() > 0 || def.serde_markers.len() > 0 || def.derives.len() > 0 || def.trait_impls.len() > 0 || def.state != None || def.effect_impl != None || def.c_tag != None || def.cap != None { skip }
             leaf: names_mod.name_text(parsed.names, def.name)
             ^unit: def.variants.len() > 0 && core_modules.core_module_has_type(module_name, leaf) && !core_closes(parsed, leaf)
-            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            loop vi in 0..<def.variants.len() { if def.variants[vi].payload != .Unit { unit = false } }
             if !unit { skip }
             row: U32{program.payload_type.len()}
             program.payload_type.push(U32{0})
             ty: type_made(^program, KIND_ENUM, row)
-            loop variant in def.variants {
-                program.variant_name.push(names_mod.name_intern(^names, names_mod.name_text(parsed.names, variant.name)).id)
+            loop vi in 0..<def.variants.len() {
+                program.variant_name.push(names_mod.name_intern(^names, names_mod.name_text(parsed.names, def.variants[vi].name)).id)
                 program.payload_start.push(U32{program.payload_name.len()})
             }
             program.enum_start.push(U32{program.variant_name.len()})
@@ -768,13 +1102,13 @@ priv core_handle_impl_allowed: fn(text: String) -> Bool {
 }
 
 core_handles: fn(program: ^Program, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
-    loop item in parsed.program.items {
-        if item == .Struct(def) {
+    loop ii in 0..<parsed.program.items.len() {
+        if parsed.program.items[ii] == .Struct(def) {
             leaf: names_mod.name_text(parsed.names, def.name)
             ^whole: def.is_pub && def.type_params.len() == 0 && def.serde_markers.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0 && core_modules.core_module_has_type(module_name, leaf)
-            loop marker in def.type_markers { if !marker.negated && !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, marker.name)) { whole = false } }
-            loop derive in def.derives { if !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, derive.name)) { whole = false } }
-            loop block in def.trait_impls { if !core_handle_impl_allowed(names_mod.name_text(parsed.names, block.trait_name)) { whole = false } }
+            loop mi in 0..<def.type_markers.len() { if !def.type_markers[mi].negated && !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, def.type_markers[mi].name)) { whole = false } }
+            loop di in 0..<def.derives.len() { if !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(parsed.names, def.derives[di].name)) { whole = false } }
+            loop bi in 0..<def.trait_impls.len() { if !core_handle_impl_allowed(names_mod.name_text(parsed.names, def.trait_impls[bi].trait_name)) { whole = false } }
             head: owner_named(^names, core_head_text(module_name, leaf)) - OWNER_NAMED
             if !whole || program.core_types.get(head) != None { skip }
             ty: type_core(^program, head, [U32]{})
@@ -784,11 +1118,12 @@ core_handles: fn(program: ^Program, names: ^names_mod.NameTable, module_name: St
     if module_name == "core.time" { core_record_rows(^program, ^names, module_name, "Duration") }
     if module_name != "core.process" { return }
     // The compiler's own: Core writes only their methods.
-    loop leaf in ([String]{"ProcessSpec", "ProcessChild"}) {
-        head: names_mod.name_intern(^names, leaf).id
+    process_leaves: [String]{"ProcessSpec", "ProcessChild"}
+    loop li in 0..<process_leaves.len() {
+        head: names_mod.name_intern(^names, process_leaves[li]).id
         ty: type_core(^program, head, [U32]{})
-        core_listed(^program, ^names, module_name, leaf, ty, DECL_OPAQUE)
-        core_listed(^program, ^names, PRELUDE, leaf, ty, DECL_OPAQUE)
+        core_listed(^program, ^names, module_name, process_leaves[li], ty, DECL_OPAQUE)
+        core_listed(^program, ^names, PRELUDE, process_leaves[li], ty, DECL_OPAQUE)
     }
     core_record_rows(^program, ^names, module_name, "ProcessReceipt")
 }
@@ -799,13 +1134,13 @@ core_record_rows: fn(program: ^Program, names: ^names_mod.NameTable, module_name
     program.record_type.push(record)
     program.record_core.push(true)
     own: Written{module_name: "", params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
-    loop row in foundation.CORE_RECORD_FIELD_ROWS {
-        if row.owner != leaf { skip }
-        shape: shape_written(^program.methods, ^names, own, row.ty)
+    loop ri in 0..<foundation.CORE_RECORD_FIELD_ROWS.len() {
+        if foundation.CORE_RECORD_FIELD_ROWS[ri].owner != leaf { skip }
+        shape: shape_written(^program.methods, ^names, own, foundation.CORE_RECORD_FIELD_ROWS[ri].ty)
         ty: if shape == U32{0} { TYPE_NONE } else { shape_type(^program, shape, [U32]{}) }
         known: ty != TYPE_NONE && core_held(program, ty)
         // One of a type nobody here knows has no name either.
-        program.record_name.push(if known { names_mod.name_intern(^names, row.field).id } else { U32{0} })
+        program.record_name.push(if known { names_mod.name_intern(^names, foundation.CORE_RECORD_FIELD_ROWS[ri].field).id } else { U32{0} })
         program.record_part.push(if known { ty } else { TYPE_INT })
     }
     // Its number alone would make a Duration copied at every use; it is moved.

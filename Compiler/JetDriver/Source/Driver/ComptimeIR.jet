@@ -15,10 +15,15 @@ use {
     build_core: jet_ir.build_core
     build_mod: jet_ir.build_mod
     build_routes: jet_ir.build_routes
+    build_traits: jet_ir.build_traits
     build_types: jet_ir.build_types
+    builtin_carriers: jet_foundation.builtin_carriers
     core_records: jet_ir.core_records
+    declarations_mod: jet_foundation.declarations_mod
     names: jet_foundation.names
     native: jet_eval.native
+    owned_traits: jet_foundation.owned_traits
+    runtime_handles: jet_foundation.runtime_handles
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
     type_i_ds: jet_foundation.type_i_ds
@@ -27,57 +32,76 @@ use {
     values_mod: jet_eval.values
 }
 
+priv ComptimeImplRef: struct {
+    mod_row: Int,
+    impl_row: Int,
+}
+
 priv DeclarationPart: struct {
     types: [foundation.TTypeDef]{[foundation.TTypeDef]{}},
-    impls: [foundation.TImplDef]{[foundation.TImplDef]{}},
     constants: [foundation.TConstantDef]{[foundation.TConstantDef]{}},
+    impl_refs: [ComptimeImplRef]{[ComptimeImplRef]{}},
 }
 
 priv declaration_part: fn(modules: [shared3.GraphModuleResult], start: Int, end: Int) -> DeclarationPart {
     ^part: DeclarationPart{}
     ^types: 0
     ^constants: 0
+    ^impls: 0
     loop row in start..<end {
         types += modules[row].declarations.type_defs.len()
         constants += modules[row].declarations.constants.len()
+        impls += modules[row].declarations.impls.len()
     }
     part.types.try_reserve(types) !! ()
     part.constants.try_reserve(constants) !! ()
+    part.impl_refs.try_reserve(impls) !! ()
     loop row in start..<end {
-        loop definition in modules[row].declarations.type_defs { part.types.push(definition.copy()) }
-        // Only trait impls contribute declaration rows in ir_program_declared.
-        // Inherent methods arrive as functions in the selected closure.
-        loop definition in modules[row].declarations.impls {
-            if definition.trait_ref != None || definition.trait_name != None {
-                part.impls.push(definition.copy())
+        t_len: modules[row].declarations.type_defs.len()
+        loop ti in 0..<t_len { part.types.push(modules[row].declarations.type_defs[ti].copy()) }
+        // Only trait impls contribute declaration rows in comptime_declared.
+        // Record lightweight (module, impl) coordinates instead of deep-copying
+        // every TImplDef and dropping them on the main thread.
+        i_len: modules[row].declarations.impls.len()
+        loop ii in 0..<i_len {
+            if modules[row].declarations.impls[ii].trait_ref != None || modules[row].declarations.impls[ii].trait_name != None {
+                part.impl_refs.push(ComptimeImplRef{mod_row: row, impl_row: ii})
             }
         }
-        loop definition in modules[row].declarations.constants { part.constants.push(definition.copy()) }
+        c_len: modules[row].declarations.constants.len()
+        loop ci in 0..<c_len { part.constants.push(modules[row].declarations.constants[ci].copy()) }
     }
     part
 }
 
-// Spawn the suffix chunks first so joins append in exact registration order.
-priv declaration_bounds: fn(modules: [shared3.GraphModuleResult], bounds: [Int], at: Int, last: Int, out: ^DeclarationPart) Err! {
-    if at > last { return }
+// Spawn the suffix chunks first so parts arrive in exact registration order
+// without repeated extend reallocations on the main thread.
+priv declaration_bounds: fn(modules: [shared3.GraphModuleResult], bounds: [Int], at: Int, last: Int) -> [DeclarationPart] {
+    if at > last { return [DeclarationPart]{} }
     if at == last {
-        out = declaration_part(modules, bounds[at], bounds[at + 1])
-        return
+        return [DeclarationPart]{declaration_part(modules, bounds[at], bounds[at + 1])}
     }
+    mid: at + (last - at) /% 2
+    ^out: [DeclarationPart]{}
     jet_driver_declaration_group: #Task(.Group) {
-        tail: #Task declaration_part(modules, bounds[last], bounds[last + 1])
-        declaration_bounds(modules, bounds, at, last - 1, ^out)!
-        part: threads_mod.compiler_threads_joined(^^tail)
-        out.types.extend(^^part.types)
-        out.impls.extend(^^part.impls)
-        out.constants.extend(^^part.constants)
+        head: #Task declaration_bounds(modules, bounds, at, mid)
+        tail: declaration_bounds(modules, bounds, mid + 1, last)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
     }
+    out
 }
 
 priv comptime_source_at: fn(index: shared4.ComptimeFiles, path: String) -> Int? {
-    physical: shared4.physical_path2(index.root, path)
-    ^first: index.paths.get(physical) ?? -1
-    if index.paths.get(path) == .Val(at) && (first < 0 || at < first) { first = at }
+    ^first: index.paths.get(path) ?? -1
+    if first < 0 || !path.starts_with("/") || path.contains("/.") {
+        physical: shared4.physical_path2(index.root, path)
+        if physical != path {
+            if index.paths.get(physical) == .Val(at) && (first < 0 || at < first) { first = at }
+        }
+    }
     if index.relative.get(path) == .Val(at) && (first < 0 || at < first) { first = at }
     if first < 0 { None } else { Val(first) }
 }
@@ -92,14 +116,13 @@ priv comptime_sources: fn(program: [shared3_mod.Program], functions: [foundation
         if fi < retry_rows && !(functions[fi].kind == .TopLevel) {
             saved_kinds.push({row: fi, kind: functions[fi].kind.copy()})
         }
-        path: functions[fi].source_file
-        if path == "" || (last_idx >= 0 && path == functions[last_idx].source_file) || seen_paths.has_key(path) { skip }
+        if functions[fi].source_file == "" || (last_idx >= 0 && functions[fi].source_file == functions[last_idx].source_file) || seen_paths.has_key(functions[fi].source_file) { skip }
         last_idx = fi
-        if program.len() > 0 && shared3_mod.source_row2(program[0], path) != None { skip }
-        seen_paths[path.copy()] = true
+        seen_paths[functions[fi].source_file.copy()] = true
+        if program.len() > 0 && shared3_mod.source_row2(program[0], functions[fi].source_file) != None { skip }
         if !index.ready { index = shared4.comptime_files(snapshot) }
-        at: comptime_source_at(index, path) ?? skip
-        build_mod.source_texts_add(^sources, path, snapshot.roots[at >> 32].files[at & 0xffffffff].source.copy())
+        at: comptime_source_at(index, functions[fi].source_file) ?? skip
+        build_mod.source_texts_add(^sources, functions[fi].source_file, snapshot.roots[at >> 32].files[at & 0xffffffff].source.copy())
     }
     sources
 }
@@ -115,8 +138,8 @@ priv comptime_source_index_workers: fn(sources: shared3_mod.SourceTexts, threads
 priv comptime_landed_rows_range: fn(values: [shared3.ComptimeItemValue], start: Int, end: Int, table: names.ModuleTable) -> [foundation.TConstantDef] {
     ^landed: [foundation.TConstantDef]{}
     if start >= end { return landed }
-    landed.try_reserve(end - start) !! ()
     loop index in start..<end {
+        if shared3.comptime_body_publishes(values[index].kind) { skip }
         landed.push(comptime_value_row(values[index], values[index].key, table))
         if values[index].destination_key != values[index].key {
             landed.push(comptime_value_row(values[index], values[index].destination_key, table))
@@ -126,6 +149,7 @@ priv comptime_landed_rows_range: fn(values: [shared3.ComptimeItemValue], start: 
 }
 
 priv comptime_landed_weight: fn(value: shared3.ComptimeItemValue) -> Int {
+    if shared3.comptime_body_publishes(value.kind) { return 0 }
     size: if value.value == .List(items) { items.len() + 1 } else { 1 }
     if value.destination_key == value.key { size } else { size * 2 }
 }
@@ -142,6 +166,7 @@ priv comptime_landed_rows_parts: fn(values: [shared3.ComptimeItemValue], start: 
         work = 0
         loop i in start..<end { work += comptime_landed_weight(values[i]) }
     }
+    if work == 0 { return }
     target: (work + ways - 1) /% ways
     ^taken: 0
     ^chunk_end: start
@@ -159,14 +184,23 @@ priv comptime_landed_rows_parts: fn(values: [shared3.ComptimeItemValue], start: 
 }
 
 priv comptime_landed_rows: fn(values: [shared3.ComptimeItemValue], start: Int, table: names.ModuleTable, threads: threads_mod.CompilerThreads) -> [foundation.TConstantDef] {
-    count: values.len() - start
-    if count <= 0 { return [foundation.TConstantDef]{} }
-    ways: threads_mod.compiler_threads_admit(threads, count, count, 1, 0, 0)
+    if start >= values.len() { return [foundation.TConstantDef]{} }
+    ^count: 0
+    ^total_weight: 0
+    loop i in start..<values.len() {
+        w: comptime_landed_weight(values[i])
+        if w > 0 {
+            count += 1
+            total_weight += w
+        }
+    }
+    if count == 0 { return [foundation.TConstantDef]{} }
+    ways: threads_mod.compiler_threads_admit(threads, count, total_weight, 64, 0, 0)
     if ways <= 1 {
         return comptime_landed_rows_range(values, start, values.len(), table)
     }
     ^parts: [[foundation.TConstantDef]]{}
-    comptime_landed_rows_parts(values, start, values.len(), ways, table, ^parts)
+    comptime_landed_rows_parts(values, start, values.len(), ways, table, ^parts, total_weight)
     // Parts arrive in reverse order. Keep the first chunk's storage and
     // reserve once for the rest, including destination aliases.
     ^landed: parts.pop() ?? [foundation.TConstantDef]{}
@@ -180,8 +214,86 @@ priv comptime_landed_rows: fn(values: [shared3.ComptimeItemValue], start: Int, t
     landed
 }
 
-priv comptime_maybe_copy_symbols: fn(symbols: types_mod.SymbolTable, needed: Bool) -> [types_mod.SymbolTable] {
-    if needed { [types_mod.SymbolTable]{symbols.copy()} } else { [types_mod.SymbolTable]{} }
+priv ComptimeSymbolSync: struct {
+    full: [types_mod.SymbolTable]{[types_mod.SymbolTable]{}},
+    open_range: [types_mod.SymbolKeys]{[types_mod.SymbolKeys]{}},
+    open_index: Int{-1},
+}
+
+priv comptime_copy_symbol_range: fn(ranges: [types_mod.SymbolKeys], start: Int, end: Int) -> [types_mod.SymbolKeys] {
+    ^out: [types_mod.SymbolKeys]{}
+    out.try_reserve(end - start) !! ()
+    loop ri in start..<end {
+        out.push(ranges[ri].copy())
+    }
+    out
+}
+
+priv comptime_copy_symbol_parts: fn(ranges: [types_mod.SymbolKeys], bounds: [Int], at: Int, last: Int) -> [[types_mod.SymbolKeys]] {
+    if at > last { return [[types_mod.SymbolKeys]]{} }
+    if at == last {
+        return [[types_mod.SymbolKeys]]{comptime_copy_symbol_range(ranges, bounds[at], bounds[at + 1])}
+    }
+    mid: at + (last - at) /% 2
+    ^out: [[types_mod.SymbolKeys]]{}
+    ct_sym_copy_group: #Task(.Group) {
+        head: #Task comptime_copy_symbol_parts(ranges, bounds, at, mid)
+        tail: comptime_copy_symbol_parts(ranges, bounds, mid + 1, last)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv comptime_copy_int_list: fn(xs: [Int]) -> [Int] {
+    xs.copy()
+}
+
+priv comptime_copy_symbols_parallel: fn(symbols: types_mod.SymbolTable, threads: threads_mod.CompilerThreads) -> types_mod.SymbolTable {
+    rcount: symbols.ranges.len()
+    if rcount < 2 || threads_mod.compiler_threads_limit(threads) < 2 {
+        return symbols.copy()
+    }
+    ^weights: [Int]{}
+    weights.try_reserve(rcount) !! ()
+    ^total: 0
+    loop ri in 0..<rcount {
+        w: 1 + symbols.ranges[ri].keys.texts.len()
+        weights.push(w)
+        total += w
+    }
+    ways: threads_mod.compiler_threads_admit(threads, rcount, total, 256, 0, 0)
+    if ways <= 1 { return symbols.copy() }
+    bounds: threads_mod.compiler_threads_partition(weights, ways)
+    ^parts: [[types_mod.SymbolKeys]]{}
+    ^slots_copy: [Int]{}
+    ct_sym_root_group: #Task(.Group) {
+        slots_task: #Task comptime_copy_int_list(symbols.slots)
+        parts = comptime_copy_symbol_parts(symbols.ranges, bounds, 0, bounds.len() - 2)
+        slots_copy = threads_mod.compiler_threads_joined(^^slots_task)
+    }
+    ^ranges_copy: [types_mod.SymbolKeys]{}
+    ranges_copy.try_reserve(rcount) !! ()
+    loop pi in 0..<parts.len() {
+        foundation.compiler_transfer_rows<types_mod.SymbolKeys>(^ranges_copy, ^parts[pi])
+    }
+    types_mod.SymbolTable{ranges: ^^ranges_copy, slots: ^^slots_copy, mask: symbols.mask}
+}
+
+priv comptime_maybe_sync_symbols: fn(symbols: types_mod.SymbolTable, mode: Int, threads: threads_mod.CompilerThreads) -> ComptimeSymbolSync {
+    if mode == 1 && symbols.ranges.len() > 0 {
+        open: symbols.ranges.len() - 1
+        return ComptimeSymbolSync{
+            open_range: [types_mod.SymbolKeys]{symbols.ranges[open].copy()},
+            open_index: open,
+        }
+    }
+    if mode == 2 {
+        return ComptimeSymbolSync{full: [types_mod.SymbolTable]{comptime_copy_symbols_parallel(symbols, threads)}}
+    }
+    ComptimeSymbolSync{}
 }
 
 priv comptime_maybe_files: fn(snapshot: shared4.AuthorizedSourceSnapshot, needed: Bool) -> [shared4.ComptimeFiles] {
@@ -199,8 +311,8 @@ priv comptime_rule_parameter: fn(item: ^foundation.FnBody, source: shared3.Compt
     // The generated template has exactly one literal of this column type.
     // Never substitute another literal if the template changes.
     ^init: -1
-    loop (row, node) in item.tree.nodes {
-        if node.kind == .Wide(slot) && item.tree.wide_nodes[slot] == .CtLit(_) && body.type_id(item.tree, node.id) == column_ty {
+    loop row in 0..<item.tree.nodes.len() {
+        if item.tree.nodes[row].kind == .Wide(slot) && item.tree.wide_nodes[slot] == .CtLit(_) && body.type_id(item.tree, item.tree.nodes[row].id) == column_ty {
             if init >= 0 { panic("ambiguous rule expression column") }
             init = row
         }
@@ -217,6 +329,70 @@ priv ItemPart: struct {
     computed: [foundation.TConstantDef]{[foundation.TConstantDef]{}},
 }
 
+priv item_part_one: fn(
+    entry: shared4.ComptimeEntry,
+    interner: foundation.Interner,
+    table: names.ModuleTable,
+    symbols: types_mod.SymbolTable,
+    depended_keys: [String:Bool],
+    bare: Bool,
+    functions: ^[foundation.FnBody],
+    keys: ^[String],
+    computed: ^[foundation.TConstantDef],
+) {
+    module_name: names.module_text(table, entry.request.module_identity)
+    ^item: core_records.comptime_item_function(interner, entry.request, module_name)
+    // The request's expression carries its own function-local ids
+    // (sema_publish_expression): the item's body returns it.
+    item.tree = entry.request.expression.tree.copy()
+    comptime_rule_parameter(^item, entry.source)
+    body.push_stmt(^item.tree, foundation.StmtKind.Return{value: Val(entry.request.expression.root), span: entry.request.span})
+    item.body = [Int]{item.tree.stmt_base + item.tree.stmts.len() - 1}
+    if entry.computed {
+        typed: shared4.comptime_item_value(interner, entry.source, foundation.TComptimeValue.Unit, entry.request.expression)
+        ^row: comptime_value_row(typed, typed.key, table)
+        // Route a same-batch computed constant's own item evaluation through
+        // its `shared-site:computed:*` cell (`ConstRef(const_sym)`) ONLY when
+        // another entry in the same batch actually depends on it; leaf
+        // constants run their item function directly without creating a
+        // duplicate `$init` function or an unused computed cell.
+        depended_in_batch: depended_keys.has_key(typed.key) || (typed.destination_key != typed.key && depended_keys.has_key(typed.destination_key))
+        if depended_in_batch && !bare && entry.source.kind == shared3.ComptimeItemKind.Constant && !typed.shared_holder && item.failure_carrier == .Infallible && item.ret == typed.ty && shared4.comptime_rule_argument(entry.source) < 0 && types_mod.symbol_find(symbols, row.symbol_key) == .Val(const_sym) {
+            init_key: "{item.key}$init"
+            // Only the initializer needs the expression tree.
+            init_tree: replace(^item.tree, body.tree_new())
+            ^init_fn: item.copy()
+            init_fn.tree = ^^init_tree
+            init_fn.key = init_key.copy()
+            init_fn.name = "{item.name}$init"
+            functions.push(^^init_fn)
+            row.item_function = init_key.copy()
+            computed.push(^^row)
+            if typed.destination_key != typed.key {
+                ^destination: comptime_value_row(typed, typed.destination_key, table)
+                destination.item_function = init_key.copy()
+                computed.push(destination)
+            }
+            ^reader_tree: body.tree_new()
+            body.push_node(^reader_tree, body.Node{id: 0, kind: foundation.NodeKind.ConstRef{symbol: const_sym}, span: entry.request.span})
+            reader_tree.expr_types.push(foundation.TExprType{id: 0, ty: typed.ty})
+            body.push_stmt(^reader_tree, foundation.StmtKind.Return{value: Val(0), span: entry.request.span})
+            item.tree = ^^reader_tree
+            item.body = [Int]{0}
+        } else {
+            row.item_function = item.key.copy()
+            computed.push(^^row)
+            if typed.destination_key != typed.key {
+                ^destination: comptime_value_row(typed, typed.destination_key, table)
+                destination.item_function = item.key.copy()
+                computed.push(destination)
+            }
+        }
+    }
+    keys.push(item.key.copy())
+    functions.push(item)
+}
+
 priv item_part: fn(entries: [shared4.ComptimeEntry], interner: foundation.Interner, table: names.ModuleTable, symbols: types_mod.SymbolTable, depended_keys: [String:Bool], bare: Bool, start: Int, end: Int) -> ItemPart {
     ^functions: [foundation.FnBody]{}
     ^keys: [String]{}
@@ -225,58 +401,7 @@ priv item_part: fn(entries: [shared4.ComptimeEntry], interner: foundation.Intern
     functions.try_reserve(span_len) !! ()
     keys.try_reserve(span_len) !! ()
     loop at in start..<end {
-        entry: entries[at]
-        module_name: names.module_text(table, entry.request.module_identity)
-        ^item: core_records.comptime_item_function(interner, entry.request, module_name)
-        // The request's expression carries its own function-local ids
-        // (sema_publish_expression): the item's body returns it.
-        item.tree = entry.request.expression.tree.copy()
-        comptime_rule_parameter(^item, entry.source)
-        body.push_stmt(^item.tree, foundation.StmtKind.Return{value: Val(entry.request.expression.root), span: entry.request.span})
-        item.body = [Int]{item.tree.stmt_base + item.tree.stmts.len() - 1}
-        if entry.computed {
-            typed: shared4.comptime_item_value(interner, entry.source, foundation.TComptimeValue.Unit, entry.request.expression)
-            ^row: comptime_value_row(typed, typed.key, table)
-            // Route a same-batch computed constant's own item evaluation through
-            // its `shared-site:computed:*` cell (`ConstRef(const_sym)`) ONLY when
-            // another entry in the same batch actually depends on it; leaf
-            // constants run their item function directly without creating a
-            // duplicate `$init` function or an unused computed cell.
-            depended_in_batch: depended_keys.has_key(typed.key) || (typed.destination_key != typed.key && depended_keys.has_key(typed.destination_key))
-            if depended_in_batch && !bare && entry.source.kind == shared3.ComptimeItemKind.Constant && !typed.shared_holder && item.failure_carrier == .Infallible && item.ret == typed.ty && shared4.comptime_rule_argument(entry.source) < 0 && types_mod.symbol_find(symbols, row.symbol_key) == .Val(const_sym) {
-                init_key: "{item.key}$init"
-                // Only the initializer needs the expression tree.
-                init_tree: replace(^item.tree, body.tree_new())
-                ^init_fn: item.copy()
-                init_fn.tree = ^^init_tree
-                init_fn.key = init_key.copy()
-                init_fn.name = "{item.name}$init"
-                functions.push(^^init_fn)
-                row.item_function = init_key.copy()
-                computed.push(^^row)
-                if typed.destination_key != typed.key {
-                    ^destination: comptime_value_row(typed, typed.destination_key, table)
-                    destination.item_function = init_key.copy()
-                    computed.push(destination)
-                }
-                ^reader_tree: body.tree_new()
-                body.push_node(^reader_tree, body.Node{id: 0, kind: foundation.NodeKind.ConstRef{symbol: const_sym}, span: entry.request.span})
-                reader_tree.expr_types.push(foundation.TExprType{id: 0, ty: typed.ty})
-                body.push_stmt(^reader_tree, foundation.StmtKind.Return{value: Val(0), span: entry.request.span})
-                item.tree = ^^reader_tree
-                item.body = [Int]{0}
-            } else {
-                row.item_function = item.key.copy()
-                computed.push(^^row)
-                if typed.destination_key != typed.key {
-                    ^destination: comptime_value_row(typed, typed.destination_key, table)
-                    destination.item_function = item.key.copy()
-                    computed.push(destination)
-                }
-            }
-        }
-        keys.push(item.key.copy())
-        functions.push(item)
+        item_part_one(entries[at], interner, table, symbols, depended_keys, bare, ^functions, ^keys, ^computed)
     }
     ItemPart{functions: functions, keys: keys, computed: computed}
 }
@@ -333,10 +458,10 @@ priv comptime_build_roots: fn(program: ^^shared3_mod.Program, item_keys: [String
     kept: build_mod.roots_in(^^program, item_keys, threads)
     built: ^^kept.result
     ^lines: [String]{}
-    loop failure in built.failures { lines.push("{failure.name} [{failure.key}]: {failure.message}") }
+    loop fi in 0..<built.failures.len() { lines.push("{built.failures[fi].name} [{built.failures[fi].key}]: {built.failures[fi].message}") }
     ^items: [Int]{}
     items.try_reserve(item_keys.len()) !! ()
-    loop key in item_keys { items.push(shared3_mod.keyed_function(built.program, key) ?? -1) }
+    loop ki in 0..<item_keys.len() { items.push(shared3_mod.keyed_function(built.program, item_keys[ki]) ?? -1) }
     ^code: ^^built.program
     ^layouts: ^^kept.program
     if code.interner.len() == 0 {
@@ -374,26 +499,26 @@ priv cf_core_package_unsafe: fn(pkg: String, mod_name: String) -> Bool {
 priv cf_core_def_divergent: fn(p: shared3_mod.Program, row: Int, seen: ^[String]) -> Bool {
     if p.types[row].kind == {
         .Struct(fields, _) -> {
-            loop field in fields {
-                if field.computed { skip }
-                if cf_core_type_divergent(p, field.ty, ^seen) { return true }
+            loop fi in 0..<fields.len() {
+                if fields[fi].computed { skip }
+                if cf_core_type_divergent(p, fields[fi].ty, ^seen) { return true }
             }
         }
         .Enum(variants, _) -> {
-            loop field in p.types[row].enum_fields {
-                if field.computed { skip }
-                if cf_core_type_divergent(p, field.ty, ^seen) { return true }
+            loop fi in 0..<p.types[row].enum_fields.len() {
+                if p.types[row].enum_fields[fi].computed { skip }
+                if cf_core_type_divergent(p, p.types[row].enum_fields[fi].ty, ^seen) { return true }
             }
-            loop variant in variants {
-                if variant.payload == {
+            loop vi in 0..<variants.len() {
+                if variants[vi].payload == {
                     .Unit -> {}
                     .Single(inner) -> {
                         if cf_core_type_divergent(p, inner, ^seen) { return true }
                     }
                     .Named(fields) -> {
-                        loop field in fields {
-                            if field.computed { skip }
-                            if cf_core_type_divergent(p, field.ty, ^seen) { return true }
+                        loop fi in 0..<fields.len() {
+                            if fields[fi].computed { skip }
+                            if cf_core_type_divergent(p, fields[fi].ty, ^seen) { return true }
                         }
                     }
                 }
@@ -418,19 +543,17 @@ priv cf_core_type_divergent: fn(p: shared3_mod.Program, ty: foundation.TypeID, s
             }
             if build_types.host_value_type(p, name) != None { return true }
             row: shared3_mod.type_def(p, name) ?? return false
-            key: p.types[row].key
-            if seen.contains(key) { return false }
-            seen.push(key.copy())
+            if seen.contains(p.types[row].key) { return false }
+            seen.push(p.types[row].key.copy())
             return cf_core_def_divergent(p, row, ^seen)
         }
         .Apply(name, args) -> {
-            loop arg in args {
-                if cf_core_type_divergent(p, arg, ^seen) { return true }
+            loop ai in 0..<args.len() {
+                if cf_core_type_divergent(p, args[ai], ^seen) { return true }
             }
             row: shared3_mod.type_def(p, name) ?? return false
-            key: p.types[row].key
-            if seen.contains(key) { return false }
-            seen.push(key.copy())
+            if seen.contains(p.types[row].key) { return false }
+            seen.push(p.types[row].key.copy())
             return cf_core_def_divergent(p, row, ^seen)
         }
         .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> {
@@ -443,18 +566,18 @@ priv cf_core_type_divergent: fn(p: shared3_mod.Program, ty: foundation.TypeID, s
             return cf_core_type_divergent(p, k, ^seen) || cf_core_type_divergent(p, v, ^seen)
         }
         .Tuple(fields) -> {
-            loop field in fields {
-                if cf_core_type_divergent(p, field.ty, ^seen) { return true }
+            loop fi in 0..<fields.len() {
+                if cf_core_type_divergent(p, fields[fi].ty, ^seen) { return true }
             }
         }
         .Union(members) -> {
-            loop member in members {
-                if cf_core_type_divergent(p, member, ^seen) { return true }
+            loop mi in 0..<members.len() {
+                if cf_core_type_divergent(p, members[mi], ^seen) { return true }
             }
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                if cf_core_type_divergent(p, param, ^seen) { return true }
+            loop pi in 0..<params.len() {
+                if cf_core_type_divergent(p, params[pi], ^seen) { return true }
             }
             return cf_core_type_divergent(p, ret, ^seen)
         }
@@ -516,7 +639,7 @@ priv cf_export_safe_args_in: fn(p: shared3_mod.Program, idx: shared3_mod.CoreExp
     if base_key == "" { return false }
     if cf_export_safe_in(idx, base_key) { return true }
     if type_args.len() == 0 { return false }
-    spelled: [loop arg in type_args { types_mod.type_instance_identity(foundation.type_syntax(p.interner, arg)) }]
+    spelled: [loop ai in 0..<type_args.len() { types_mod.type_instance_identity(foundation.type_syntax(p.interner, type_args[ai])) }]
     cf_export_safe_in(idx, "{base_key}<{spelled.join(", ")}>")
 }
 
@@ -530,122 +653,111 @@ priv CoreFilterChunk: struct {
     edge_callers: [Int],
 }
 
-priv cf_scan_range_with_idx: fn(p: shared3_mod.Program, idx: shared3_mod.CoreExportsIndex, has_idx: Bool, first: Int, last: Int) -> CoreFilterChunk {
-    n: p.functions.len()
-    ^unsafe_rows: [Int]{}
-    ^edge_callees: [Int]{}
-    ^edge_callers: [Int]{}
-    ^ty_cache: [U32:Bool]{}
-    loop row in first..<last {
-        if cf_callee_is_resident(p, row) { skip }
-        f: p.functions[row]
-        if cf_core_package_unsafe(build_core.core_package(f.module_name), f.module_name) {
-            unsafe_rows.push(row)
-            skip
-        }
-        ^divergent: false
-        if cf_core_type_check(p, f.ret, ^ty_cache) { divergent = true }
-        if !divergent {
-            loop param in f.params {
-                if cf_core_type_check(p, param.ty, ^ty_cache) {
-                    divergent = true
-                    break
-                }
+priv cf_scan_fn: fn(
+    p: shared3_mod.Program,
+    idx: shared3_mod.CoreExportsIndex,
+    has_idx: Bool,
+    n: Int,
+    row: Int,
+    f: foundation.FnBody,
+    ty_cache: ^[U32:Bool],
+    unsafe_rows: ^[Int],
+    edge_callees: ^[Int],
+    edge_callers: ^[Int],
+) {
+    if cf_core_package_unsafe(build_core.core_package(f.module_name), f.module_name) {
+        unsafe_rows.push(row)
+        return
+    }
+    ^divergent: false
+    if cf_core_type_check(p, f.ret, ^ty_cache) { divergent = true }
+    if !divergent {
+        loop pi in 0..<f.params.len() {
+            if cf_core_type_check(p, f.params[pi].ty, ^ty_cache) {
+                divergent = true
+                break
             }
         }
-        if !divergent {
-            loop entry in f.tree.expr_types {
-                if cf_core_type_check(p, entry.ty, ^ty_cache) {
-                    divergent = true
-                    break
-                }
+    }
+    if !divergent {
+        loop ei in 0..<f.tree.expr_types.len() {
+            if cf_core_type_check(p, f.tree.expr_types[ei].ty, ^ty_cache) {
+                divergent = true
+                break
             }
         }
-        if !divergent {
-            loop stmt in f.tree.stmts {
-                if stmt == .Impure(_, _) {
-                    divergent = true
-                    break
-                }
+    }
+    if !divergent {
+        loop si in 0..<f.tree.stmts.len() {
+            if f.tree.stmts[si] == .Impure(_, _) {
+                divergent = true
+                break
             }
         }
-        row_edges_start: edge_callees.len()
-        if !divergent {
-            loop node in f.tree.nodes {
-                if node.kind == .CopyPhase(_, _, _, _) {
+    }
+    row_edges_start: edge_callees.len()
+    if !divergent {
+        loop ni in 0..<f.tree.nodes.len() {
+            if f.tree.nodes[ni].kind == .CopyPhase(_, _, _, _) {
+                divergent = true
+                break
+            } else if f.tree.nodes[ni].kind == .ConstRef(symbol) {
+                if shared3_mod.function_symbol_row(p, f.tree, symbol) == .Val(callee) && callee >= 0 && callee < n {
+                    if !cf_callee_is_resident(p, callee) {
+                        edge_callees.push(callee)
+                        edge_callers.push(row)
+                    }
+                }
+            } else if f.tree.nodes[ni].kind == .Wide(slot) {
+                if f.tree.wide_nodes[slot] == .PoolSlot(_, _, _, _, _, _) {
                     divergent = true
                     break
-                } else if node.kind == .ConstRef(symbol) {
-                    if shared3_mod.function_symbol_row(p, f.tree, symbol) == .Val(callee) && callee >= 0 && callee < n {
+                } else if f.tree.wide_nodes[slot] == .HostCall(call) {
+                    if call == .DebugTrace(_) || call == .ComptimeInput(_, _, _) {
+                        divergent = true
+                        break
+                    }
+                } else if f.tree.wide_nodes[slot] == .Call(id, type_args, _) {
+                    fi: shared3_mod.decl_foreign(p, id)
+                    if fi >= 0 && fi < p.foreign_rows.len() {
+                        if p.foreign_rows[fi].language != "jet.runtime" || build_routes.comptime_ambient_refusal(p.foreign_rows[fi].symbol) != None || (p.invocation && build_routes.invocation_ambient_refusal(p.foreign_rows[fi].symbol) != None) {
+                            divergent = true
+                            break
+                        }
+                    } else {
+                        callee: shared3_mod.decl_row(p, id)
+                        if callee >= 0 && callee < n {
+                            if !cf_callee_is_resident(p, callee) {
+                                edge_callees.push(callee)
+                                edge_callers.push(row)
+                            }
+                        } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, shared3_mod.decl_symbol(p, id)), type_args) {
+                            divergent = true
+                            break
+                        }
+                    }
+                } else if f.tree.wide_nodes[slot] == .MethodCall(_, method, type_args, _) {
+                    if shared3_mod.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
                         if !cf_callee_is_resident(p, callee) {
                             edge_callees.push(callee)
                             edge_callers.push(row)
                         }
-                    }
-                } else if node.kind == .Wide(slot) {
-                    kind: f.tree.wide_nodes[slot]
-                    if kind == .PoolSlot(_, _, _, _, _, _) {
+                    } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, method.symbol), type_args) {
                         divergent = true
                         break
-                    } else if kind == .HostCall(call) {
-                        if call == .DebugTrace(_) || call == .ComptimeInput(_, _, _) {
-                            divergent = true
-                            break
+                    }
+                } else if f.tree.wide_nodes[slot] == .StaticCall(_, _, method, type_args, _) {
+                    if shared3_mod.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
+                        if !cf_callee_is_resident(p, callee) {
+                            edge_callees.push(callee)
+                            edge_callers.push(row)
                         }
-                    } else if kind == .Call(id, type_args, _) {
-                        fi: shared3_mod.decl_foreign(p, id)
-                        if fi >= 0 && fi < p.foreign_rows.len() {
-                            foreign: p.foreign_rows[fi]
-                            if foreign.language != "jet.runtime" || build_routes.comptime_ambient_refusal(foreign.symbol) != None || (p.invocation && build_routes.invocation_ambient_refusal(foreign.symbol) != None) {
-                                divergent = true
-                                break
-                            }
-                        } else {
-                            callee: shared3_mod.decl_row(p, id)
-                            if callee >= 0 && callee < n {
-                                if !cf_callee_is_resident(p, callee) {
-                                    edge_callees.push(callee)
-                                    edge_callers.push(row)
-                                }
-                            } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, shared3_mod.decl_symbol(p, id)), type_args) {
-                                divergent = true
-                                break
-                            }
-                        }
-                    } else if kind == .MethodCall(_, method, type_args, _) {
-                        if shared3_mod.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
-                            if !cf_callee_is_resident(p, callee) {
-                                edge_callees.push(callee)
-                                edge_callers.push(row)
-                            }
-                        } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, method.symbol), type_args) {
-                            divergent = true
-                            break
-                        }
-                    } else if kind == .StaticCall(_, _, method, type_args, _) {
-                        if shared3_mod.function_symbol_row(p, f.tree, method.symbol) == .Val(callee) && callee >= 0 && callee < n {
-                            if !cf_callee_is_resident(p, callee) {
-                                edge_callees.push(callee)
-                                edge_callers.push(row)
-                            }
-                        } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, method.symbol), type_args) {
-                            divergent = true
-                            break
-                        }
-                    } else if kind == .FnValue(fn_kind) {
-                        if fn_kind == .NamedFn(target, _) && target == .Val(id) {
-                            callee: shared3_mod.decl_row(p, id)
-                            if callee >= 0 && callee < n {
-                                if !cf_callee_is_resident(p, callee) {
-                                    edge_callees.push(callee)
-                                    edge_callers.push(row)
-                                }
-                            } else if !has_idx || !cf_export_safe_in(idx, cf_symbol_key(p, f.tree, shared3_mod.decl_symbol(p, id))) {
-                                divergent = true
-                                break
-                            }
-                        }
-                    } else if kind == .GlobalShared(id, _) {
+                    } else if !has_idx || !cf_export_safe_args_in(p, idx, cf_symbol_key(p, f.tree, method.symbol), type_args) {
+                        divergent = true
+                        break
+                    }
+                } else if f.tree.wide_nodes[slot] == .FnValue(fn_kind) {
+                    if fn_kind == .NamedFn(target, _) && target == .Val(id) {
                         callee: shared3_mod.decl_row(p, id)
                         if callee >= 0 && callee < n {
                             if !cf_callee_is_resident(p, callee) {
@@ -657,16 +769,39 @@ priv cf_scan_range_with_idx: fn(p: shared3_mod.Program, idx: shared3_mod.CoreExp
                             break
                         }
                     }
+                } else if f.tree.wide_nodes[slot] == .GlobalShared(id, _) {
+                    callee: shared3_mod.decl_row(p, id)
+                    if callee >= 0 && callee < n {
+                        if !cf_callee_is_resident(p, callee) {
+                            edge_callees.push(callee)
+                            edge_callers.push(row)
+                        }
+                    } else if !has_idx || !cf_export_safe_in(idx, cf_symbol_key(p, f.tree, shared3_mod.decl_symbol(p, id))) {
+                        divergent = true
+                        break
+                    }
                 }
             }
         }
-        if divergent {
-            loop edge_callees.len() > row_edges_start {
-                ^_: edge_callees.pop()
-                ^_: edge_callers.pop()
-            }
-            unsafe_rows.push(row)
+    }
+    if divergent {
+        loop edge_callees.len() > row_edges_start {
+            ^_: edge_callees.pop()
+            ^_: edge_callers.pop()
         }
+        unsafe_rows.push(row)
+    }
+}
+
+priv cf_scan_range_with_idx: fn(p: shared3_mod.Program, idx: shared3_mod.CoreExportsIndex, has_idx: Bool, first: Int, last: Int) -> CoreFilterChunk {
+    n: p.functions.len()
+    ^unsafe_rows: [Int]{}
+    ^edge_callees: [Int]{}
+    ^edge_callers: [Int]{}
+    ^ty_cache: [U32:Bool]{}
+    loop row in first..<last {
+        if cf_callee_is_resident(p, row) { skip }
+        cf_scan_fn(p, idx, has_idx, n, row, p.functions[row], ^ty_cache, ^unsafe_rows, ^edge_callees, ^edge_callers)
     }
     CoreFilterChunk{unsafe_rows: ^^unsafe_rows, edge_callees: ^^edge_callees, edge_callers: ^^edge_callers}
 }
@@ -681,32 +816,52 @@ priv cf_scan_range: fn(p: shared3_mod.Program, first: Int, last: Int) -> CoreFil
     cf_scan_range_with_idx(p, shared3_mod.CoreExportsIndex{}, false, first, last)
 }
 
-priv cf_scan_parts: fn(p: shared3_mod.Program, first: Int, ways: Int, out: ^[CoreFilterChunk]) {
-    n: p.functions.len()
-    end: first + (n - first + ways - 1) /% ways
-    if ways <= 1 || end >= n {
-        out.push(cf_scan_range(p, first, n))
-        return
+priv cf_scan_bounds: fn(p: shared3_mod.Program, bounds: [Int], at: Int, last: Int) -> [CoreFilterChunk] {
+    if at > last { return [CoreFilterChunk]{} }
+    if at == last {
+        return [CoreFilterChunk]{cf_scan_range(p, bounds[at], bounds[at + 1])}
     }
+    mid: at + (last - at) /% 2
+    ^out: [CoreFilterChunk]{}
     cf_scan_group: #Task(.Group) {
-        head: #Task cf_scan_range(p, first, end)
-        cf_scan_parts(p, end, ways - 1, ^out)
-        out.push(threads_mod.compiler_threads_joined(head))
+        head: #Task cf_scan_bounds(p, bounds, at, mid)
+        tail: cf_scan_bounds(p, bounds, mid + 1, last)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
     }
+    out
 }
 
 priv comptime_filter_core_bound_parallel: fn(p: ^shared3_mod.Program, threads: threads_mod.CompilerThreads) {
     n: p.functions.len()
     if p.core_bound_symbol.len() != n || n == 0 { return }
+    ^weights: [Int]{}
+    weights.try_reserve(n) !! ()
+    ^total_nodes: 0
+    ^non_resident: 0
+    loop row in 0..<n {
+        if cf_callee_is_resident(p, row) {
+            weights.push(0)
+        } else {
+            w: 1 + p.functions[row].tree.nodes.len()
+            weights.push(w)
+            total_nodes += w
+            non_resident += 1
+        }
+    }
+    if non_resident == 0 { return }
     ^chunks: [CoreFilterChunk]{}
-    ways: if n >= 32 { threads_mod.compiler_threads_admit(threads, n, n, 16, 0, 0) } else { 1 }
+    ways: if non_resident >= 8 { threads_mod.compiler_threads_admit(threads, non_resident, total_nodes, 2048, 0, 0) } else { 1 }
     if ways <= 1 {
         chunks.push(cf_scan_range(p, 0, n))
     } else {
-        cf_scan_parts(p, 0, ways, ^chunks)
+        bounds: threads_mod.compiler_threads_partition(weights, ways)
+        chunks = cf_scan_bounds(p, bounds, 0, bounds.len() - 2)
     }
     ^total_edges: 0
-    loop c in chunks { total_edges += c.edge_callees.len() }
+    loop ci in 0..<chunks.len() { total_edges += chunks[ci].edge_callees.len() }
     ^unsafe: [loop _ in 0..<n { false }]
     ^queue: [Int]{}
     ^caller_head: [loop _ in 0..<n { -1 }]
@@ -714,16 +869,17 @@ priv comptime_filter_core_bound_parallel: fn(p: ^shared3_mod.Program, threads: t
     ^caller_next: [Int]{}
     caller_to.try_reserve(total_edges) !! ()
     caller_next.try_reserve(total_edges) !! ()
-    loop c in chunks {
-        loop row in c.unsafe_rows {
+    loop ci in 0..<chunks.len() {
+        loop ui in 0..<chunks[ci].unsafe_rows.len() {
+            row: chunks[ci].unsafe_rows[ui]
             if !unsafe[row] {
                 unsafe[row] = true
                 queue.push(row)
             }
         }
-        loop ei in 0..<c.edge_callees.len() {
-            callee: c.edge_callees[ei]
-            caller: c.edge_callers[ei]
+        loop ei in 0..<chunks[ci].edge_callees.len() {
+            callee: chunks[ci].edge_callees[ei]
+            caller: chunks[ci].edge_callers[ei]
             caller_next.push(caller_head[callee])
             caller_head[callee] = caller_to.len()
             caller_to.push(caller)
@@ -751,21 +907,160 @@ priv comptime_filter_core_bound_parallel: fn(p: ^shared3_mod.Program, threads: t
     }
 }
 
+// Appends `rows` (`symbol\tkey\tsignature`) in-place into a privately owned
+// `CoreExportsIndex`, avoiding multi-MB table copies across comptime batches.
+priv comptime_core_exports_append_in_place: fn(idx: ^shared3_mod.CoreExportsIndex, rows: [String]) {
+    first_new: idx.key_start.len()
+    if idx.raw.len() > 0 && idx.raw[idx.raw.len() - 1] != U8{10} { idx.raw.push(U8{10}) }
+    loop ri in 0..<rows.len() {
+        pos: idx.raw.len()
+        raw_bytes: rows[ri].bytes()
+        idx.raw.extend(^^raw_bytes)
+        line_end: idx.raw.len()
+        idx.raw.push(U8{10})
+        ^tab1: pos
+        loop tab1 < line_end && idx.raw[tab1] != U8{9} { tab1 += 1 }
+        if tab1 <= pos || tab1 >= line_end { skip }
+        ^tab2: tab1 + 1
+        loop tab2 < line_end && idx.raw[tab2] != U8{9} { tab2 += 1 }
+        if tab2 <= tab1 + 1 || tab2 + 1 >= line_end { skip }
+        idx.sym_start.push(pos)
+        idx.sym_end.push(tab1)
+        idx.key_start.push(tab1 + 1)
+        idx.key_end.push(tab2)
+        idx.sig_start.push(tab2 + 1)
+        idx.sig_end.push(line_end)
+    }
+    total: idx.key_start.len()
+    if total == first_new { return }
+    if idx.mask == 0 || total * 2 + 4 > idx.slots.len() {
+        ^cap: 16
+        loop cap < total * 2 + 4 { cap *= 2 }
+        mask: cap - 1
+        ^slots: [Int]{}
+        slots.try_reserve(cap) !! ()
+        loop _ in 0..<cap { slots.push(0) }
+        loop i in 0..<total {
+            ks: idx.key_start[i]
+            ke: idx.key_end[i]
+            h: names.name_hash(idx.raw, ks, ke)
+            ^slot: h & mask
+            loop {
+                entry: slots[slot]
+                if entry == 0 {
+                    slots[slot] = (h << 32) | (i + 1)
+                    break
+                }
+                if (entry >> 32) == h {
+                    existing: (entry & 0xffffffff) - 1
+                    if shared3_mod.core_exports_bytes_eq(idx.raw, idx.key_start[existing], idx.key_end[existing], idx.raw, ks, ke) {
+                        slots[slot] = (h << 32) | (i + 1)
+                        break
+                    }
+                }
+                slot = (slot + 1) & mask
+            }
+        }
+        idx.slots = ^^slots
+        idx.mask = mask
+        idx.ready = true
+        return
+    }
+    mask: idx.mask
+    loop i in first_new..<total {
+        ks: idx.key_start[i]
+        ke: idx.key_end[i]
+        h: names.name_hash(idx.raw, ks, ke)
+        ^slot: h & mask
+        loop {
+            entry: idx.slots[slot]
+            if entry == 0 {
+                idx.slots[slot] = (h << 32) | (i + 1)
+                break
+            }
+            if (entry >> 32) == h {
+                existing: (entry & 0xffffffff) - 1
+                if shared3_mod.core_exports_bytes_eq(idx.raw, idx.key_start[existing], idx.key_end[existing], idx.raw, ks, ke) {
+                    idx.slots[slot] = (h << 32) | (i + 1)
+                    break
+                }
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+}
+
+priv comptime_apply_extra_held: fn(declared: ^shared3_mod.Program, staging: ^shared4.ComptimeStaging) {
+    if declared.checks.extra_held_symbols.len() == 0 { return }
+    ^export_rows: [String]{}
+    ^plain_keys: [String]{}
+    loop ei in 0..<declared.checks.extra_held_symbols.len() {
+        if declared.checks.extra_held_symbols[ei] == "" { skip }
+        if declared.checks.extra_held_symbols[ei].contains("\t") {
+            export_rows.push(declared.checks.extra_held_symbols[ei].copy())
+        } else {
+            plain_keys.push(declared.checks.extra_held_symbols[ei].copy())
+        }
+    }
+    ^handled_exports: false
+    ^copied_idx: [shared3_mod.CoreExportsIndex]{}
+    if export_rows.len() > 0 {
+        if declared.checks.core == .Val(image) {
+            if image.index == .Val(shared_idx) {
+                if staging.files.core_index_owned {
+                    ^edit: shared_idx.guard_edit()
+                    comptime_core_exports_append_in_place(^edit.value, export_rows)
+                    handled_exports = true
+                } else {
+                    guard: shared_idx.guard_read()
+                    copied_idx.push(guard.value.copy())
+                }
+            }
+        }
+    }
+    if copied_idx.len() > 0 {
+        ^idx: copied_idx.pop() ?? panic("missing copied core exports index")
+        comptime_core_exports_append_in_place(^idx, export_rows)
+        declared.checks.core = Val(shared3_mod.CoreImage{exports: [U8]{}, index: Val(Shared.new(^^idx))})
+        staging.files.core_index_owned = true
+        handled_exports = true
+    }
+    if handled_exports {
+        declared.checks.extra_held_symbols = ^^plain_keys
+        if declared.checks.extra_held_symbols.len() > 0 {
+            build_mod.apply_extra_held_symbols(^declared)
+            declared.checks.extra_held_symbols = [String]{}
+        }
+        return
+    }
+    build_mod.apply_extra_held_symbols(^declared)
+    declared.checks.extra_held_symbols = [String]{}
+    comptime_ensure_core_index(^declared)
+    if declared.checks.core == .Val(image) && image.index != None {
+        staging.files.core_index_owned = true
+    }
+}
+
 // Binding consumes declarations and bodies. Source locations are needed
 // only by lowering, so the source index can finish alongside the full bind.
-priv comptime_bind_tables: fn(declared: ^shared3_mod.Program, staging: ^shared4.ComptimeStaging, core: ^^shared3_mod.CoreImage?, held_symbols: [String], copied_symbols: ^[types_mod.SymbolTable], landed: ^^[foundation.TConstantDef]) {
+priv comptime_bind_tables: fn(declared: ^shared3_mod.Program, staging: ^shared4.ComptimeStaging, core: ^^shared3_mod.CoreImage?, held_symbols: [String], sym_sync: ^ComptimeSymbolSync, landed: ^^[foundation.TConstantDef]) {
     if ^^core == .Val(image) {
+        had_index: image.index != None
         declared.checks.core = Val(^^image)
         staging.resident_held_applied = 0
         staging.files.core_filter_known = [String:Bool]{}
         staging.files.core_filter_decls = -1
         staging.files.core_filter_types = -1
+        staging.files.core_index_owned = false
         comptime_ensure_core_index(^declared)
+        if !had_index && declared.checks.core == .Val(built_img) && built_img.index != None {
+            staging.files.core_index_owned = true
+        }
     }
     if held_symbols.len() > 0 {
         declared.checks.extra_held_symbols.try_reserve(held_symbols.len()) !! ()
-        loop entry in held_symbols {
-            declared.checks.extra_held_symbols.push(entry.copy())
+        loop hi in 0..<held_symbols.len() {
+            declared.checks.extra_held_symbols.push(held_symbols[hi].copy())
         }
     } else if staging.resident_held_applied < staging.resident_held_rows.len() {
         new_count: staging.resident_held_rows.len() - staging.resident_held_applied
@@ -776,17 +1071,1124 @@ priv comptime_bind_tables: fn(declared: ^shared3_mod.Program, staging: ^shared4.
         staging.resident_held_applied = staging.resident_held_rows.len()
     }
     if declared.checks.extra_held_symbols.len() > 0 {
-        build_mod.apply_extra_held_symbols(^declared)
-        declared.checks.extra_held_symbols = [String]{}
-        comptime_ensure_core_index(^declared)
+        comptime_apply_extra_held(^declared, ^staging)
     }
     declared.comptime_values = true
-    if copied_symbols.pop() == .Val(sym_copy) {
+    if sym_sync.full.pop() == .Val(sym_copy) {
         declared.symbols = ^^sym_copy
+    } else if sym_sync.open_range.pop() == .Val(open_keys) && sym_sync.open_index >= 0 && sym_sync.open_index < declared.symbols.ranges.len() {
+        declared.symbols.ranges[sym_sync.open_index] = ^^open_keys
     }
     declared.constant_defs.try_reserve(landed.len()) !! ()
     loop definition in ^^landed {
         build_mod.program_put_constant(^declared, ^^definition, ^staging.taken_keys, ^staging.taken)
+    }
+}
+
+priv comptime_owner_key_of: fn(module_identity: names.ModuleID, id: Int) -> U64 {
+    (U64{module_identity.id} << U64{32}) | U64{id}
+}
+
+priv comptime_owner_row_hashed: fn(keys: names.NameTable, rows: [U64:Int], module_identity: names.ModuleID, name: String, hash: Int) -> Int? {
+    id: names.name_find_hashed(keys, name, hash) ?? return None
+    rows.get(comptime_owner_key_of(module_identity, names.name_index(id)))
+}
+
+priv comptime_owner_row: fn(keys: names.NameTable, rows: [U64:Int], module_identity: names.ModuleID, name: String) -> Int? {
+    id: names.name_find(keys, name) ?? return None
+    rows.get(comptime_owner_key_of(module_identity, names.name_index(id)))
+}
+
+priv comptime_rekey_needs: fn(table: foundation.Interner, declared_key_table: names.NameTable, declared: [U64:Int], types: [foundation.TTypeDef], module_identity: names.ModuleID, owner: foundation.TypeID) -> Bool {
+    kind: foundation.type_kind(table, owner)
+    ^head: 0
+    row: if {
+        kind == foundation.TypeKind.Never -> comptime_owner_row(declared_key_table, declared, module_identity, "Never")
+        kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply -> {
+            head = names.name_index(foundation.type_a_name(table, owner))
+            comptime_owner_row_hashed(declared_key_table, declared, module_identity, table.names.texts[head], table.names.hashes[head])
+        }
+        else -> None
+    } ?? return false
+    if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply {
+        return table.names.texts[head] != types[row].key
+    }
+    true
+}
+
+priv comptime_rekey_scan_range_in: fn(
+    interner: foundation.Interner,
+    declared_owner_keys: names.NameTable,
+    declared_owner_rows: [U64:Int],
+    types: [foundation.TTypeDef],
+    functions: [foundation.FnBody],
+    start: Int,
+    end: Int,
+) -> [Int] {
+    ^hits: [Int]{}
+    ^checked: [U64:Bool]{}
+    loop index in start..<end {
+        ^owner_type: foundation.type_none()
+        if functions[index].kind == {
+            .Method(_, owner) -> owner_type = owner
+            .TraitMethod(_, _, owner, _, _) -> owner_type = owner
+            .TopLevel -> skip
+        }
+        key: comptime_owner_key_of(functions[index].module_identity, Int{owner_type.id})
+        needs: if checked.get(key) == .Val(known) {
+            known
+        } else {
+            val: comptime_rekey_needs(interner, declared_owner_keys, declared_owner_rows, types, functions[index].module_identity, owner_type)
+            checked[key] = val
+            val
+        }
+        if needs { hits.push(index) }
+    }
+    hits
+}
+
+priv comptime_rekey_scan_parts: fn(
+    interner: foundation.Interner,
+    declared_owner_keys: names.NameTable,
+    declared_owner_rows: [U64:Int],
+    types: [foundation.TTypeDef],
+    functions: [foundation.FnBody],
+    start: Int,
+    end: Int,
+    workers: Int,
+) -> [Int] {
+    if workers <= 1 || end - start < 8 {
+        return comptime_rekey_scan_range_in(interner, declared_owner_keys, declared_owner_rows, types, functions, start, end)
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out: [Int]{}
+    ct_rekey_group: #Task(.Group) {
+        head: #Task comptime_rekey_scan_parts(interner, declared_owner_keys, declared_owner_rows, types, functions, start, mid, left)
+        tail: comptime_rekey_scan_parts(interner, declared_owner_keys, declared_owner_rows, types, functions, mid, end, workers - left)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv comptime_rekey_scan_parallel: fn(
+    interner: foundation.Interner,
+    declared_owner_keys: names.NameTable,
+    declared_owner_rows: [U64:Int],
+    types: [foundation.TTypeDef],
+    functions: [foundation.FnBody],
+    threads: threads_mod.CompilerThreads,
+) -> [Int] {
+    workers: if functions.len() >= 16 { threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 8, 0, 0) } else { 1 }
+    if workers <= 1 {
+        return comptime_rekey_scan_range_in(interner, declared_owner_keys, declared_owner_rows, types, functions, 0, functions.len())
+    }
+    comptime_rekey_scan_parts(interner, declared_owner_keys, declared_owner_rows, types, functions, 0, functions.len(), workers)
+}
+
+priv comptime_rekey_apply_one: fn(p: ^shared3_mod.Program, functions: ^[foundation.FnBody], resolved: ^[U64:foundation.TypeID], index: Int) {
+    if functions[index].kind == {
+        .Method(convention, owner_type) -> {
+            key: comptime_owner_key_of(functions[index].module_identity, Int{owner_type.id})
+            owner: if resolved.get(key) == .Val(found) {
+                found
+            } else {
+                res: build_mod.declared_owner(^p.interner, p.declared_owner_keys, p.declared_owner_rows, p.types, functions[index].module_identity, owner_type)
+                resolved[key] = res
+                res
+            }
+            if foundation.type_is_none(owner) || owner == owner_type { return }
+            functions[index].kind = foundation.TFuncKind.Method{self_convention: convention.copy(), owner_type: owner}
+        }
+        .TraitMethod(is_unsafe, convention, owner_type, trait_name, codec) -> {
+            key: comptime_owner_key_of(functions[index].module_identity, Int{owner_type.id})
+            owner: if resolved.get(key) == .Val(found) {
+                found
+            } else {
+                res: build_mod.declared_owner(^p.interner, p.declared_owner_keys, p.declared_owner_rows, p.types, functions[index].module_identity, owner_type)
+                resolved[key] = res
+                res
+            }
+            if foundation.type_is_none(owner) || owner == owner_type { return }
+            functions[index].kind = foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention.copy(), owner_type: owner, trait_name: trait_name, serde_codec: codec.copy()}
+        }
+        .TopLevel -> {}
+    }
+}
+
+priv comptime_index_declared_owners: fn(p: ^shared3_mod.Program) {
+    type_count: p.types.len()
+    if p.declared_owner_indexed >= type_count { return }
+    loop index in p.declared_owner_indexed..<type_count {
+        if p.types[index].name == "" { skip }
+        key: comptime_owner_key_of(p.types[index].module_identity, names.name_index(names.name_intern(^p.declared_owner_keys, p.types[index].name)))
+        if p.declared_owner_rows.get(key) == None { p.declared_owner_rows[key] = index }
+    }
+    p.declared_owner_indexed = type_count
+}
+
+priv comptime_rekey_apply_hits: fn(p: ^shared3_mod.Program, functions: ^[foundation.FnBody], hits: [Int]) {
+    if hits.len() == 0 { return }
+    ^resolved: [U64:foundation.TypeID]{}
+    loop hi in 0..<hits.len() {
+        comptime_rekey_apply_one(^p, ^functions, ^resolved, hits[hi])
+    }
+}
+
+priv ComptimeTemplates: struct {
+    keys: names.NameTable{names.name_column_table()},
+    files: [[foundation.TemplateSpan]]{[[foundation.TemplateSpan]]{}},
+}
+
+priv comptime_build_templates: fn(functions: [foundation.FnBody]) -> ComptimeTemplates {
+    ^keys: names.name_column_table()
+    ^files: [[foundation.TemplateSpan]]{[foundation.TemplateSpan]{}}
+    ^last_file: ""
+    ^last_id: -1
+    loop fi in 0..<functions.len() {
+        t_len: functions[fi].tree.templates.len()
+        if t_len == 0 { skip }
+        id: if last_id >= 0 && functions[fi].source_file == last_file {
+            last_id
+        } else {
+            next_id: names.name_index(names.name_intern(^keys, functions[fi].source_file))
+            last_file = functions[fi].source_file.copy()
+            last_id = next_id
+            next_id
+        }
+        loop files.len() <= id { files.push([foundation.TemplateSpan]{}) }
+        loop ti in 0..<t_len { files[id].push(functions[fi].tree.templates[ti]) }
+    }
+    loop id in 0..<files.len() { files[id] = foundation.template_table(replace(^files[id], [foundation.TemplateSpan]{})) }
+    ComptimeTemplates{keys: ^^keys, files: ^^files}
+}
+
+priv ComptimeBindIndex: struct {
+    rows: shared3_mod.FunctionRows,
+    parts: [build_mod.BindDeclPart],
+}
+
+priv comptime_bind_shard: fn(parts: [build_mod.BindDeclPart], shard: Int) -> [Int] {
+    ^count: 0
+    loop pi in 0..<parts.len() { count += parts[pi].buckets[shard].len() }
+    ^capacity: 4
+    loop capacity < count * 2 { capacity *= 2 }
+    ^slots: [loop _ in 0..<capacity { 0 }]
+    mask: capacity - 1
+    n: parts.len()
+    pow2: n <= 32 && (n & (n - 1)) == 0
+    loop pi in 0..<parts.len() {
+        blen: parts[pi].buckets[shard].len()
+        loop bi in 0..<blen {
+            entry: parts[pi].buckets[shard][bi]
+            h: entry >> 32
+            ^slot: (if pow2 { h >> 5 } else { h /% n }) & mask
+            loop slots[slot] != 0 { slot = (slot + 1) & mask }
+            slots[slot] = entry
+        }
+    }
+    slots
+}
+
+priv comptime_bind_shards_range: fn(parts: [build_mod.BindDeclPart], at: Int, last: Int) -> [[Int]] {
+    if at > last { return [[Int]]{} }
+    if at == last {
+        return [[Int]]{comptime_bind_shard(parts, at)}
+    }
+    mid: at + (last - at) /% 2
+    ^out: [[Int]]{}
+    ct_shard_group: #Task(.Group) {
+        head: #Task comptime_bind_shards_range(parts, at, mid)
+        tail: comptime_bind_shards_range(parts, mid + 1, last)
+        first: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv comptime_bind_shards: fn(parts: [build_mod.BindDeclPart], at: Int) -> [[Int]] {
+    if at >= parts.len() { return [[Int]]{} }
+    comptime_bind_shards_range(parts, at, parts.len() - 1)
+}
+
+priv comptime_build_bind_index: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, threads: threads_mod.CompilerThreads) -> ComptimeBindIndex {
+    if functions.len() == 0 {
+        return ComptimeBindIndex{
+            rows: shared3_mod.FunctionRows{keys: names.name_column_table(), rows: names.name_column()},
+            parts: [build_mod.BindDeclPart]{},
+        }
+    }
+    raw_workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 8, 0, 0)
+    // Round shard count down to a power of two (<= 32) so `comptime_bind_shard`
+    // and `Build.jet:function_hashed` take the bitshift `pow2` fast path.
+    ^workers: 1
+    loop workers * 2 <= raw_workers && workers * 2 <= 32 { workers *= 2 }
+    parts: build_mod.bind_decl_parts(functions, decls, symbols, workers)
+    shards: comptime_bind_shards(parts, 0)
+    rows: shared3_mod.FunctionRows{keys: names.name_column_table(), rows: names.name_column(), shards: ^^shards}
+    ComptimeBindIndex{rows: ^^rows, parts: ^^parts}
+}
+
+priv comptime_fresh_decl_symbols: fn(decls: types_mod.DeclTable) -> [foundation.SymbolID] {
+    want: decls.rows.len()
+    ^decl_symbols: [foundation.SymbolID]{}
+    decl_symbols.try_reserve(want) !! ()
+    loop _ in 0..<want { decl_symbols.push(foundation.symbol_none()) }
+    loop i in 0..<decls.ids.len() {
+        id: decls.ids[i]
+        idx: id.row.index()
+        if idx >= 0 && idx < want { decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+    loop pi in 0..<decls.pending.len() {
+        id: decls.pending[pi]
+        idx: id.row.index()
+        if idx >= 0 && idx < want { decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+    decl_symbols
+}
+
+priv comptime_maybe_fresh_decl_symbols: fn(decls: types_mod.DeclTable, needed: Bool) -> [foundation.SymbolID] {
+    if needed { comptime_fresh_decl_symbols(decls) } else { [foundation.SymbolID]{} }
+}
+
+priv comptime_update_decl_symbols: fn(decl_symbols: ^[foundation.SymbolID], decls: types_mod.DeclTable, indexed_ids: ^Int) {
+    want: decls.rows.len()
+    if decl_symbols.len() < want {
+        decl_symbols.try_reserve(want - decl_symbols.len()) !! ()
+        loop decl_symbols.len() < want { decl_symbols.push(foundation.symbol_none()) }
+    }
+    start_ids: if indexed_ids > decls.ids.len() { 0 } else { indexed_ids }
+    loop i in start_ids..<decls.ids.len() {
+        id: decls.ids[i]
+        idx: id.row.index()
+        if idx >= 0 && idx < want { decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+    indexed_ids = decls.ids.len()
+    loop pi in 0..<decls.pending.len() {
+        id: decls.pending[pi]
+        idx: id.row.index()
+        if idx >= 0 && idx < want { decl_symbols[idx] = decls.rows[id.row].symbol }
+    }
+}
+
+priv comptime_join_bind_columns: fn(decl_parts: ^^[build_mod.BindDeclPart], count: Int, hashes: ^[Int], declared: ^[Int], bound: ^[Int]) {
+    bound.try_reserve(count) !! ()
+    ^first_part: true
+    loop part in ^^decl_parts {
+        if first_part {
+            first_part = false
+            hashes = ^^part.hashes
+            rem: count - hashes.len()
+            if rem > 0 { hashes.try_reserve(rem) !! () }
+        } else {
+            hashes.extend(^^part.hashes)
+        }
+        loop i in 0..<part.decl_indices.len() {
+            d: part.decl_indices[i]
+            if declared[d] < 0 {
+                declared[d] = part.fn_rows[i]
+                bound.push(d)
+            }
+        }
+    }
+}
+
+priv ComptimeCoreIndexPart: struct {
+    syms: [String],
+    sigs: [String],
+    skip_mask: [Bool],
+    any_skip: Bool,
+}
+
+priv comptime_core_index_range_in: fn(functions: [foundation.FnBody], idx: shared3_mod.CoreExportsIndex, first: Int, last: Int) -> ComptimeCoreIndexPart {
+    span_len: last - first
+    ^syms: [String]{}
+    ^sigs: [String]{}
+    ^skip_mask: [Bool]{}
+    syms.try_reserve(span_len) !! ()
+    sigs.try_reserve(span_len) !! ()
+    skip_mask.try_reserve(span_len) !! ()
+    ^any_skip: false
+    loop row in first..<last {
+        hit: shared3_mod.core_exports_index_find(idx, functions[row].key)
+        ^sym_out: ""
+        ^sig_out: ""
+        ^is_res: false
+        if hit >= 0 && !shared3_mod.core_exports_is_data(idx.raw, idx.sig_start[hit], idx.sig_end[hit]) {
+            sym: String.from_bytes(idx.raw[idx.sym_start[hit]..<idx.sym_end[hit]]) !! ""
+            if sym != "" {
+                sig: String.from_bytes(idx.raw[idx.sig_start[hit]..<idx.sig_end[hit]]) !! ""
+                if sig != "" {
+                    if !sym.starts_with(build_core.CORE_FUNCTION_PREFIX) {
+                        is_res = true
+                        any_skip = true
+                    }
+                    sym_out = ^^sym
+                    sig_out = ^^sig
+                }
+            }
+        }
+        syms.push(^^sym_out)
+        sigs.push(^^sig_out)
+        skip_mask.push(is_res)
+    }
+    ComptimeCoreIndexPart{syms: ^^syms, sigs: ^^sigs, skip_mask: ^^skip_mask, any_skip: any_skip}
+}
+
+priv comptime_core_index_range: fn(functions: [foundation.FnBody], shared_idx: Shared<shared3_mod.CoreExportsIndex>, first: Int, last: Int) -> ComptimeCoreIndexPart {
+    guard: shared_idx.guard_read()
+    comptime_core_index_range_in(functions, guard.value, first, last)
+}
+
+priv comptime_core_index_parts: fn(functions: [foundation.FnBody], shared_idx: Shared<shared3_mod.CoreExportsIndex>, first: Int, last: Int, ways: Int) -> [ComptimeCoreIndexPart] {
+    if ways <= 1 || last - first <= 1 {
+        return [ComptimeCoreIndexPart]{comptime_core_index_range(functions, shared_idx, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [ComptimeCoreIndexPart]{}
+    ct_core_idx_group: #Task(.Group) {
+        head: #Task comptime_core_index_parts(functions, shared_idx, first, mid, left)
+        tail: comptime_core_index_parts(functions, shared_idx, mid, last, ways - left)
+        first_parts: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_parts
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv comptime_core_index_parallel: fn(functions: [foundation.FnBody], core: shared3_mod.CoreImage?, threads: threads_mod.CompilerThreads) -> ComptimeCoreIndexPart {
+    n: functions.len()
+    if n == 0 {
+        return ComptimeCoreIndexPart{syms: [String]{}, sigs: [String]{}, skip_mask: [Bool]{}, any_skip: false}
+    }
+    if core == .Val(image) {
+        if image.index == .Val(shared_idx) {
+            ways: threads_mod.compiler_threads_admit(threads, n, n, 8, 0, 0)
+            if ways <= 1 {
+                return comptime_core_index_range(functions, shared_idx, 0, n)
+            }
+            parts: comptime_core_index_parts(functions, shared_idx, 0, n, ways)
+            ^syms: [String]{}
+            ^sigs: [String]{}
+            ^skip_mask: [Bool]{}
+            ^any_skip: false
+            ^first_part: true
+            loop part in ^^parts {
+                if part.any_skip { any_skip = true }
+                if first_part {
+                    first_part = false
+                    syms = ^^part.syms
+                    sigs = ^^part.sigs
+                    skip_mask = ^^part.skip_mask
+                    rem: n - syms.len()
+                    if rem > 0 {
+                        syms.try_reserve(rem) !! ()
+                        sigs.try_reserve(rem) !! ()
+                        skip_mask.try_reserve(rem) !! ()
+                    }
+                } else {
+                    syms.extend(^^part.syms)
+                    sigs.extend(^^part.sigs)
+                    skip_mask.extend(^^part.skip_mask)
+                }
+            }
+            return ComptimeCoreIndexPart{syms: ^^syms, sigs: ^^sigs, skip_mask: ^^skip_mask, any_skip: any_skip}
+        }
+    }
+    ComptimeCoreIndexPart{syms: [String]{}, sigs: [String]{}, skip_mask: [Bool]{}, any_skip: false}
+}
+
+priv comptime_owner_method_bit: fn(name: String) -> Int {
+    if name == {
+        "display" -> 1
+        "close" -> 2
+        "compare" -> 4
+        "key" -> 8
+        "equal" -> 16
+        else -> 0
+    }
+}
+
+priv comptime_binding_put: fn(table: ^build_mod.BindingRows, first: String, second: String, qualifier: U32, row: Int) {
+    if shared3_mod.binding_get(table, first, second, qualifier) != None { return }
+    pair: names.name_pair_slot(^table.names, first, second)
+    previous: table.heads.get(pair) ?? -1
+    table.heads[pair] = table.rows.len()
+    table.rows.push(build_mod.BindingRow{qualifier: qualifier, row: row, previous: previous})
+}
+
+priv comptime_method_put: fn(table: ^build_mod.BindingRows, first: String, second: String, third: String, row: Int) {
+    name: names.name_intern(^table.names, third)
+    comptime_binding_put(^table, first, second, name.id, row)
+}
+
+priv comptime_operator_hook_key: fn(p: shared3_mod.Program, render_impls: ^build_mod.BindingRows, trait_short: String, owner: foundation.TypeID, rhs: foundation.TypeID, index: Int) {
+    left: shared3_mod.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner)
+    right: shared3_mod.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, rhs)
+    comptime_method_put(^render_impls, trait_short, left, right, index)
+}
+
+priv ComptimeMethodMatch: struct {
+    index: Int,
+    bit: Int,
+    special_order: Int{-1},
+    owner: String,
+    trait_key: String,
+    impl_identity: String,
+    impl_owner: foundation.TypeID,
+}
+
+priv ComptimeImplHit: struct {
+    order: Int,
+    row: Int,
+    is_close: Bool,
+    trait_short: String,
+    owner_key: String,
+}
+
+priv ComptimeMethodRun: struct {
+    roles: [Int]{[Int]{}},
+    matches: [ComptimeMethodMatch]{[ComptimeMethodMatch]{}},
+}
+
+priv comptime_method_run: fn(p: shared3_mod.Program, owned: [foundation.FnBody], special_impl_rows: [String:Int], start: Int, end: Int) -> ComptimeMethodRun {
+    ^run: ComptimeMethodRun{}
+    ^gen_cache: [U32:Bool]{}
+    ^id_cache: [U32:String]{}
+    loop index in start..<end {
+        if owned[index].role != "" { run.roles.push(index) }
+        if owned[index].kind == {
+            .TopLevel -> {}
+            .Method(_, _) -> {}
+            .TraitMethod(_, _, owner_type, trait_name, _) -> {
+                bit: comptime_owner_method_bit(owned[index].name)
+                short: types_mod.trait_dispatch_key(p.symbols, trait_name)
+                owner: if bit == 0 { "" } else { shared3_mod.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type) }
+                special_order: if bit != 0 {
+                    special_impl_rows.get("{short}\t{owner}\t{owned[index].name}") ?? -1
+                } else { -1 }
+                ^impl_identity: ""
+                ^impl_owner: foundation.type_none()
+                if owned[index].generic_params.len() == 0 && !foundation.type_is_none(owner_type) {
+                    is_gen: if gen_cache.get(owner_type.id) == .Val(cached_gen) {
+                        cached_gen
+                    } else {
+                        computed_gen: build_traits.owner_generic(p, owner_type)
+                        gen_cache[owner_type.id] = computed_gen
+                        computed_gen
+                    }
+                    if !is_gen {
+                        impl_identity = if id_cache.get(owner_type.id) == .Val(cached_id) {
+                            cached_id.copy()
+                        } else {
+                            computed_id: shared3_mod.trait_identity_in(p, owner_type)
+                            id_cache[owner_type.id] = computed_id.copy()
+                            ^^computed_id
+                        }
+                        impl_owner = owner_type
+                    }
+                }
+                run.matches.push(ComptimeMethodMatch{index: index, bit: bit, special_order: special_order, owner: ^^owner, trait_key: ^^short, impl_identity: ^^impl_identity, impl_owner: impl_owner})
+            }
+        }
+    }
+    run
+}
+
+priv comptime_method_runs: fn(p: shared3_mod.Program, owned: [foundation.FnBody], special_impl_rows: [String:Int], first: Int, last: Int, ways: Int) -> [ComptimeMethodRun] {
+    if ways <= 1 || last - first <= 1 {
+        return [ComptimeMethodRun]{comptime_method_run(p, owned, special_impl_rows, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [ComptimeMethodRun]{}
+    ct_method_group: #Task(.Group) {
+        head: #Task comptime_method_runs(p, owned, special_impl_rows, first, mid, left)
+        tail: comptime_method_runs(p, owned, special_impl_rows, mid, last, ways - left)
+        first_runs: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_runs
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv ComptimeOwnerTables: struct {
+    traits: build_mod.TraitMethods,
+    intrinsics: shared3_mod.Intrinsics,
+    render: build_mod.BindingRows,
+    close_keys: names.NameTable,
+    closes: [Int],
+    roles: [Int],
+    fn_impls: [shared4.ComptimeEmptyImpl],
+}
+
+priv comptime_ensure_special_impl_rows: fn(p: shared3_mod.Program, files: ^shared4.ComptimeFiles) {
+    if files.special_impl_count == p.impl_methods.len() { return }
+    ^rows: [String:Int]{}
+    loop i in 0..<p.impl_methods.len() {
+        if comptime_owner_method_bit(p.impl_methods[i].method) == 0 { skip }
+        key: "{p.impl_methods[i].trait_short}\t{p.impl_methods[i].owner_key}\t{p.impl_methods[i].method}"
+        if !rows.has_key(key) { rows[key] = i }
+    }
+    files.special_impl_rows = ^^rows
+    files.special_impl_count = p.impl_methods.len()
+}
+
+priv comptime_empty_impl_range: fn(p: shared3_mod.Program, start: Int, end: Int) -> [shared4.ComptimeEmptyImpl] {
+    ^entries: [shared4.ComptimeEmptyImpl]{}
+    entries.try_reserve(end - start) !! ()
+    ^gen_cache: [U32:Bool]{}
+    ^id_cache: [U32:String]{}
+    loop i in start..<end {
+        owner: foundation.TypeID{id: p.empty_impls[i].owner.id}
+        is_gen: if gen_cache.get(owner.id) == .Val(cached_gen) {
+            cached_gen
+        } else {
+            computed_gen: build_traits.owner_generic(p, owner)
+            gen_cache[owner.id] = computed_gen
+            computed_gen
+        }
+        if is_gen { skip }
+        identity: if id_cache.get(owner.id) == .Val(cached_id) {
+            cached_id.copy()
+        } else {
+            computed_id: shared3_mod.trait_identity_in(p, owner)
+            id_cache[owner.id] = computed_id.copy()
+            ^^computed_id
+        }
+        entries.push(shared4.ComptimeEmptyImpl{trait_short: p.empty_impls[i].trait_short.copy(), identity: ^^identity, owner: owner})
+    }
+    entries
+}
+
+priv comptime_empty_impl_parts: fn(p: shared3_mod.Program, first: Int, last: Int, ways: Int) -> [[shared4.ComptimeEmptyImpl]] {
+    if ways <= 1 || last - first <= 1 {
+        return [[shared4.ComptimeEmptyImpl]]{comptime_empty_impl_range(p, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [[shared4.ComptimeEmptyImpl]]{}
+    ct_empty_impl_group: #Task(.Group) {
+        head: #Task comptime_empty_impl_parts(p, first, mid, left)
+        tail: comptime_empty_impl_parts(p, mid, last, ways - left)
+        first_parts: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_parts
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv ComptimeEmptyImplCache: struct {
+    traits: names.NameTable{names.name_table_sized(4)},
+    identities: [[String]]{[[String]]{}},
+    owners: [[foundation.TypeID]]{[[foundation.TypeID]]{}},
+}
+
+priv comptime_compute_empty_impl_cache: fn(p: shared3_mod.Program, threads: threads_mod.CompilerThreads) -> ComptimeEmptyImplCache {
+    n: p.empty_impls.len()
+    if n == 0 { return ComptimeEmptyImplCache{} }
+    ways: if n >= 32 { threads_mod.compiler_threads_admit(threads, n, n, 16, 0, 0) } else { 1 }
+    ^raw: [shared4.ComptimeEmptyImpl]{}
+    if ways <= 1 {
+        raw = comptime_empty_impl_range(p, 0, n)
+    } else {
+        parts: comptime_empty_impl_parts(p, 0, n, ways)
+        ^first_part: true
+        loop part in ^^parts {
+            if first_part {
+                first_part = false
+                raw = ^^part
+                rem: n - raw.len()
+                if rem > 0 { raw.try_reserve(rem) !! () }
+            } else {
+                raw.extend(^^part)
+            }
+        }
+    }
+    // Group and deduplicate (trait_short, identity) once in exact first-seen
+    // order so repeated batches copy untouched trait owner lists directly
+    // without re-interning thousands of empty impl strings on the main thread.
+    ^traits: names.name_table_sized(32)
+    ^seen: [names.NameTable]{names.name_table_sized(8)}
+    ^identities: [[String]]{[String]{}}
+    ^owners: [[foundation.TypeID]]{[foundation.TypeID]{}}
+    loop entry in ^^raw {
+        row: names.name_index(names.name_intern(^traits, entry.trait_short))
+        loop seen.len() <= row {
+            seen.push(names.name_table_sized(8))
+            identities.push([String]{})
+            owners.push([foundation.TypeID]{})
+        }
+        before: names.name_count(seen[row])
+        ^_: names.name_intern(^seen[row], entry.identity)
+        if names.name_count(seen[row]) == before { skip }
+        identities[row].push(^^entry.identity)
+        owners[row].push(entry.owner)
+    }
+    ComptimeEmptyImplCache{traits: ^^traits, identities: ^^identities, owners: ^^owners}
+}
+
+priv comptime_maybe_empty_impl_cache: fn(p: shared3_mod.Program, needed: Bool, threads: threads_mod.CompilerThreads) -> ComptimeEmptyImplCache {
+    if needed { comptime_compute_empty_impl_cache(p, threads) } else { ComptimeEmptyImplCache{} }
+}
+
+priv comptime_trait_impl_put: fn(table: ^shared3_mod.TraitImplementers, seen: ^[names.NameTable], short: String, identity: String, owner: foundation.TypeID) {
+    row: names.name_index(names.name_intern(^table.traits, short))
+    loop table.owners.len() <= row {
+        table.owners.push([foundation.TypeID]{})
+        seen.push(names.name_table_sized(8))
+    }
+    before: names.name_count(seen[row])
+    ^_: names.name_intern(^seen[row], identity)
+    if names.name_count(seen[row]) == before { return }
+    table.owners[row].push(owner)
+}
+
+priv comptime_build_trait_implementers: fn(
+    p: shared3_mod.Program,
+    fn_impls: [shared4.ComptimeEmptyImpl],
+    empty_traits: names.NameTable,
+    empty_identities: [[String]],
+    empty_owners: [[foundation.TypeID]],
+) -> shared3_mod.TraitImplementers {
+    if p.functions.len() == 0 && p.empty_impls.len() == 0 && p.trait_boxed.count == 0 {
+        return shared3_mod.TraitImplementers{
+            fn_count: 0,
+            empty_count: 0,
+            boxed_count: 0,
+            ready: true,
+        }
+    }
+    empty_trait_count: empty_traits.texts.len()
+    // Fast path: when no function-level or boxed trait impls exist, copy the
+    // pre-deduplicated empty-impl table directly without re-interning traits.
+    if fn_impls.len() == 0 && p.trait_boxed.count == 0 && empty_owners.len() == empty_trait_count {
+        return shared3_mod.TraitImplementers{
+            traits: empty_traits.copy(),
+            owners: empty_owners.copy(),
+            fn_count: p.functions.len(),
+            empty_count: p.empty_impls.len(),
+            boxed_count: 0,
+            ready: true,
+        }
+    }
+    ^table: shared3_mod.TraitImplementers{
+        traits: ct_flat_name_table(empty_trait_count + 32),
+        owners: [[foundation.TypeID]]{[foundation.TypeID]{}},
+        fn_count: p.functions.len(),
+        empty_count: p.empty_impls.len(),
+        boxed_count: p.trait_boxed.count,
+        ready: true,
+    }
+    table.owners.try_reserve(empty_trait_count + 32) !! ()
+    ^seen: [names.NameTable]{names.name_table_sized(8)}
+    loop fi in 0..<fn_impls.len() {
+        comptime_trait_impl_put(^table, ^seen, fn_impls[fi].trait_short, fn_impls[fi].identity, fn_impls[fi].owner)
+    }
+    // For any trait untouched by `fn_impls`, bulk-copy its pre-deduplicated
+    // `[TypeID]` list directly with zero `NameTable` interning; lazily populate
+    // `seen[row]` only if `p.trait_boxed` actually touches that trait.
+    has_boxed: p.trait_boxed.count > 0
+    ^deferred_empty_row: [Int:Int]{}
+    loop ti in 1..<empty_trait_count {
+        if ti >= empty_owners.len() || empty_owners[ti].len() == 0 { skip }
+        if names.name_find(table.traits, empty_traits.texts[ti]) == .Val(found_id) {
+            row: names.name_index(found_id)
+            loop k in 0..<empty_owners[ti].len() {
+                before: names.name_count(seen[row])
+                ^_: names.name_intern(^seen[row], empty_identities[ti][k])
+                if names.name_count(seen[row]) != before {
+                    table.owners[row].push(empty_owners[ti][k])
+                }
+            }
+        } else {
+            row: names.name_index(names.name_intern(^table.traits, empty_traits.texts[ti]))
+            loop table.owners.len() <= row {
+                table.owners.push([foundation.TypeID]{})
+                if has_boxed { seen.push(names.name_table_sized(4)) }
+            }
+            table.owners[row] = empty_owners[ti].copy()
+            if has_boxed {
+                deferred_empty_row[row] = ti
+            }
+        }
+    }
+    if p.trait_boxed.count > 0 {
+        loop row in 0..<p.trait_boxed.traits.texts.len() {
+            if row >= p.trait_boxed.instances.len() || p.trait_boxed.instances[row].len() == 0 { skip }
+            if names.name_find(table.traits, p.trait_boxed.traits.texts[row]) == .Val(found_id) {
+                trow: names.name_index(found_id)
+                if deferred_empty_row.remove(trow) == .Val(ti) {
+                    loop k in 0..<empty_identities[ti].len() {
+                        ^_: names.name_intern(^seen[trow], empty_identities[ti][k])
+                    }
+                }
+            }
+            loop ii in 0..<p.trait_boxed.instances[row].len() {
+                concrete: foundation.TypeID{id: p.trait_boxed.instances[row][ii].id}
+                comptime_trait_impl_put(^table, ^seen, p.trait_boxed.traits.texts[row], shared3_mod.trait_identity_in(p, concrete), concrete)
+            }
+        }
+    }
+    table
+}
+
+priv comptime_apply_body_scan: fn(
+    p: ^shared3_mod.Program,
+    scan: ^^build_mod.BodyScanPart,
+    fn_impls: [shared4.ComptimeEmptyImpl],
+    empty_traits: names.NameTable,
+    empty_identities: [[String]],
+    empty_owners: [[foundation.TypeID]],
+) {
+    owned_scan: ^^scan
+    if owned_scan.spawns.len() == 0 && owned_scan.boxed.len() == 0 && owned_scan.installs.len() == 0 && owned_scan.print == None {
+        p.spawn_sites_keys = names.name_column_table()
+        p.spawn_sites = names.name_column()
+        p.trait_boxed = shared3_mod.TraitBoxed{}
+        p.trait_implementers = comptime_build_trait_implementers(p, fn_impls, empty_traits, empty_identities, empty_owners)
+        p.print_style = None
+        p.effect_installs = Val([Int]{})
+        return
+    }
+    spawns: ^^owned_scan.spawns
+    ^files: names.name_column_table()
+    ^starts: [[Int]]{[Int]{}}
+    loop si in 0..<spawns.len() {
+        id: names.name_index(names.name_intern(^files, p.functions[spawns[si].fn_row].source_file))
+        loop starts.len() <= id { starts.push([Int]{}) }
+        starts[id].push(spawns[si].start)
+    }
+    ^sites_keys: names.name_column_table(spawns.len())
+    ^sites: names.name_column(spawns.len())
+    loop id in 0..<files.texts.len() {
+        starts[id].sort()
+        ^ordinal: 0
+        loop sj in 0..<starts[id].len() {
+            key: "{files.texts[id]}:{starts[id][sj]}"
+            if names.name_column_get(sites_keys, sites, key) != None { skip }
+            names.name_column_set(^sites_keys, ^sites, key, ordinal)
+            ordinal += 1
+        }
+    }
+    ^boxed: shared3_mod.TraitBoxed{}
+    ^seen_boxed: names.name_column_table(4)
+    ^previous: -1
+    ^concrete: false
+    loop (at, c) in ^^owned_scan.boxed {
+        row: owned_scan.boxed_rows[at]
+        if row != previous {
+            previous = row
+            concrete = shared3_mod.owner_binders(p, p.functions[row]).len() == 0
+        }
+        if concrete { shared3_mod.trait_boxed_put_short(p, ^boxed, ^seen_boxed, c.concrete.copy(), c.short) }
+    }
+    ^install_keys: [Int]{}
+    ^pending: ^^owned_scan.installs
+    loop {
+        install: pending.pop() ?? break
+        install_keys.push(install.word)
+        p.provider_slots[install.token] = install.word
+    }
+    install_keys.sort()
+    ^unique: [Int]{}
+    loop ki in 0..<install_keys.len() {
+        key: install_keys[ki]
+        if unique.len() == 0 || unique[unique.len() - 1] != key { unique.push(key) }
+    }
+    p.spawn_sites_keys = ^^sites_keys
+    p.spawn_sites = ^^sites
+    p.trait_boxed = ^^boxed
+    p.trait_implementers = comptime_build_trait_implementers(p, fn_impls, empty_traits, empty_identities, empty_owners)
+    p.print_style = owned_scan.print.copy()
+    p.effect_installs = Val(^^unique)
+}
+
+priv comptime_bind_owners: fn(p: shared3_mod.Program, owned: [foundation.FnBody], special_impl_rows: [String:Int], threads: threads_mod.CompilerThreads) -> ComptimeOwnerTables {
+    ^runs: [ComptimeMethodRun]{}
+    if owned.len() > 0 {
+        workers: threads_mod.compiler_threads_admit(threads, owned.len(), owned.len(), 8, 0, 0)
+        if workers <= 1 {
+            runs.push(comptime_method_run(p, owned, special_impl_rows, 0, owned.len()))
+        } else {
+            runs = comptime_method_runs(p, owned, special_impl_rows, 0, owned.len(), workers)
+        }
+    }
+    ^traits: build_mod.TraitMethods{}
+    ^render: build_mod.BindingRows{}
+    ^close_keys: names.name_column_table()
+    ^closes: names.name_column()
+    ^roles: [Int]{}
+    ^fn_impls: [shared4.ComptimeEmptyImpl]{}
+    ^seen_orders: [Int:Bool]{}
+    ^impl_hits: [ComptimeImplHit]{}
+    ^display_hits: [{owner: String, row: Int}]{}
+    loop run in ^^runs {
+        loop ri in 0..<run.roles.len() { roles.push(run.roles[ri]) }
+        loop hit in ^^run.matches {
+            index: hit.index
+            build_mod.trait_methods_add(^traits, hit.trait_key, owned[index].name, index)
+            if hit.impl_identity != "" {
+                fn_impls.push(shared4.ComptimeEmptyImpl{trait_short: hit.trait_key.copy(), identity: ^^hit.impl_identity, owner: hit.impl_owner})
+            }
+            if hit.bit == 0 { skip }
+            is_display: hit.trait_key == "Display" && owned[index].name == "display"
+            if hit.special_order >= 0 && !seen_orders.has_key(hit.special_order) {
+                seen_orders[hit.special_order] = true
+                if is_display {
+                    impl_hits.push(ComptimeImplHit{order: hit.special_order, row: index, is_close: false, trait_short: ^^hit.trait_key, owner_key: hit.owner.copy()})
+                    display_hits.push({owner: ^^hit.owner, row: index})
+                } else {
+                    is_close: hit.trait_key == "Close"
+                    impl_hits.push(ComptimeImplHit{order: hit.special_order, row: index, is_close: is_close, trait_short: ^^hit.trait_key, owner_key: ^^hit.owner})
+                }
+            } else if is_display {
+                display_hits.push({owner: ^^hit.owner, row: index})
+            }
+        }
+    }
+    if impl_hits.len() > 1 {
+        impl_hits.sort_by(fn(a: ComptimeImplHit, b: ComptimeImplHit) { a.order <=> b.order })
+    }
+    loop i in 0..<impl_hits.len() {
+        if impl_hits[i].is_close {
+            names.name_column_set_first(^close_keys, ^closes, impl_hits[i].owner_key, impl_hits[i].row)
+        } else {
+            comptime_method_put(^render, impl_hits[i].trait_short, impl_hits[i].owner_key, "", impl_hits[i].row)
+        }
+    }
+    loop i in 0..<display_hits.len() {
+        comptime_method_put(^render, "Display", display_hits[i].owner, "", display_hits[i].row)
+    }
+    // Bind arithmetic and negation operator hooks from collected trait methods.
+    loop ti in 0..<foundation.OWNED_TRAITS.len() {
+        if !owned_traits.owned_trait_arithmetic(foundation.OWNED_TRAITS[ti].name) { skip }
+        trait_short: foundation.OWNED_TRAITS[ti].name.copy()
+        hook: owned_traits.owned_trait_operator_hook(trait_short) ?? skip
+        slot_id: shared3_mod.trait_method_slot(traits, trait_short, hook)
+        loop mi in 0..<traits.rows[slot_id].len() {
+            index: traits.rows[slot_id][mi]
+            if owned[index].params.len() != 1 { skip }
+            if owned[index].kind == {
+                .Method(_, owner) -> comptime_operator_hook_key(p, ^render, trait_short, owner, owned[index].params[0].ty, index)
+                .TraitMethod(_, _, owner, _, _) -> comptime_operator_hook_key(p, ^render, trait_short, owner, owned[index].params[0].ty, index)
+                .TopLevel -> {}
+            }
+        }
+    }
+    neg_slot: shared3_mod.trait_method_slot(traits, "Neg", "neg")
+    loop mi in 0..<traits.rows[neg_slot].len() {
+        index: traits.rows[neg_slot][mi]
+        if owned[index].params.len() != 0 { skip }
+        if owned[index].kind == {
+            .Method(_, owner) -> comptime_operator_hook_key(p, ^render, "Neg", owner, owner, index)
+            .TraitMethod(_, _, owner, _, _) -> comptime_operator_hook_key(p, ^render, "Neg", owner, owner, index)
+            .TopLevel -> {}
+        }
+    }
+    ^intrinsics: shared3_mod.intrinsics2()
+    loop ri in 0..<roles.len() {
+        index: roles[ri]
+        if !shared3_mod.core_inline_role(owned[index].role) { skip }
+        loop ci in 0..<build_mod.CORE_INTRINSICS.len() {
+            if build_mod.CORE_INTRINSICS[ci].role != owned[index].role { skip }
+            if build_mod.core_intrinsic_shaped(p.interner, owned[index], build_mod.CORE_INTRINSICS[ci].intrinsic) {
+                shared3_mod.intrinsics_put(^intrinsics, owned[index].key, shared3_mod.RuntimeIntrinsic{kind: build_mod.CORE_INTRINSICS[ci].intrinsic.copy()})
+            }
+        }
+    }
+    ComptimeOwnerTables{
+        traits: ^^traits,
+        intrinsics: ^^intrinsics,
+        render: ^^render,
+        close_keys: ^^close_keys,
+        closes: ^^closes,
+        roles: ^^roles,
+        fn_impls: ^^fn_impls,
+    }
+}
+
+// Comptime-tuned body scan: admits parallel workers at 4,096 AST nodes per
+// thread instead of JetIR's whole-program 40,000-node floor so comptime
+// closures parallelize across available cores.
+priv comptime_body_scan_collect: fn(functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads, skip_rows: [Bool]) -> build_mod.BodyScanPart {
+    count: functions.len()
+    has_skip: skip_rows.len() == count
+    ^weights: [Int]{}
+    weights.try_reserve(count) !! ()
+    ^total: 0
+    ^non_empty: 0
+    loop index in 0..<count {
+        if (has_skip && skip_rows[index]) || functions[index].stand_in || (functions[index].tree.nodes.len() == 0 && functions[index].tree.stmts.len() == 0) {
+            weights.push(0)
+            skip
+        }
+        nodes: 1 + functions[index].tree.nodes.len()
+        weights.push(nodes)
+        total += nodes
+        non_empty += 1
+    }
+    if non_empty == 0 {
+        return build_mod.BodyScanPart{spawns: [shared3_mod.BodyScanSpawn]{}, boxed: [shared3_mod.BodyScanBoxed]{}, boxed_rows: [Int]{}}
+    }
+    workers: threads_mod.compiler_threads_admit(threads, non_empty, total, 1024, 0, 0)
+    if workers <= 1 {
+        return build_mod.body_scan_range(functions, interner, 0, count, skip_rows)
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: build_mod.body_scan_parts(functions, interner, bounds, 0, skip_rows)
+    ^scan: build_mod.BodyScanPart{spawns: [shared3_mod.BodyScanSpawn]{}, boxed: [shared3_mod.BodyScanBoxed]{}, boxed_rows: [Int]{}}
+    loop at in 0..<parts.len() {
+        foundation.compiler_transfer_rows<shared3_mod.BodyScanSpawn>(^scan.spawns, ^parts[at].spawns)
+        foundation.compiler_transfer_rows<shared3_mod.BodyScanBoxed>(^scan.boxed, ^parts[at].boxed)
+        foundation.compiler_transfer_rows<Int>(^scan.boxed_rows, ^parts[at].boxed_rows)
+        if scan.print == None { scan.print = parts[at].print.copy() }
+        foundation.compiler_transfer_rows<shared3_mod.EffectInstall>(^scan.installs, ^parts[at].installs)
+    }
+    scan
+}
+
+priv comptime_maybe_source_index: fn(sources: shared3_mod.SourceTexts, src_workers: Int, needed: Bool) -> [build_mod.SourceIndex] {
+    if needed { [build_mod.SourceIndex]{build_mod.source_index2(sources, src_workers)} } else { [build_mod.SourceIndex]{} }
+}
+
+priv comptime_maybe_signature_unions: fn(functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads, needed: Bool) -> [foundation.TypeID] {
+    if needed { comptime_signature_unions(functions, interner, threads) } else { [foundation.TypeID]{} }
+}
+
+priv ComptimeBindPhase1: struct {
+    found_unions: [foundation.TypeID],
+    bind_index: ComptimeBindIndex,
+    templates: ComptimeTemplates,
+    indexed_sources: [build_mod.SourceIndex],
+    core_idx: ComptimeCoreIndexPart,
+    fresh_decl_symbols: [foundation.SymbolID],
+    rekey_hits: [Int],
+}
+
+priv ComptimeJoinBindOut: struct {
+    hashes: [Int],
+    decl_rows: [Int],
+    bound_decl_indices: [Int],
+}
+
+priv comptime_join_bind_task: fn(
+    want_decls: Int,
+    prev_decl_rows: ^^[Int],
+    prev_bound_decls: ^^[Int],
+    decl_parts: ^^[build_mod.BindDeclPart],
+    fn_count: Int,
+) -> ComptimeJoinBindOut {
+    ^decl_rows: ^^prev_decl_rows
+    ^bound_decls: ^^prev_bound_decls
+    if decl_rows.len() == want_decls {
+        loop bi in 0..<bound_decls.len() {
+            idx: bound_decls[bi]
+            if idx >= 0 && idx < want_decls { decl_rows[idx] = -1 }
+        }
+        bound_decls = [Int]{}
+    } else {
+        decl_rows = [loop _ in 0..<want_decls { -1 }]
+        bound_decls = [Int]{}
+    }
+    ^hashes: [Int]{}
+    comptime_join_bind_columns(^^decl_parts, fn_count, ^hashes, ^decl_rows, ^bound_decls)
+    ComptimeJoinBindOut{hashes: ^^hashes, decl_rows: ^^decl_rows, bound_decl_indices: ^^bound_decls}
+}
+
+priv comptime_scan_quiet_consts: fn(declared: shared3_mod.Program, start: Int, needed: Bool) -> Bool {
+    if !needed { return false }
+    loop ci in start..<declared.constant_defs.len() {
+        if !declared.constant_defs[ci].is_storage && shared3_mod.point_type(declared, declared.constant_defs[ci].ty) {
+            return true
+        }
+    }
+    false
+}
+
+priv ComptimeBindPhase2: struct {
+    owners: ComptimeOwnerTables,
+    scanned: build_mod.BodyScanPart,
+    empty_impls: ComptimeEmptyImplCache,
+    has_empty_impls: Bool,
+    joined: ComptimeJoinBindOut,
+    found_quiet_point: Bool,
+}
+
+priv comptime_bind_phase2: fn(
+    declared: shared3_mod.Program,
+    functions: [foundation.FnBody],
+    special_impl_rows: [String:Int],
+    skip_scan: [Bool],
+    need_empty_impls: Bool,
+    want_decls: Int,
+    prev_decl_rows: ^^[Int],
+    prev_bound_decls: ^^[Int],
+    decl_parts: ^^[build_mod.BindDeclPart],
+    quiet_start: Int,
+    need_quiet_scan: Bool,
+    threads: threads_mod.CompilerThreads,
+) -> ComptimeBindPhase2 {
+    limit: threads_mod.compiler_threads_limit(threads)
+    if limit >= 2 && (functions.len() >= 4 || need_empty_impls || want_decls >= 1024) {
+        owner_cap: if limit >= 8 { if need_empty_impls { limit /% 3 } else { limit /% 2 } } else { 1 }
+        owner_threads: threads_mod.compiler_threads_capped(threads, owner_cap)
+        scan_threads: threads_mod.compiler_threads_beside(threads, owner_cap)
+        empty_threads: threads_mod.compiler_threads_capped(threads, if limit >= 8 { limit /% 3 } else { 1 })
+        ^owners_box: [ComptimeOwnerTables]{}
+        ^scan_box: [build_mod.BodyScanPart]{}
+        ^empty_box: [ComptimeEmptyImplCache]{}
+        ^joined_box: [ComptimeJoinBindOut]{}
+        ^found_quiet: false
+        if need_empty_impls {
+            ct_bind_p2_empty_group: #Task(.Group) {
+                scan_task: #Task comptime_body_scan_collect(functions, declared.interner, scan_threads, skip_scan)
+                empty_task: #Task comptime_compute_empty_impl_cache(declared, empty_threads)
+                join_task: #Task comptime_join_bind_task(want_decls, ^^prev_decl_rows, ^^prev_bound_decls, ^^decl_parts, functions.len())
+                quiet_task: #Task comptime_scan_quiet_consts(declared, quiet_start, need_quiet_scan)
+                owners_box.push(comptime_bind_owners(declared, functions, special_impl_rows, owner_threads))
+                scan_box.push(threads_mod.compiler_threads_joined(^^scan_task))
+                empty_box.push(threads_mod.compiler_threads_joined(^^empty_task))
+                joined_box.push(threads_mod.compiler_threads_joined(^^join_task))
+                found_quiet = threads_mod.compiler_threads_joined(^^quiet_task)
+            }
+        } else {
+            ct_bind_p2_group: #Task(.Group) {
+                scan_task: #Task comptime_body_scan_collect(functions, declared.interner, scan_threads, skip_scan)
+                join_task: #Task comptime_join_bind_task(want_decls, ^^prev_decl_rows, ^^prev_bound_decls, ^^decl_parts, functions.len())
+                quiet_task: #Task comptime_scan_quiet_consts(declared, quiet_start, need_quiet_scan)
+                owners_box.push(comptime_bind_owners(declared, functions, special_impl_rows, owner_threads))
+                scan_box.push(threads_mod.compiler_threads_joined(^^scan_task))
+                joined_box.push(threads_mod.compiler_threads_joined(^^join_task))
+                found_quiet = threads_mod.compiler_threads_joined(^^quiet_task)
+            }
+        }
+        empty_cache: if empty_box.len() > 0 { threads_mod.compiler_threads_taken(^empty_box) } else { ComptimeEmptyImplCache{} }
+        return ComptimeBindPhase2{
+            owners: threads_mod.compiler_threads_taken(^owners_box),
+            scanned: threads_mod.compiler_threads_taken(^scan_box),
+            empty_impls: ^^empty_cache,
+            has_empty_impls: need_empty_impls,
+            joined: threads_mod.compiler_threads_taken(^joined_box),
+            found_quiet_point: found_quiet,
+        }
+    }
+    ComptimeBindPhase2{
+        owners: comptime_bind_owners(declared, functions, special_impl_rows, threads),
+        scanned: comptime_body_scan_collect(functions, declared.interner, threads, skip_scan),
+        empty_impls: comptime_maybe_empty_impl_cache(declared, need_empty_impls, threads),
+        has_empty_impls: need_empty_impls,
+        joined: comptime_join_bind_task(want_decls, ^^prev_decl_rows, ^^prev_bound_decls, ^^decl_parts, functions.len()),
+        found_quiet_point: comptime_scan_quiet_consts(declared, quiet_start, need_quiet_scan),
     }
 }
 
@@ -803,17 +2205,21 @@ priv comptime_union_range: fn(functions: [foundation.FnBody], interner: foundati
     found
 }
 
-priv comptime_union_parts: fn(functions: [foundation.FnBody], interner: foundation.Interner, bounds: [Int], part: Int, found: ^[foundation.TypeID]) {
-    if part == 0 {
-        found = comptime_union_range(functions, interner, 0, bounds[1])
-        return
+priv comptime_union_parts: fn(functions: [foundation.FnBody], interner: foundation.Interner, bounds: [Int], first: Int, last: Int) -> [foundation.TypeID] {
+    if first == last {
+        return comptime_union_range(functions, interner, bounds[first], bounds[first + 1])
     }
+    mid: first + (last - first) /% 2
+    ^out: [foundation.TypeID]{}
     union_scan_group: #Task(.Group) {
-        suffix: #Task comptime_union_range(functions, interner, bounds[part], bounds[part + 1])
-        comptime_union_parts(functions, interner, bounds, part - 1, ^found)
-        rows: threads_mod.compiler_threads_joined(^^suffix)
-        found.extend(^^rows)
+        head: #Task comptime_union_parts(functions, interner, bounds, first, mid)
+        tail: comptime_union_parts(functions, interner, bounds, mid + 1, last)
+        first_rows: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_rows
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
     }
+    out
 }
 
 priv comptime_signature_unions: fn(functions: [foundation.FnBody], interner: foundation.Interner, threads: threads_mod.CompilerThreads) -> [foundation.TypeID] {
@@ -823,52 +2229,168 @@ priv comptime_signature_unions: fn(functions: [foundation.FnBody], interner: fou
     ^weights: [Int]{}
     weights.try_reserve(functions.len()) !! ()
     ^work: 0
-    loop function in functions {
-        weight: 1 + function.params.len() + function.tree.expr_types.len()
+    loop fi in 0..<functions.len() {
+        weight: 1 + functions[fi].params.len() + functions[fi].tree.expr_types.len()
         weights.push(weight)
         work += weight
     }
-    workers: threads_mod.compiler_threads_admit(threads, functions.len(), work, 1024, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, functions.len(), work, 2048, 0, 0)
     if workers < 2 { return comptime_union_range(functions, interner, 0, functions.len()) }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    ^found: [foundation.TypeID]{}
-    comptime_union_parts(functions, interner, bounds, bounds.len() - 2, ^found)
-    found
+    comptime_union_parts(functions, interner, bounds, 0, bounds.len() - 2)
 }
 
-// Borrow both large inputs across the scoped scan. Ownership stays with
-// the caller until the scan and table updates have joined.
-priv comptime_bind_inputs: fn(declared: ^shared3_mod.Program, staging: ^shared4.ComptimeStaging, core: ^^shared3_mod.CoreImage?, held_symbols: [String], copied_symbols: ^[types_mod.SymbolTable], interner: foundation.Interner, landed: ^^[foundation.TConstantDef], functions: [foundation.FnBody], threads: threads_mod.CompilerThreads) -> [foundation.TypeID] {
-    // Signature discovery reads only the incoming interner and functions.
-    // Keep first-writer constant and resident publication on the owner.
-    ^found: [foundation.TypeID]{}
-    has_types: declared.types.len() > 0
-    tables_changed: landed.len() > 0 || core != None || held_symbols.len() > 0 || staging.resident_held_applied < staging.resident_held_rows.len() || copied_symbols.len() > 0
-    if has_types && functions.len() > 0 && tables_changed && threads_mod.compiler_threads_limit(threads) > 1 {
-        scan_threads: threads_mod.compiler_threads_beside(threads, 1)
-        bind_tables_group: #Task(.Group) {
-            scan: #Task comptime_signature_unions(functions, interner, scan_threads)
-            comptime_bind_tables(^declared, ^staging, ^^core, held_symbols, ^copied_symbols, ^^landed)
-            found = threads_mod.compiler_threads_joined(^^scan)
-        }
-    } else {
-        comptime_bind_tables(^declared, ^staging, ^^core, held_symbols, ^copied_symbols, ^^landed)
-        if has_types { found = comptime_signature_unions(functions, interner, threads) }
+priv comptime_rekey_and_core_index: fn(
+    declared: shared3_mod.Program,
+    interner: foundation.Interner,
+    functions: [foundation.FnBody],
+    threads: threads_mod.CompilerThreads,
+) -> {core_idx: ComptimeCoreIndexPart, rekey_hits: [Int]} {
+    ^rekey_hits: [Int]{}
+    ^core_idx_box: [ComptimeCoreIndexPart]{}
+    rekey_core_group: #Task(.Group) {
+        rekey_task: #Task comptime_rekey_scan_parallel(interner, declared.declared_owner_keys, declared.declared_owner_rows, declared.types, functions, threads)
+        core_idx_box.push(comptime_core_index_parallel(functions, declared.checks.core, threads))
+        rekey_hits = threads_mod.compiler_threads_joined(^^rekey_task)
     }
-    ^^found
+    {core_idx: threads_mod.compiler_threads_taken(^core_idx_box), rekey_hits: ^^rekey_hits}
 }
 
-priv comptime_bind_rows: fn(declared: ^shared3_mod.Program, staging: ^shared4.ComptimeStaging, core: ^^shared3_mod.CoreImage?, held_symbols: [String], copied_symbols: ^[types_mod.SymbolTable], interner: ^^foundation.Interner, landed: ^^[foundation.TConstantDef], functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) {
+// Borrow read-only inputs across Phase 1 while the owner thread mutates
+// `declared` tables (core index, symbols, landed constants, owner index).
+priv comptime_bind_phase1: fn(
+    declared: ^shared3_mod.Program,
+    staging: ^shared4.ComptimeStaging,
+    core: ^^shared3_mod.CoreImage?,
+    held_symbols: [String],
+    sym_sync: ^ComptimeSymbolSync,
+    interner: foundation.Interner,
+    landed: ^^[foundation.TConstantDef],
+    functions: [foundation.FnBody],
+    decls: types_mod.DeclTable,
+    symbols: types_mod.SymbolTable,
+    sources: shared3_mod.SourceTexts,
+    has_new_sources: Bool,
+    src_workers: Int,
+    is_fresh_declared: Bool,
+    threads: threads_mod.CompilerThreads,
+) -> ComptimeBindPhase1 {
+    has_types: declared.types.len() > 0 && functions.len() > 0
+    if threads_mod.compiler_threads_limit(threads) >= 2 && (functions.len() >= 2 || has_new_sources || is_fresh_declared) {
+        worker_threads: threads_mod.compiler_threads_beside(threads, 1)
+        ^found_unions: [foundation.TypeID]{}
+        ^bind_index_box: [ComptimeBindIndex]{}
+        ^templates_box: [ComptimeTemplates]{}
+        ^indexed_sources: [build_mod.SourceIndex]{}
+        ^core_idx_box: [ComptimeCoreIndexPart]{}
+        ^fresh_decl_symbols: [foundation.SymbolID]{}
+        ^rekey_hits: [Int]{}
+        if has_new_sources {
+            ct_bind_p1_src_group: #Task(.Group) {
+                src_task: #Task comptime_maybe_source_index(sources, src_workers, true)
+                union_task: #Task comptime_maybe_signature_unions(functions, interner, worker_threads, has_types)
+                index_task: #Task comptime_build_bind_index(functions, decls, symbols, worker_threads)
+                templates_task: #Task comptime_build_templates(functions)
+                decl_syms_task: #Task comptime_maybe_fresh_decl_symbols(decls, is_fresh_declared)
+                comptime_bind_tables(^declared, ^staging, ^^core, held_symbols, ^sym_sync, ^^landed)
+                comptime_index_declared_owners(^declared)
+                comptime_ensure_special_impl_rows(declared, ^staging.files)
+                rc: comptime_rekey_and_core_index(declared, interner, functions, worker_threads)
+                core_idx_box.push(^^rc.core_idx)
+                rekey_hits = ^^rc.rekey_hits
+                indexed_sources = threads_mod.compiler_threads_joined(^^src_task)
+                found_unions = threads_mod.compiler_threads_joined(^^union_task)
+                bind_index_box.push(threads_mod.compiler_threads_joined(^^index_task))
+                templates_box.push(threads_mod.compiler_threads_joined(^^templates_task))
+                fresh_decl_symbols = threads_mod.compiler_threads_joined(^^decl_syms_task)
+            }
+        } else {
+            ct_bind_p1_group: #Task(.Group) {
+                union_task: #Task comptime_maybe_signature_unions(functions, interner, worker_threads, has_types)
+                index_task: #Task comptime_build_bind_index(functions, decls, symbols, worker_threads)
+                templates_task: #Task comptime_build_templates(functions)
+                decl_syms_task: #Task comptime_maybe_fresh_decl_symbols(decls, is_fresh_declared)
+                comptime_bind_tables(^declared, ^staging, ^^core, held_symbols, ^sym_sync, ^^landed)
+                comptime_index_declared_owners(^declared)
+                comptime_ensure_special_impl_rows(declared, ^staging.files)
+                rc: comptime_rekey_and_core_index(declared, interner, functions, worker_threads)
+                core_idx_box.push(^^rc.core_idx)
+                rekey_hits = ^^rc.rekey_hits
+                found_unions = threads_mod.compiler_threads_joined(^^union_task)
+                bind_index_box.push(threads_mod.compiler_threads_joined(^^index_task))
+                templates_box.push(threads_mod.compiler_threads_joined(^^templates_task))
+                fresh_decl_symbols = threads_mod.compiler_threads_joined(^^decl_syms_task)
+            }
+        }
+        return ComptimeBindPhase1{
+            found_unions: ^^found_unions,
+            bind_index: threads_mod.compiler_threads_taken(^bind_index_box),
+            templates: threads_mod.compiler_threads_taken(^templates_box),
+            indexed_sources: ^^indexed_sources,
+            core_idx: threads_mod.compiler_threads_taken(^core_idx_box),
+            fresh_decl_symbols: ^^fresh_decl_symbols,
+            rekey_hits: ^^rekey_hits,
+        }
+    }
+    comptime_bind_tables(^declared, ^staging, ^^core, held_symbols, ^sym_sync, ^^landed)
+    comptime_index_declared_owners(^declared)
+    comptime_ensure_special_impl_rows(declared, ^staging.files)
+    ComptimeBindPhase1{
+        found_unions: comptime_maybe_signature_unions(functions, interner, threads, has_types),
+        bind_index: comptime_build_bind_index(functions, decls, symbols, threads),
+        templates: comptime_build_templates(functions),
+        indexed_sources: comptime_maybe_source_index(sources, src_workers, has_new_sources),
+        core_idx: comptime_core_index_parallel(functions, declared.checks.core, threads),
+        fresh_decl_symbols: comptime_maybe_fresh_decl_symbols(decls, is_fresh_declared),
+        rekey_hits: comptime_rekey_scan_parallel(interner, declared.declared_owner_keys, declared.declared_owner_rows, declared.types, functions, threads),
+    }
+}
+
+priv comptime_bind_rows: fn(
+    declared: ^shared3_mod.Program,
+    staging: ^shared4.ComptimeStaging,
+    core: ^^shared3_mod.CoreImage?,
+    held_symbols: [String],
+    sym_sync: ^ComptimeSymbolSync,
+    interner: ^^foundation.Interner,
+    landed: ^^[foundation.TConstantDef],
+    functions: ^^[foundation.FnBody],
+    decls: types_mod.DeclTable,
+    symbols: types_mod.SymbolTable,
+    sources: shared3_mod.SourceTexts,
+    has_new_sources: Bool,
+    src_workers: Int,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+) -> Bool {
+    is_fresh_declared: declared.decl_symbols.len() == 0
     has_types: declared.types.len() > 0
-    found: comptime_bind_inputs(^declared, ^staging, ^^core, held_symbols, ^copied_symbols, interner, ^^landed, functions, threads)
+    ^owned_fns: ^^functions
+    if is_fresh_declared {
+        staging.files.decl_symbols_ids = 0
+        staging.files.quiet_const_checked = 0
+        staging.files.has_quiet_point = false
+        staging.files.special_impl_count = -1
+        staging.files.special_impl_rows = [String:Int]{}
+        staging.files.empty_impl_count = -1
+        staging.files.empty_impl_entries = [shared4.ComptimeEmptyImpl]{}
+        staging.files.empty_impl_traits = names.name_table_sized(4)
+        staging.files.empty_impl_identities = [[String]]{}
+        staging.files.empty_impl_owners = [[foundation.TypeID]]{}
+    }
+    ^p1: comptime_bind_phase1(^declared, ^staging, ^^core, held_symbols, ^sym_sync, interner, ^^landed, owned_fns, decls, symbols, sources, has_new_sources, src_workers, is_fresh_declared, threads)
     declared.interner = ^^interner
+    if p1.indexed_sources.pop() == .Val(src_idx) {
+        build_mod.program_merge_sources(^declared, ^^src_idx)
+    }
     if trace_sink == .Val(sink) { sink.begin("comptime.build.functions", "", -1, -1) }
     // The staged program keeps its type rows across flushes. Discover
     // unions on every body (including changed helpers), but render keys
     // and bind layouts only once per interner ID in this program.
     if has_types {
         ^missing: [foundation.TypeID]{}
-        loop ty in found {
+        loop ui in 0..<p1.found_unions.len() {
+            ty: p1.found_unions[ui]
             if staging.bound_unions.has_key(ty.id) { skip }
             staging.bound_unions[ty.id] = true
             missing.push(ty)
@@ -877,44 +2399,663 @@ priv comptime_bind_rows: fn(declared: ^shared3_mod.Program, staging: ^shared4.Co
             build_types.add_found_union_types(declared.interner, ^declared.types, ^declared.type_rows_keys, ^declared.type_rows, missing)
         }
     }
-    build_mod.program_bind(^declared, ^^functions, decls, threads, skip_signature_unions: true)
+    comptime_rekey_apply_hits(^declared, ^owned_fns, p1.rekey_hits)
+    if staging.files.quiet_const_checked > declared.constant_defs.len() {
+        staging.files.quiet_const_checked = 0
+        staging.files.has_quiet_point = false
+    }
+    if is_fresh_declared {
+        declared.decl_symbols = ^^p1.fresh_decl_symbols
+        staging.files.decl_symbols_ids = decls.ids.len()
+    } else {
+        comptime_update_decl_symbols(^declared.decl_symbols, decls, ^staging.files.decl_symbols_ids)
+    }
+    need_quiet_scan: !staging.files.has_quiet_point && staging.files.quiet_const_checked < declared.constant_defs.len()
+    need_empty_impls: staging.files.empty_impl_count != declared.empty_impls.len()
+    want_decls: decls.rows.len()
+    prev_decl_rows: replace(^declared.decl_rows, [Int]{})
+    prev_bound_decls: replace(^declared.bound_decl_indices, [Int]{})
+    core_idx: ^^p1.core_idx
+    skip_scan: if core_idx.any_skip { ^^core_idx.skip_mask } else { [Bool]{} }
+    p2: comptime_bind_phase2(declared, owned_fns, staging.files.special_impl_rows, skip_scan, need_empty_impls, want_decls, ^^prev_decl_rows, ^^prev_bound_decls, ^^p1.bind_index.parts, staging.files.quiet_const_checked, need_quiet_scan, threads)
+    if need_quiet_scan {
+        if p2.found_quiet_point { staging.files.has_quiet_point = true }
+        staging.files.quiet_const_checked = declared.constant_defs.len()
+    }
+    if p2.has_empty_impls {
+        staging.files.empty_impl_traits = ^^p2.empty_impls.traits
+        staging.files.empty_impl_identities = ^^p2.empty_impls.identities
+        staging.files.empty_impl_owners = ^^p2.empty_impls.owners
+        staging.files.empty_impl_count = declared.empty_impls.len()
+    }
+    declared.rows = ^^p1.bind_index.rows
+    declared.rows.hashes = ^^p2.joined.hashes
+    declared.decl_rows = ^^p2.joined.decl_rows
+    declared.bound_decl_indices = ^^p2.joined.bound_decl_indices
+    declared.trait_methods = ^^p2.owners.traits
+    declared.intrinsics = ^^p2.owners.intrinsics
+    declared.render_impls = ^^p2.owners.render
+    declared.close_methods_keys = ^^p2.owners.close_keys
+    declared.close_methods = ^^p2.owners.closes
+    declared.core_roles = ^^p2.owners.roles
+    declared.source_templates_keys = ^^p1.templates.keys
+    declared.source_templates = ^^p1.templates.files
+    declared.core_bound_symbol = ^^core_idx.syms
+    declared.core_bound_sig = ^^core_idx.sigs
+    declared.functions = ^^owned_fns
+    comptime_apply_body_scan(^declared, ^^p2.scanned, p2.owners.fn_impls, staging.files.empty_impl_traits, staging.files.empty_impl_identities, staging.files.empty_impl_owners)
+    declared.quiet_points = if staging.files.has_quiet_point {
+        shared3_mod.find_quiet_points(declared, threads)
+    } else {
+        [Int:Bool]{}
+    }
     if trace_sink == .Val(sink) { sink.end("comptime.build.functions", declared.functions.len()) }
+    is_fresh_declared
+}
+
+priv ct_flat_name_table: fn(expected: Int{0}) -> names.NameTable {
+    ^capacity: 4
+    want: expected * 2 + 2
+    loop capacity < want { capacity *= 2 }
+    mask: capacity - 1
+    ^slots: [Int]{}
+    slots.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { slots.push(0) }
+    slots[names.NAME_EMPTY_HASH & mask] = (names.NAME_EMPTY_HASH << 32) | 1
+    ^texts: [String]{}
+    ^hashes: [Int]{}
+    if expected > 4 {
+        texts.try_reserve(expected + 1) !! ()
+        hashes.try_reserve(expected + 1) !! ()
+    }
+    texts.push("")
+    hashes.push(names.NAME_EMPTY_HASH)
+    names.NameTable{texts: ^^texts, bytes: [U8]{}, ends: [Int]{}, hashes: ^^hashes, slots: ^^slots, mask: mask}
+}
+
+priv CtTypeTiers: struct {
+    tier1: [Int]{[Int]{}},
+    tier2: [Int]{[Int]{}},
+    tier3: [Int]{[Int]{}},
+    tier4: [Int]{[Int]{}},
+}
+
+priv ct_declaration_tiers: fn(types: [foundation.TTypeDef], families: [Int], start: Int, end: Int, workers: Int) -> CtTypeTiers {
+    ^tiers: CtTypeTiers{}
+    if workers > 1 {
+        left: workers /% 2
+        mid: start + (end - start) * left /% workers
+        ct_type_tiers: #Task(.Group) {
+            head: #Task ct_declaration_tiers(types, families, start, mid, left)
+            tail: ct_declaration_tiers(types, families, mid, end, workers - left)
+            tiers = threads_mod.compiler_threads_joined(^^head)
+            tiers.tier1.extend(^^tail.tier1)
+            tiers.tier2.extend(^^tail.tier2)
+            tiers.tier3.extend(^^tail.tier3)
+            tiers.tier4.extend(^^tail.tier4)
+        }
+        return tiers
+    }
+    builtins: "{names.MODULE_CORE_PREFIX}{names.CORE_BUILTINS_MODULE}."
+    loop index in start..<end {
+        if runtime_handles.ir_host_value_name(types[index].name) { skip }
+        if types[index].key.starts_with(builtins) {
+            visibility: if {
+                types[index].public -> foundation.NameVisibility.Public
+                types[index].package_public -> foundation.NameVisibility.Package
+                else -> foundation.NameVisibility.Private
+            }
+            if builtin_carriers.builtin_carrier_declaration(names.CORE_BUILTINS_MODULE, visibility) { skip }
+        }
+        if {
+            types[index].key.starts_with(builtins) -> tiers.tier1.push(index)
+            types[index].key == types[index].name || types[index].compiler_builtin != None || types[index].key.starts_with("jet:canonical-prelude/") || (types[index].key.starts_with(names.MODULE_CORE_PREFIX) && foundation.builtin_type_is(types[index].key, types[index].name)) -> {
+                tiers.tier3.push(index)
+            }
+            types[index].key.starts_with(names.MODULE_CORE_PREFIX) -> tiers.tier4.push(index)
+            shared3_mod.unit_minted_row(types[index], types, families) -> tiers.tier2.push(index)
+            else -> {}
+        }
+    }
+    tiers
+}
+
+priv ct_declaration_tiers_for: fn(types: [foundation.TTypeDef], workers: Int) -> CtTypeTiers {
+    families: shared3_mod.unit_family_rows(types)
+    ct_declaration_tiers(types, families, 0, types.len(), workers)
+}
+
+priv CtTypeRowsOut: struct {
+    keys: names.NameTable,
+    rows: [Int],
+}
+
+priv ct_build_type_rows: fn(types: [foundation.TTypeDef], workers: Int) -> CtTypeRowsOut {
+    ^type_rows_keys: ct_flat_name_table(types.len() * 2)
+    ^type_rows: names.name_column(types.len() * 2)
+    ^tiers: CtTypeTiers{}
+    if workers > 1 {
+        ct_decl_keys: #Task(.Group) {
+            classifying: #Task ct_declaration_tiers_for(types, workers - 1)
+            loop index in 0..<types.len() {
+                names.name_column_set_first(^type_rows_keys, ^type_rows, types[index].key, index)
+            }
+            tiers = threads_mod.compiler_threads_joined(^^classifying)
+        }
+    } else {
+        loop index in 0..<types.len() {
+            names.name_column_set_first(^type_rows_keys, ^type_rows, types[index].key, index)
+        }
+        tiers = ct_declaration_tiers_for(types, 1)
+    }
+    loop i in 0..<tiers.tier1.len() { names.name_column_set_first(^type_rows_keys, ^type_rows, types[tiers.tier1[i]].name, tiers.tier1[i]) }
+    loop i in 0..<tiers.tier2.len() { names.name_column_set_first(^type_rows_keys, ^type_rows, types[tiers.tier2[i]].name, tiers.tier2[i]) }
+    loop i in 0..<tiers.tier3.len() { names.name_column_set_first(^type_rows_keys, ^type_rows, types[tiers.tier3[i]].name, tiers.tier3[i]) }
+    loop i in 0..<tiers.tier4.len() { names.name_column_set_first(^type_rows_keys, ^type_rows, types[tiers.tier4[i]].name, tiers.tier4[i]) }
+    CtTypeRowsOut{keys: ^^type_rows_keys, rows: ^^type_rows}
+}
+
+priv CtOwnerRowsOut: struct {
+    keys: names.NameTable,
+    rows: [U64:Int],
+}
+
+priv ct_build_owner_rows: fn(types: [foundation.TTypeDef]) -> CtOwnerRowsOut {
+    ^keys: ct_flat_name_table(types.len())
+    ^rows: [U64:Int]{}
+    loop index in 0..<types.len() {
+        if types[index].name == "" { skip }
+        key: comptime_owner_key_of(types[index].module_identity, names.name_index(names.name_intern(^keys, types[index].name)))
+        if rows.get(key) == None { rows[key] = index }
+    }
+    CtOwnerRowsOut{keys: ^^keys, rows: ^^rows}
+}
+
+priv CtConstantIndexOut: struct {
+    keys: names.NameTable,
+    rows: [Int],
+}
+
+priv ct_build_constant_index: fn(defs: [foundation.TConstantDef]) -> CtConstantIndexOut {
+    ^constants_keys: ct_flat_name_table(defs.len() * 2)
+    ^constants: names.name_column(defs.len() * 2)
+    loop index in 0..<defs.len() {
+        names.name_column_set_first(^constants_keys, ^constants, defs[index].key, index)
+        if defs[index].symbol_key != "" {
+            names.name_column_set_first(^constants_keys, ^constants, defs[index].symbol_key, index)
+        }
+    }
+    CtConstantIndexOut{keys: ^^constants_keys, rows: ^^constants}
+}
+
+priv ct_type_unions_range: fn(types: [foundation.TTypeDef], interner: foundation.Interner, start: Int, end: Int) -> [foundation.TypeID] {
+    ^raw: [foundation.TypeID]{}
+    loop idx in start..<end {
+        if types[idx].generic_params.len() > 0 { skip }
+        if types[idx].kind == {
+            .Struct(fields, _) -> {
+                loop fi in 0..<fields.len() { build_types.collect_unions(interner, fields[fi].ty, ^raw) }
+            }
+            .Enum(variants, _) -> {
+                loop fi in 0..<types[idx].enum_fields.len() {
+                    if !types[idx].enum_fields[fi].computed { build_types.collect_unions(interner, types[idx].enum_fields[fi].ty, ^raw) }
+                }
+                loop vi in 0..<variants.len() {
+                    if variants[vi].payload == {
+                        .Unit -> {}
+                        .Single(inner) -> { build_types.collect_unions(interner, inner, ^raw) }
+                        .Named(fields) -> {
+                            loop fi in 0..<fields.len() { build_types.collect_unions(interner, fields[fi].ty, ^raw) }
+                        }
+                    }
+                }
+            }
+            .Distinct(_, _) | .Alias(_) | .UnitFamily(_, _) -> {}
+        }
+    }
+    if raw.len() <= 1 { return raw }
+    ^seen: [U32:Bool]{}
+    ^unique: [foundation.TypeID]{}
+    loop ri in 0..<raw.len() {
+        ty: raw[ri]
+        if seen.has_key(ty.id) { skip }
+        seen[ty.id] = true
+        unique.push(ty)
+    }
+    unique
+}
+
+priv ct_type_unions_parts: fn(types: [foundation.TTypeDef], interner: foundation.Interner, first: Int, last: Int, ways: Int) -> [[foundation.TypeID]] {
+    if ways <= 1 || last - first <= 1 {
+        return [[foundation.TypeID]]{ct_type_unions_range(types, interner, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [[foundation.TypeID]]{}
+    ct_tunion_group: #Task(.Group) {
+        head: #Task ct_type_unions_parts(types, interner, first, mid, left)
+        tail: ct_type_unions_parts(types, interner, mid, last, ways - left)
+        first_parts: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_parts
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv ct_collect_type_unions: fn(types: [foundation.TTypeDef], interner: foundation.Interner, live: Bool, threads: threads_mod.CompilerThreads) -> [foundation.TypeID] {
+    if !live || types.len() == 0 { return [foundation.TypeID]{} }
+    ways: if types.len() >= 128 { threads_mod.compiler_threads_admit(threads, types.len(), types.len(), 64, 0, 0) } else { 1 }
+    if ways <= 1 { return ct_type_unions_range(types, interner, 0, types.len()) }
+    parts: ct_type_unions_parts(types, interner, 0, types.len(), ways)
+    ^seen: [U32:Bool]{}
+    ^found: [foundation.TypeID]{}
+    loop part in ^^parts {
+        loop pi in 0..<part.len() {
+            ty: part[pi]
+            if seen.has_key(ty.id) { skip }
+            seen[ty.id] = true
+            found.push(ty)
+        }
+    }
+    found
+}
+
+priv CtAssocEntry: struct {
+    owner_key: String,
+    head_key: String?,
+    trait_short: String,
+    assoc: [declarations_mod.TAssociatedTypeValue],
+}
+
+priv CtImplChunk: struct {
+    implementers: [{identity: String, first: Int}],
+    impl_methods: [build_mod.ImplMethod],
+    empty_impls: [build_mod.EmptyImpl],
+    associated: [CtAssocEntry],
+    trait_consts: [foundation.TConstantDef],
+}
+
+priv ct_impl_scan_range: fn(
+    modules: [shared3.GraphModuleResult],
+    refs: [ComptimeImplRef],
+    table: foundation.Interner,
+    type_rows_keys: names.NameTable,
+    type_rows: [Int],
+    types: [foundation.TTypeDef],
+    symbols: types_mod.SymbolTable,
+    start: Int,
+    end: Int,
+) -> CtImplChunk {
+    ^implementers: [{identity: String, first: Int}]{}
+    ^seen_ids: ct_flat_name_table(64)
+    ^impl_methods: [build_mod.ImplMethod]{}
+    ^empty_impls: [build_mod.EmptyImpl]{}
+    ^associated: [CtAssocEntry]{}
+    ^trait_consts: [foundation.TConstantDef]{}
+    loop at in start..<end {
+        m_row: refs[at].mod_row
+        i_row: refs[at].impl_row
+        dispatch: shared3_mod.impl_dispatch_key(symbols, modules[m_row].declarations.impls[i_row])
+        if dispatch == "" { skip }
+        identity: shared3_mod.type_identity_in(table, type_rows_keys, type_rows, types, modules[m_row].declarations.impls[i_row].self_type)
+        if names.name_find(seen_ids, identity) == None {
+            ^_: names.name_intern(^seen_ids, identity)
+            implementers.push({identity: identity.copy(), first: shared3_mod.trait_key_hash(identity, 0)})
+        }
+        if modules[m_row].declarations.impls[i_row].target_os == .Val(os) {
+            if os != .Linux { skip }
+        }
+        if modules[m_row].declarations.impls[i_row].constants.len() > 0 {
+            mod_id: modules[m_row].declarations.impls[i_row].module_identity
+            loop ci in 0..<modules[m_row].declarations.impls[i_row].constants.len() {
+                trait_consts.push(foundation.TConstantDef{module_identity: mod_id.copy(), key: shared3_mod.trait_constant_key(dispatch, identity, modules[m_row].declarations.impls[i_row].constants[ci].name), name: "{identity}.{modules[m_row].declarations.impls[i_row].constants[ci].name}", span: modules[m_row].declarations.impls[i_row].constants[ci].span.copy(), visibility: foundation.NameVisibility.Public, ty: modules[m_row].declarations.impls[i_row].constants[ci].ty.copy(), is_comptime: true, is_storage: false, value: modules[m_row].declarations.impls[i_row].constants[ci].value.copy()})
+            }
+        }
+        self_ty: modules[m_row].declarations.impls[i_row].self_type
+        plain_self: shared3_mod.interner_untag(table, self_ty)
+        owner_key: if foundation.type_kind(table, plain_self) == foundation.TypeKind.Named {
+            ^^identity
+        } else {
+            shared3_mod.render_type_key_in(table, type_rows_keys, type_rows, types, self_ty)
+        }
+        if modules[m_row].declarations.impls[i_row].associated_types.len() > 0 {
+            head_key: shared3_mod.impl_associated_head_key(table, type_rows_keys, type_rows, types, self_ty)
+            associated.push(CtAssocEntry{owner_key: owner_key.copy(), head_key: ^^head_key, trait_short: dispatch.copy(), assoc: modules[m_row].declarations.impls[i_row].associated_types.copy()})
+        }
+        if modules[m_row].declarations.impls[i_row].methods.len() == 0 {
+            empty_impls.push(build_mod.EmptyImpl{trait_short: dispatch.copy(), owner: self_ty})
+        }
+        method: if dispatch == {
+            "Display" -> "display"
+            "Close" -> "close"
+            "Comparable" -> if modules[m_row].declarations.impls[i_row].compiler_generated { "" } else { "compare" }
+            "Equatable" -> if modules[m_row].declarations.impls[i_row].compiler_generated { "" } else { "equal" }
+            "KeyBy" -> "key"
+            else -> ""
+        }
+        if method == "" { skip }
+        impl_methods.push(build_mod.ImplMethod{method: method, trait_short: ^^dispatch, owner_key: ^^owner_key})
+    }
+    CtImplChunk{
+        implementers: ^^implementers,
+        impl_methods: ^^impl_methods,
+        empty_impls: ^^empty_impls,
+        associated: ^^associated,
+        trait_consts: ^^trait_consts,
+    }
+}
+
+priv ct_impl_scan_parts: fn(
+    modules: [shared3.GraphModuleResult],
+    refs: [ComptimeImplRef],
+    table: foundation.Interner,
+    type_rows_keys: names.NameTable,
+    type_rows: [Int],
+    types: [foundation.TTypeDef],
+    symbols: types_mod.SymbolTable,
+    first: Int,
+    last: Int,
+    ways: Int,
+) -> [CtImplChunk] {
+    if ways <= 1 || last - first <= 1 {
+        return [CtImplChunk]{ct_impl_scan_range(modules, refs, table, type_rows_keys, type_rows, types, symbols, first, last)}
+    }
+    left: ways /% 2
+    mid: first + (last - first) * left /% ways
+    ^out: [CtImplChunk]{}
+    ct_impl_scan_group: #Task(.Group) {
+        head: #Task ct_impl_scan_parts(modules, refs, table, type_rows_keys, type_rows, types, symbols, first, mid, left)
+        tail: ct_impl_scan_parts(modules, refs, table, type_rows_keys, type_rows, types, symbols, mid, last, ways - left)
+        first_chunks: threads_mod.compiler_threads_joined(^^head)
+        out = ^^first_chunks
+        out.try_reserve(tail.len()) !! ()
+        out.extend(^^tail)
+    }
+    out
+}
+
+priv CtImplMergeOut: struct {
+    impl_methods: [build_mod.ImplMethod],
+    empty_impls: [build_mod.EmptyImpl],
+    impl_associated_keys: names.NameTable,
+    impl_associated: [Int],
+    impl_associated_rows: [[shared3_mod.ImplAssociated]],
+    constants: [foundation.TConstantDef],
+    constants_keys: names.NameTable,
+    constants_rows: [Int],
+}
+
+priv ct_merge_impl_chunks: fn(
+    chunks: ^^[CtImplChunk],
+    defs_in: ^^[foundation.TConstantDef],
+    const_out: ^^CtConstantIndexOut,
+) -> CtImplMergeOut {
+    ^owned_chunks: ^^chunks
+    ^defs: ^^defs_in
+    ^c_out: ^^const_out
+    ^method_count: 0
+    ^empty_count: 0
+    ^tc_count: 0
+    loop ci in 0..<owned_chunks.len() {
+        method_count += owned_chunks[ci].impl_methods.len()
+        empty_count += owned_chunks[ci].empty_impls.len()
+        tc_count += owned_chunks[ci].trait_consts.len()
+    }
+    ^impl_methods: [build_mod.ImplMethod]{}
+    ^empty_impls: [build_mod.EmptyImpl]{}
+    impl_methods.try_reserve(method_count) !! ()
+    empty_impls.try_reserve(empty_count) !! ()
+    if tc_count > 0 { defs.try_reserve(tc_count) !! () }
+    ^impl_associated_keys: ct_flat_name_table()
+    ^impl_associated: names.name_column()
+    ^impl_associated_rows: [[shared3_mod.ImplAssociated]]{}
+    loop ci in 0..<owned_chunks.len() {
+        foundation.compiler_transfer_rows<build_mod.ImplMethod>(^impl_methods, ^owned_chunks[ci].impl_methods)
+        foundation.compiler_transfer_rows<build_mod.EmptyImpl>(^empty_impls, ^owned_chunks[ci].empty_impls)
+        assoc_rows: foundation.compiler_take_rows<CtAssocEntry>(^owned_chunks[ci].associated)
+        loop entry in ^^assoc_rows {
+            ^associated_row: names.name_column_value(impl_associated_keys, impl_associated, entry.owner_key) ?? -1
+            if associated_row < 0 {
+                associated_row = impl_associated_rows.len()
+                names.name_column_set(^impl_associated_keys, ^impl_associated, entry.owner_key, associated_row)
+                impl_associated_rows.push([shared3_mod.ImplAssociated]{})
+            }
+            loop ai in 0..<entry.assoc.len() {
+                impl_associated_rows[associated_row].push(shared3_mod.ImplAssociated{trait_short: entry.trait_short.copy(), name: entry.assoc[ai].name.copy(), ty: entry.assoc[ai].ty.copy()})
+            }
+            if entry.head_key == .Val(head_key) {
+                ^head_row: names.name_column_value(impl_associated_keys, impl_associated, head_key) ?? -1
+                if head_row < 0 {
+                    head_row = impl_associated_rows.len()
+                    names.name_column_set(^impl_associated_keys, ^impl_associated, head_key, head_row)
+                    impl_associated_rows.push([shared3_mod.ImplAssociated]{})
+                }
+                loop ai in 0..<entry.assoc.len() {
+                    impl_associated_rows[head_row].push(shared3_mod.ImplAssociated{trait_short: "{entry.trait_short}", name: "{entry.assoc[ai].name}", ty: foundation.TypeID{id: entry.assoc[ai].ty.id}})
+                }
+            }
+        }
+        tc_rows: foundation.compiler_take_rows<foundation.TConstantDef>(^owned_chunks[ci].trait_consts)
+        loop tc in ^^tc_rows {
+            idx: defs.len()
+            names.name_column_set_first(^c_out.keys, ^c_out.rows, tc.key, idx)
+            if tc.symbol_key != "" {
+                names.name_column_set_first(^c_out.keys, ^c_out.rows, tc.symbol_key, idx)
+            }
+            defs.push(^^tc)
+        }
+    }
+    CtImplMergeOut{
+        impl_methods: ^^impl_methods,
+        empty_impls: ^^empty_impls,
+        impl_associated_keys: ^^impl_associated_keys,
+        impl_associated: ^^impl_associated,
+        impl_associated_rows: ^^impl_associated_rows,
+        constants: ^^defs,
+        constants_keys: ^^c_out.keys,
+        constants_rows: ^^c_out.rows,
+    }
+}
+
+priv CtStageIndexOut: struct {
+    type_rows: CtTypeRowsOut,
+    owners: CtOwnerRowsOut,
+    const_out: CtConstantIndexOut,
+    found_unions: [foundation.TypeID],
+}
+
+// Borrow `types`, `constants`, and `table` as immutable fn params so `#Task`
+// inside `#Task(.Group)` borrows them by address with zero deep copies.
+priv ct_stage_index: fn(
+    types: [foundation.TTypeDef],
+    constants: [foundation.TConstantDef],
+    table: foundation.Interner,
+    live: Bool,
+    threads: threads_mod.CompilerThreads,
+) -> CtStageIndexOut {
+    limit: threads_mod.compiler_threads_limit(threads)
+    if limit >= 2 && types.len() + constants.len() >= 128 {
+        tier_workers: threads_mod.compiler_threads_admit(threads, types.len(), types.len(), 256, 0, 0)
+        union_threads: threads_mod.compiler_threads_beside(threads, 2)
+        ^type_rows_box: [CtTypeRowsOut]{}
+        ^owner_box: [CtOwnerRowsOut]{}
+        ^const_box: [CtConstantIndexOut]{}
+        ^found_unions: [foundation.TypeID]{}
+        ct_stage_index_group: #Task(.Group) {
+            owner_task: #Task ct_build_owner_rows(types)
+            const_task: #Task ct_build_constant_index(constants)
+            union_task: #Task ct_collect_type_unions(types, table, live, union_threads)
+            type_rows_box.push(ct_build_type_rows(types, tier_workers))
+            owner_box.push(threads_mod.compiler_threads_joined(^^owner_task))
+            const_box.push(threads_mod.compiler_threads_joined(^^const_task))
+            found_unions = threads_mod.compiler_threads_joined(^^union_task)
+        }
+        return CtStageIndexOut{
+            type_rows: threads_mod.compiler_threads_taken(^type_rows_box),
+            owners: threads_mod.compiler_threads_taken(^owner_box),
+            const_out: threads_mod.compiler_threads_taken(^const_box),
+            found_unions: ^^found_unions,
+        }
+    }
+    CtStageIndexOut{
+        type_rows: ct_build_type_rows(types, 1),
+        owners: ct_build_owner_rows(types),
+        const_out: ct_build_constant_index(constants),
+        found_unions: ct_collect_type_unions(types, table, live, threads),
+    }
+}
+
+priv CtStageFoldOut: struct {
+    trait_keys: shared3_mod.TraitKeys,
+    merged: CtImplMergeOut,
+}
+
+priv ct_stage_fold: fn(
+    implementers: ^^[{identity: String, first: Int}],
+    impl_chunks: ^^[CtImplChunk],
+    constants: ^^[foundation.TConstantDef],
+    const_out: ^^CtConstantIndexOut,
+    limit: Int,
+) -> CtStageFoldOut {
+    if limit >= 2 && implementers.len() >= 64 {
+        ^trait_keys_box: [shared3_mod.TraitKeys]{}
+        ^merged_box: [CtImplMergeOut]{}
+        ct_stage_fold_group: #Task(.Group) {
+            tk_task: #Task shared3_mod.trait_key_table(^^implementers)
+            merged_box.push(ct_merge_impl_chunks(^^impl_chunks, ^^constants, ^^const_out))
+            trait_keys_box.push(threads_mod.compiler_threads_joined(^^tk_task))
+        }
+        return CtStageFoldOut{
+            trait_keys: threads_mod.compiler_threads_taken(^trait_keys_box),
+            merged: threads_mod.compiler_threads_taken(^merged_box),
+        }
+    }
+    CtStageFoldOut{
+        trait_keys: shared3_mod.trait_key_table(^^implementers),
+        merged: ct_merge_impl_chunks(^^impl_chunks, ^^constants, ^^const_out),
+    }
 }
 
 shared4: module {
 // The declared IR program (ir_program_declared) over the type, impl and
 // constant rows of every module of a run's graph (jet_driver_comptime_stage).
-// It takes the run's symbol table at its first build, and each batch's
-// sources at its build (jet_eval_ir_comptime_build_over).
+// Reads trait impls directly from `modules` without deep-copying TImplDefs,
+// overlaps type/owner/constant/union indexing, and locally deduplicates
+// implementer identities in parallel workers before building `trait_keys`.
 comptime_declared: fn(modules: [shared3.GraphModuleResult], symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, threads: threads_mod.CompilerThreads) -> shared3_mod.Program Err! {
-    ^rows: DeclarationPart{}
     ^weights: [Int]{}
     weights.try_reserve(modules.len()) !! ()
     ^total: 0
-    loop m in modules {
+    ^total_types: 0
+    ^total_constants: 0
+    ^total_impls: 0
+    loop mi in 0..<modules.len() {
         // A record or enum owns a variable number of copied member rows.
         // Weight those too so declaration-heavy modules share fewer peers.
-        ^w: 1 + m.declarations.type_defs.len() + m.declarations.constants.len() + m.declarations.impls.len()
-        loop definition in m.declarations.type_defs {
-            if definition.kind == .Struct(fields, methods) {
+        t_len: modules[mi].declarations.type_defs.len()
+        c_len: modules[mi].declarations.constants.len()
+        i_len: modules[mi].declarations.impls.len()
+        total_types += t_len
+        total_constants += c_len
+        total_impls += i_len
+        ^w: 1 + t_len + c_len + i_len
+        loop ti in 0..<t_len {
+            if modules[mi].declarations.type_defs[ti].kind == .Struct(fields, methods) {
                 w += fields.len() + methods.len()
-            } else if definition.kind == .Enum(variants, _) {
-                w += variants.len() + definition.enum_fields.len()
+            } else if modules[mi].declarations.type_defs[ti].kind == .Enum(variants, _) {
+                w += variants.len() + modules[mi].declarations.type_defs[ti].enum_fields.len()
             }
         }
         weights.push(w)
         total += w
     }
+    ^parts: [DeclarationPart]{}
     ways: threads_mod.compiler_threads_admit(threads, modules.len(), total, 64, 0, 0)
     if ways <= 1 {
-        rows = declaration_part(modules, 0, modules.len())
+        parts.push(declaration_part(modules, 0, modules.len()))
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, ways)
-        declaration_bounds(modules, bounds, 0, bounds.len() - 2, ^rows)!
+        parts = declaration_bounds(modules, bounds, 0, bounds.len() - 2)
     }
-    types: foundation.compiler_take_rows<foundation.TTypeDef>(^rows.types)
-    constants: foundation.compiler_take_rows<foundation.TConstantDef>(^rows.constants)
-    shared3_mod.program_declared_in(^^types, rows.impls, ^^constants, [foundation.FnBody]{}, symbols, ^^interner, threads)
+    ^types: [foundation.TTypeDef]{}
+    ^constants: [foundation.TConstantDef]{}
+    ^impl_refs: [ComptimeImplRef]{}
+    types.try_reserve(total_types + 32) !! ()
+    constants.try_reserve(total_constants) !! ()
+    impl_refs.try_reserve(total_impls) !! ()
+    loop pi in 0..<parts.len() {
+        foundation.compiler_transfer_rows<foundation.TTypeDef>(^types, ^parts[pi].types)
+        foundation.compiler_transfer_rows<foundation.TConstantDef>(^constants, ^parts[pi].constants)
+        foundation.compiler_transfer_rows<ComptimeImplRef>(^impl_refs, ^parts[pi].impl_refs)
+    }
+    ^table: ^^interner
+    live: shared3_mod.interner_live(table)
+    if live {
+        shared3_mod.add_compiler_owned_types(^types, ^table)
+    }
+    limit: threads_mod.compiler_threads_limit(threads)
+    stage_idx: ct_stage_index(types, constants, table, live, threads)
+    ^type_rows_out: ^^stage_idx.type_rows
+    ^owners: ^^stage_idx.owners
+    const_out: ^^stage_idx.const_out
+    if stage_idx.found_unions.len() > 0 {
+        before_unions: types.len()
+        build_types.add_found_union_types(table, ^types, ^type_rows_out.keys, ^type_rows_out.rows, stage_idx.found_unions)
+        loop idx in before_unions..<types.len() {
+            if types[idx].name != "" {
+                key: comptime_owner_key_of(types[idx].module_identity, names.name_index(names.name_intern(^owners.keys, types[idx].name)))
+                if owners.rows.get(key) == None { owners.rows[key] = idx }
+            }
+        }
+    }
+    ^impl_chunks: [CtImplChunk]{}
+    if impl_refs.len() > 0 {
+        impl_workers: threads_mod.compiler_threads_admit(threads, impl_refs.len(), impl_refs.len(), 64, 0, 0)
+        impl_chunks = ct_impl_scan_parts(modules, impl_refs, table, type_rows_out.keys, type_rows_out.rows, types, symbols, 0, impl_refs.len(), impl_workers)
+    }
+    ^imp_total: 0
+    loop ci in 0..<impl_chunks.len() { imp_total += impl_chunks[ci].implementers.len() }
+    ^all_implementers: [{identity: String, first: Int}]{}
+    all_implementers.try_reserve(imp_total) !! ()
+    loop ci in 0..<impl_chunks.len() {
+        foundation.compiler_transfer_rows<{identity: String, first: Int}>(^all_implementers, ^impl_chunks[ci].implementers)
+    }
+    folded: ct_stage_fold(^^all_implementers, ^^impl_chunks, ^^constants, ^^const_out, limit)
+    trait_keys: ^^folded.trait_keys
+    merged: ^^folded.merged
+    indexed: types.len()
+    shared3_mod.Program{
+        functions: [foundation.FnBody]{},
+        rows: shared3_mod.FunctionRows{keys: ct_flat_name_table(), rows: names.name_column()},
+        symbols: types_mod.symbol_table(),
+        interner: ^^table,
+        types: ^^types,
+        type_rows_keys: ^^type_rows_out.keys,
+        type_rows: ^^type_rows_out.rows,
+        declared_owner_keys: ^^owners.keys,
+        declared_owner_rows: ^^owners.rows,
+        declared_owner_indexed: indexed,
+        constants_keys: ^^merged.constants_keys,
+        constants: ^^merged.constants_rows,
+        constant_defs: ^^merged.constants,
+        close_methods_keys: ct_flat_name_table(),
+        close_methods: names.name_column(),
+        impl_methods: ^^merged.impl_methods,
+        impl_associated_keys: ^^merged.impl_associated_keys,
+        impl_associated: ^^merged.impl_associated,
+        impl_associated_rows: ^^merged.impl_associated_rows,
+        trait_keys: ^^trait_keys,
+        empty_impls: ^^merged.empty_impls,
+        source_bytes: [[U8]]{},
+        source_lines: [[Int]]{},
+    }
+}
+
+ComptimeEmptyImpl: struct {
+    trait_short: String,
+    identity: String,
+    owner: foundation.TypeID,
 }
 
 // The first matching file in snapshot order wins, even if an earlier
@@ -932,15 +3073,42 @@ ComptimeFiles: struct {
     core_filter_known: [String:Bool]{[String:Bool]{}},
     core_filter_decls: Int{-1},
     core_filter_types: Int{-1},
+    // Incremental `Program.decl_symbols` frontier (`decls.ids.len()`), reset
+    // automatically when a fresh `Program` (`decl_symbols.len() == 0`) arrives.
+    decl_symbols_ids: Int{0},
+    // Incremental `Program.constant_defs` frontier checked for quiet-point
+    // `Hook`/`DecisionHook` candidates.
+    quiet_const_checked: Int{0},
+    has_quiet_point: Bool{false},
+    // True once `declared.checks.core.index` is a private `Shared<CoreExportsIndex>`
+    // owned exclusively by this staging's `declared` program (safe to append in place).
+    core_index_owned: Bool{false},
+    // Cached index of special trait impl methods (`display`/`close`/`compare`/`key`/`equal`)
+    // in `declared.impl_methods` (key: "trait_short\towner_key\tmethod" -> first index).
+    special_impl_count: Int{-1},
+    special_impl_rows: [String:Int]{[String:Int]{}},
+    // Cached non-generic `declared.empty_impls` entries for `trait_implementers`,
+    // pre-grouped by trait name so repeated batches copy untouched trait owner
+    // lists without re-interning thousands of empty impl strings.
+    empty_impl_count: Int{-1},
+    empty_impl_entries: [ComptimeEmptyImpl]{[ComptimeEmptyImpl]{}},
+    empty_impl_traits: names.NameTable{names.name_table_sized(4)},
+    empty_impl_identities: [[String]]{[[String]]{}},
+    empty_impl_owners: [[foundation.TypeID]]{[[foundation.TypeID]]{}},
 }
 
 comptime_files: fn(snapshot: AuthorizedSourceSnapshot) -> ComptimeFiles {
     ^index: ComptimeFiles{root: entry_root_path(snapshot), ready: true}
-    loop (ri, root) in snapshot.roots {
-        loop (fi, file) in root.files {
+    loop ri in 0..<snapshot.roots.len() {
+        f_len: snapshot.roots[ri].files.len()
+        loop fi in 0..<f_len {
             at: (ri << 32) | fi
-            if !index.paths.has_key(file.path) { index.paths[file.path.copy()] = at }
-            if !index.relative.has_key(file.relative_path) { index.relative[file.relative_path.copy()] = at }
+            if !index.paths.has_key(snapshot.roots[ri].files[fi].path) {
+                index.paths[snapshot.roots[ri].files[fi].path.copy()] = at
+            }
+            if !index.relative.has_key(snapshot.roots[ri].files[fi].relative_path) {
+                index.relative[snapshot.roots[ri].files[fi].relative_path.copy()] = at
+            }
         }
     }
     index
@@ -952,8 +3120,8 @@ comptime_files: fn(snapshot: AuthorizedSourceSnapshot) -> ComptimeFiles {
 // input forest. Pass it as data through the native wrapper instead.
 comptime_rule_argument: fn(source: shared3.ComptimeItemSource) -> Int {
     if !shared3.call_rule_batch_item(source) { return -1 }
-    loop (index, column) in source.prepared {
-        if column.name == shared3.CALL_RULE_EXPRS_LOCAL && column.value == .List(items) && items.len() > 0 {
+    loop index in 0..<source.prepared.len() {
+        if source.prepared[index].name == shared3.CALL_RULE_EXPRS_LOCAL && source.prepared[index].value == .List(items) && items.len() > 0 {
             return index
         }
     }
@@ -981,30 +3149,35 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
     retry_rows: if !batch.bare && batch.entries.len() > 1 { helpers } else { 0 }
     ^saved_kinds: [{row: Int, kind: foundation.TFuncKind}]{}
     ^functions: replace(^batch.functions, [foundation.FnBody]{})
-    ^items: ItemPart{}
     count: batch.entries.len()
     ^depended_keys: [String:Bool]{}
     ^has_computed: false
     if !batch.bare && count > 1 {
-        loop entry in batch.entries {
-            if entry.computed {
+        loop ei in 0..<count {
+            if batch.entries[ei].computed {
                 has_computed = true
                 break
             }
         }
     }
     if has_computed {
-        loop entry in batch.entries {
-            loop dep in entry.dependencies {
-                if !depended_keys.has_key(dep) { depended_keys[dep.copy()] = true }
+        loop ei in 0..<count {
+            d_len: batch.entries[ei].dependencies.len()
+            loop di in 0..<d_len {
+                if !depended_keys.has_key(batch.entries[ei].dependencies[di]) {
+                    depended_keys[batch.entries[ei].dependencies[di].copy()] = true
+                }
             }
         }
     }
-    ways: threads_mod.compiler_threads_admit(threads, count, count, 1, 0, 0)
+    ^item_nodes: 0
+    loop i in 0..<count { item_nodes += 1 + batch.entries[i].request.expression.tree.nodes.len() }
+    ways: threads_mod.compiler_threads_admit(threads, count, item_nodes, 256, 0, 0)
     if batch.bare {
-        item_parts(batch.entries, interner, table, symbols, depended_keys, true, count, ways, ^items)!
-        functions.extend(^^items.functions)
-        keys: ^^items.keys
+        ^bare_items: ItemPart{}
+        item_parts(batch.entries, interner, table, symbols, depended_keys, true, count, ways, ^bare_items, item_nodes)!
+        functions.extend(^^bare_items.functions)
+        keys: ^^bare_items.keys
         sources: comptime_sources([shared3_mod.Program]{}, functions, snapshot, ^staging.files, retry_rows, ^saved_kinds)
         if trace_sink == .Val(sink) { sink.end("comptime.build.bind", functions.len()) }
         if trace_sink == .Val(sink) { sink.begin("comptime.build.ir", "", -1, -1) }
@@ -1012,23 +3185,48 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
         if trace_sink == .Val(sink) { sink.end("comptime.build.ir", res.code.functions.len()) }
         return res
     }
+    ^items: ItemPart{}
     // Overlap `item_parts`, `comptime_files` cold snapshot indexing,
-    // `symbols.copy()`, and landed constant row materialization before
-    // mutating `declared`.
-    need_symbols_copy: staging.program.len() > 0 && types_mod.symbol_table_count(staging.program[0].symbols) != types_mod.symbol_table_count(symbols)
+    // incremental/parallel `SymbolTable` sync, and landed constant row
+    // materialization before mutating `declared`.
+    // `sym_sync_mode`: 0 = up-to-date, 1 = open range only, 2 = full parallel copy.
+    ^sym_sync_mode: 0
+    if staging.program.len() > 0 {
+        cur_sym_count: types_mod.symbol_table_count(staging.program[0].symbols)
+        new_sym_count: types_mod.symbol_table_count(symbols)
+        if cur_sym_count != new_sym_count {
+            rcount: symbols.ranges.len()
+            if rcount > 0 && staging.program[0].symbols.ranges.len() == rcount && staging.program[0].symbols.mask == symbols.mask && staging.program[0].symbols.slots.len() == symbols.slots.len() {
+                open: rcount - 1
+                cur_closed: cur_sym_count - staging.program[0].symbols.ranges[open].keys.texts.len()
+                new_closed: new_sym_count - symbols.ranges[open].keys.texts.len()
+                if cur_closed == new_closed && staging.program[0].symbols.ranges[open].base == symbols.ranges[open].base && staging.program[0].symbols.ranges[open].bound == symbols.ranges[open].bound {
+                    sym_sync_mode = 1
+                } else {
+                    sym_sync_mode = 2
+                }
+            } else {
+                sym_sync_mode = 2
+            }
+        }
+    }
+    need_symbols_copy: sym_sync_mode != 0
     need_files_index: !staging.files.ready
-    has_new_landed: values.len() > staging.landed
+    ^landed_width: 0
+    loop vi in staging.landed..<values.len() {
+        if !shared3.comptime_body_publishes(values[vi].kind) { landed_width += 1 }
+    }
+    has_new_landed: landed_width > 0
     needs_core: if core == .Val(image) { image.index == None && image.exports.len() > 0 } else { false }
     can_parallel_prep: threads_mod.compiler_threads_limit(threads) >= 2 && (need_symbols_copy || need_files_index || has_new_landed || needs_core)
     ^ready_core: shared3_mod.CoreImage?{None}
-    ^copied_symbols: [types_mod.SymbolTable]{}
+    ^sym_sync: ComptimeSymbolSync{}
     ^landed: [foundation.TConstantDef]{}
     if can_parallel_prep {
         landed_start: staging.landed
         // A wide item list otherwise claims every lane, leaving recursive
         // constant payload copies serial even with thousands of landed rows.
         limit: threads_mod.compiler_threads_limit(threads)
-        landed_width: values.len() - landed_start
         reserve: if landed_width < limit /% 2 { landed_width } else { limit /% 2 }
         item_ways: if ways > limit - reserve { limit - reserve } else { ways }
         landed_threads: threads_mod.compiler_threads_beside(threads, item_ways)
@@ -1038,18 +3236,19 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
             ready_core = ^^core
             landed_group: #Task(.Group) {
                 rows_task: #Task comptime_landed_rows(values, landed_start, table, landed_threads)
-                item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, item_ways, ^items)!
+                item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, item_ways, ^items, item_nodes)!
                 landed = threads_mod.compiler_threads_joined(^^rows_task)
             }
         } else {
+            sym_threads: if sym_sync_mode == 2 { threads_mod.compiler_threads_beside(threads, item_ways) } else { threads_mod.compiler_threads_single() }
             build_prep_group: #Task(.Group) {
                 core_task: #Task comptime_index_core(^^core)
-                sym_task: #Task comptime_maybe_copy_symbols(symbols, need_symbols_copy)
+                sym_task: #Task comptime_maybe_sync_symbols(symbols, sym_sync_mode, sym_threads)
                 files_task: #Task comptime_maybe_files(snapshot, need_files_index)
                 landed_task: #Task comptime_maybe_landed_rows(values, landed_start, table, has_new_landed, landed_threads)
-                item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, item_ways, ^items)!
+                item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, item_ways, ^items, item_nodes)!
                 ready_core = threads_mod.compiler_threads_joined(^^core_task)
-                copied_symbols = threads_mod.compiler_threads_joined(^^sym_task)
+                sym_sync = threads_mod.compiler_threads_joined(^^sym_task)
                 ^built_files: threads_mod.compiler_threads_joined(^^files_task)
                 if built_files.pop() == .Val(indexed_files) { staging.files = ^^indexed_files }
                 landed = threads_mod.compiler_threads_joined(^^landed_task)
@@ -1057,52 +3256,49 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
         }
     } else {
         ready_core = ^^core
-        item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, ways, ^items)!
+        item_parts(batch.entries, interner, table, symbols, depended_keys, false, count, ways, ^items, item_nodes)!
         if has_new_landed { landed = comptime_landed_rows(values, staging.landed, table, threads) }
-        if need_symbols_copy { copied_symbols.push(symbols.copy()) }
+        if need_symbols_copy { sym_sync = comptime_maybe_sync_symbols(symbols, sym_sync_mode, threads) }
     }
-    functions.extend(^^items.functions)
+    if functions.len() == 0 {
+        functions = ^^items.functions
+    } else if items.functions.len() > 0 {
+        functions.try_reserve(items.functions.len()) !! ()
+        functions.extend(^^items.functions)
+    }
     keys: ^^items.keys
     computed: ^^items.computed
     staging.landed = values.len()
-    landed.extend(^^computed)
+    if landed.len() == 0 {
+        landed = ^^computed
+    } else if computed.len() > 0 {
+        landed.try_reserve(computed.len()) !! ()
+        landed.extend(^^computed)
+    }
     // The batch carries the declared program as its layouts, and its flush
     // hands it back to `staging` (jet_driver_comptime_flush).
     sources: comptime_sources(staging.program, functions, snapshot, ^staging.files, retry_rows, ^saved_kinds)
     ^declared: staging.program.pop() ?? panic("a staged comptime batch found no declared program to build over")
     has_new_sources: sources.texts.len() > 1
     src_workers: if has_new_sources { comptime_source_index_workers(sources, threads) } else { 1 }
-    ^indexed_sources: [build_mod.SourceIndex]{}
-    // Pre-apply Core exports and newly published resident helper rows BEFORE
-    // `program_bind` runs so `resident_skip_mask` immediately skips body scans
-    // for every resident function on this batch, overlapped with parallel
-    // source-file line/rank indexing when new source files arrive.
-    if has_new_sources && threads_mod.compiler_threads_limit(threads) >= 2 {
-        build_source_idx_group: #Task(.Group) {
-            src_task: #Task build_mod.source_index2(sources, src_workers)
-            comptime_bind_rows(^declared, ^staging, ^^ready_core, held_symbols, ^copied_symbols, ^^interner, ^^landed, ^^functions, decls, threads, trace_sink)
-            indexed_sources.push(threads_mod.compiler_threads_joined(^^src_task))
-        }
-    } else {
-        comptime_bind_rows(^declared, ^staging, ^^ready_core, held_symbols, ^copied_symbols, ^^interner, ^^landed, ^^functions, decls, threads, trace_sink)
-        if has_new_sources {
-            indexed_sources.push(build_mod.source_index2(sources, src_workers))
-        }
-    }
-    if indexed_sources.pop() == .Val(src_idx) {
-        build_mod.program_merge_sources(^declared, ^^src_idx)
-    }
+    // Overlap table updates, declaration-owner indexing, source indexing,
+    // signature union scanning, declaration binding, and template collection,
+    // then run parallel Core indexing + body scanning + owner binding.
+    is_fresh_declared: comptime_bind_rows(^declared, ^staging, ^^ready_core, held_symbols, ^sym_sync, ^^interner, ^^landed, ^^functions, decls, symbols, sources, has_new_sources, src_workers, threads, trace_sink)
     shared3_mod.foreign_index(^declared, batch.foreign.copy(), decls)
     if trace_sink == .Val(sink) { sink.end("comptime.build.bind", declared.functions.len()) }
     if trace_sink == .Val(sink) { sink.begin("comptime.build.filter", "", -1, -1) }
     if declared.checks.core != None {
-        if staging.files.core_filter_decls != decls.rows.len() || staging.files.core_filter_types != declared.types.len() {
+        base_types: declared.types.len() - staging.bound_unions.len()
+        if is_fresh_declared || staging.files.core_filter_decls != decls.rows.len() || staging.files.core_filter_types != base_types {
             staging.files.core_filter_known = [String:Bool]{}
             staging.files.core_filter_decls = decls.rows.len()
-            staging.files.core_filter_types = declared.types.len()
+            staging.files.core_filter_types = base_types
         }
         comptime_ensure_core_index(^declared)
-        shared3_mod.core_image_index_exact(^declared)
+        if declared.core_bound_symbol.len() != declared.functions.len() {
+            shared3_mod.core_image_index_exact(^declared)
+        }
         ^core_rows: [Int]{}
         ^known_unsafe: [Int]{}
         ^all_known: true
@@ -1120,17 +3316,18 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
         }
         if core_rows.len() > 0 {
             if all_known {
-                loop row in known_unsafe {
+                loop ki in 0..<known_unsafe.len() {
+                    row: known_unsafe[ki]
                     declared.core_bound_symbol[row] = ""
                     declared.core_bound_sig[row] = ""
                 }
             } else {
                 comptime_filter_core_bound_parallel(^declared, threads)
                 ^invalidated: false
-                loop row in core_rows {
-                    fn_key: declared.functions[row].key
+                loop ci in 0..<core_rows.len() {
+                    row: core_rows[ci]
                     safe: row < declared.core_bound_symbol.len() && declared.core_bound_symbol[row].starts_with(build_core.CORE_FUNCTION_PREFIX)
-                    if !safe && staging.files.core_filter_known.get(fn_key) == Val(true) {
+                    if !safe && staging.files.core_filter_known.get(declared.functions[row].key) == Val(true) {
                         invalidated = true
                         break
                     }
@@ -1138,10 +3335,10 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
                 if invalidated {
                     staging.files.core_filter_known = [String:Bool]{}
                 }
-                loop row in core_rows {
-                    fn_key: declared.functions[row].key
+                loop ci in 0..<core_rows.len() {
+                    row: core_rows[ci]
                     safe: row < declared.core_bound_symbol.len() && declared.core_bound_symbol[row].starts_with(build_core.CORE_FUNCTION_PREFIX)
-                    staging.files.core_filter_known[fn_key.copy()] = safe
+                    staging.files.core_filter_known[declared.functions[row].key.copy()] = safe
                 }
             }
         }
@@ -1163,7 +3360,7 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
     if built.build_failures.len() > 0 && batch.entries.len() > 1 && helpers > 0 {
         batch.functions = replace(^built.layouts.functions, [foundation.FnBody]{})
         loop batch.functions.len() > helpers { ^_: batch.functions.pop() }
-        loop saved in saved_kinds { batch.functions[saved.row].kind = saved.kind.copy() }
+        loop si in 0..<saved_kinds.len() { batch.functions[saved_kinds[si].row].kind = saved_kinds[si].kind.copy() }
     }
     built
 }

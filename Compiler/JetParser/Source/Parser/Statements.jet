@@ -243,7 +243,7 @@ parse_body_lines: fn(state: ^shared.State, value_tail: Bool) -> shared.ParsedBlo
             else -> shared.parse_statement(^state)
         }
         state.scratch_stmts.push(statement)
-        shared.recover_aborted_statement(^state, before)
+        if state.abort_mark != 0 { shared.recover_aborted_statement(^state, before) }
         shared.skip_semicolons(^state)
         if state.position == before {
             token: shared.current2(^state)
@@ -364,16 +364,20 @@ priv marker_rule_ahead: fn(state: ^shared.State, offset: Int) -> applied_rules.T
 // markers must declare `.Expression`, or `.Block` with non-sealed jumps (a
 // sealed body, such as `#Defer` or `#Reactive`, yields no value).
 priv marker_can_produce_value: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
-    rule: resolved.copy() ?? return true
-    if rule.sites.contains("Expression") { return true }
-    rule.sites.contains("Block") && rule.jumps != "Sealed"
+    if resolved == .Val(rule) {
+        if rule.sites.contains("Expression") { return true }
+        return rule.sites.contains("Block") && rule.jumps != "Sealed"
+    }
+    true
 }
 
 // Whether the resolved declaration is a statement-and-block policy marker
 // (`.Statement` and `.Block` with non-sealed jumps: `#Policy`, `#Runtime`).
 priv marker_is_statement_policy: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
-    rule: resolved.copy() ?? return false
-    rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps != "Sealed"
+    if resolved == .Val(rule) {
+        return rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps != "Sealed"
+    }
+    false
 }
 
 // Whether the resolved marker declares `.Statement` without
@@ -381,8 +385,10 @@ priv marker_is_statement_policy: fn(resolved: applied_rules.TAppliedRule?) -> Bo
 // attaches at `RuleSite.Statement` while `{ ... }` still parses as a block for
 // sema's site-legality refusal.
 priv marker_is_statement_only: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
-    rule: resolved.copy() ?? return false
-    rule.sites.contains("Statement") && !rule.sites.contains("Block")
+    if resolved == .Val(rule) {
+        return rule.sites.contains("Statement") && !rule.sites.contains("Block")
+    }
+    false
 }
 
 // Whether a non-brace marker at the start of a bare expression statement may
@@ -392,8 +398,10 @@ priv marker_is_statement_only: fn(resolved: applied_rules.TAppliedRule?) -> Bool
 // `.Statement` (e.g. `#Raw("...") touch(addr)`).
 priv marker_may_attach_expression: fn(resolved: applied_rules.TAppliedRule?, next: Int) -> Bool {
     if !shared.starts_expression(next) && next != lexer.TOKEN_KW_FN { return false }
-    rule: resolved.copy() ?? return true
-    rule.sites.contains("Expression") && !rule.sites.contains("Statement")
+    if resolved == .Val(rule) {
+        return rule.sites.contains("Expression") && !rule.sites.contains("Statement")
+    }
+    true
 }
 
 // In the body of a callable with a declared result or a value block, a final
@@ -675,7 +683,7 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
     ^index: state.position
     ^depth: 0
     ^prev_kind: -1
-    ^prev_upper: false
+    ^prev_ident_idx: -1
     ^allow_col_head: true
     ^saw_col_head: false
     ^saw_lt: false
@@ -700,7 +708,7 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
                         if next < len && state.tokens[next].kind == lexer.TOKEN_LBRACE { return true }
                         if kind == lexer.TOKEN_LT { saw_lt = true }
                         prev_kind = kind
-                        prev_upper = false
+                        prev_ident_idx = -1
                         allow_col_head = false
                         index += 1
                         skip
@@ -709,13 +717,17 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
                         if kind == lexer.TOKEN_LBRACKET && allow_col_head { saw_col_head = true }
                         depth += 1
                         prev_kind = kind
-                        prev_upper = false
+                        prev_ident_idx = -1
                         allow_col_head = false
                         index += 1
                         skip
                     }
                     if kind == lexer.TOKEN_LBRACE {
-                        if prev_upper || prev_kind == lexer.TOKEN_GT || prev_kind == lexer.TOKEN_SHR || prev_kind == lexer.TOKEN_QUESTION || (prev_kind == lexer.TOKEN_RBRACKET && saw_col_head) {
+                        if prev_ident_idx >= 0 {
+                            fb: shared.decoded_first_byte(state, state.tokens[prev_ident_idx])
+                            if fb >= 65 && fb <= 90 { return true }
+                        }
+                        if prev_kind == lexer.TOKEN_GT || prev_kind == lexer.TOKEN_SHR || prev_kind == lexer.TOKEN_QUESTION || (prev_kind == lexer.TOKEN_RBRACKET && saw_col_head) {
                             return true
                         }
                         return false
@@ -729,12 +741,7 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
                     if !saw_lt && (kind == lexer.TOKEN_EQ || kind == lexer.TOKEN_UNIFIED_ARROW || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT) {
                         return false
                     }
-                    prev_upper = if kind == lexer.TOKEN_IDENT {
-                        fb: shared.decoded_first_byte(state, state.tokens[index])
-                        fb >= 65 && fb <= 90
-                    } else {
-                        false
-                    }
+                    prev_ident_idx = if kind == lexer.TOKEN_IDENT { index } else { -1 }
                     prev_kind = kind
                     allow_col_head = kind == lexer.TOKEN_BANG
                 } else {
@@ -744,7 +751,7 @@ priv if_dispatch_table_ahead: fn(state: ^shared.State) -> Bool {
                         depth -= 1
                         if depth == 0 {
                             prev_kind = kind
-                            prev_upper = false
+                            prev_ident_idx = -1
                             allow_col_head = false
                         }
                     } else if kind == lexer.TOKEN_EOF {
@@ -1086,7 +1093,8 @@ parse_if_hole_table: fn(state: ^shared.State, header: foundation.ExprNode, cond:
 parse_guard_arm_body: fn(state: ^shared.State) -> [foundation.StmtNode] {
     token: shared.current2(^state)
     if token.kind == lexer.TOKEN_LBRACE && !shared.brace_record_value_at(^state, 0, false) {
-        return shared.parse_block(^state).statements
+        block: shared.parse_block(^state)
+        return ^^block.statements
     }
     // A nested braced guard table closes itself; only a braceless nested
     // `if` leaves the owner of a following arm ambiguous.
@@ -1105,7 +1113,8 @@ parse_guard_arm_body: fn(state: ^shared.State) -> [foundation.StmtNode] {
 // record value `{x: 1, y: 2}` is such a statement.
 parse_arm_body: fn(state: ^shared.State) -> [foundation.StmtNode] {
     if shared.current_kind(^state) == lexer.TOKEN_LBRACE && !shared.brace_record_value_at(^state, 0, false) {
-        return shared.parse_block(^state).statements
+        block: shared.parse_block(^state)
+        return ^^block.statements
     }
     state.arm_body_depth += 1
     statement: shared.parse_table_arm_statement(^state)
@@ -2031,9 +2040,12 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         return views.ast_add_stmt_expr(^state.ast[0], expr_expr_5)
     }
     left: shared.parse_expression(^state, 1, 0)
-    if refutable_test_binding(state.ast[0], left.expr) == .Val(binding) {
-        shared.finish_statement(^state)
-        return views.ast_add_stmt_val(^state.ast[0], binding)
+    left_kind: foundation.ast_expr_kind(state.ast[0], left.expr)
+    if left_kind == .OrFallback {
+        if refutable_test_binding(state.ast[0], left.expr) == .Val(binding) {
+            shared.finish_statement(^state)
+            return views.ast_add_stmt_val(^state.ast[0], binding)
+        }
     }
     operator: shared.current_kind(^state)
     if shared.is_assignment_operator(operator) {
@@ -2049,7 +2061,7 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
     }
     // In an arm of a one-line `if` that a joining `;` ends, that `;` is the
     // report (E0448), not the value the arm computes.
-    if named && foundation.ast_expr_kind(state.ast[0], left.expr) == .Ident && shared.report_loop_word_habit(^state, left.expr) {
+    if named && left_kind == .Ident && shared.report_loop_word_habit(^state, left.expr) {
         return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
     }
     if named && !named_line_does_work(^state, left.expr) && !arm_before_joining_semicolon(^state) {
@@ -2161,14 +2173,7 @@ is_get_place: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> Boo
         base: opt_field_view.base
         if foundation.ast_expr_kind(tables, base) == .MethodCall {
             method_call_view: foundation.ast_expr_method_call(tables, base)
-            method: method_call_view.method.copy()
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            owner_type_args: foundation.ast_view_owned(method_call_view.owner_type_args)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: foundation.ast_view_owned(method_call_view.type_args)
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: foundation.ast_view_owned(method_call_view.args)
-            return method == names_mod.NAME_GET && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 1 && args[0].convention == foundation.AccessConvention.Read && args[0].label == None && !args[0].spread
+            return method_call_view.method == names_mod.NAME_GET && method_call_view.owner_type_args.len() == 0 && method_call_view.type_args.len() == 0 && method_call_view.args.len() == 1 && method_call_view.args[0].convention == foundation.AccessConvention.Read && method_call_view.args[0].label == None && !method_call_view.args[0].spread
         }
     }
     false
@@ -2598,9 +2603,8 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
             ^scope_is_case: false
             ^scope_span: foundation.Span?{None}
             loop index in 0..<args.len() {
-                arg: args[index]
-                label_text: if arg.label == .Val(lbl) { shared.name_text2(state, lbl.name) } else { "" }
-                arg_expr: arg.expr
+                label_text: if args[index].label == .Val(lbl) { shared.name_text2(state, lbl.name) } else { "" }
+                arg_expr: args[index].expr
                 arg_span: foundation.ast_expr_span(state.ast[0], arg_expr)
                 arg_kind: foundation.ast_expr_kind(state.ast[0], arg_expr)
                 if label_text == "scope" {
@@ -2899,8 +2903,10 @@ marker_rule_at: fn(state: State, name: String, at: Int) -> applied_rules.TApplie
 // Whether the resolved declaration is a build switch (`.Statement` and `.Block`
 // with `.Sealed` jumps: `#Off`, `#On`).
 marker_is_build_switch: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
-    rule: resolved.copy() ?? return false
-    rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps == "Sealed"
+    if resolved == .Val(rule) {
+        return rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps == "Sealed"
+    }
+    false
 }
 
 expression_is_collecting_loop: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
@@ -3048,26 +3054,26 @@ parse_statement: fn(state: ^State) -> foundation.StmtNode {
 // The target determines the site, not the marker's spelling. Leave bindings
 // and statements to the ordinary application path, including illegal sites.
 marker_lowering: fn(state: ^State, offset: Int, resolved: applied_rules.TAppliedRule?) -> MarkerLowering {
-    rule: resolved.copy() ?? return MarkerLowering.Ordinary
-    if !rule.sites.contains("Expression") && !rule.sites.contains("Block") { return MarkerLowering.Ordinary }
-    end: marker_head_end(^state, offset)
-    if end < 0 { return MarkerLowering.Ordinary }
-    next: kind_at(^state, end)
-    block: next == lexer.TOKEN_LBRACE || take_mark(next)
-    if block {
-        if !rule.sites.contains("Block") { return MarkerLowering.Ordinary }
-    } else {
-        if !marker_may_attach_expression(resolved, next) { return MarkerLowering.Ordinary }
-        if (next == lexer.TOKEN_IDENT && kind_at(^state, end + 1) == lexer.TOKEN_COLON) || changeable_name_ahead(^state, end) { return MarkerLowering.Ordinary }
-    }
-    // As with the other value projections, identify the lowering by the
-    // resolved declaration's signature, only after accepting the target.
-    params: rule.signature.params
-    if rule.jumps == "Unwinding" && params.len() == 4 && params[0].name == "mode" && params[1].name == "group" && params[2].name == "limit" && params[3].name == "stack" {
-        if block && end > offset + 2 && kind_at(^state, offset + 3) == lexer.TOKEN_DOT && kind_at(^state, offset + 4) == lexer.TOKEN_IDENT && value_at(^state, offset + 4) == "Group" {
-            return MarkerLowering.TaskGroup
+    if resolved == .Val(rule) {
+        if !rule.sites.contains("Expression") && !rule.sites.contains("Block") { return MarkerLowering.Ordinary }
+        end: marker_head_end(^state, offset)
+        if end < 0 { return MarkerLowering.Ordinary }
+        next: kind_at(^state, end)
+        block: next == lexer.TOKEN_LBRACE || take_mark(next)
+        if block {
+            if !rule.sites.contains("Block") { return MarkerLowering.Ordinary }
+        } else {
+            if !marker_may_attach_expression(resolved, next) { return MarkerLowering.Ordinary }
+            if (next == lexer.TOKEN_IDENT && kind_at(^state, end + 1) == lexer.TOKEN_COLON) || changeable_name_ahead(^state, end) { return MarkerLowering.Ordinary }
         }
-        return MarkerLowering.TaskValue
+        // As with the other value projections, identify the lowering by the
+        // resolved declaration's signature, only after accepting the target.
+        if rule.jumps == "Unwinding" && rule.signature.params.len() == 4 && rule.signature.params[0].name == "mode" && rule.signature.params[1].name == "group" && rule.signature.params[2].name == "limit" && rule.signature.params[3].name == "stack" {
+            if block && end > offset + 2 && kind_at(^state, offset + 3) == lexer.TOKEN_DOT && kind_at(^state, offset + 4) == lexer.TOKEN_IDENT && value_at(^state, offset + 4) == "Group" {
+                return MarkerLowering.TaskGroup
+            }
+            return MarkerLowering.TaskValue
+        }
     }
     MarkerLowering.Ordinary
 }
@@ -3503,7 +3509,7 @@ parse_binding_statement: fn(state: ^State) -> foundation.StmtNode {
         }
     }
     // Bare `^name: uninit` — an explicit type must precede the literal body.
-    if val_kind == lexer.TOKEN_IDENT && token_decoded_is_id(current2(^state), state.words.id_uninit) {
+    if val_kind == lexer.TOKEN_IDENT && state.words.id_uninit >= 0 && token_decoded_is_id(current2(^state), state.words.id_uninit) {
         after: kind_at(^state, 1)
         if after == lexer.TOKEN_SEMI || after == lexer.TOKEN_RBRACE || after == lexer.TOKEN_EOF {
             uninit_token: current2(^state)
@@ -3517,32 +3523,35 @@ parse_binding_statement: fn(state: ^State) -> foundation.StmtNode {
     }
     value_expr: parse_expression(^state, 1, 0)
     value: in_place_window(^state.ast[0], value_expr)
+    expr_kind: foundation.ast_expr_kind(state.ast[0], value.expr)
     // A window can't be re-pointed, so it is bound with `:` only.
-    window: is_write_window(state.ast[0], value.expr)
+    window: expr_kind == .Place && is_write_window(state.ast[0], value.expr)
     if marked && window {
         add_error(^state, name.span, "a write window can't be a changeable name", "a window writes into the place it was made from, and can't be pointed at another place", "remove the `^` before the name")
     }
     // `name: Layout{ … }`: a typed-literal constraint body is the layout
     // statement over its elements.
-    if layout_elements(state.ast[0], value.expr) == .Val(elements) {
-        binding_name: value2(state, name)
-        if mutable {
-            add_error_code(^state, "E0003", name.span, "a `Layout{{ … }}` binding is immutable", "`Layout` builds a solved layout handle once; mutate suggestions through `.suggest`, not the binding", "write `{binding_name}: Layout{{ … }}`")
+    if expr_kind == .TypedLit {
+        if layout_elements(state.ast[0], value.expr) == .Val(elements) {
+            binding_name: value2(state, name)
+            if mutable {
+                add_error_code(^state, "E0003", name.span, "a `Layout{{ … }}` binding is immutable", "`Layout` builds a solved layout handle once; mutate suggestions through `.suggest`, not the binding", "write `{binding_name}: Layout{{ … }}`")
+            }
+            ^body: [foundation.StmtNode]{}
+            loop element in elements {
+                desugared: desugar_layout_expr(^state, binding_name, element)
+                body.push(views.ast_add_stmt_expr(^state.ast[0], desugared))
+            }
+            finish_statement(^state)
+            interned_name_2495_0: intern(^state, binding_name)
+            return views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Layout{name: interned_name_2495_0, name_span: name.span}, body, cover(name.span, value.span))
         }
-        ^body: [foundation.StmtNode]{}
-        loop element in elements {
-            desugared: desugar_layout_expr(^state, binding_name, element)
-            body.push(views.ast_add_stmt_expr(^state.ast[0], desugared))
-        }
-        finish_statement(^state)
-        interned_name_2495_0: intern(^state, binding_name)
-        return views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Layout{name: interned_name_2495_0, name_span: name.span}, body, cover(name.span, value.span))
     }
     ^binding: statements_mod.ast_binding(name.decoded, name.span, mutable && !window, value.expr, Val(sigil.span))
     // `^name: Type{ uninit }` — `uninit` only as the
     // whole typed-literal body, and only on a mutable binding. Sema proves
     // write-before-read; the type rides on the binding.
-    if mutable && foundation.ast_expr_kind(state.ast[0], value.expr) == .TypedLit {
+    if mutable && expr_kind == .TypedLit {
         typed_lit_view: foundation.ast_expr_typed_lit(state.ast[0], value.expr)
         head: typed_lit_view.head
         body: typed_lit_view.body
@@ -3590,10 +3599,12 @@ report_unknown_word: fn(state: ^State, top_level: Bool) {
 }
 
 // The tokens that can open an expression line.
+#Inline(Always)
 starts_expression: fn(kind: Int) -> Bool {
     kind >= 0 && kind < 128 && STARTS_EXPR_TABLE[kind] != (U8{0})
 }
 
+#Inline(Always)
 is_assignment_operator: fn(kind: Int) -> Bool {
     kind >= 0 && kind < 128 && ASSIGN_OP_TABLE[kind] != (U8{0})
 }
@@ -3634,24 +3645,24 @@ assignment_binop: fn(kind: Int) -> foundation.BinOp? {
 // index of `c` at `k`; one reached through any other last `link?.` step is a
 // field place over the Link index of `link`.
 assignment_place: fn(state: ^State, expr: foundation.ExprNode, fallback_span: foundation.Span, operator: lexer.Token) -> foundation.ExprNode {
-    bad_span: foundation.ast_expr_span(state.ast[0], expr)
-    if is_get_place(state.ast[0], expr) {
-        place: get_place(^state.ast[0], expr)
-        return assignment_place(^state, place, fallback_span, operator)
-    }
-    if is_link_place(state.ast[0], expr) {
-        place: link_place(^state, expr)
-        return assignment_place(^state, place, fallback_span, operator)
-    }
-    if foundation.ast_expr_kind(state.ast[0], expr) == {
-        .Paren -> {
-            paren_view: foundation.ast_expr_paren(state.ast[0], expr)
-            inner: paren_view.value.copy()
-            return assignment_place(^state, inner, fallback_span, operator)
+    kind: foundation.ast_expr_kind(state.ast[0], expr)
+    if kind == .Ident { return expr.copy() }
+    if kind == .Field || kind == .Index || kind == .OptField {
+        if is_get_place(state.ast[0], expr) {
+            place: get_place(^state.ast[0], expr)
+            return assignment_place(^state, place, fallback_span, operator)
         }
-        .Ident | .Field | .Index -> return expr.copy()
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+        if is_link_place(state.ast[0], expr) {
+            place: link_place(^state, expr)
+            return assignment_place(^state, place, fallback_span, operator)
+        }
+        if kind == .Field || kind == .Index { return expr.copy() }
+    } else if kind == .Paren {
+        paren_view: foundation.ast_expr_paren(state.ast[0], expr)
+        inner: paren_view.value.copy()
+        return assignment_place(^state, inner, fallback_span, operator)
     }
+    bad_span: foundation.ast_expr_span(state.ast[0], expr)
     if {
         operator.kind != lexer.TOKEN_EQ -> {
             operator_text: text2(state, operator)
@@ -3665,12 +3676,7 @@ assignment_place: fn(state: ^State, expr: foundation.ExprNode, fallback_span: fo
     foundation.ast_add_expr_ident(^state.ast[0], names_mod.NAME_JET_ERROR, fallback_span, error_id)
 }
 
-// S6-R: a statement ends at its line terminator, or before a closing `}` or
-// the end of the file; a one-statement `->` body may also end before `else`,
-// a compact table arm before the `,` of the next arm, and an arm body before
-// a misplaced `#Through` or `#CatchAll`, which the arm reports as written after
-// it (E1807). Anything else shares the line and is a fatal error.
-finish_statement: fn(state: ^State) {
+priv finish_statement_slow: fn(state: ^State) {
     token: current2(^state)
     if token.kind == lexer.TOKEN_SEMI {
         bump(^state)
@@ -3685,6 +3691,26 @@ finish_statement: fn(state: ^State) {
     }
     found: describe_token(state, token)
     add_error(^state, token.span, "something unexpected appeared after this line, found {found}", "each line ends where the line break is (no `;` needed)", "put the next line of code on a new line")
+}
+
+// S6-R: a statement ends at its line terminator, or before a closing `}` or
+// the end of the file; a one-statement `->` body may also end before `else`,
+// a compact table arm before the `,` of the next arm, and an arm body before
+// a misplaced `#Through` or `#CatchAll`, which the arm reports as written after
+// it (E1807). Anything else shares the line and is a fatal error.
+#Inline(Always)
+finish_statement: fn(state: ^State) {
+    if !state.pending_type_gt {
+        pos: state.position
+        if pos >= 0 && pos < state.tokens.len() {
+            tok: state.tokens[pos]
+            if tok.kind == lexer.TOKEN_SEMI && tok.span.start >= tok.span.end {
+                state.position = pos + 1
+                return
+            }
+        }
+    }
+    finish_statement_slow(^state)
 }
 
 // A name written against quoted text (`sql"…"`) is a string prefix, which Jet

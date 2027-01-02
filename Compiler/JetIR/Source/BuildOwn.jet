@@ -3,23 +3,54 @@
 // holding one, when the variable that owns it goes out of scope.
 use foundation: jet_foundation.common
 use names: jet_foundation.names
+use type_i_ds: jet_foundation.type_i_ds
+
+priv own_tid_a: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID) -> foundation.TypeID {
+    if shared3.interner_live(p.interner) { return type_i_ds.types_a_type(p.interner, m.type_delta, tid) }
+    foundation.type_a_type(m.interner[0], tid)
+}
+
+priv own_tid_b: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID) -> foundation.TypeID {
+    if shared3.interner_live(p.interner) { return type_i_ds.types_b_type(p.interner, m.type_delta, tid) }
+    foundation.type_b_type(m.interner[0], tid)
+}
+
+priv own_tid_count: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID) -> Int {
+    if shared3.interner_live(p.interner) { return foundation.types_child_count(p.interner, m.type_delta, tid) }
+    foundation.type_child_count(m.interner[0], tid)
+}
+
+priv own_tid_child: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID, index: Int) -> foundation.TypeID {
+    if shared3.interner_live(p.interner) { return type_i_ds.types_child_type(p.interner, m.type_delta, tid, index) }
+    foundation.type_child_type(m.interner[0], tid, index)
+}
+
+priv own_tid_head_is: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID, expected: String, module_path: String) -> Bool {
+    if shared3.interner_live(p.interner) {
+        name: type_i_ds.types_a_name(p.interner, m.type_delta, tid)
+        local: type_i_ds.types_name_local(m.type_delta, name)
+        if local > 0 { return foundation.builtin_type_is(m.type_delta[0].names.texts[local], expected, module_path) }
+        return foundation.builtin_type_is(p.interner.names.texts[Int{name.id}], expected, module_path)
+    }
+    if m.interner.len() == 0 { return foundation.builtin_type_is(shared3.module_tid_name(m, tid), expected, module_path) }
+    head: foundation.type_a_name(m.interner[0], tid)
+    foundation.builtin_type_is(m.interner[0].names.texts[Int{head.id}], expected, module_path)
+}
 
 // The element type `E` of Core's `core.mem.TableSlots<E>` aggregate, or none.
 table_slots_element: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
-    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
-        if foundation.builtin_type_is(name, "TableSlots", "core.mem") && args.len() == 1 {
-            return args[0]
-        }
+    plain: shared3.untag2(m, p, ty)
+    if shared3.tid_kind(m, p, plain) == foundation.TypeKind.Apply && own_tid_count(m, p, plain) == 1 && own_tid_head_is(m, p, plain, "TableSlots", "core.mem") {
+        return own_tid_child(m, p, plain, 0)
     }
     foundation.type_none()
 }
 
 // The header type `H` of Core's `core.mem.RawTableBuf<H, E>` aggregate, or none.
 raw_table_buf_header: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
-    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
-        if foundation.builtin_type_is(name, "RawTableBuf", "core.mem") && args.len() == 2 {
-            return args[0]
-        }
+    plain: shared3.untag2(m, p, ty)
+    if shared3.tid_kind(m, p, plain) == foundation.TypeKind.Apply && own_tid_count(m, p, plain) == 2 && own_tid_head_is(m, p, plain, "RawTableBuf", "core.mem") {
+        return own_tid_child(m, p, plain, 0)
     }
     foundation.type_none()
 }
@@ -100,12 +131,12 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     }
     if (m.types[row].result_inline || shared3.enum_inline(m, p, row)) {
         shapes: shared3.box_shapes(^m, p, row) ?? return shared3.fail(^b, foundation.Span{start: 0, end: 0}, "copy of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
-        loop shape in shapes {
-            if !shared3.members_copy_needs(^m, p, shape.members) { skip }
-            opened: shared3.box_shape_open(p, ^m, ^b, at, shape)
+        loop si in 0..<shapes.len() {
+            if !shared3.members_copy_needs(^m, p, shapes[si].members) { skip }
+            opened: shared3.box_shape_open(p, ^m, ^b, at, shapes[si])
             // Only this case's successfully acquired prefix belongs to the
             // copy on a stop. The remaining bytes still alias the source.
-            copy_members_fixup(^m, p, ^b, row, at, shape.members, false)
+            copy_members_fixup(^m, p, ^b, row, at, shapes[si].members, false)
             if opened { shared3.end2(^b.f, b.line) }
         }
         return
@@ -116,8 +147,8 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 
 priv copy_members_fixup: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, members: [shared3.Member], share_members: Bool) {
     ^fixups: [shared3.Member]{}
-    loop member in members {
-        if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member.copy()) }
+    loop i in 0..<members.len() {
+        if members[i].boxed || shared3.copy_needs(^m, p, members[i].ty) { fixups.push(members[i]) }
     }
     // A multi-member copy otherwise emits the caller's entire unwind
     // at each fallible member. Use the same per-row helper as a nested
@@ -154,9 +185,9 @@ wrapper_copy: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, at
 // record of quiet scalar clones does not need a new helper or a poll.
 priv copy_repeats_poll: fn(m: shared3.Module, p: shared3.Program, fixups: [shared3.Member]) -> Bool {
     ^seen: false
-    loop member in fixups {
-        if member.boxed { skip }
-        row: member.ty
+    loop i in 0..<fixups.len() {
+        if fixups[i].boxed { skip }
+        row: fixups[i].ty
         if shared3.text_row2(m, row) {
             if !shared3.route_can_stop(m, shared3.TEXT_CLONE) { skip }
         } else if shared3.lineage_word(m, p, shared3.row_ty2(m, p, row)) {
@@ -209,9 +240,9 @@ box_payload: fn(m: ^shared3.Module, row: Int, offset: Int) -> [shared3.Member] {
 // one without a row, is a word).
 members_end: fn(m: shared3.Module, members: [shared3.Member]) -> Int {
     ^end: 0
-    loop member in members {
-        size: if member.boxed || member.ty < 0 { 8 } else { m.types[member.ty].size }
-        if member.offset + size > end { end = member.offset + size }
+    loop i in 0..<members.len() {
+        size: if members[i].boxed || members[i].ty < 0 { 8 } else { m.types[members[i].ty].size }
+        if members[i].offset + size > end { end = members[i].offset + size }
     }
     end
 }
@@ -222,7 +253,9 @@ members_end: fn(m: shared3.Module, members: [shared3.Member]) -> Int {
 debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> shared3.DebugVariants {
     none: shared3.DebugVariants{selector: shared3.DebugSelector.Word, first: 0, count: 0}
     ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
-    if shared3.type_view2(m, p, ty) == .Option(inner) {
+    ty_kind: shared3.tid_kind(m, p, ty)
+    if ty_kind == foundation.TypeKind.Option {
+        inner: own_tid_a(m, p, ty)
         payload: shared3.value_type2(^m, p, inner) ?? return none
         ^members: [shared3.Member]{}
         if m.types[payload].kind != .Unit {
@@ -237,7 +270,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
         selector: if inline { shared3.DebugSelector.Word } else { shared3.DebugSelector.Pointer }
         return debug_variants_add(^m, selector, [shared3.DebugVariant]{absent, present})
     }
-    if shared3.type_view2(m, p, ty) == .Result(_, _) {
+    if ty_kind == foundation.TypeKind.Result {
         if !m.types[row].result_inline && !shared3.box_row2(m, row) { return none }
         shapes: shared3.box_shapes(^m, p, row) ?? return none
         ^variants: [shared3.DebugVariant]{}
@@ -251,15 +284,14 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
         return debug_variants_add(^m, if m.types[row].result_inline { shared3.DebugSelector.Word } else { shared3.DebugSelector.Box }, variants)
     }
     definition: shared3.enum_def(m, p, row) ?? return none
-    union: shared3.type_view2(m, p, ty) == .Union(_)
-    owner: p.types[definition].name
+    union: ty_kind == foundation.TypeKind.Union
     if p.types[definition].kind == .Enum(declared, _) {
         ^variants: [shared3.DebugVariant]{}
         if m.types[row].kind == .Word {
             // A payload-free enum: its word is the variant index.
             no_members: shared3.member_list_add(^m, [shared3.Member]{})
-            loop (index, variant) in declared {
-                variants.push(shared3.DebugVariant{name: shared3.name_of(^m, "{owner}.{variant.name}"), selector: index, members: no_members, end: 0})
+            loop index in 0..<declared.len() {
+                variants.push(shared3.DebugVariant{name: shared3.name_of(^m, "{p.types[definition].name}.{declared[index].name}"), selector: index, members: no_members, end: 0})
             }
             return debug_variants_add(^m, shared3.DebugSelector.Word, variants)
         }
@@ -275,7 +307,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
             if positional {
                 loop at in shared_count..<members.len() { members[at].name = names.name_empty() }
             }
-            name: if union { names.name_empty() } else { shared3.name_of(^m, "{owner}.{declared[index].name}") }
+            name: if union { names.name_empty() } else { shared3.name_of(^m, "{p.types[definition].name}.{declared[index].name}") }
             end: members_end(m, members)
             variants.push(shared3.DebugVariant{name: name, selector: index, members: shared3.member_list_add(^m, members), end: end})
             index += 1
@@ -290,7 +322,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
 // `selector`.
 debug_variants_add: fn(m: ^shared3.Module, selector: shared3.DebugSelector, variants: [shared3.DebugVariant]) -> shared3.DebugVariants {
     first: m.variants.len()
-    loop variant in variants { m.variants.push(variant.copy()) }
+    loop i in 0..<variants.len() { m.variants.push(variants[i]) }
     shared3.DebugVariants{selector: selector, first: first, count: variants.len()}
 }
 
@@ -332,29 +364,29 @@ box_drop_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
 }
 
 box_drop_members: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, at: Int, shapes: [shared3.BoxShape]) {
-    loop shape in shapes {
+    loop si in 0..<shapes.len() {
         ^dropped: false
-        loop member in shape.members {
-            if box_member_drops(m, member) { dropped = true }
+        loop mi in 0..<shapes[si].members.len() {
+            if box_member_drops(m, shapes[si].members[mi]) { dropped = true }
         }
         if !dropped { skip }
-        opened: shared3.box_shape_open(p, ^m, ^a, at, shape)
-        loop member in shape.members {
-            if !box_member_drops(m, member) { skip }
-            if member.boxed {
+        opened: shared3.box_shape_open(p, ^m, ^a, at, shapes[si])
+        loop mi in 0..<shapes[si].members.len() {
+            if !box_member_drops(m, shapes[si].members[mi]) { skip }
+            if shapes[si].members[mi].boxed {
                 pointer_row: shared3.pointer_row2(^m)
                 wrapper: shared3.temp2(m, ^a, pointer_row)
-                shared3.emit2(^a.f, shared3.Op2.Load, wrapper, at, member.offset, -1, a.line)
-                if shared3.glue_drops(m, member.ty) {
-                    value: shared3.load_at2(m, ^a, wrapper, 0, member.ty)
+                shared3.emit2(^a.f, shared3.Op2.Load, wrapper, at, shapes[si].members[mi].offset, -1, a.line)
+                if shared3.glue_drops(m, shapes[si].members[mi].ty) {
+                    value: shared3.load_at2(m, ^a, wrapper, 0, shapes[si].members[mi].ty)
                     shared3.emit2(^a.f, shared3.Op2.Drop, -1, value, -1, -1, a.line)
                 }
-                size: m.types[member.ty].size
+                size: m.types[shapes[si].members[mi].ty].size
                 wrapper_bytes: shared3.word_const(^m, ^a, shared3.align8(size))
                 shared3.free2(p, ^m, ^a, wrapper, wrapper_bytes)
                 skip
             }
-            value: shared3.load_at2(m, ^a, at, member.offset, member.ty)
+            value: shared3.load_at2(m, ^a, at, shapes[si].members[mi].offset, shapes[si].members[mi].ty)
             shared3.drop_part(p, ^m, ^a, value)
         }
         if opened { shared3.end2(^a.f, a.line) }
@@ -402,13 +434,13 @@ box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     replica: shared3.box_replica_sized(p, ^m, ^a, bytes, boxed, row)
     a.fresh[replica] = false
     replica_guarded: shared3.ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
-    loop shape in shapes {
+    loop si in 0..<shapes.len() {
         ^fixups: [shared3.Member]{}
-        loop member in shape.members {
-            if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
+        loop mi in 0..<shapes[si].members.len() {
+            if shapes[si].members[mi].boxed || shared3.copy_needs(^m, p, shapes[si].members[mi].ty) { fixups.push(shapes[si].members[mi]) }
         }
         if fixups.len() == 0 { skip }
-        opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
+        opened: shared3.box_shape_open(p, ^m, ^a, replica, shapes[si])
         shape_guard_mark: a.statement_guards.len()
         loop (idx, member) in fixups {
             if member.boxed {
@@ -515,10 +547,10 @@ box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     replica: shared3.box_alloc_sized(p, ^m, ^a, bytes, row)
     a.fresh[replica] = false
     replica_guarded: shared3.ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
-    loop shape in shapes {
-        if !shared3.members_copy_needs(^m, p, shape.members) { skip }
-        opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
-        shared3.ir_copy_members(^m, p, ^a, replica, shape.members)
+    loop si in 0..<shapes.len() {
+        if !shared3.members_copy_needs(^m, p, shapes[si].members) { skip }
+        opened: shared3.box_shape_open(p, ^m, ^a, replica, shapes[si])
+        shared3.ir_copy_members(^m, p, ^a, replica, shapes[si].members)
         if opened { shared3.end2(^a.f, a.line) }
     }
     if replica_guarded { _: a.statement_guards.pop() }
@@ -566,9 +598,9 @@ trait_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         }
     }
     key: shared3.load_word(p, ^m, ^a, at, 0)
-    loop concrete in owners {
+    loop oi in 0..<owners.len() {
         ^payload_row: -1
-        concrete_id: shared3.intern_tid(^m, p, concrete)
+        concrete_id: shared3.intern_tid(^m, p, owners[oi])
         if !shared3.unit_type(m, p, concrete_id) { payload_row = shared3.value_type2(^m, p, concrete_id) ?? skip }
         payload_key: shared3.trait_key2(m, p, concrete_id)
         expected: shared3.word_const(^m, ^a, payload_key)
@@ -792,31 +824,45 @@ close_holds_handle: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> Bool
     ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
     inline_enum: (m.types[row].result_inline || shared3.enum_inline(m, p, row))
     if kind == .Aggregate && !inline_enum {
+        if m.debug_members.get(row) == .Val(list) {
+            start: m.member_start[list]
+            end: start + m.member_count[list]
+            loop mi in start..<end {
+                if !m.members[mi].boxed && shared3.close_handle(m, m.members[mi].ty) { return true }
+            }
+            return false
+        }
         if shared3.closing_element(^m, p, row) == .Val(element) { return shared3.close_handle(m, element) }
         members: shared3.inline_members(^m, p, row) ?? return false
-        loop member in members {
-            if !member.boxed && shared3.close_handle(m, member.ty) { return true }
+        loop i in 0..<members.len() {
+            if !members[i].boxed && shared3.close_handle(m, members[i].ty) { return true }
         }
         return false
     }
     if kind != .Pointer && !inline_enum { return false }
-    if shared3.type_view2(m, p, ty) == .Option(inner) {
+    ty_kind: shared3.tid_kind(m, p, ty)
+    if ty_kind == foundation.TypeKind.Option {
+        inner: own_tid_a(m, p, ty)
         inner_row: shared3.value_type2(^m, p, inner) ?? return false
         return shared3.close_handle(m, inner_row)
     }
-    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+    if ty_kind == foundation.TypeKind.Result {
+        ok: own_tid_a(m, p, ty)
+        err: own_tid_b(m, p, ty)
         if !shared3.allocator_view_type(m, p, ok) && shared3.value_type2(^m, p, ok) == .Val(ok_row) {
             if shared3.close_handle(m, ok_row) { return true }
         }
         err_row: shared3.value_type2(^m, p, err) ?? return false
         return shared3.close_handle(m, err_row)
     }
-    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
-        if bounds.len() == 1 {
-            loop concrete in shared3.trait_implementers(p, bounds[0]) {
-                if !shared3.unit_type(m, p, concrete) {
-                    if shared3.value_type2(^m, p, concrete) == .Val(payload_row) {
-                        if shared3.close_handle(m, payload_row) { return true }
+    if ty_kind == foundation.TypeKind.TraitObject {
+        if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+            if bounds.len() == 1 {
+                loop concrete in shared3.trait_implementers(p, bounds[0]) {
+                    if !shared3.unit_type(m, p, concrete) {
+                        if shared3.value_type2(^m, p, concrete) == .Val(payload_row) {
+                            if shared3.close_handle(m, payload_row) { return true }
+                        }
                     }
                 }
             }
@@ -828,8 +874,8 @@ close_holds_handle: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> Bool
         args: shared3.type_args2(m, p, ty)
         loop index in 0..<variants.len() {
             members: shared3.variant_members(^m, p, definition, args, index) ?? skip
-            loop member in members {
-                if !member.boxed && shared3.close_handle(m, member.ty) { return true }
+            loop i in 0..<members.len() {
+                if !members[i].boxed && shared3.close_handle(m, members[i].ty) { return true }
             }
         }
     }
@@ -851,26 +897,32 @@ close_part_rows: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> [Int] {
             return parts
         }
         members: shared3.inline_members(^m, p, row) ?? return parts
-        loop member in members { parts.push(member.ty) }
+        loop i in 0..<members.len() { parts.push(members[i].ty) }
         return parts
     }
     if kind != .Pointer && !inline_enum { return parts }
-    if shared3.type_view2(m, p, ty) == .Option(inner) {
+    ty_kind: shared3.tid_kind(m, p, ty)
+    if ty_kind == foundation.TypeKind.Option {
+        inner: own_tid_a(m, p, ty)
         if shared3.value_type2(^m, p, inner) == .Val(inner_row) { parts.push(inner_row) }
         return parts
     }
-    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+    if ty_kind == foundation.TypeKind.Result {
+        ok: own_tid_a(m, p, ty)
+        err: own_tid_b(m, p, ty)
         if !shared3.allocator_view_type(m, p, ok) && shared3.value_type2(^m, p, ok) == .Val(ok_row) {
             parts.push(ok_row)
         }
         if shared3.value_type2(^m, p, err) == .Val(err_row) { parts.push(err_row) }
         return parts
     }
-    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
-        if bounds.len() == 1 {
-            loop concrete in shared3.trait_implementers(p, bounds[0]) {
-                if !shared3.unit_type(m, p, concrete) {
-                    if shared3.value_type2(^m, p, concrete) == .Val(payload_row) { parts.push(payload_row) }
+    if ty_kind == foundation.TypeKind.TraitObject {
+        if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+            if bounds.len() == 1 {
+                loop concrete in shared3.trait_implementers(p, bounds[0]) {
+                    if !shared3.unit_type(m, p, concrete) {
+                        if shared3.value_type2(^m, p, concrete) == .Val(payload_row) { parts.push(payload_row) }
+                    }
                 }
             }
         }
@@ -881,16 +933,33 @@ close_part_rows: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> [Int] {
         args: shared3.type_args2(m, p, ty)
         loop index in 0..<variants.len() {
             members: shared3.variant_members(^m, p, definition, args, index) ?? skip
-            loop member in members { parts.push(member.ty) }
+            loop i in 0..<members.len() { parts.push(members[i].ty) }
         }
     }
     parts
 }
 
+// `m.observable_close[row]` packs three disjoint per-type-row cache fields:
+//   bits 0..1 (`& 3`):  has_observable_close (0 unknown, 1 none, 2 observable)
+//   bits 2..3 (`& 12`): copy_needs (0 unknown, 4 false, 8 true)
+//   bits 4..5 (`& 48`): close_glue2(!storage && !members_only) == -1 (0 unknown, 16 none)
 priv observable_close_set: fn(m: ^shared3.Module, row: Int, mark: U8) {
     if row < 0 { return }
     loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
-    m.observable_close[row] = mark
+    m.observable_close[row] = (m.observable_close[row] & U8{252}) | mark
+}
+
+priv copy_needs_set: fn(m: ^shared3.Module, row: Int, needs: Bool) {
+    if row < 0 { return }
+    loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
+    bit: if needs { U8{8} } else { U8{4} }
+    m.observable_close[row] = (m.observable_close[row] & U8{243}) | bit
+}
+
+priv close_none_set: fn(m: ^shared3.Module, row: Int) {
+    if row < 0 { return }
+    loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
+    m.observable_close[row] = (m.observable_close[row] & U8{207}) | U8{16}
 }
 
 // Closes each part of the value in `value` (type row `row`) that closes. A
@@ -950,7 +1019,9 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
     if kind != .Pointer && !inline_enum {
         return
     }
-    if shared3.type_view2(m, p, ty) == .Option(inner) {
+    ty_kind: shared3.tid_kind(m, p, ty)
+    if ty_kind == foundation.TypeKind.Option {
+        inner: own_tid_a(m, p, ty)
         inner_row: shared3.value_type2(^m, p, inner) ?? return
         handle: shared3.ends_handle(m, b, inner_row)
         glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, inner_row, false, span) }
@@ -967,7 +1038,9 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
         shared3.end2(^b.f, b.line)
         return
     }
-    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+    if ty_kind == foundation.TypeKind.Result {
+        ok: own_tid_a(m, p, ty)
+        err: own_tid_b(m, p, ty)
         ok_row: shared3.value_type2(^m, p, ok) ?? return
         err_row: shared3.value_type2(^m, p, err) ?? return
         // A view Result's Ok closes with its allocator (ir_view_result).
@@ -998,40 +1071,42 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
         shared3.end2(^b.f, b.line)
         return
     }
-    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
-        if bounds.len() != 1 { return }
-        owners: [loop each_type in shared3.trait_implementers(p, bounds[0]) { shared3.tid_syntax(m, p, each_type) }]
-        ^closing_rows: [Int]{}
-        ^closing_keys: [Int]{}
-        ^closing_handles: [Bool]{}
-        ^closing_glues: [Int]{}
-        loop concrete in owners {
-            concrete_id: shared3.intern_tid(^m, p, concrete)
-            if shared3.unit_type(m, p, concrete_id) { skip }
-            payload_row: shared3.value_type2(^m, p, concrete_id) ?? skip
-            handle: shared3.ends_handle(m, b, payload_row)
-            glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, payload_row, false, span) }
-            if !handle && glue < 0 { skip }
-            closing_rows.push(payload_row)
-            closing_keys.push(shared3.trait_key2(m, p, concrete_id))
-            closing_handles.push(handle)
-            closing_glues.push(glue)
-        }
-        if closing_rows.len() == 0 { return }
-        some: shared3.option_is_some(p, ^m, ^b, value)
-        shared3.open_if(^b.f, some, b.line)
-        key: shared3.load_word(p, ^m, ^b, value, 0)
-        loop at in 0..<closing_rows.len() {
-            expected: shared3.word_const(^m, ^b, closing_keys[at])
-            selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, key, expected)
-            shared3.open_if(^b.f, selected, b.line)
-            payload: shared3.load_at2(m, ^b, value, 8, closing_rows[at])
-            if closing_handles[at] { shared3.emit2(^b.f, shared3.Op2.Drop, -1, payload, -1, -1, b.line) } else {
-                shared3.close_call(^b, closing_glues[at], payload)
+    if ty_kind == foundation.TypeKind.TraitObject {
+        if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+            if bounds.len() != 1 { return }
+            owners: [loop each_type in shared3.trait_implementers(p, bounds[0]) { shared3.tid_syntax(m, p, each_type) }]
+            ^closing_rows: [Int]{}
+            ^closing_keys: [Int]{}
+            ^closing_handles: [Bool]{}
+            ^closing_glues: [Int]{}
+            loop oi in 0..<owners.len() {
+                concrete_id: shared3.intern_tid(^m, p, owners[oi])
+                if shared3.unit_type(m, p, concrete_id) { skip }
+                payload_row: shared3.value_type2(^m, p, concrete_id) ?? skip
+                handle: shared3.ends_handle(m, b, payload_row)
+                glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, payload_row, false, span) }
+                if !handle && glue < 0 { skip }
+                closing_rows.push(payload_row)
+                closing_keys.push(shared3.trait_key2(m, p, concrete_id))
+                closing_handles.push(handle)
+                closing_glues.push(glue)
+            }
+            if closing_rows.len() == 0 { return }
+            some: shared3.option_is_some(p, ^m, ^b, value)
+            shared3.open_if(^b.f, some, b.line)
+            key: shared3.load_word(p, ^m, ^b, value, 0)
+            loop at in 0..<closing_rows.len() {
+                expected: shared3.word_const(^m, ^b, closing_keys[at])
+                selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, key, expected)
+                shared3.open_if(^b.f, selected, b.line)
+                payload: shared3.load_at2(m, ^b, value, 8, closing_rows[at])
+                if closing_handles[at] { shared3.emit2(^b.f, shared3.Op2.Drop, -1, payload, -1, -1, b.line) } else {
+                    shared3.close_call(^b, closing_glues[at], payload)
+                }
+                shared3.end2(^b.f, b.line)
             }
             shared3.end2(^b.f, b.line)
         }
-        shared3.end2(^b.f, b.line)
         return
     }
     definition: shared3.enum_def(m, p, row) ?? return
@@ -1089,7 +1164,7 @@ close_handle_member: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Buil
 // moved out: `parts` are its moves, by the bits of `armed`.
 close_handle_drop: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, item: Int, parts: [shared3.MovedPart], armed: Int) {
     ^moved: 0
-    loop part in parts { moved += part_bit(part.bit) }
+    loop pi in 0..<parts.len() { moved += part_bit(parts[pi].bit) }
     if moved != 0 {
         mask: shared3.word_const(^m, ^b, moved)
         taken: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, armed, mask)
@@ -1104,9 +1179,9 @@ close_handle_drop: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builde
 // The parts among `parts` under `step` from a value at `depth`.
 parts_under: fn(parts: [shared3.MovedPart], depth: Int, step: shared3.PartStep) -> [shared3.MovedPart] {
     ^under: [shared3.MovedPart]{}
-    loop part in parts {
-        if part.path.len() > depth && step_same(part.path[depth], step) {
-            under.push(part.copy())
+    loop pi in 0..<parts.len() {
+        if parts[pi].path.len() > depth && step_same(parts[pi].path[depth], step) {
+            under.push(parts[pi].copy())
         }
     }
     under
@@ -1129,14 +1204,14 @@ close_partial: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
     ^exact: 0
     ^below: 0
     ^loans: false
-    loop part in parts {
-        if part.bit < 0 {
-            if part.path.len() == depth { return }
+    loop pi in 0..<parts.len() {
+        if parts[pi].bit < 0 {
+            if parts[pi].path.len() == depth { return }
             loans = true
             skip
         }
-        if part.path.len() == depth { exact += part_bit(part.bit) } else {
-            below += part_bit(part.bit)
+        if parts[pi].path.len() == depth { exact += part_bit(parts[pi].bit) } else {
+            below += part_bit(parts[pi].bit)
         }
     }
     zero: shared3.word_const(^m, ^b, 0)
@@ -1174,9 +1249,9 @@ part_close_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     span: foundation.Span{start: 0, end: 0}
     ^key: "#close.parts<{shared3.row_key2(m, row)}|{members_only}"
     if fixed { key = "{key}|fixed" }
-    loop part in parts {
-        key = "{key}|{part.bit}"
-        loop step in part.path { key = "{key}:{step.selector}/{step.offset}" }
+    loop pi in 0..<parts.len() {
+        key = "{key}|{parts[pi].bit}"
+        loop step in parts[pi].path { key = "{key}:{step.selector}/{step.offset}" }
     }
     key = "{key}>"
     known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
@@ -1259,12 +1334,12 @@ priv place_paths_into: fn(b: shared3.Builder, slot: Int, depth: Int, found: ^[Pl
         place_paths_into(b, b.places[part].parent, depth + 1, ^found)
         loop index in first..<found.len() { found[index].path.push(b.places[part].step.copy()) }
     }
-    loop place in b.places {
-        if place.slot != slot || place.step.selector != WHOLE_STEP { skip }
+    loop pi in 0..<b.places.len() {
+        if b.places[pi].slot != slot || b.places[pi].step.selector != WHOLE_STEP { skip }
         start: found.len()
-        place_paths_into(b, place.parent, depth + 1, ^found)
-        if place.test < 0 { skip }
-        loop index in start..<found.len() { found[index].tests.push(place.test) }
+        place_paths_into(b, b.places[pi].parent, depth + 1, ^found)
+        if b.places[pi].test < 0 { skip }
+        loop index in start..<found.len() { found[index].tests.push(b.places[pi].test) }
     }
 }
 
@@ -1308,10 +1383,10 @@ path_starts: fn(path: [shared3.PartStep], prefix: [shared3.PartStep]) -> Bool {
 // IR_CLOSE_PARTS.
 moved_bit: fn(b: ^shared3.Builder, root: Int, path: [shared3.PartStep]) -> Int {
     ^count: 0
-    loop part in b.moved {
-        if part.root != root { skip }
+    loop pi in 0..<b.moved.len() {
+        if b.moved[pi].root != root { skip }
         count += 1
-        if path_same(part.path, path) { return part.bit }
+        if path_same(b.moved[pi].path, path) { return b.moved[pi].bit }
     }
     if count >= CLOSE_PARTS {
         shared3.fail(^b, foundation.Span{start: 0, end: 0}, "more than {CLOSE_PARTS} parts moved out of one closing variable")
@@ -1357,9 +1432,12 @@ UNIQUE_HELPER: "list_unique"
 buffer_element: fn(m: ^Module, p: Program, row: Int) -> Int? {
     if m.types[row].kind != .Aggregate { return None }
     ty: untag2(m, p, row_ty2(m, p, row))
-    view_el: view_element(m, p, ty)
-    element: if type_view2(m, p, ty) == .List(el) { el } else { view_el }
-    if !foundation.type_is_none(element) { return value_type2(^m, p, element) }
+    kind: tid_kind(m, p, ty)
+    if kind == foundation.TypeKind.List { return value_type2(^m, p, own_tid_a(m, p, ty)) }
+    if kind == foundation.TypeKind.Apply {
+        element: view_element(m, p, ty)
+        if !foundation.type_is_none(element) { return value_type2(^m, p, element) }
+    }
     None
 }
 
@@ -1373,8 +1451,32 @@ closing_element: fn(m: ^Module, p: Program, row: Int) -> Int? {
 // The inline members of a tuple or struct type row, None for any other.
 inline_members: fn(m: ^Module, p: Program, row: Int) -> [Member]? {
     if m.types[row].kind != .Aggregate { return None }
+    if m.debug_members.get(row) == .Val(list) {
+        start: m.member_start[list]
+        count: m.member_count[list]
+        ^has_boxed: false
+        loop mi in start..<(start + count) {
+            if m.members[mi].boxed {
+                has_boxed = true
+                break
+            }
+        }
+        if !has_boxed {
+            ^out: [Member]{}
+            if count > 0 { out.try_reserve(count) !! () }
+            loop mi in start..<(start + count) { out.push(m.members[mi]) }
+            return Val(out)
+        }
+    }
     ty: untag2(m, p, row_ty2(m, p, row))
-    if type_view2(m, p, ty) == .Tuple(fields) { return tuple_members2(^m, p, fields) }
+    kind: tid_kind(m, p, ty)
+    if kind == foundation.TypeKind.Tuple {
+        if type_view2(m, p, ty) == .Tuple(fields) { return tuple_members2(^m, p, fields) }
+        return None
+    }
+    if kind != foundation.TypeKind.Named && kind != foundation.TypeKind.Apply && kind != foundation.TypeKind.Map && kind != foundation.TypeKind.Never {
+        return None
+    }
     if native_carrier(^m, p, ty) { return None }
     name: nominal_name(m, p, ty) ?? return None
     definition: type_def(p, name) ?? return None
@@ -1389,19 +1491,45 @@ inline_members: fn(m: ^Module, p: Program, row: Int) -> [Member]? {
 // clone, or a recursive edge's wrapper box, which is its holder's own. A
 // View windows its owner's buffer and shares it uncounted.
 copy_needs: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    if row >= 0 && row < m.observable_close.len() {
+        cached: m.observable_close[row] & U8{12}
+        if cached == U8{4} { return false }
+        if cached == U8{8} { return true }
+    }
+    result: copy_needs_compute(^m, p, row)
+    copy_needs_set(^m, row, result)
+    result
+}
+
+priv copy_needs_compute: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if m.types[row].clone.id != U32{0} { return true }
-    // An Atomic<Int> word owns its exact Int (ir_atomic_row).
-    if !foundation.type_is_none(atomic_scalar(m, p, row_ty2(m, p, row))) { return m.types[row].drop.id != U32{0} }
-    // A Lineage carrier's copy starts unminted (BuildLineage.jet).
-    if lineage_word(m, p, row_ty2(m, p, row)) { return true }
+    ty: row_ty2(m, p, row)
+    plain: untag2(m, p, ty)
+    plain_kind: tid_kind(m, p, plain)
+    if plain_kind == foundation.TypeKind.Apply {
+        // An Atomic<Int> word owns its exact Int (ir_atomic_row).
+        if !foundation.type_is_none(atomic_scalar(m, p, ty)) { return m.types[row].drop.id != U32{0} }
+        // A Lineage carrier's copy starts unminted (BuildLineage.jet).
+        if lineage_word(m, p, ty) { return true }
+    }
     if m.types[row].kind != .Aggregate { return false }
     // Core's `TableSlots<E>` owns a raw heap buffer (`mem.__table_slots_copy`).
-    if !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) { return true }
-    if counted_entry(^m, p, row) != None { return true }
+    if plain_kind == foundation.TypeKind.Apply && !foundation.type_is_none(table_slots_element(m, p, ty)) { return true }
+    if plain_kind == foundation.TypeKind.List && counted_entry(^m, p, row) != None { return true }
     if m.types[row].result_inline || enum_inline(m, p, row) {
         shapes: box_shapes(^m, p, row) ?? return true
-        loop shape in shapes {
-            if members_copy_needs(^m, p, shape.members) { return true }
+        loop si in 0..<shapes.len() {
+            if members_copy_needs(^m, p, shapes[si].members) { return true }
+        }
+        return false
+    }
+    if m.debug_members.get(row) == .Val(list) {
+        start: m.member_start[list]
+        end: start + m.member_count[list]
+        loop mi in start..<end {
+            if m.members[mi].boxed { return true }
+            mty: m.members[mi].ty
+            if copy_needs(^m, p, mty) { return true }
         }
         return false
     }
@@ -1410,8 +1538,8 @@ copy_needs: fn(m: ^Module, p: Program, row: Int) -> Bool {
 }
 
 members_copy_needs: fn(m: ^Module, p: Program, members: [Member]) -> Bool {
-    loop member in members {
-        if member.boxed || copy_needs(^m, p, member.ty) { return true }
+    loop i in 0..<members.len() {
+        if members[i].boxed || copy_needs(^m, p, members[i].ty) { return true }
     }
     false
 }
@@ -1430,7 +1558,9 @@ copy_fixup: fn(m: ^Module, p: Program, b: ^Builder, row: Int, at: Int, copied: I
     copy_bytes_ownership(^b.f, copied, CopyOwnership.Prefill)
     if text_row2(m, row) { return copy_fixup_body(^m, p, ^b, row, at) }
     counted: counted_entry(^m, p, row) != None
-    if counted || m.types[row].result_inline || enum_inline(m, p, row) || !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) {
+    row_ty: row_ty2(m, p, row)
+    is_table_slots: tid_kind(m, p, untag2(m, p, row_ty)) == foundation.TypeKind.Apply && !foundation.type_is_none(table_slots_element(m, p, row_ty))
+    if counted || m.types[row].result_inline || enum_inline(m, p, row) || is_table_slots {
         helper: copy_helper(^m, p, ^b, row)
         if helper >= 0 {
             start: args2(^b.f, [Int]{at})
@@ -1449,8 +1579,8 @@ copy_fixup: fn(m: ^Module, p: Program, b: ^Builder, row: Int, at: Int, copied: I
 
 priv(package) ir_copy_members: fn(m: ^Module, p: Program, b: ^Builder, at: Int, members: [Member]) {
     ^fixups: [Member]{}
-    loop member in members {
-        if member.boxed || copy_needs(^m, p, member.ty) { fixups.push(member.copy()) }
+    loop i in 0..<members.len() {
+        if members[i].boxed || copy_needs(^m, p, members[i].ty) { fixups.push(members[i]) }
     }
     ir_copy_fixups(^m, p, ^b, at, fixups)
 }
@@ -1579,7 +1709,7 @@ wrapper_drop: fn(p: Program, m: ^Module, b: ^Builder, at: Int, member: Member) {
 counted_entry: fn(m: ^Module, p: Program, row: Int) -> Int? {
     if m.types[row].kind != .Aggregate { return None }
     ty: untag2(m, p, row_ty2(m, p, row))
-    if type_view2(m, p, ty) == .List(element) { return value_type2(^m, p, element) }
+    if tid_kind(m, p, ty) == foundation.TypeKind.List { return value_type2(^m, p, own_tid_a(m, p, ty)) }
     None
 }
 
@@ -2164,14 +2294,15 @@ last_key2: fn(m: Module, kind: String, row: Int) -> String { "#{kind}.last<{row_
 glue_rows: fn(m: Module) -> [Int:Int] {
     ^rows: [Int:Int]{}
     lasts: interned_name(m, LAST_OWNER) != None
-    loop (row, ty) in m.types {
-        if ty.drop == names.name_empty() { skip }
-        if !row_key2(m, row).contains(":shape:") && rows.get(Int{ty.drop.id}) == None {
-            rows[Int{ty.drop.id}] = row
+    kinds: [String]{"box", "buffer", "trait"}
+    loop row in 0..<m.types.len() {
+        if m.types[row].drop == names.name_empty() { skip }
+        if !row_key2(m, row).contains(":shape:") && rows.get(Int{m.types[row].drop.id}) == None {
+            rows[Int{m.types[row].drop.id}] = row
         }
         if !lasts { skip }
-        loop kind in ([String]{"box", "buffer", "trait"}) {
-            if interned_name(m, last_key2(m, kind, row)) == .Val(id) { rows[id] = row }
+        loop ki in 0..<kinds.len() {
+            if interned_name(m, last_key2(m, kinds[ki], row)) == .Val(id) { rows[id] = row }
         }
     }
     rows
@@ -2280,13 +2411,17 @@ BoxShape: struct {
 // members); None when one does not lay out.
 box_shapes: fn(m: ^Module, p: Program, row: Int) -> [BoxShape]? {
     ty: untag2(m, p, row_ty2(m, p, row))
+    ty_kind: tid_kind(m, p, ty)
     ^shapes: [BoxShape]{}
-    if type_view2(m, p, ty) == .Option(inner) {
+    if ty_kind == foundation.TypeKind.Option {
+        inner: own_tid_a(m, p, ty)
         inner_row: value_type2(^m, p, inner) ?? return None
         shapes.push(BoxShape{selector: -1, members: box_payload(^m, inner_row, 0)})
         return Val(shapes)
     }
-    if type_view2(m, p, ty) == .Result(ok, err) {
+    if ty_kind == foundation.TypeKind.Result {
+        ok: own_tid_a(m, p, ty)
+        err: own_tid_b(m, p, ty)
         ok_row: value_type2(^m, p, ok) ?? return None
         err_row: value_type2(^m, p, err) ?? return None
         // A view Result's Ok is its allocator's (ir_view_result).
@@ -2329,11 +2464,12 @@ debug_variants: fn(m: ^Module, p: Program) {
 // widest variant's, which ir_box_size_slot narrows to a box's own.
 box_bytes2: fn(m: ^Module, p: Program, row: Int) -> Int {
     ty: untag2(m, p, row_ty2(m, p, row))
-    if type_view2(m, p, ty) == .Option(inner) { return align8(type_size2(^m, p, inner)) }
-    if type_view2(m, p, ty) == .Result(ok, err) {
+    ty_kind: tid_kind(m, p, ty)
+    if ty_kind == foundation.TypeKind.Option { return align8(type_size2(^m, p, own_tid_a(m, p, ty))) }
+    if ty_kind == foundation.TypeKind.Result {
         if view_result(m, p, ty) { return view_result_tail(^m, p, ty) + 8 }
-        ok_size: type_size2(^m, p, ok)
-        err_size: type_size2(^m, p, err)
+        ok_size: type_size2(^m, p, own_tid_a(m, p, ty))
+        err_size: type_size2(^m, p, own_tid_b(m, p, ty))
         return 8 + align8(if ok_size > err_size { ok_size } else { err_size })
     }
     definition: enum_def(m, p, row) ?? return 8
@@ -2344,9 +2480,9 @@ box_bytes2: fn(m: ^Module, p: Program, row: Int) -> Int {
 // The box size of each variant of the enum box row `row` when they differ
 // (ir_enum_variant_box_sizes), else none: ir_box_bytes sizes every box.
 box_variant_sizes: fn(m: ^Module, p: Program, row: Int) -> [Int] {
-    if type_view2(m, p, untag2(m, p, row_ty2(m, p, row))) == {
-        .Option(_) | .Result(_, _) -> return [Int]{}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    ty_kind: tid_kind(m, p, untag2(m, p, row_ty2(m, p, row)))
+    if ty_kind == foundation.TypeKind.Option || ty_kind == foundation.TypeKind.Result {
+        return [Int]{}
     }
     definition: enum_def(m, p, row) ?? return [Int]{}
     args: row_args(m, p, row)
@@ -2493,8 +2629,8 @@ priv(package) ir_box_prefill: fn(m: ^Module, p: Program, b: ^Builder, row: Int, 
 }
 
 priv(package) ir_box_copy_needs: fn(m: ^Module, p: Program, shapes: [BoxShape]) -> Bool {
-    loop shape in shapes {
-        if members_copy_needs(^m, p, shape.members) { return true }
+    loop si in 0..<shapes.len() {
+        if members_copy_needs(^m, p, shapes[si].members) { return true }
     }
     false
 }
@@ -3020,7 +3156,7 @@ close_parts_reach: fn(m: ^Module, p: Program, row: Int) -> Bool {
 // maps/sets whose keys or values have an observable Close.
 has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if row >= 0 && row < m.observable_close.len() {
-        cached: m.observable_close[row]
+        cached: m.observable_close[row] & U8{3}
         if cached == U8{1} { return false }
         if cached == U8{2} { return true }
     }
@@ -3036,7 +3172,7 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
         if seen.get(cur) != None { skip }
         seen[cur] = true
         if cur >= 0 && cur < m.observable_close.len() {
-            cached: m.observable_close[cur]
+            cached: m.observable_close[cur] & U8{3}
             if cached == U8{2} {
                 observable_close_set(^m, row, U8{2})
                 return true
@@ -3075,6 +3211,9 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
 // nothing in the value closes or its glue cannot be built.
 close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Bool, span: foundation.Span) -> Int {
     storage: b.storage_only
+    if !storage && !members_only && row >= 0 && row < m.observable_close.len() {
+        if (m.observable_close[row] & U8{48}) == U8{16} { return -1 }
+    }
     key: if {
         storage -> "#close.storage<{row_key2(m, row)}>"
         members_only -> "#close.members<{row_key2(m, row)}>"
@@ -3086,11 +3225,15 @@ close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Boo
         fail(^b, span, message)
         return -1
     }
-    if known != -3 { return known }
+    if known != -3 {
+        if known == -1 && !storage && !members_only { close_none_set(^m, row) }
+        return known
+    }
     method: if members_only || storage { -1 } else { close_method(m, p, row) }
     closes: if storage { holds_table(^m, p, row) } else { method >= 0 || close_parts_reach(^m, p, row) }
     if !closes {
         names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -1)
+        if !storage && !members_only { close_none_set(^m, row) }
         return -1
     }
     id: reserve_slot(^m, key)
@@ -3102,11 +3245,10 @@ close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Boo
     if !foundation.type_is_none(table) {
         end_table_storage(^m, p, ^a, row, value, table, span)
     } else if method >= 0 {
-        method_key: p.functions[method].key
         generic: p.functions[method].generic_params.len() > 0
         // A Close method of a generic type is built for this instance.
         args: if generic { row_args(m, p, row) } else { owner_args2(^m, p, p.functions[method], row_ty2(m, p, row)) ?? [foundation.TypeID]{} }
-        callee: function_id(^m, p, method_key, args) ?? -1
+        callee: function_id(^m, p, p.functions[method].key, args) ?? -1
         if callee < 0 {
             fail(^a, span, "the Close method of {type_name2(m, p, row_ty2(m, p, row))}")
         } else {
@@ -3245,7 +3387,10 @@ resolve_part_closes: fn(m: ^Module, p: Program, b: ^Builder) {
     loop index in 0..<b.part_closes.len() {
         call: b.part_closes[index]
         close: b.closes[close_index(b, call.root)]
-        ^parts: [loop part in b.moved if part.root == call.root { part.copy() }]
+        ^parts: [MovedPart]{}
+        loop mi in 0..<b.moved.len() {
+            if b.moved[mi].root == call.root { parts.push(b.moved[mi].copy()) }
+        }
         // Lend the paths to the helper in key order, then put them back
         // for other exits of this root. Only the suffix belongs to loans.
         moved: parts.len()
@@ -3290,8 +3435,8 @@ close_arm: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, members_only: Bool
         return
     }
     ^cell: -1
-    loop binding in b.bindings {
-        if binding.slot == slot && binding.indirect >= 0 { cell = binding.indirect }
+    loop bi in 0..<b.bindings.len() {
+        if b.bindings[bi].slot == slot && b.bindings[bi].indirect >= 0 { cell = b.bindings[bi].indirect }
     }
     glue: if cell >= 0 { close_glue2(^m, p, ^b, cell, members_only, span) } else { slot_close_glue(^m, p, ^b, slot, members_only, span) }
     if glue < 0 {
@@ -3486,8 +3631,8 @@ no_choice: fn() -> Choice { Choice{node: -1, spare: -1, held: 0} }
 choice_lent: fn(b: Builder, choice: Choice, slot: Int, guards: Int) -> Bool {
     if slot < 0 || b.fresh[slot] || b.statement_guards.len() > guards { return false }
     paths: place_paths(b, slot)
-    loop place in paths {
-        if close_index(b, place.root) >= choice.held { return false }
+    loop pi in 0..<paths.len() {
+        if close_index(b, paths[pi].root) >= choice.held { return false }
     }
     paths.len() > 0 || lent2(b, slot)
 }
@@ -3517,9 +3662,10 @@ choice_read: fn(b: ^Builder, result: Int, source: Int, test: Int) {
 // Whether the value in `slot` is part of a temporary that ends with the
 // statement being built, whose guards start at `first` (ir_end_read_base).
 part_of_guarded: fn(b: Builder, slot: Int, first: Int) -> Bool {
-    loop place in place_paths(b, slot) {
+    paths: place_paths(b, slot)
+    loop pi in 0..<paths.len() {
         loop index in first..<b.statement_guards.len() {
-            if b.statement_guards[index].slot == place.root { return true }
+            if b.statement_guards[index].slot == paths[pi].root { return true }
         }
     }
     false
@@ -3602,14 +3748,15 @@ close_disarm: fn(b: ^Builder, slot: Int) {
     if whole {
         return
     }
-    loop place in place_paths(b, slot) {
-        ^inner: place.tests.len()
+    paths: place_paths(b, slot)
+    loop pi in 0..<paths.len() {
+        ^inner: paths[pi].tests.len()
         loop inner > 0 {
             inner -= 1
-            open_if(^b.f, place.tests[inner], b.line)
+            open_if(^b.f, paths[pi].tests[inner], b.line)
         }
-        disarm_path(^b, place)
-        loop _ in place.tests { end2(^b.f, b.line) }
+        disarm_path(^b, paths[pi])
+        loop _ in 0..<paths[pi].tests.len() { end2(^b.f, b.line) }
     }
 }
 
@@ -3726,11 +3873,11 @@ close_overwritten: fn(m: ^Module, p: Program, b: ^Builder, base: Int, member: Me
     step: PartStep{selector: -1, offset: member.offset}
     ^parts: [MovedPart]{}
     ^cleared: 0
-    loop part in b.moved {
-        if place.root < 0 || part.root != place.root || part.path.len() <= depth { skip }
-        if !path_starts(part.path, place.path) || !step_same(part.path[depth], step) { skip }
-        parts.push(part.copy())
-        cleared += part_bit(part.bit)
+    loop pi in 0..<b.moved.len() {
+        if place.root < 0 || b.moved[pi].root != place.root || b.moved[pi].path.len() <= depth { skip }
+        if !path_starts(b.moved[pi].path, place.path) || !step_same(b.moved[pi].path[depth], step) { skip }
+        parts.push(b.moved[pi].copy())
+        cleared += part_bit(b.moved[pi].bit)
     }
     if parts.len() == 0 { return close_call(^b, glue, old) }
     armed: b.closes[close_index(b, place.root)].armed
@@ -3762,8 +3909,8 @@ close_now: fn(b: ^Builder, slot: Int) {
     emit2(^b.f, Op2.Ne, live, close.armed, zero, -1, b.line)
     open_if(^b.f, live, b.line)
     ^moves: false
-    loop part in b.moved {
-        if part.root == slot { moves = true }
+    loop pi in 0..<b.moved.len() {
+        if b.moved[pi].root == slot { moves = true }
     }
     ^value: slot
     if close.cell >= 0 {
@@ -3786,8 +3933,8 @@ reads_in_place: fn(b: Builder, slot: Int) -> Bool { place_paths(b, slot).len() >
 closes2: fn(b: Builder, slot: Int) -> Bool {
     if b.closes.len() == 0 { return false }
     root: close_root(b, slot)
-    loop close in b.closes {
-        if close.slot == root { return true }
+    loop ci in 0..<b.closes.len() {
+        if b.closes[ci].slot == root { return true }
     }
     false
 }

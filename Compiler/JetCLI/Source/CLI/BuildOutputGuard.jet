@@ -53,8 +53,9 @@ priv record_input_path: fn(inputs: ^shared5.BuildInputSet, path: String) -[FS.Re
     }
 }
 
-priv record_root_metadata: fn(inputs: ^shared5.BuildInputSet, directory: String) -[FS, Env]> {
-    if directory == "" { return }
+priv record_root_metadata: fn(inputs: ^shared5.BuildInputSet, seen_roots: ^[String:Bool], directory: String) -[FS, Env]> {
+    if directory == "" || seen_roots.get(directory) != None { return }
+    seen_roots[directory.copy()] = true
     record_input_path(^inputs, cli_files.join(directory, "package.jet"))
     record_input_path(^inputs, cli_files.join(directory, "build.jet"))
     record_input_path(^inputs, cli_files.join(directory, ".jet/lock"))
@@ -62,11 +63,33 @@ priv record_root_metadata: fn(inputs: ^shared5.BuildInputSet, directory: String)
         record_input_path(^inputs, cli_files.join(kept, ".jet/lock"))
     }
     record_input_path(^inputs, cli_files.join(directory, "hot-text.list"))
-    if shared5.manifest_root(directory) == .Val(root) && root != directory {
+    if shared5.manifest_root(directory) == .Val(root) && root != directory && seen_roots.get(root) == None {
+        seen_roots[root.copy()] = true
         record_input_path(^inputs, cli_files.join(root, "package.jet"))
         record_input_path(^inputs, cli_files.join(root, "build.jet"))
         record_input_path(^inputs, cli_files.join(root, ".jet/lock"))
     }
+}
+
+priv guard_snapshot_may_have_c_deps: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
+    if snapshot.workspace_manifest == .Val(doc) && doc.source.contains("c@") { return true }
+    loop ri in 0..<snapshot.roots.len() {
+        file_count: snapshot.roots[ri].files.len()
+        ^has_manifest: false
+        loop fi in 0..<file_count {
+            if snapshot.roots[ri].files[fi].relative_path == "package.jet" {
+                has_manifest = true
+                if snapshot.roots[ri].files[fi].source.contains("c@") { return true }
+                break
+            }
+        }
+        if !has_manifest {
+            loop fi in 0..<file_count {
+                if snapshot.roots[ri].files[fi].source.contains("c@") { return true }
+            }
+        }
+    }
+    false
 }
 
 priv record_dir_files: fn(inputs: ^shared5.BuildInputSet, directory: String) -[FS]> {
@@ -153,8 +176,9 @@ build_input_set_empty: fn() -> BuildInputSet {
 
 build_input_set_copy: fn(source: BuildInputSet) -> BuildInputSet {
     ^entries: [BuildInputEntry]{}
-    loop item in source.entries {
-        entries.push(BuildInputEntry{path: item.path.copy(), opened: item.opened.copy(), entry: item.entry.copy()})
+    entries.try_reserve(source.entries.len()) !! ()
+    loop i in 0..<source.entries.len() {
+        entries.push(BuildInputEntry{path: source.entries[i].path.copy(), opened: source.entries[i].opened.copy(), entry: source.entries[i].entry.copy()})
     }
     ^seen: [String:Bool]{}
     loop (key, flag) in source.seen {
@@ -173,20 +197,31 @@ output_name_invalid: fn(name: String) -> Bool {
 // files and `#Dir` assets, local C sources/headers/libraries, and `link_args`
 // / `libs` archives.
 build_input_set: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env]> BuildInputSet {
+    build_input_set_from_parts(file, options, result.comptime_inputs, result.foreign_link, snapshot)
+}
+
+build_input_set_from_parts: fn(file: String, options: build_options.BuildOptions, comptime_inputs: [shared4.ComptimeInputRecord], foreign_link: shared4.ForeignLinkFacts, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env]> BuildInputSet {
     ^inputs: build_input_set_empty()
+    ^est: comptime_inputs.len() + 32
+    loop ri in 0..<snapshot.roots.len() { est += snapshot.roots[ri].files.len() + 4 }
+    inputs.entries.try_reserve(est) !! ()
+    ^seen_roots: [String:Bool]{}
     record_input_path(^inputs, file)
     if snapshot.entry_path != "" { record_input_path(^inputs, snapshot.entry_path) }
-    if parent2(file) == .Val(dir) { record_root_metadata(^inputs, dir) }
+    if parent2(file) == .Val(dir) { record_root_metadata(^inputs, ^seen_roots, dir) }
     if snapshot.workspace_manifest == .Val(doc) {
         record_input_path(^inputs, doc.path)
-        if parent2(doc.path) == .Val(wdir) { record_root_metadata(^inputs, wdir) }
+        if parent2(doc.path) == .Val(wdir) { record_root_metadata(^inputs, ^seen_roots, wdir) }
     }
     ^entry_root: ""
-    loop root in snapshot.roots {
-        if root.identity == snapshot.entry_root_identity { entry_root = root.canonical_path.copy() }
-        record_root_metadata(^inputs, root.canonical_path)
-        loop row in root.files {
-            record_input_path(^inputs, cli_files.join(root.canonical_path, row.relative_path))
+    loop ri in 0..<snapshot.roots.len() {
+        if snapshot.roots[ri].identity == snapshot.entry_root_identity {
+            entry_root = snapshot.roots[ri].canonical_path.copy()
+        }
+        record_root_metadata(^inputs, ^seen_roots, snapshot.roots[ri].canonical_path)
+        file_count: snapshot.roots[ri].files.len()
+        loop fi in 0..<file_count {
+            record_input_path(^inputs, cli_files.join(snapshot.roots[ri].canonical_path, snapshot.roots[ri].files[fi].relative_path))
         }
     }
     if entry_root == "" && snapshot.roots.len() > 0 {
@@ -194,30 +229,34 @@ build_input_set: fn(file: String, options: build_options.BuildOptions, result: s
     }
     // Comptime data files (`embed_file`, `embed_bytes`, plugin `.wat`/`.wasm`)
     // and `#Dir` asset folders / `find` trees.
-    loop record in result.comptime_inputs {
-        if record.file == "" { skip }
-        if record.glob != "" {
+    loop ci in 0..<comptime_inputs.len() {
+        if comptime_inputs[ci].file == "" { skip }
+        if comptime_inputs[ci].glob != "" {
             // Ordinary find records each matched file separately.
-            if record.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) {
-                record_dir_files(^inputs, record.file.removesuffix("/**"))
+            if comptime_inputs[ci].path.starts_with(body.JET_COMPTIME_DIR_PREFIX) {
+                record_dir_files(^inputs, comptime_inputs[ci].file.removesuffix("/**"))
             }
         } else {
-            record_input_path(^inputs, record.file)
+            record_input_path(^inputs, comptime_inputs[ci].file)
         }
     }
     // Local C dependencies declared in `package.jet` (`c@<path>`).
-    loop decl in foreign_deps.c_dependencies(snapshot) {
-        if decl.target == "system" || decl.target.starts_with("nixpkgs:") { skip }
-        dir: cli_files.join(decl.root, decl.target)
-        record_c_dir_inputs(^inputs, dir, decl.library)
+    if guard_snapshot_may_have_c_deps(snapshot) {
+        decls: foreign_deps.c_dependencies(snapshot)
+        loop di in 0..<decls.len() {
+            if decls[di].target == "system" || decls[di].target.starts_with("nixpkgs:") { skip }
+            dir: cli_files.join(decls[di].root, decls[di].target)
+            record_c_dir_inputs(^inputs, dir, decls[di].library)
+        }
     }
     // C libraries and archives named by `libs`, `link_args`, or foreign facts.
     ^link_dirs: [String]{}
     ^libs: [String]{}
-    loop lib in build_options.options_list(options, "libs") { libs.push(lib.copy()) }
-    loop lib in result.foreign_link.libraries { libs.push(lib.copy()) }
-    loop lib in result.foreign_link.direct_links { libs.push(lib.copy()) }
-    loop lib in result.foreign_link.transitive_links { libs.push(lib.copy()) }
+    opt_libs: build_options.options_list(options, "libs")
+    loop i in 0..<opt_libs.len() { libs.push(opt_libs[i].copy()) }
+    loop i in 0..<foreign_link.libraries.len() { libs.push(foreign_link.libraries[i].copy()) }
+    loop i in 0..<foreign_link.direct_links.len() { libs.push(foreign_link.direct_links[i].copy()) }
+    loop i in 0..<foreign_link.transitive_links.len() { libs.push(foreign_link.transitive_links[i].copy()) }
     link_args: build_options.options_list(options, "link_args")
     ^arg_index: 0
     loop arg_index < link_args.len() {
@@ -248,10 +287,10 @@ build_input_set: fn(file: String, options: build_options.BuildOptions, result: s
             }
         }
     }
-    loop lib in libs {
-        record_lib_candidates(^inputs, "", entry_root, lib)
-        loop dir in link_dirs {
-            record_lib_candidates(^inputs, dir, entry_root, lib)
+    loop li in 0..<libs.len() {
+        record_lib_candidates(^inputs, "", entry_root, libs[li])
+        loop di in 0..<link_dirs.len() {
+            record_lib_candidates(^inputs, link_dirs[di], entry_root, libs[li])
         }
     }
     inputs
@@ -260,9 +299,9 @@ build_input_set: fn(file: String, options: build_options.BuildOptions, result: s
 // Add additional input paths (such as custom link or post-link action inputs)
 // resolved under `base_dir` unless absolute.
 build_input_set_extend: fn(inputs: ^BuildInputSet, base_dir: String, paths: [String]) -[FS.Read]> {
-    loop p in paths {
-        if p == "" { skip }
-        full: if base_dir == "" || cli_files.is_absolute(p) { p.copy() } else { cli_files.join(base_dir, p) }
+    loop i in 0..<paths.len() {
+        if paths[i] == "" { skip }
+        full: if base_dir == "" || cli_files.is_absolute(paths[i]) { paths[i].copy() } else { cli_files.join(base_dir, paths[i]) }
         record_input_path(^inputs, full)
     }
 }
@@ -275,9 +314,9 @@ build_output_input_match: fn(target: String, inputs: BuildInputSet) -[FS.Read]> 
     opened: opened_file_id(target)
     entry: entry_file_id(target)
     if opened == None && entry == None { return None }
-    loop item in inputs.entries {
-        if file_id_matches(opened, item.opened) || file_id_matches(opened, item.entry) || file_id_matches(entry, item.opened) || file_id_matches(entry, item.entry) {
-            return Val(item.path.copy())
+    loop i in 0..<inputs.entries.len() {
+        if file_id_matches(opened, inputs.entries[i].opened) || file_id_matches(opened, inputs.entries[i].entry) || file_id_matches(entry, inputs.entries[i].opened) || file_id_matches(entry, inputs.entries[i].entry) {
+            return Val(inputs.entries[i].path.copy())
         }
     }
     None
@@ -291,8 +330,8 @@ build_output_check: fn(target: String, inputs: BuildInputSet, color: Bool) -[FS.
 }
 
 build_outputs_check: fn(targets: [String], inputs: BuildInputSet, color: Bool) -[FS.Read]> verbs.VerbOutput? {
-    loop target in targets {
-        if build_output_check(target, inputs, color) == .Val(refused) { return Val(refused) }
+    loop i in 0..<targets.len() {
+        if build_output_check(targets[i], inputs, color) == .Val(refused) { return Val(refused) }
     }
     None
 }

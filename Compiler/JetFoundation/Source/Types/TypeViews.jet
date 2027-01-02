@@ -15,64 +15,95 @@
 
 use names: "../AST/Names.jet"
 
+priv well_known_int_n: fn(signed: Bool, bits: Int) -> common.TypeID {
+    if {
+        signed -> if bits == {
+            8 -> common.TYPE_ID_I8
+            16 -> common.TYPE_ID_I16
+            32 -> common.TYPE_ID_I32
+            64 -> common.TYPE_ID_I64
+            else -> common.type_none()
+        }
+        else -> if bits == {
+            8 -> common.TYPE_ID_U8
+            16 -> common.TYPE_ID_U16
+            32 -> common.TYPE_ID_U32
+            64 -> common.TYPE_ID_U64
+            else -> common.type_none()
+        }
+    }
+}
+
 // The view of `id`, one level: its children stay ids.
 type_view: fn(table: common.Interner, id: common.TypeID) -> common.TypeView {
     value: common.type_row(id)
     if value > 0 && value <= common.type_row(common.TYPE_ID_POINTER) { return builtin_type_view(value) }
-    if common.type_kind(table, id) == {
+    if common.type_kind_of_code(table.types.kind[value]) == {
         .Int -> common.TypeView.Int
         .Float -> common.TypeView.Float
         .Bool -> common.TypeView.Bool
         .String -> common.TypeView.String
         .Char -> common.TypeView.Char
         .Float32 -> common.TypeView.Float32
-        .List -> common.TypeView.List{element: common.type_a_type(table, id)}
+        .List -> common.TypeView.List{element: common.TypeID{id: table.types.a[value]}}
         .Map -> {
-            side: Int{common.type_side(table, id)}
+            side: Int{table.types.side[value]}
             key_span: if side == 0 { common.Span?{None} } else { Val(table.key_spans.rows[side - 1]) }
-            common.TypeView.Map{key: common.type_a_type(table, id), key_span: key_span, value: common.type_b_type(table, id)}
+            common.TypeView.Map{key: common.TypeID{id: table.types.a[value]}, key_span: key_span, value: common.TypeID{id: table.types.b[value]}}
         }
-        .Shared -> common.TypeView.Shared{inner: common.type_a_type(table, id)}
-        .Option -> common.TypeView.Option{inner: common.type_a_type(table, id)}
-        .Result -> common.TypeView.Result{ok: common.type_a_type(table, id), err: common.type_b_type(table, id)}
+        .Shared -> common.TypeView.Shared{inner: common.TypeID{id: table.types.a[value]}}
+        .Option -> common.TypeView.Option{inner: common.TypeID{id: table.types.a[value]}}
+        .Result -> common.TypeView.Result{ok: common.TypeID{id: table.types.a[value]}, err: common.TypeID{id: table.types.b[value]}}
         .Fn -> {
-            params: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
-            metadata: common.type_fn_metadata_of(table, common.type_side(table, id))
-            common.TypeView.Fn{params: ^^params, ret: common.type_a_type(table, id), effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
+            first: table.types.first[value]
+            count: table.types.count[value]
+            params: [loop index in 0..<count { common.TypeID{id: table.types.children[first + index]} }]
+            metadata: common.type_fn_metadata_of(table, table.types.side[value])
+            common.TypeView.Fn{params: ^^params, ret: common.TypeID{id: table.types.a[value]}, effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
         }
         .Never -> common.TypeView.Never
-        .Named -> common.TypeView.Named{name: names.name_text(table.names, common.type_a_name(table, id))}
+        .Named -> common.TypeView.Named{name: names.name_text(table.names, names.Name{id: table.types.a[value]})}
         .Apply -> {
-            args: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
-            common.TypeView.Apply{name: names.name_text(table.names, common.type_a_name(table, id)), args: ^^args}
+            first: table.types.first[value]
+            count: table.types.count[value]
+            args: [loop index in 0..<count { common.TypeID{id: table.types.children[first + index]} }]
+            common.TypeView.Apply{name: names.name_text(table.names, names.Name{id: table.types.a[value]}), args: ^^args}
         }
         .TraitObject -> {
-            bounds: [loop index in 0..<common.type_child_count(table, id) { names.name_text(table.names, names.Name{id: common.type_child(table, id, index)}) }]
+            first: table.types.first[value]
+            count: table.types.count[value]
+            bounds: [loop index in 0..<count { names.name_text(table.names, names.Name{id: table.types.children[first + index]}) }]
             common.TypeView.TraitObject{bounds: ^^bounds}
         }
         .Tuple -> {
+            first: table.types.first[value]
+            count: table.types.count[value]
             ^fields: [common.TypeIDTupleField]{}
-            loop index in 0..<common.type_child_count(table, id) {
-                if index % 2 == 1 { skip }
-                fields.push(common.TypeIDTupleField{name: names.name_text(table.names, names.Name{id: common.type_child(table, id, index)}), ty: common.type_child_type(table, id, index + 1)})
+            if count > 0 { fields.try_reserve(count >> 1) !! () }
+            ^index: 0
+            loop index + 1 < count {
+                fields.push(common.TypeIDTupleField{name: names.name_text(table.names, names.Name{id: table.types.children[first + index]}), ty: common.TypeID{id: table.types.children[first + index + 1]}})
+                index += 2
             }
             common.TypeView.Tuple{fields: ^^fields}
         }
-        .FixedList -> common.TypeView.FixedList{elem: common.type_a_type(table, id), len: common.type_measure_of(table, common.type_side(table, id))}
-        .IntN -> common.TypeView.IntN{signed: common.type_a(table, id) != U32{0}, bits: Int{common.type_b(table, id)}}
+        .FixedList -> common.TypeView.FixedList{elem: common.TypeID{id: table.types.a[value]}, len: common.type_measure_of(table, table.types.side[value])}
+        .IntN -> common.TypeView.IntN{signed: table.types.a[value] != U32{0}, bits: Int{table.types.b[value]}}
         .InlineRange -> {
-            side: Int{common.type_side(table, id)}
+            side: Int{table.types.side[value]}
             bounds: table.ranges.rows[side - 1]
-            common.TypeView.InlineRange{base: common.type_a_type(table, id), lo: bounds.lo, hi: bounds.hi}
+            common.TypeView.InlineRange{base: common.TypeID{id: table.types.a[value]}, lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> common.TypeView.Tagged{marker: common.type_tag_of(table, common.type_side(table, id)), inner: common.type_a_type(table, id)}
+        .Tagged -> common.TypeView.Tagged{marker: common.type_tag_of(table, table.types.side[value]), inner: common.TypeID{id: table.types.a[value]}}
         .Union -> {
-            members: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
+            first: table.types.first[value]
+            count: table.types.count[value]
+            members: [loop index in 0..<count { common.TypeID{id: table.types.children[first + index]} }]
             common.TypeView.Union{members: ^^members}
         }
-        .Case -> common.TypeView.Case{name: names.name_text(table.names, common.type_a_name(table, id)), payload: common.type_b_type(table, id)}
-        .Quantity -> common.TypeView.Quantity{base: common.type_a_type(table, id), dimension: common.type_dimension_of(table, common.type_side(table, id))}
-        .Measure -> common.TypeView.Measure{measure: common.type_measure_of(table, common.type_side(table, id))}
+        .Case -> common.TypeView.Case{name: names.name_text(table.names, names.Name{id: table.types.a[value]}), payload: common.TypeID{id: table.types.b[value]}}
+        .Quantity -> common.TypeView.Quantity{base: common.TypeID{id: table.types.a[value]}, dimension: common.type_dimension_of(table, table.types.side[value])}
+        .Measure -> common.TypeView.Measure{measure: common.type_measure_of(table, table.types.side[value])}
     }
 }
 
@@ -102,6 +133,7 @@ type_make: fn(table: ^common.Interner, view: common.TypeView) -> common.TypeID {
         }
         .Named(name) -> {
             if name == "Unit" { return common.TYPE_ID_UNIT }
+            if name == "Pointer" { return common.TYPE_ID_POINTER }
             name_id: names.name_intern(^table.names, name)
             common.type_intern_scalar(^table, common.TypeKind.Named, name_id.id, none, none)
         }
@@ -115,6 +147,7 @@ type_make: fn(table: ^common.Interner, view: common.TypeView) -> common.TypeID {
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
+            if fields.len() > 0 { children.try_reserve(fields.len() * 2) !! () }
             loop field in fields {
                 children.push(names.name_intern(^table.names, field.name).id)
                 children.push(field.ty.id)
@@ -152,65 +185,79 @@ type_make: fn(table: ^common.Interner, view: common.TypeView) -> common.TypeID {
 
 // type_view of `id` read through `delta` over `shared`.
 delta_type_view: fn(shared: common.Interner, delta: common.InternerDelta, id: common.TypeID) -> common.TypeView {
-    if common.type_row(id) < delta.base.types { return type_view(shared, id) }
-    if common.delta_type_kind(shared, delta, id) == {
+    row: common.type_row(id)
+    if row < delta.base.types { return type_view(shared, id) }
+    local: row - delta.base.types
+    if common.type_kind_of_code(delta.types.kind[local]) == {
         .Int -> common.TypeView.Int
         .Float -> common.TypeView.Float
         .Bool -> common.TypeView.Bool
         .String -> common.TypeView.String
         .Char -> common.TypeView.Char
         .Float32 -> common.TypeView.Float32
-        .List -> common.TypeView.List{element: common.delta_type_a_type(shared, delta, id)}
+        .List -> common.TypeView.List{element: common.TypeID{id: delta.types.a[local]}}
         .Map -> {
-            side: Int{common.delta_type_side(shared, delta, id)}
+            side: Int{delta.types.side[local]}
             key_span: if {
                 side == 0 -> common.Span?{None}
                 side <= delta.base.key_spans -> Val(shared.key_spans.rows[side - 1])
                 else -> Val(delta.key_spans.rows[side - delta.base.key_spans - 1])
             }
-            common.TypeView.Map{key: common.delta_type_a_type(shared, delta, id), key_span: key_span, value: common.delta_type_b_type(shared, delta, id)}
+            common.TypeView.Map{key: common.TypeID{id: delta.types.a[local]}, key_span: key_span, value: common.TypeID{id: delta.types.b[local]}}
         }
-        .Shared -> common.TypeView.Shared{inner: common.delta_type_a_type(shared, delta, id)}
-        .Option -> common.TypeView.Option{inner: common.delta_type_a_type(shared, delta, id)}
-        .Result -> common.TypeView.Result{ok: common.delta_type_a_type(shared, delta, id), err: common.delta_type_b_type(shared, delta, id)}
+        .Shared -> common.TypeView.Shared{inner: common.TypeID{id: delta.types.a[local]}}
+        .Option -> common.TypeView.Option{inner: common.TypeID{id: delta.types.a[local]}}
+        .Result -> common.TypeView.Result{ok: common.TypeID{id: delta.types.a[local]}, err: common.TypeID{id: delta.types.b[local]}}
         .Fn -> {
-            params: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
-            metadata: common.delta_fn_metadata_of(shared, delta, common.delta_type_side(shared, delta, id))
-            common.TypeView.Fn{params: ^^params, ret: common.delta_type_a_type(shared, delta, id), effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            params: [loop index in 0..<count { common.TypeID{id: delta.types.children[first + index]} }]
+            metadata: common.delta_fn_metadata_of(shared, delta, delta.types.side[local])
+            common.TypeView.Fn{params: ^^params, ret: common.TypeID{id: delta.types.a[local]}, effect_bound: ^^metadata.effect_bound, param_contract: ^^metadata.param_contract, call_metadata: ^^metadata.call_metadata, return_view_provenance: ^^metadata.return_view_provenance}
         }
         .Never -> common.TypeView.Never
-        .Named -> common.TypeView.Named{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id))}
+        .Named -> common.TypeView.Named{name: common.delta_name_text(shared, delta, names.Name{id: delta.types.a[local]})}
         .Apply -> {
-            args: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
-            common.TypeView.Apply{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id)), args: ^^args}
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            args: [loop index in 0..<count { common.TypeID{id: delta.types.children[first + index]} }]
+            common.TypeView.Apply{name: common.delta_name_text(shared, delta, names.Name{id: delta.types.a[local]}), args: ^^args}
         }
         .TraitObject -> {
-            bounds: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_name_text(shared, delta, names.Name{id: common.delta_type_child(shared, delta, id, index)}) }]
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            bounds: [loop index in 0..<count { common.delta_name_text(shared, delta, names.Name{id: delta.types.children[first + index]}) }]
             common.TypeView.TraitObject{bounds: ^^bounds}
         }
         .Tuple -> {
+            first: delta.types.first[local]
+            count: delta.types.count[local]
             ^fields: [common.TypeIDTupleField]{}
-            loop index in 0..<common.delta_type_child_count(shared, delta, id) {
-                if index % 2 == 1 { skip }
-                fields.push(common.TypeIDTupleField{name: common.delta_name_text(shared, delta, names.Name{id: common.delta_type_child(shared, delta, id, index)}), ty: common.delta_type_child_type(shared, delta, id, index + 1)})
+            if count > 0 { fields.try_reserve(count >> 1) !! () }
+            ^index: 0
+            loop index + 1 < count {
+                fields.push(common.TypeIDTupleField{name: common.delta_name_text(shared, delta, names.Name{id: delta.types.children[first + index]}), ty: common.TypeID{id: delta.types.children[first + index + 1]}})
+                index += 2
             }
             common.TypeView.Tuple{fields: ^^fields}
         }
-        .FixedList -> common.TypeView.FixedList{elem: common.delta_type_a_type(shared, delta, id), len: common.delta_measure_of(shared, delta, common.delta_type_side(shared, delta, id))}
-        .IntN -> common.TypeView.IntN{signed: common.delta_type_a(shared, delta, id) != U32{0}, bits: Int{common.delta_type_b(shared, delta, id)}}
+        .FixedList -> common.TypeView.FixedList{elem: common.TypeID{id: delta.types.a[local]}, len: common.delta_measure_of(shared, delta, delta.types.side[local])}
+        .IntN -> common.TypeView.IntN{signed: delta.types.a[local] != U32{0}, bits: Int{delta.types.b[local]}}
         .InlineRange -> {
-            side: Int{common.delta_type_side(shared, delta, id)}
+            side: Int{delta.types.side[local]}
             bounds: if side <= delta.base.ranges { shared.ranges.rows[side - 1] } else { delta.ranges.rows[side - delta.base.ranges - 1] }
-            common.TypeView.InlineRange{base: common.delta_type_a_type(shared, delta, id), lo: bounds.lo, hi: bounds.hi}
+            common.TypeView.InlineRange{base: common.TypeID{id: delta.types.a[local]}, lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> common.TypeView.Tagged{marker: common.delta_tag_of(shared, delta, common.delta_type_side(shared, delta, id)), inner: common.delta_type_a_type(shared, delta, id)}
+        .Tagged -> common.TypeView.Tagged{marker: common.delta_tag_of(shared, delta, delta.types.side[local]), inner: common.TypeID{id: delta.types.a[local]}}
         .Union -> {
-            members: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
+            first: delta.types.first[local]
+            count: delta.types.count[local]
+            members: [loop index in 0..<count { common.TypeID{id: delta.types.children[first + index]} }]
             common.TypeView.Union{members: ^^members}
         }
-        .Case -> common.TypeView.Case{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id)), payload: common.delta_type_b_type(shared, delta, id)}
-        .Quantity -> common.TypeView.Quantity{base: common.delta_type_a_type(shared, delta, id), dimension: common.delta_dimension_of(shared, delta, common.delta_type_side(shared, delta, id))}
-        .Measure -> common.TypeView.Measure{measure: common.delta_measure_of(shared, delta, common.delta_type_side(shared, delta, id))}
+        .Case -> common.TypeView.Case{name: common.delta_name_text(shared, delta, names.Name{id: delta.types.a[local]}), payload: common.TypeID{id: delta.types.b[local]}}
+        .Quantity -> common.TypeView.Quantity{base: common.TypeID{id: delta.types.a[local]}, dimension: common.delta_dimension_of(shared, delta, delta.types.side[local])}
+        .Measure -> common.TypeView.Measure{measure: common.delta_measure_of(shared, delta, delta.types.side[local])}
     }
 }
 
@@ -240,6 +287,7 @@ delta_type_make: fn(shared: common.Interner, delta: ^common.InternerDelta, view:
         }
         .Named(name) -> {
             if name == "Unit" { return common.TYPE_ID_UNIT }
+            if name == "Pointer" { return common.TYPE_ID_POINTER }
             name_id: common.delta_name_intern(shared, ^delta, name)
             common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Named, name_id.id, none, none)
         }
@@ -253,6 +301,7 @@ delta_type_make: fn(shared: common.Interner, delta: ^common.InternerDelta, view:
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
+            if fields.len() > 0 { children.try_reserve(fields.len() * 2) !! () }
             loop field in fields {
                 children.push(common.delta_name_intern(shared, ^delta, field.name).id)
                 children.push(field.ty.id)
@@ -263,9 +312,12 @@ delta_type_make: fn(shared: common.Interner, delta: ^common.InternerDelta, view:
             side: common.delta_node_measure(shared, ^delta, len)
             common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.FixedList, elem.id, none, side)
         }
-        // A standard size is a well-known row of the shared interner, which
-        // the intern finds there.
-        .IntN(signed, bits) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none)
+        // A standard size is a well-known row of the shared interner.
+        .IntN(signed, bits) -> {
+            wk: well_known_int_n(signed, bits)
+            if wk.id != U32{0} { return wk }
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none)
+        }
         .InlineRange(base, lo, hi) -> {
             side: common.delta_sides_intern(shared.ranges, ^delta.ranges, delta.base.ranges, common.TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
             common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.InlineRange, base.id, none, side)
@@ -313,6 +365,7 @@ type_find_view: fn(table: common.Interner, view: common.TypeView) -> common.Type
         }
         .Named(name) -> {
             if name == "Unit" { return common.TYPE_ID_UNIT }
+            if name == "Pointer" { return common.TYPE_ID_POINTER }
             found: names.name_find(table.names, name) ?? return common.type_none()
             common.type_find_scalar(table, common.TypeKind.Named, found.id, none, none) ?? common.type_none()
         }
@@ -325,7 +378,11 @@ type_find_view: fn(table: common.Interner, view: common.TypeView) -> common.Type
             common.type_find_scalar(table, common.TypeKind.Case, found.id, payload.id, none) ?? common.type_none()
         }
         .Union(members) -> common.type_find(table, common.TypeKind.Union, none, none, none, [U32]{}, members) ?? common.type_none()
-        .IntN(signed, bits) -> common.type_find_scalar(table, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none) ?? common.type_none()
+        .IntN(signed, bits) -> {
+            wk: well_known_int_n(signed, bits)
+            if wk.id != U32{0} { return wk }
+            common.type_find_scalar(table, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none) ?? common.type_none()
+        }
         .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> common.type_none()
     }
 }
@@ -333,6 +390,13 @@ type_find_view: fn(table: common.Interner, view: common.TypeView) -> common.Type
 // Re-intern a changed row directly, retaining its side-table identity and
 // any unchanged names. Like types_make, a shared hit needs no local table.
 types_intern_row: fn(shared: common.Interner, own: ^[common.InternerDelta], kind: common.TypeKind, a: U32, b: U32, side: U32, children: [U32]{[U32]{}}, ids: [common.TypeID]{[common.TypeID]{}}) -> common.TypeID {
+    if children.len() + ids.len() == 0 {
+        if own.len() == 0 {
+            if common.type_find_scalar(shared, kind, a, b, side) == .Val(found) { return found }
+            own.push(common.interner_fork_delta(shared))
+        }
+        return common.delta_type_intern_scalar(shared, ^own[0], kind, a, b, side)
+    }
     if own.len() == 0 {
         if common.type_find(shared, kind, a, b, side, children, ids) == .Val(found) { return found }
         own.push(common.interner_fork_delta(shared))
@@ -348,8 +412,21 @@ types_intern_name: fn(shared: common.Interner, own: ^[common.InternerDelta], tex
 }
 
 types_named: fn(shared: common.Interner, own: ^[common.InternerDelta], text: String) -> common.TypeID {
-    name: types_intern_name(shared, ^own, text)
-    types_intern_row(shared, ^own, common.TypeKind.Named, name.id, U32{0}, U32{0})
+    if text == "Unit" { return common.TYPE_ID_UNIT }
+    if text == "Pointer" { return common.TYPE_ID_POINTER }
+    hash: names.name_text_hash(text)
+    if own.len() == 0 {
+        if names.name_find_hashed(shared.names, text, hash) == .Val(found_name) {
+            if common.type_find_scalar(shared, common.TypeKind.Named, found_name.id, U32{0}, U32{0}) == .Val(found_ty) { return found_ty }
+            own.push(common.interner_fork_delta(shared))
+            return common.delta_type_intern_scalar(shared, ^own[0], common.TypeKind.Named, found_name.id, U32{0}, U32{0})
+        }
+        own.push(common.interner_fork_delta(shared))
+        name_id: common.delta_name_insert(^own[0], text, hash)
+        return common.delta_type_intern_scalar(shared, ^own[0], common.TypeKind.Named, name_id.id, U32{0}, U32{0})
+    }
+    name_id: common.delta_name_intern_hashed(shared, ^own[0], text, hash)
+    common.delta_type_intern_scalar(shared, ^own[0], common.TypeKind.Named, name_id.id, U32{0}, U32{0})
 }
 
 types_measure: fn(shared: common.Interner, own: [common.InternerDelta], id: common.TypeID) -> common.Measure {
@@ -466,15 +543,31 @@ type_view_confined_shared_inner: fn(view: common.TypeView) -> common.TypeID {
 // The payload `TypeID` when `ty` in `table` is a thread-confined shared cell
 // (`Cell<T>`), or `type_none()` otherwise.
 type_confined_shared_inner: fn(table: common.Interner, ty: common.TypeID) -> common.TypeID {
-    view: type_view(table, ty)
-    type_view_confined_shared_inner(view)
+    if common.type_kind(table, ty) != common.TypeKind.Apply || common.type_child_count(table, ty) != 1 { return common.type_none() }
+    if table.names.texts[Int{common.type_a(table, ty)}] == CONFINED_SHARED_TYPE_NAME {
+        return common.type_child_type(table, ty, 0)
+    }
+    common.type_none()
 }
 
 // The payload `TypeID` when `ty` in `(shared, own)` is a thread-confined shared
 // cell (`Cell<T>`), or `type_none()` otherwise.
 types_confined_shared_inner: fn(shared: common.Interner, own: [common.InternerDelta], ty: common.TypeID) -> common.TypeID {
-    view: common.types_view(shared, own, ty)
-    type_view_confined_shared_inner(view)
+    if common.types_kind(shared, own, ty) != common.TypeKind.Apply || common.types_child_count(shared, own, ty) != 1 { return common.type_none() }
+    if own.len() == 0 {
+        if shared.names.texts[Int{common.type_a(shared, ty)}] == CONFINED_SHARED_TYPE_NAME {
+            return common.type_child_type(shared, ty, 0)
+        }
+        return common.type_none()
+    }
+    name_id: Int{common.delta_type_a(shared, own[0], ty)}
+    is_cell: if name_id < own[0].base.names {
+        shared.names.texts[name_id] == CONFINED_SHARED_TYPE_NAME
+    } else {
+        own[0].names.texts[name_id - own[0].base.names + 1] == CONFINED_SHARED_TYPE_NAME
+    }
+    if is_cell { return common.delta_type_child_type(shared, own[0], ty, 0) }
+    common.type_none()
 }
 
 // True when `ty` in `table` is a thread-confined shared cell (`Cell<T>`).
@@ -530,7 +623,7 @@ TypeIDTupleField: struct {
 
 // type_view of `id` in a check's or a lowering's `(shared, own)` pair.
 types_view: fn(shared: Interner, own: [InternerDelta], id: TypeID) -> TypeView {
-    if own.len() == 0 { return type_view(shared, id) }
+    if own.len() == 0 || type_row(id) < own[0].base.types { return type_view(shared, id) }
     delta_type_view(shared, own[0], id)
 }
 
@@ -547,7 +640,7 @@ types_make: fn(shared: Interner, own: ^[InternerDelta], view: TypeView) -> TypeI
 
 // The written Type of `id` in `(shared, own)`: what a diagnostic prints.
 types_syntax: fn(shared: Interner, own: [InternerDelta], id: TypeID) -> Type {
-    if own.len() == 0 { return type_syntax(shared, id) }
+    if own.len() == 0 || type_row(id) < own[0].base.types { return type_syntax(shared, id) }
     delta_type_syntax(shared, own[0], id)
 }
 

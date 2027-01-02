@@ -88,7 +88,9 @@ stmt_categorical_guard_distinct_count: fn(ast_names: names_mod.NameTable, tables
 // Whether a literal key occurs twice.
 stmt_keys_repeat: fn(keys: [String]) -> Bool {
     loop index in 1..<keys.len() {
-        if keys[0..<index].contains(keys[index]) { return true }
+        loop prev in 0..<index {
+            if keys[prev] == keys[index] { return true }
+        }
     }
     false
 }
@@ -113,8 +115,7 @@ stmt_collect_category_keys: fn(ast_names: names_mod.NameTable, tables: foundatio
                 key: if foundation.ast_over_expr_kind(tables, own, right) == {
                     .Str -> {
                         str_view: foundation.ast_over_expr_str(tables, own, right)
-                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        parts: foundation.ast_view_owned(str_view.parts)
+                        parts: str_view.parts
                         if parts.len() == 1 && parts[0] == .Lit(text) { "s:{foundation.ast_over_name_text(ast_names, own, text)}" } else { "" }
                     }
                     .Int -> {
@@ -381,23 +382,45 @@ stmt_if_expr_writes_subject: fn(tables: foundation.ASTTables, own: foundation.AS
 // (`^word`). A field of the same name (`.word = …`) is not the local. Text
 // inside comments or strings counts as well, which only keeps more guards as
 // written.
+priv stmt_assign_op_byte: fn(byte: U8) -> Bool {
+    byte == U8{43} || byte == U8{45} || byte == U8{42} || byte == U8{47} || byte == U8{37} || byte == U8{38} || byte == U8{124} || byte == U8{94}
+}
+
 stmt_text_writes_word: fn(text: String, word: String) -> Bool {
     bytes: text.bytes()
     wanted: word.bytes()
-    operators: "+-*/%&|^<>".bytes()
-    loop at in 0..<bytes.len() {
-        end: at + wanted.len()
-        if end > bytes.len() || bytes[at..<end] != wanted { skip }
+    wlen: wanted.len()
+    blen: bytes.len()
+    if wlen == 0 || wlen > blen { return false }
+    first_wanted: wanted[0]
+    loop at in 0..<blen {
+        end: at + wlen
+        if end > blen || bytes[at] != first_wanted { skip }
+        ^matched: true
+        loop k in 1..<wlen {
+            if bytes[at + k] != wanted[k] {
+                matched = false
+                break
+            }
+        }
+        if !matched { skip }
         if at > 0 && (stmt_identifier_byte(bytes[at - 1]) || bytes[at - 1] == (U8{46})) { skip }
-        if end < bytes.len() && stmt_identifier_byte(bytes[end]) { skip }
+        if end < blen && stmt_identifier_byte(bytes[end]) { skip }
         if at > 0 && bytes[at - 1] == (U8{94}) { return true }
         ^next: end
-        loop next < bytes.len() && bytes[next] == (U8{32}) { next += 1 }
+        loop next < blen && bytes[next] == (U8{32}) { next += 1 }
         ^op: next
-        loop op < bytes.len() && op < next + 2 && operators.contains(bytes[op]) { op += 1 }
-        if op >= bytes.len() || bytes[op] != (U8{61}) { skip }
-        if op + 1 < bytes.len() && bytes[op + 1] == (U8{61}) { skip }
-        if stmt_compound_assign_prefix(bytes[next..<op]) { return true }
+        loop op < blen && op < next + 2 && (stmt_assign_op_byte(bytes[op]) || bytes[op] == U8{60} || bytes[op] == U8{62}) { op += 1 }
+        if op >= blen || bytes[op] != (U8{61}) { skip }
+        if op + 1 < blen && bytes[op + 1] == (U8{61}) { skip }
+        op_len: op - next
+        if op_len == 0 {
+            return true
+        } else if op_len == 1 {
+            if stmt_assign_op_byte(bytes[next]) { return true }
+        } else if op_len == 2 && bytes[next] == bytes[next + 1] && (bytes[next] == U8{60} || bytes[next] == U8{62}) {
+            return true
+        }
     }
     false
 }
@@ -407,7 +430,7 @@ stmt_text_writes_word: fn(text: String, word: String) -> Bool {
 // a comparison (`<=`, `>=`).
 stmt_compound_assign_prefix: fn(prefix: [U8]) -> Bool {
     if prefix.len() == 0 { return true }
-    if prefix.len() == 1 { return "+-*/%&|^".bytes().contains(prefix[0]) }
+    if prefix.len() == 1 { return stmt_assign_op_byte(prefix[0]) }
     prefix.len() == 2 && prefix[0] == prefix[1] && (prefix[0] == (U8{60}) || prefix[0] == (U8{62}))
 }
 
@@ -654,7 +677,7 @@ stmt_categorical_condition_subject: fn(ast_names: names_mod.NameTable, tables: f
                 .Ident -> {
                     ident_view: foundation.ast_over_expr_ident(tables, own, left)
                     name: ident_view.name
-                    return if stmt_is_category_literal(tables, own, right) { Val("{foundation.ast_over_name_text(ast_names, own, name)}") } else { None }
+                    return if stmt_is_category_literal(tables, own, right) { Val(foundation.ast_over_name_text(ast_names, own, name)) } else { None }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
             }
@@ -723,7 +746,7 @@ stmt_assigned_local: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTa
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
             target: foundation.ast_over_lvalue(tables, own, assign_view.place)
             if target == {
-                .Local(name, _) -> return Val("{foundation.ast_over_name_text(ast_names, own, name)}")
+                .Local(name, _) -> return Val(foundation.ast_over_name_text(ast_names, own, name))
                 .Index(_, _, _, _) | .Field(_, _, _) -> return None
             }
         }
@@ -753,7 +776,7 @@ stmt_guard_subject_path: fn(ast_names: names_mod.NameTable, tables: foundation.A
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, asked_expr)
             name: ident_view.name
-            Val("{foundation.ast_over_name_text(ast_names, own, name)}")
+            Val(foundation.ast_over_name_text(ast_names, own, name))
         }
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, own, asked_expr)
@@ -812,12 +835,26 @@ stmt_lint_same_enum_guards: fn(ast_names: names_mod.NameTable, tables: foundatio
 // that does the same is checked with the table
 // (sema_stmt_lint_same_subject_table / sema_expr_lint_same_subject_table).
 stmt_lint_same_subject_dispatch: fn(tables: foundation.ASTTables, statements: [foundation.StmtNode], trailing: foundation.ExprNode?, leaves: [U32:Bool], raw: [U8], own: foundation.ASTTables, names: names_mod.NameTable, diagnostics: ^[foundation.Diagnostic]) {
+    slen: statements.len()
+    if slen == 0 || (slen == 1 && trailing == None) { return }
     ^index: 0
-    loop index < statements.len() {
+    loop index < slen {
+        if index + 1 == slen && trailing == None { break }
+        if foundation.ast_over_stmt_kind(tables, own, statements[index]) != .Switch {
+            index += 1
+            skip
+        }
+        if index + 1 < slen {
+            next_kind: foundation.ast_over_stmt_kind(tables, own, statements[index + 1])
+            if next_kind != .Switch && next_kind != .Expr {
+                index += 2
+                skip
+            }
+        }
         ^run_end: index + 1
         if stmt_categorical_guard_subject(names, tables, own, statements[index], false, raw) == .Val(subject) {
             ^has_trailing_else: false
-            loop run_end < statements.len() {
+            loop run_end < slen {
                 if stmt_categorical_guard_subject(names, tables, own, statements[run_end], true, raw) != (Val(subject)) {
                     break
                 }
@@ -829,7 +866,7 @@ stmt_lint_same_subject_dispatch: fn(tables: foundation.ASTTables, statements: [f
                 }
             }
             ^tail_guard: foundation.ExprNode?{None}
-            if !has_trailing_else && run_end == statements.len() {
+            if !has_trailing_else && run_end == slen {
                 if trailing == .Val(tail_expr) && stmt_categorical_if_expr_subject(names, tables, own, tail_expr, raw) == (Val(subject)) {
                     tail_guard = Val(tail_expr)
                     has_trailing_else = true
