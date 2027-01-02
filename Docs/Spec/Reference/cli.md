@@ -85,8 +85,9 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
 - **Project jobs:** Package-declared tasks in `package.jet` run through the CLI
   with typed inputs from the command registry.
 - **Shared option spellings:** Common flags (`--json`, `--color auto|always|never`,
-  `--profile`, `--target`, `--keep-going`, `--jobs`, `--memory`) keep one
-  spelling and meaning across all commands.
+  `--profile`, `--target`, `--fail-fast`, `--jobs`, `--memory`) keep one
+  spelling and meaning across all commands. Collect-all (keep-going across
+  phases) is the default; `--fail-fast` stops at the first failing phase.
 - **One flag syntax:** A flag's value is always the next word
   (`--profile dev`); `--flag=value` is refused with E2102, whose fix writes the
   flag as jet does. An on/off flag is on bare (`--watch`) and off with its

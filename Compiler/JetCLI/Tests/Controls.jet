@@ -4,6 +4,8 @@
 // `jet env vars` lists each control with the source that won.
 use {
     controls: jet_cli.controls
+    core.encoding.[Dyn]
+    shared5: jet_cli.shared5
     verbs: jet_driver.verbs
     cli_controls: jet_foundation.cli_controls
 }
@@ -47,11 +49,11 @@ test_refused: fn(argv: [String]) -> String {
 }
 
 #Test("a Switch is on bare and off with --no-, a value flag takes the next word, and a repeated flag adds up") {
-    keep_going: test_control("keep_going")
-    assert_eq(test_show(controls.control_written(keep_going, [String]{"build", "x.jet"})), "none")
-    assert_eq(test_show(controls.control_written(keep_going, [String]{"--keep-going"})), "on")
-    assert_eq(test_show(controls.control_written(keep_going, [String]{"--no-keep-going"})), "off")
-    assert_eq(test_show(controls.control_written(keep_going, [String]{"--", "--keep-going"})), "none")
+    fail_fast: test_control("fail_fast")
+    assert_eq(test_show(controls.control_written(fail_fast, [String]{"build", "x.jet"})), "none")
+    assert_eq(test_show(controls.control_written(fail_fast, [String]{"--fail-fast"})), "on")
+    assert_eq(test_show(controls.control_written(fail_fast, [String]{"--no-fail-fast"})), "off")
+    assert_eq(test_show(controls.control_written(fail_fast, [String]{"--", "--fail-fast"})), "none")
     trace: test_control("trace")
     assert_eq(test_show(controls.control_written(trace, [String]{"--trace"})), "on")
     assert_eq(test_show(controls.control_written(trace, [String]{"--no-trace"})), "off")
@@ -102,25 +104,25 @@ test_refused: fn(argv: [String]) -> String {
 }
 
 #Test("a control flag written wrong, twice two ways, or on a command that does not take it is refused") {
-    assert_eq(test_refused([String]{"check", "--keep-going=yes", "x.jet"}), "E2102")
-    assert_eq(test_refused([String]{"check", "--keep-going=off", "x.jet"}), "E2102")
+    assert_eq(test_refused([String]{"check", "--fail-fast=yes", "x.jet"}), "E2102")
+    assert_eq(test_refused([String]{"check", "--fail-fast=off", "x.jet"}), "E2102")
     assert_eq(test_refused([String]{"build", "x.jet", "--keep-going-report"}), "E2104")
     assert_eq(test_refused([String]{"build", "--trace=", "x.jet"}), "E2102")
     assert_eq(test_refused([String]{"build", "--trace-detail", "everything", "x.jet"}), "E2104")
     assert_eq(test_refused([String]{"build", "--opt-disable", "no-such-pass", "x.jet"}), "E2104")
     assert_eq(test_refused([String]{"check", "--opt-dump", "main", "x.jet"}), "E2104")
-    assert_eq(test_refused([String]{"check", "--keep-going", "--no-keep-going", "x.jet"}), "E2104")
+    assert_eq(test_refused([String]{"check", "--fail-fast", "--no-fail-fast", "x.jet"}), "E2104")
     assert_eq(test_refused([String]{"build", "--no-trace", "--trace-file", "t.json", "x.jet"}), "E2104")
 }
 
 #Test("jet env vars lists the controls a command takes with the source that won") {
-    if front.plan7([String]{"env", "vars", "--command", "check", "--", "--keep-going", "--trace-file", "out.json"}) == .Done(output) {
+    if front.plan7([String]{"env", "vars", "--command", "check", "--", "--fail-fast", "--trace-file", "out.json"}) == .Done(output) {
         assert_eq(output.exit_code, verbs.EXIT_OK2)
         lines: output.stdout.split("\n").to_list()
         assert(lines[0].starts_with("FLAG"), "a header row comes first")
-        kept: lines.filter(fn(line) { line.starts_with("--keep-going ") })
+        kept: lines.filter(fn(line) { line.starts_with("--fail-fast ") })
         assert_eq(kept.len(), 1)
-        assert(kept[0].contains("check.keep_going") && kept[0].contains(" on ") && kept[0].contains("flag"), "--keep-going is on from the flag: {kept[0]}")
+        assert(kept[0].contains("check.fail_fast") && kept[0].contains(" on ") && kept[0].contains("flag"), "--fail-fast is on from the flag: {kept[0]}")
         assert_eq(lines.filter(fn(line) { line.starts_with("--trace-file ") && line.contains("out.json") }).len(), 1)
         assert_eq(lines.filter(fn(line) { line.starts_with("--opt-dump") }).len(), 0)
     } else { panic("`jet env vars` lists the controls") }
@@ -129,7 +131,7 @@ test_refused: fn(argv: [String]) -> String {
         assert(output.stdout.contains("\"name\":\"memory_ledger\""), "without --command every control is listed")
     } else { panic("`jet env vars --json` writes its status") }
     assert_eq(test_refused([String]{"env", "vars", "--command", "nope"}), "E2104")
-    assert_eq(test_refused([String]{"env", "vars", "--", "--keep-going"}), "E2104")
+    assert_eq(test_refused([String]{"env", "vars", "--", "--fail-fast"}), "E2104")
     assert_eq(test_refused([String]{"env", "vars", "--command", "check", "--", "--opt-dump", "main"}), "E2104")
 }
 
@@ -158,19 +160,41 @@ test_refused: fn(argv: [String]) -> String {
     assert_eq(controls.env_redact("https://example.com/r.tsv?api_key=abc&ok=1"), "https://example.com/r.tsv?api_key=***&ok=1")
 }
 
-#Test("keep_going defaults on and opts out through flag, setting, or variable") {
-    keep_going: test_control("keep_going")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{}, [String]{}, None, None)), "on from default")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{}, [String]{"--no-keep-going"}, None, None)), "off from setting")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{}, [String]{}, Val("0"), None)), "off from environment")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{"--no-keep-going"}, [String]{}, None, None)), "off from flag")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{"--no-keep-going"}, [String]{}, Val("1"), None)), "off from flag")
-    assert_eq(test_resolved(controls.control_resolve(keep_going, [String]{"--keep-going"}, [String]{"--no-keep-going"}, Val("0"), None)), "on from flag")
+#Test("keep-going is the unconditional default, --keep-going is refused, and fail_fast opts out through flag, setting, or variable") {
+    assert(cli_controls.jet_cli_control_named("keep_going") == None)
+    assert(cli_controls.jet_cli_control_of_flag("--keep-going") == None)
+    assert_eq(test_refused([String]{"check", "--keep-going", "x.jet"}), "E2102")
+    assert_eq(test_refused([String]{"check", "--no-keep-going", "x.jet"}), "E2102")
+    assert_eq(test_refused([String]{"build", "--keep-going", "x.jet"}), "E2102")
+
+    fail_fast: test_control("fail_fast")
+    assert_eq(fail_fast.variable, "JET_FAIL_FAST")
+    default_value: controls.control_resolve(fail_fast, [String]{}, [String]{}, None, None)
+    assert_eq(test_resolved(default_value), "off from default")
+    assert(default_value.value == .Bool(false), "keep-going is on by default (!fail_fast)")
+
+    layer: shared5.CommandSettingLayer{
+        source: "settings",
+        settings: [shared5.CommandSetting]{shared5.CommandSetting{key: "check.fail_fast", value: Dyn.Bool(true), line: 1}},
+    }
+    setting_words: if shared5.words2("check", [String]{}, [shared5.CommandSettingLayer]{layer}) == {
+        .Words(words) -> words
+        .Refused(reports) -> panic("check.fail_fast = true was refused: {reports[0].what}")
+    }
+    assert_eq(setting_words, [String]{"--fail-fast"})
+    assert_eq(test_resolved(controls.control_resolve(fail_fast, [String]{}, setting_words, None, None)), "on from setting")
+    assert_eq(test_resolved(controls.control_resolve(fail_fast, [String]{}, [String]{}, Val("1"), None)), "on from environment")
+    assert_eq(test_resolved(controls.control_resolve(fail_fast, [String]{"--fail-fast"}, [String]{}, None, None)), "on from flag")
+    assert_eq(test_resolved(controls.control_resolve(fail_fast, [String]{"--fail-fast"}, [String]{}, Val("0"), None)), "on from flag")
+    assert_eq(test_resolved(controls.control_resolve(fail_fast, [String]{"--no-fail-fast"}, [String]{"--fail-fast"}, Val("1"), None)), "off from flag")
+
     if front.plan7([String]{"env", "vars", "--command", "check"}) == .Done(output) {
         assert_eq(output.exit_code, verbs.EXIT_OK2)
-        kept: output.stdout.split("\n").to_list().filter(fn(line) { line.starts_with("--keep-going ") })
-        assert_eq(kept.len(), 1)
-        assert(kept[0].contains(" on ") && kept[0].contains("default"), "--keep-going defaults on in env vars: {kept[0]}")
-    } else { assert(false, "`jet env vars --command check` lists keep_going default on") }
+        lines: output.stdout.split("\n").to_list()
+        assert_eq(lines.filter(fn(line) { line.starts_with("--keep-going ") }).len(), 0)
+        fast: lines.filter(fn(line) { line.starts_with("--fail-fast ") })
+        assert_eq(fast.len(), 1)
+        assert(fast[0].contains("JET_FAIL_FAST") && fast[0].contains("check.fail_fast") && fast[0].contains(" off ") && fast[0].contains("default"), "--fail-fast defaults off in env vars: {fast[0]}")
+    } else { assert(false, "`jet env vars --command check` lists fail_fast default off") }
 }
 

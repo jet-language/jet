@@ -128,7 +128,7 @@ open(state,'w').write('\n'.join(changed))
 if again and not old_holes:sys.exit('nothing to confirm')
 if not planted:sys.exit('No result: nothing planted')
 rows=core('planted',listing)
-r=subprocess.run([JET,'check','--threads',os.environ.get('THREADS','2'),'--json','--keep-going','.'],cwd=f'{MUT}/Compiler/{pkg}',capture_output=True,timeout=100,env=env)
+r=subprocess.run([JET,'check','--threads',os.environ.get('THREADS','2'),'--json','.'],cwd=f'{MUT}/Compiler/{pkg}',capture_output=True,timeout=100,env=env)
 try:reports=json.loads(r.stdout)['reports']
 except Exception:sys.exit(f'No result: old checker rc {r.returncode} '+(r.stdout+r.stderr).decode(errors='replace')[-500:])
 bad=collections.defaultdict(list);strange=collections.Counter()

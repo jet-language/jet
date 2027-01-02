@@ -22,7 +22,7 @@ A violation stops affected work until fixed at the root:
 
 ## Strict performance gate
 - **Peer floor (hard gate):** For every required cell, wall time and peak memory beat every matched peer (`Jet/peer < 1.00`, Rust included, no parity band).
-- **Machine ceiling:** Match hand-optimized machine code (`Tools/Perf/AsmParity`) with the same safety/diagnostics (reported until owner enables gating); cold compile target 30M LOC/s.
+- **Machine ceiling:** Match hand-optimized machine code (`Tools/Perf/AsmParity`) with the same safety/diagnostics (reported until owner enables gating); cold compile target ~6.5M LOC/s/thread (~60M LOC/s multi-thread).
 - **General root fixes only:** Fix losses in compiler/runtime/Core and prove on a second program; never special-case benchmarks, average away losses, drop peers, or trade safety/diagnostics/I9. Full gate policy: `PARAGRAPHS` in `Tools/Gauntlet/Kit/Source/Policy.jet`.
 
 ## Documentation boundaries
@@ -38,7 +38,7 @@ A violation stops affected work until fixed at the root:
 - **Machine safety & P0 landing:** Keep builds/scratch outside the repo (`Tools/Agent/roots.env`) and keep scratch under 75% full (delete once landed). Serialize heavy jobs (compiler build, full suite, timed bench, release admit, large `jet check`) with one atomic `mkdir` lock (never `flock`), run at `nice -n 15 ionice -c 3`, cap threads below saturation, and keep ample RAM free. `dev` integration is Priority 0; batch 2–5 ready cards (or tightly coupled sets) to optimize wall clock while closing cards steadily.
 
 ## Workflow and verification
-- **Collect-all:** Prefer `--keep-going` sweeps over serial rebuilds; fix every hit from a stricter rule/guard in one batch.
+- **Collect-all:** Keep-going collect-all is the default (`--fail-fast` opts out); prefer default collect-all sweeps over serial rebuilds and fix every hit from a stricter rule/guard in one batch.
 - **Scoped proof:** Run the exact narrow proof for your change (code review for structural claims, targeted tests for behavior, per-tier runs for tier claims); record command, compiler identity, and result. Dev rebuilds use `jet build --profile dev Compiler -- --rebuild-core`.
-- **Close gate & canonical lander:** `Tools/Agent/Land.jet cycle` is the canonical lander; every landing runs through it. A card closes on its feature proof, repo-wide `jet check --keep-going`, and `jet test Compiler --profile guards` on the batch compiler with zero new failures vs baseline. Full-suite runs belong to the all-suites-green card, explicit owner requests, and `a0.0.N` releases; individual cards do not wait for that gate.
+- **Close gate & canonical lander:** `Tools/Agent/Land.jet cycle` is the canonical lander; every landing runs through it. A card closes on its feature proof, repo-wide `jet check`, and `jet test Compiler --profile guards` on the batch compiler with zero new failures vs baseline. Full-suite runs belong to the all-suites-green card, explicit owner requests, and `a0.0.N` releases; individual cards do not wait for that gate.
 - **Honest evidence & dogfooding:** Claim only proven results; removing a `Tests/known-failing.tsv` row requires a passing run. Debug with `jet debug`, profile with `jet perf`. Full layout, greenfield cutover, design-review rules, automated checks, and references: [contract-reference.md](Docs/Spec/Contributing/contract-reference.md).

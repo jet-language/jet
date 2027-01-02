@@ -8,8 +8,8 @@
 import sys,os,re,time,json,hashlib,subprocess,collections
 from concurrent.futures import ThreadPoolExecutor
 root,out=map(os.path.abspath,sys.argv[1:3]);shard,of=map(int,sys.argv[3:5] or (0,1))
-JET,RUN=os.environ['JET'],os.environ['RUN'];JOBS=int(os.environ.get('JOBS','2'));CMD=os.environ.get('CMD','check --keep-going').split();os.makedirs(out,exist_ok=True)
-stamp=str(os.stat(JET).st_size)+('' if CMD[0]=='check' and len(CMD)==2 else ' '.join(CMD));db={};store=f'{out}/old.{shard}.jsonl' if of>1 else f'{out}/old.jsonl'
+JET,RUN=os.environ['JET'],os.environ['RUN'];JOBS=int(os.environ.get('JOBS','2'));CMD=os.environ.get('CMD','check').split();os.makedirs(out,exist_ok=True)
+stamp=str(os.stat(JET).st_size)+('' if CMD[0]=='check' and len(CMD)==1 else ' '.join(CMD));db={};store=f'{out}/old.{shard}.jsonl' if of>1 else f'{out}/old.jsonl'
 for f in os.listdir(out):
     if f.startswith('old.') and f.endswith('.jsonl'):
         for l in open(f'{out}/{f}'):

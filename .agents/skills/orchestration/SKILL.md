@@ -108,7 +108,7 @@ suspended near a deadline, after a crash, or for a release:
   lock script in-place (always replace via atomic `mv`).
 - **Pre-build & fast-iteration gates (durable anti-bottleneck rules).**
   1. *Targeted package pre-check before full rebuild:* Before launching any full
-     `jet build Compiler/JetCLI` rebuild, run `jet check --keep-going` on the
+     `jet build Compiler/JetCLI` rebuild, run `jet check` (collect-all by default) on the
      modified packages first (15–30 s) and clear every compile error so full
      builds never burn 4–8 minutes discovering 1-line typos or dependency
      cycles.
@@ -122,7 +122,7 @@ suspended near a deadline, after a crash, or for a release:
      edits under `JetRuntime/`, `Core/`, `JetIR/`, `JetBackend/`, `JetWeb/`, or
      `JetWasm/`), reuse the existing packed runtime directory and only rebuild
      `jet-bare` + re-embed (cutting rebuild wall clock in half). Always sweep
-     the entire affected workspace with `--keep-going` to collect all remaining
+     the entire affected workspace with `jet check` (collect-all by default; `--fail-fast` opts out) to collect all remaining
      errors in one pass rather than iterating one package at a time.
 - Never call an unrun runtime, tier, diagnostic, snapshot, or golden criterion
   green.
@@ -134,7 +134,7 @@ it every time; never drift into one-blocker-at-a-time work:
 
 1. **Collect every closure blocker at once.** List every open criterion on
    every open card of the epoch, and run each one's census in collect-all mode
-   in the same pass: `jet check --keep-going` checks of every package it names (and
+   in the same pass: `jet check` checks of every package it names (and
    of every sibling the same rule covers), an inventory of every file it
    names, and the suite or fresh-clone run it names. The complete list exists
    before the first fix.

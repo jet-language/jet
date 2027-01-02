@@ -44,7 +44,7 @@ control when one exists instead of adding another spelling for the same job.
 Each compiler control is one flag, one setting and one variable, spelled once
 in [`CLIControls.jet`](../../../Compiler/JetFoundation/Source/Registry/CLIControls.jet).
 Its value is its default, then the command settings
-(`<command>.<name>`, such as `build.keep_going`, in the user settings file or
+(`<command>.<name>`, such as `build.fail_fast`, in the user settings file or
 the package's `commands:` block, as the CLI reference's "Remembered flags"
 section says), then its variable, then its
 flag typed on the command line: each replaces the one before. A relative path
@@ -63,9 +63,9 @@ object. A URL's user and password never appear in that list.
 
 | Flag | Variable | Commands | Accepted value | Effect |
 | --- | --- | --- | --- | --- |
-| `--[no-]keep-going` | `JET_KEEP_GOING` | build, run, check, test, emit | boolean, on by default | Go on past the first failure through every phase, and report every failure. |
-| `--keep-going-report PATH` | `JET_KEEP_GOING_REPORT` | build, run, check, test, emit | path | Write the --keep-going failure census, one TSV row per failure, to PATH. |
-| `--keep-going-skip ITEM` | `JET_KEEP_GOING_SKIP` | build, run, check, test, emit | list | Leave ITEM out of the --keep-going collector; repeat for more. |
+| `--[no-]fail-fast` | `JET_FAIL_FAST` | build, run, check, test, emit | boolean | Stop at the first failing phase instead of reporting every failure. |
+| `--keep-going-report PATH` | `JET_KEEP_GOING_REPORT` | build, run, check, test, emit | path | Write the failure census, one TSV row per failure, to PATH. |
+| `--keep-going-skip ITEM` | `JET_KEEP_GOING_SKIP` | build, run, check, test, emit | list | Leave ITEM out of the failure collector; repeat for more. |
 | `--[no-]trace` | `JET_TRACE` | build, run, check, test, emit | boolean | Stream the compiler's phases and progress to stderr. |
 | `--trace-file FILE` | `JET_TRACE_FILE` | build, run, check, test, emit | path | Stream the compiler trace to FILE instead of stderr (`-` is stderr). |
 | `--trace-detail VALUE` | `JET_TRACE_DETAIL` | build, run, check, test, emit | `functions` or `phases` | What the trace shows: phases, or each function as well with functions. |
