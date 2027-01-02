@@ -118,7 +118,7 @@ fixed_spelling_kind: fn(kind: Int) -> Bool {
 
 intern_fixed_spelling: fn(tables: ^shared.TokenTables, kind: Int, source: [U8], start: Int, end: Int, source_len: Int) -> names.Name {
     cached: tables.spellings[kind]
-    if cached > 0 && tables.names.ends[cached] - tables.names.ends[cached - 1] == end - start && end <= source_len {
+    if cached > 0 && names.name_byte_len_of(tables.names, cached) == end - start && end <= source_len {
         return names.Name{id: U32{cached}}
     }
     text: intern_source(^tables, source, start, end)
@@ -487,7 +487,10 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
     reserve_tokens: fact_count + (if emit_terminators { (fact_count >> 2) + 8 } else { 0 })
     tokens.try_reserve(reserve_tokens) !! ()
     if fact_count > 32 && tables.literals.len() == 0 {
-        tables.literals.try_reserve(fact_count >> 2) !! ()
+        tables.literals.try_reserve((fact_count >> 4) + 8) !! ()
+    }
+    if fact_count > 32 && tables.int_literals.len() == 0 {
+        tables.int_literals.try_reserve((fact_count >> 3) + 8) !! ()
     }
     ^diagnostics: [foundation.Diagnostic]{}
     ^cursor: from
@@ -604,6 +607,8 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
                 text: intern_fixed_spelling(^tables, kind, source, start, end, source_len)
                 if kind == shared.TOKEN_HASH {
                     preintern_marker_paths(source, facts, index, fact_count, ^tables)
+                } else if kind == shared.TOKEN_PIPE_GT {
+                    tables.has_pipe = true
                 }
                 tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -1})
             }
@@ -613,6 +618,12 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
                     if start >= bounded_end { names.name_empty() } else { names.name_intern_bytes(^tables.names, source, start, bounded_end) }
                 } else {
                     intern_identifier_nfc(^tables, source, start, end)
+                }
+                if !tables.has_size_alias {
+                    tid: Int{text.id}
+                    if (tid >= 73 && tid <= 80) || (end - start == 3 && start >= 0 && end <= source_len && source[start] == (U8{70}) && ((source[start + 1] == (U8{51}) && source[start + 2] == (U8{50})) || (source[start + 1] == (U8{54}) && source[start + 2] == (U8{52})))) {
+                        tables.has_size_alias = true
+                    }
                 }
                 if !allow_reserved_identifiers && end - start >= 2 && start >= 0 && start + 1 < source_len && source[start] == (U8{95}) && source[start + 1] == (U8{95}) {
                     ^_: identifier_respelling(source, start, end, allow_reserved_identifiers, ^diagnostics)
@@ -624,8 +635,9 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [shared.RawFact], emit_ter
                 text: if start >= 0 && start < bounded_end { names.name_intern_bytes(^tables.names, source, start, bounded_end) } else { names.name_empty() }
                 if end > start && end <= source_len {
                     if parse_integer_bytes(source, start, end) == .Val(parsed_int) {
-                        lit: literal_row(^tables, number_literal(Val(parsed_int), None, names.name_empty()))
-                        tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: lit})
+                        int_idx: tables.int_literals.len()
+                        tables.int_literals.push(parsed_int)
+                        tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: text, literal: -(int_idx + 3)})
                     } else {
                         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
                         tokens.push(shared.Token{kind: kind, span: foundation.Span{start: start, end: end}, text: text, decoded: number.decoded, literal: number.literal})

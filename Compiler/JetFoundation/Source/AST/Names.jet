@@ -26,6 +26,10 @@ NameTable: struct {
     // Open-addressing slots: 0 is empty, otherwise hash << 32 | (id + 1).
     slots: [Int],
     mask: Int,
+    // When > 0, ids 0..<prefix_count live read-only in NAME_TABLE_COMPILATION_CACHE
+    // and local ids >= prefix_count store raw UTF-8 bytes in `bytes`/`ends`/`hashes`
+    // with zero per-spelling heap String allocation during lex/parse.
+    prefix_count: Int{0},
 }
 
 NAME_TABLE_INITIAL_SLOTS: 1024
@@ -85,6 +89,31 @@ name_table_sized: fn(slots: Int) -> NameTable {
     NameTable{texts: ^^texts, bytes: ^^bytes, ends: ^^ends, hashes: ^^hashes, slots: ^^initial, mask: mask}
 }
 
+// A lightweight L1-hot lexer overlay sharing NAME_TABLE_COMPILATION_CACHE
+// read-only for ids 0..<NAME_WELL_KNOWN_COUNT, with zero String clones and
+// zero per-identifier String allocations for local spellings.
+name_table_lex_overlay: fn() -> NameTable {
+    capacity: 512
+    ^initial: [Int]{}
+    initial.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { initial.push(0) }
+    ^bytes: [U8]{}
+    bytes.try_reserve(4096) !! ()
+    ^ends: [Int]{}
+    ends.try_reserve(256) !! ()
+    ^hashes: [Int]{}
+    hashes.try_reserve(256) !! ()
+    NameTable{
+        texts: [String]{},
+        bytes: ^^bytes,
+        ends: ^^ends,
+        hashes: ^^hashes,
+        slots: ^^initial,
+        mask: capacity - 1,
+        prefix_count: NAME_WELL_KNOWN_COUNT,
+    }
+}
+
 // The empty spelling; every `name_table()` interns it first.
 #Inline(Always)
 name_empty: fn() -> Name { Name{id: U32{0}} }
@@ -92,15 +121,103 @@ name_empty: fn() -> Name { Name{id: U32{0}} }
 #Inline(Always)
 name_index: fn(name: Name) -> Int { Int{name.id} }
 
-name_text: fn(table: NameTable, name: Name) -> String { table.texts[Int{name.id}].copy() }
+name_text: fn(table: NameTable, name: Name) -> String {
+    id: Int{name.id}
+    if table.prefix_count > 0 {
+        if id < table.prefix_count { return NAME_TABLE_COMPILATION_CACHE.texts[id].copy() }
+        li: id - table.prefix_count
+        if li < table.texts.len() && !table.texts[li].is_empty() { return table.texts[li].copy() }
+        s: if li == 0 { 0 } else { table.ends[li - 1] }
+        e: table.ends[li]
+        return String.from_bytes(table.bytes[s..<e]) !! ""
+    }
+    table.texts[id].copy()
+}
 
-// Returns the spellings from `from..<table.texts.len()` as owned Strings.
+// Returns the spellings from `from..<name_count(table)` as owned Strings.
 name_table_slice_texts: fn(table: NameTable, from: Int) -> [String] {
-    [loop idx in from..<table.texts.len() { name_text(table, Name{id: U32{idx}}) }]
+    total: name_count(table)
+    [loop idx in from..<total { name_text(table, Name{id: U32{idx}}) }]
 }
 
 #Inline(Always)
-name_count: fn(table: NameTable) -> Int { table.texts.len() }
+name_count: fn(table: NameTable) -> Int {
+    if table.prefix_count > 0 { table.prefix_count + table.hashes.len() } else { table.texts.len() }
+}
+
+#Inline(Always)
+name_hash_of: fn(table: NameTable, id: Int) -> Int {
+    if table.prefix_count > 0 {
+        if id < table.prefix_count { return NAME_TABLE_COMPILATION_CACHE.hashes[id] }
+        return table.hashes[id - table.prefix_count]
+    }
+    table.hashes[id]
+}
+
+#Inline(Always)
+name_byte_len_of: fn(table: NameTable, id: Int) -> Int {
+    if id <= 0 { return 0 }
+    if table.prefix_count > 0 {
+        if id < table.prefix_count {
+            return NAME_TABLE_COMPILATION_CACHE.ends[id] - NAME_TABLE_COMPILATION_CACHE.ends[id - 1]
+        }
+        li: id - table.prefix_count
+        if li >= table.ends.len() { return 0 }
+        s: if li == 0 { 0 } else { table.ends[li - 1] }
+        return table.ends[li] - s
+    }
+    if id >= table.ends.len() { return 0 }
+    table.ends[id] - table.ends[id - 1]
+}
+
+#Inline(Always)
+name_first_byte_of: fn(table: NameTable, id: Int) -> Int {
+    if id <= 0 { return -1 }
+    if table.prefix_count > 0 {
+        if id < table.prefix_count {
+            start: NAME_TABLE_COMPILATION_CACHE.ends[id - 1]
+            if start >= 0 && start < NAME_TABLE_COMPILATION_CACHE.ends[id] && start < NAME_TABLE_COMPILATION_CACHE.bytes.len() {
+                return Int{NAME_TABLE_COMPILATION_CACHE.bytes[start]}
+            }
+            return -1
+        }
+        li: id - table.prefix_count
+        if li >= table.ends.len() { return -1 }
+        start: if li == 0 { 0 } else { table.ends[li - 1] }
+        if start >= 0 && start < table.ends[li] && start < table.bytes.len() {
+            return Int{table.bytes[start]}
+        }
+        return -1
+    }
+    if id >= table.ends.len() { return -1 }
+    start: table.ends[id - 1]
+    if start >= 0 && start < table.ends[id] && start < table.bytes.len() {
+        return Int{table.bytes[start]}
+    }
+    -1
+}
+
+// Whether spelling `id` starts with ASCII `"from_"`.
+#Inline(Always)
+name_id_starts_with_from_underscore: fn(table: NameTable, id: Int) -> Bool {
+    if id <= 0 { return false }
+    if table.prefix_count > 0 {
+        if id < table.prefix_count {
+            s: NAME_TABLE_COMPILATION_CACHE.ends[id - 1]
+            e: NAME_TABLE_COMPILATION_CACHE.ends[id]
+            return e - s >= 5 && NAME_TABLE_COMPILATION_CACHE.bytes[s] == (U8{102}) && NAME_TABLE_COMPILATION_CACHE.bytes[s + 1] == (U8{114}) && NAME_TABLE_COMPILATION_CACHE.bytes[s + 2] == (U8{111}) && NAME_TABLE_COMPILATION_CACHE.bytes[s + 3] == (U8{109}) && NAME_TABLE_COMPILATION_CACHE.bytes[s + 4] == (U8{95})
+        }
+        li: id - table.prefix_count
+        if li >= table.ends.len() { return false }
+        s: if li == 0 { 0 } else { table.ends[li - 1] }
+        e: table.ends[li]
+        return e - s >= 5 && table.bytes[s] == (U8{102}) && table.bytes[s + 1] == (U8{114}) && table.bytes[s + 2] == (U8{111}) && table.bytes[s + 3] == (U8{109}) && table.bytes[s + 4] == (U8{95})
+    }
+    if id >= table.ends.len() { return false }
+    s: table.ends[id - 1]
+    e: table.ends[id]
+    e - s >= 5 && table.bytes[s] == (U8{102}) && table.bytes[s + 1] == (U8{114}) && table.bytes[s + 2] == (U8{111}) && table.bytes[s + 3] == (U8{109}) && table.bytes[s + 4] == (U8{95})
+}
 
 #Inline(Always)
 name_start: fn(table: NameTable, id: Int) -> Int {
@@ -346,6 +463,9 @@ priv name_insert_text: fn(table: ^NameTable, slot: Int, hash: Int, text: ^^Strin
 priv name_probe_bytes: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) -> Int {
     len: end - start
     ends_len: table.ends.len()
+    if ends_len == 0 && table.prefix_count > 0 {
+        return -((hash & 0x3fffffff) & table.mask) - 1
+    }
     bytes_len: table.bytes.len()
     if table.mask >= 0 && table.mask < table.slots.len() && ends_len > 0 && start >= 0 && len >= 0 && end <= bytes.len() {
         mask: I64{table.mask}
@@ -419,11 +539,25 @@ priv name_probe_bytes: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, 
     -fallback_slot - 1
 }
 
-// The id of `bytes[start..<end]`, interning it when it is new. A spelling
-// that is not UTF-8 resolves to "" but keeps its own id.
-name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> Name {
-    if end <= start && table.texts.len() > 0 { return name_empty() }
-    hash: name_hash(bytes, start, end)
+// The id of `bytes[start..<end]` (precomputed 30-bit `hash`), interning it when new.
+// On a lex overlay (`prefix_count > 0`), probes NAME_TABLE_COMPILATION_CACHE read-only
+// and stores local spellings purely as flat UTF-8 bytes with ZERO String allocation.
+name_intern_bytes_hashed: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int, hash: Int) -> Name {
+    if end <= start && (table.prefix_count > 0 || table.texts.len() > 0) { return name_empty() }
+    if table.prefix_count > 0 {
+        wk_hit: name_probe_bytes(NAME_TABLE_COMPILATION_CACHE, hash, bytes, start, end)
+        if wk_hit >= 0 { return Name{id: U32{wk_hit}} }
+        found: name_probe_bytes(table, hash, bytes, start, end)
+        if found >= 0 { return Name{id: U32{table.prefix_count + found}} }
+        slot: -found - 1
+        local_id: table.hashes.len()
+        if end > start { table.bytes.extend(bytes[start..<end]) }
+        table.ends.push(table.bytes.len())
+        table.hashes.push(hash)
+        table.slots[slot] = Int{(I64{hash & 0x3fffffff} << I64{32}) | wrapping(I64{local_id} + I64{1})}
+        if (local_id + 1) * 2 > table.mask + 1 { name_table_grow(^table) }
+        return Name{id: U32{table.prefix_count + local_id}}
+    }
     found: name_probe_bytes(table, hash, bytes, start, end)
     if found >= 0 { return Name{id: U32{found}} }
     slot: -found - 1
@@ -437,11 +571,22 @@ name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> N
     name_insert_text(^table, slot, hash, ^^text)
 }
 
+// The id of `bytes[start..<end]`, interning it when it is new. A spelling
+// that is not UTF-8 resolves to "" but keeps its own id.
+name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> Name {
+    if end <= start && (table.prefix_count > 0 || table.texts.len() > 0) { return name_empty() }
+    name_intern_bytes_hashed(^table, bytes, start, end, name_hash(bytes, start, end))
+}
+
 #Inline(Always)
 name_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
 // The id of `text` when the table holds it; never interns.
 name_find: fn(table: NameTable, text: String) -> Name? {
+    if table.prefix_count > 0 {
+        if text.is_empty() { return Val(name_empty()) }
+        return name_find_hashed(table, text, name_text_hash(text))
+    }
     count: table.texts.len()
     if count == 0 { return None }
     if text.is_empty() { return Val(name_empty()) }
@@ -456,6 +601,16 @@ name_find: fn(table: NameTable, text: String) -> Name? {
 
 // The id of `text` (whose `name_text_hash` is `hash`) when the table holds it.
 name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? {
+    if table.prefix_count > 0 {
+        if hash == NAME_EMPTY_HASH && text.is_empty() { return Val(name_empty()) }
+        wk: name_slot_text(NAME_TABLE_COMPILATION_CACHE, hash, text)
+        if wk >= 0 { return Val(Name{id: U32{wk}}) }
+        if table.hashes.len() == 0 { return None }
+        raw: text.bytes()
+        found: name_probe_bytes(table, hash, raw, 0, raw.len())
+        if found < 0 { return None }
+        return Val(Name{id: U32{table.prefix_count + found}})
+    }
     count: table.texts.len()
     if count == 0 { return None }
     if hash == NAME_EMPTY_HASH && text.is_empty() { return Val(name_empty()) }
@@ -468,16 +623,144 @@ name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? {
     Val(Name{id: U32{id}})
 }
 
-// The id of `bytes[start..<end]` when the table holds that spelling; never
-// interns.
-name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name? {
-    if end <= start && table.texts.len() > 0 { return Val(name_empty()) }
-    found: name_probe_bytes(table, name_hash(bytes, start, end), bytes, start, end)
+// The id of `bytes[start..<end]` (precomputed 30-bit `hash`) when the table holds it; never interns.
+name_find_bytes_hashed: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) -> Name? {
+    if end <= start && (table.prefix_count > 0 || table.texts.len() > 0) { return Val(name_empty()) }
+    if table.prefix_count > 0 {
+        wk: name_probe_bytes(NAME_TABLE_COMPILATION_CACHE, hash, bytes, start, end)
+        if wk >= 0 { return Val(Name{id: U32{wk}}) }
+        if table.hashes.len() == 0 { return None }
+        found: name_probe_bytes(table, hash, bytes, start, end)
+        if found < 0 { return None }
+        return Val(Name{id: U32{table.prefix_count + found}})
+    }
+    found: name_probe_bytes(table, hash, bytes, start, end)
     if found < 0 { return None }
     Val(Name{id: U32{found}})
 }
 
+// The id of `bytes[start..<end]` when the table holds that spelling; never
+// interns.
+name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name? {
+    if end <= start && (table.prefix_count > 0 || table.texts.len() > 0) { return Val(name_empty()) }
+    name_find_bytes_hashed(table, name_hash(bytes, start, end), bytes, start, end)
+}
+
+// Look up `src`'s spelling `id` in `dst` with zero String allocation.
+name_find_from: fn(dst: NameTable, src: NameTable, id: Int) -> Name? {
+    if id <= 0 { return Val(name_empty()) }
+    if src.prefix_count > 0 {
+        if id < src.prefix_count {
+            return name_find_hashed(dst, NAME_TABLE_COMPILATION_CACHE.texts[id], NAME_TABLE_COMPILATION_CACHE.hashes[id])
+        }
+        li: id - src.prefix_count
+        if li >= src.ends.len() { return None }
+        s: if li == 0 { 0 } else { src.ends[li - 1] }
+        e: src.ends[li]
+        return name_find_bytes_hashed(dst, src.hashes[li], src.bytes, s, e)
+    }
+    if id >= src.texts.len() { return None }
+    name_find_hashed(dst, src.texts[id], src.hashes[id])
+}
+
+// Intern `src`'s spelling `id` into `dst` with zero String allocation when `dst`
+// is an overlay or hits an existing entry.
+name_intern_from: fn(dst: ^NameTable, src: NameTable, id: Int) -> Name {
+    if id <= 0 { return name_empty() }
+    if src.prefix_count > 0 {
+        if id < src.prefix_count {
+            if dst.prefix_count == src.prefix_count { return Name{id: U32{id}} }
+            return name_intern_hashed(^dst, NAME_TABLE_COMPILATION_CACHE.texts[id], NAME_TABLE_COMPILATION_CACHE.hashes[id])
+        }
+        li: id - src.prefix_count
+        if li >= src.ends.len() { return name_empty() }
+        s: if li == 0 { 0 } else { src.ends[li - 1] }
+        e: src.ends[li]
+        return name_intern_bytes_hashed(^dst, src.bytes, s, e, src.hashes[li])
+    }
+    if id >= src.texts.len() { return name_empty() }
+    if dst.prefix_count > 0 && id < dst.prefix_count && src.hashes[id] == NAME_TABLE_COMPILATION_CACHE.hashes[id] && src.texts[id] == NAME_TABLE_COMPILATION_CACHE.texts[id] {
+        return Name{id: U32{id}}
+    }
+    if !src.texts[id].is_empty() {
+        return name_intern_hashed(^dst, src.texts[id], src.hashes[id])
+    }
+    if id < src.ends.len() {
+        return name_intern_bytes_hashed(^dst, src.bytes, name_start(src, id), src.ends[id], src.hashes[id])
+    }
+    name_empty()
+}
+
+// Whether spelling `id` in `table` is a non-empty ASCII word (starts with A-Z/a-z,
+// all remaining bytes are ASCII identifier bytes A-Z/a-z/0-9/_).
+name_is_ascii_word: fn(table: NameTable, id: Int) -> Bool {
+    if id <= 0 { return false }
+    if table.prefix_count > 0 {
+        if id < table.prefix_count {
+            s: NAME_TABLE_COMPILATION_CACHE.ends[id - 1]
+            e: NAME_TABLE_COMPILATION_CACHE.ends[id]
+            if s >= e { return false }
+            first: Int{NAME_TABLE_COMPILATION_CACHE.bytes[s]}
+            if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
+            loop i in s..<e {
+                b: Int{NAME_TABLE_COMPILATION_CACHE.bytes[i]}
+                if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95) { return false }
+            }
+            return true
+        }
+        li: id - table.prefix_count
+        if li >= table.ends.len() { return false }
+        s: if li == 0 { 0 } else { table.ends[li - 1] }
+        e: table.ends[li]
+        if s >= e { return false }
+        first: Int{table.bytes[s]}
+        if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
+        loop i in s..<e {
+            b: Int{table.bytes[i]}
+            if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95) { return false }
+        }
+        return true
+    }
+    if id >= table.ends.len() { return false }
+    s: table.ends[id - 1]
+    e: table.ends[id]
+    if s >= e { return false }
+    first: Int{table.bytes[s]}
+    if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
+    loop i in s..<e {
+        b: Int{table.bytes[i]}
+        if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95) { return false }
+    }
+    true
+}
+
+// Whether `text` equals `bytes[start..<end]` without allocating a String.
+name_text_equals_bytes: fn(text: String, bytes: [U8], start: Int, end: Int) -> Bool {
+    len: end - start
+    if text.count_bytes() != len { return false }
+    if len == 0 { return true }
+    raw: text.bytes()
+    if start >= 0 && end <= bytes.len() && raw.len() == len {
+        #Raw("i iterates 0..<len == raw.len() and start + i < end <= bytes.len()") {
+            #Unchecked(bounds) {
+                loop i in 0..<len {
+                    if raw[i] != bytes[start + i] { return false }
+                }
+            }
+        }
+        return true
+    }
+    loop i in 0..<len {
+        if raw[i] != bytes[start + i] { return false }
+    }
+    true
+}
+
 name_intern: fn(table: ^NameTable, text: String) -> Name {
+    if table.prefix_count > 0 {
+        if text.is_empty() { return name_empty() }
+        return name_intern_hashed(^table, text, name_text_hash(text))
+    }
     count: table.texts.len()
     if count > 0 && text.is_empty() { return name_empty() }
     if count == 2 && table.texts[1] == text { return Name{id: U32{1}} }
@@ -485,6 +768,13 @@ name_intern: fn(table: ^NameTable, text: String) -> Name {
 }
 
 name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name {
+    if table.prefix_count > 0 {
+        if hash == NAME_EMPTY_HASH && text.is_empty() { return name_empty() }
+        wk: name_slot_text(NAME_TABLE_COMPILATION_CACHE, hash, text)
+        if wk >= 0 { return Name{id: U32{wk}} }
+        raw: text.bytes()
+        return name_intern_bytes_hashed(^table, raw, 0, raw.len(), hash)
+    }
     if hash == NAME_EMPTY_HASH && text.is_empty() && table.texts.len() > 0 { return name_empty() }
     id: name_slot_text(table, hash, text)
     if id >= 0 { return Name{id: U32{id}} }
@@ -518,7 +808,7 @@ priv name_table_grow_to: fn(table: ^NameTable, capacity: Int) {
     ^slots: [Int]{}
     slots.try_reserve(capacity) !! ()
     loop _ in 0..<capacity { slots.push(0) }
-    count: table.texts.len()
+    count: if table.prefix_count > 0 { table.hashes.len() } else { table.texts.len() }
     if count <= table.hashes.len() && mask >= 0 && mask < slots.len() {
         #Raw("count <= table.hashes.len() and masked slot lies in 0..=mask < slots.len()") {
             #Unchecked(bounds) {
@@ -544,6 +834,17 @@ priv name_table_grow_to: fn(table: ^NameTable, capacity: Int) {
 
 priv name_table_ensure_room: fn(table: ^NameTable, extra: Int) {
     if extra <= 0 { return }
+    if table.prefix_count > 0 {
+        table.hashes.try_reserve(extra) !! ()
+        table.ends.try_reserve(extra) !! ()
+        need: (table.hashes.len() + extra) * 2
+        if need > table.mask + 1 {
+            ^capacity: (table.mask + 1) * 2
+            loop capacity < need { capacity *= 2 }
+            name_table_grow_to(^table, capacity)
+        }
+        return
+    }
     table.texts.try_reserve(extra) !! ()
     table.hashes.try_reserve(extra) !! ()
     if table.ends.len() > 0 { table.ends.try_reserve(extra) !! () }
@@ -712,6 +1013,19 @@ ast_name_text: fn(names: NameTable, name: Name) -> String { name_text(names, nam
 #Inline(Always)
 ast_name_is: fn(names: NameTable, name: Name, text: String) -> Bool {
     row: name_index(name)
+    if names.prefix_count > 0 {
+        if row < names.prefix_count { return NAME_TABLE_COMPILATION_CACHE.texts[row] == text }
+        li: row - names.prefix_count
+        if li >= names.ends.len() { return false }
+        s: if li == 0 { 0 } else { names.ends[li - 1] }
+        e: names.ends[li]
+        tb: text.bytes()
+        if e - s != tb.len() { return false }
+        loop k in 0..<tb.len() {
+            if names.bytes[s + k] != tb[k] { return false }
+        }
+        return true
+    }
     row < names.texts.len() && names.texts[row] == text
 }
 
@@ -729,6 +1043,42 @@ NameResolve: struct {
 // `table` without mutating `table`. Well-known prefix entries at matching ids
 // resolve in O(1) without probing the hash table.
 name_table_resolve: fn(table: NameTable, local: NameTable) -> NameResolve {
+    if local.prefix_count > 0 {
+        wk: local.prefix_count
+        local_extra: local.hashes.len()
+        total: wk + local_extra
+        ^remap: [Name]{}
+        remap.try_reserve(total) !! ()
+        ^unresolved: [Int]{}
+        shared_wk: if table.prefix_count > 0 {
+            table.prefix_count == wk
+        } else {
+            table.texts.len() >= wk && table.hashes[wk - 1] == NAME_TABLE_COMPILATION_CACHE.hashes[wk - 1]
+        }
+        if shared_wk {
+            loop id in 0..<wk { remap.push(Name{id: U32{id}}) }
+        } else {
+            loop id in 0..<wk {
+                if name_find_hashed(table, NAME_TABLE_COMPILATION_CACHE.texts[id], NAME_TABLE_COMPILATION_CACHE.hashes[id]) == .Val(hit) {
+                    remap.push(hit)
+                } else {
+                    remap.push(name_empty())
+                    unresolved.push(id)
+                }
+            }
+        }
+        loop li in 0..<local_extra {
+            s: if li == 0 { 0 } else { local.ends[li - 1] }
+            e: local.ends[li]
+            if name_find_bytes_hashed(table, local.hashes[li], local.bytes, s, e) == .Val(hit) {
+                remap.push(hit)
+            } else {
+                remap.push(name_empty())
+                unresolved.push(wk + li)
+            }
+        }
+        return NameResolve{remap: ^^remap, unresolved: ^^unresolved}
+    }
     count: local.texts.len()
     ^remap: [Name]{}
     remap.try_reserve(count) !! ()
@@ -782,6 +1132,21 @@ name_table_merge_resolved: fn(table: ^NameTable, local: NameTable, resolve: ^Nam
     pending: resolve.unresolved.len()
     if pending == 0 { return }
     name_table_ensure_room(^table, pending)
+    if local.prefix_count > 0 {
+        wk: local.prefix_count
+        loop id in resolve.unresolved {
+            if id < wk {
+                resolve.remap[id] = name_intern_hashed(^table, NAME_TABLE_COMPILATION_CACHE.texts[id], NAME_TABLE_COMPILATION_CACHE.hashes[id])
+            } else {
+                li: id - wk
+                s: if li == 0 { 0 } else { local.ends[li - 1] }
+                e: local.ends[li]
+                resolve.remap[id] = name_intern_bytes_hashed(^table, local.bytes, s, e, local.hashes[li])
+            }
+        }
+        resolve.unresolved = [Int]{}
+        return
+    }
     if table.ends.len() == 0 || local.ends.len() == 0 {
         loop id in resolve.unresolved {
             resolve.remap[id] = name_intern_hashed(^table, local.texts[id], local.hashes[id])
@@ -812,6 +1177,26 @@ priv NAME_TABLE_COMPILATION_CACHE: #run name_table_compilation_build()
 
 name_table_compilation: fn() -> NameTable {
     NAME_TABLE_COMPILATION_CACHE
+}
+
+// Ensures `owned` is a materialized NameTable (`prefix_count == 0`, `texts`
+// populated). O(1) zero-copy pass-through when already materialized; only
+// materializes when a standalone caller passes a lex overlay directly into
+// Sema/Interner.
+name_table_materialize: fn(owned: ^^NameTable) -> NameTable {
+    table: ^^owned
+    if table.prefix_count == 0 { return ^^table }
+    ^out: NAME_TABLE_COMPILATION_CACHE.copy()
+    extra: table.ends.len()
+    if extra > 0 {
+        name_table_ensure_room(^out, extra)
+        loop li in 0..<extra {
+            s: if li == 0 { 0 } else { table.ends[li - 1] }
+            e: table.ends[li]
+            ^_: name_intern_bytes_hashed(^out, table.bytes, s, e, table.hashes[li])
+        }
+    }
+    ^^out
 }
 
 // These rows precede the Prelude spellings in stable Name id order.
@@ -848,9 +1233,21 @@ priv COMPILATION_LITERALS: [String]{
     "emit_async", "deadline", "frame", "build", "Import",
 }
 
+priv name_intern_plain: fn(table: ^NameTable, text: String) -> Name {
+    if text.is_empty() && table.texts.len() > 0 { return name_empty() }
+    hash: name_text_hash(text)
+    id: name_slot_text(table, hash, text)
+    if id >= 0 { return Name{id: U32{id}} }
+    if table.ends.len() > 0 || table.texts.len() == 0 {
+        table.bytes.extend(text.bytes())
+        table.ends.push(table.bytes.len())
+    }
+    name_insert_text(^table, -id - 1, hash, text.copy())
+}
+
 priv name_table_compilation_build: fn() -> NameTable {
     ^table: name_table_sized(4096)
-    loop word in COMPILATION_LITERALS { _: name_intern(^table, word) }
+    loop word in COMPILATION_LITERALS { _: name_intern_plain(^table, word) }
     name_intern_prelude_literals(^table)
     table
 }
@@ -1358,7 +1755,7 @@ priv PRELUDE_LITERALS: [String]{
 
 priv name_intern_prelude_literals: fn(table: ^NameTable) {
     loop lit in PRELUDE_LITERALS {
-        _: name_intern(^table, lit)
+        _: name_intern_plain(^table, lit)
     }
 }
 
@@ -1369,9 +1766,36 @@ NAME_WELL_KNOWN_COUNT: 1398
 // the remap a merged source's rows are renumbered by.
 name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] {
     ^ids: [Name]{}
-    count: from.texts.len() - first
+    total: name_count(from)
+    count: total - first
     if count <= 0 { return ids }
     ids.try_reserve(count) !! ()
+    if from.prefix_count > 0 {
+        wk: from.prefix_count
+        ^id: first
+        loop id < wk && id < total {
+            if into.prefix_count == wk {
+                ids.push(Name{id: U32{id}})
+            } else {
+                ids.push(name_intern_hashed(^into, NAME_TABLE_COMPILATION_CACHE.texts[id], NAME_TABLE_COMPILATION_CACHE.hashes[id]))
+            }
+            id += 1
+        }
+        loop id < total {
+            li: id - wk
+            s: if li == 0 { 0 } else { from.ends[li - 1] }
+            e: from.ends[li]
+            ids.push(name_intern_bytes_hashed(^into, from.bytes, s, e, from.hashes[li]))
+            id += 1
+        }
+        return ids
+    }
+    if into.prefix_count > 0 {
+        loop id in first..<from.texts.len() {
+            ids.push(name_intern_hashed(^into, from.texts[id], from.hashes[id]))
+        }
+        return ids
+    }
     if into.ends.len() == 0 || from.ends.len() == 0 {
         loop id in first..<from.texts.len() {
             ids.push(name_intern_hashed(^into, from.texts[id], from.hashes[id]))

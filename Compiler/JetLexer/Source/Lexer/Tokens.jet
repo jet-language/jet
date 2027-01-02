@@ -154,6 +154,7 @@ token_is_authored_semicolon: fn(token: shared.Token) -> Bool {
 
 #Inline(Always)
 token_integer: fn(tables: shared.TokenTables, token: shared.Token) -> Int? {
+    if token.literal <= -3 { return Val(tables.int_literals[-(token.literal + 3)]) }
     if token.literal < 0 { return None }
     tables.literals[token.literal].integer.copy()
 }
@@ -296,12 +297,18 @@ STRING_PART_BYTE: 3
 TokenTables: struct {
     names: names.NameTable,
     literals: [TokenLiteral],
+    // Compact side pool for plain integer literals (`token.literal <= -3`
+    // indexes `int_literals[-(token.literal + 3)]`), avoiding 144-byte
+    // `TokenLiteral` allocation per integer literal.
+    int_literals: [Int]{[Int]{}},
     // Per token kind, the name id of its one spelling once a keyword or
     // punctuation token of that kind interned it (-1 before), so the next
     // such token skips the hash probe (`intern_token_source`).
     spellings: [Int],
     has_fences: Bool{false},
     has_paste: Bool{false},
+    has_pipe: Bool{false},
+    has_size_alias: Bool{false},
     // Set by `lexed_sweep_names`: `name_remap[local_id]` is the compilation
     // `Name` id for each local spelling. Only displaced ids need entries
     // in `global_slots` (`(global_id << 32) | (local_id + 1)`), and
@@ -326,7 +333,7 @@ token_tables: fn() -> TokenTables {
     ^spellings: [Int]{}
     spellings.try_reserve(TOKEN_KIND_SLOTS) !! ()
     loop _ in 0..<TOKEN_KIND_SLOTS { spellings.push(-1) }
-    TokenTables{names: names.name_table_compilation(), literals: [TokenLiteral]{}, spellings: ^^spellings}
+    TokenTables{names: names.name_table_lex_overlay(), literals: [TokenLiteral]{}, spellings: ^^spellings}
 }
 
 // The spelling of `name` (swept or unswept) in `tables`.

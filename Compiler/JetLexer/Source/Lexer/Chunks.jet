@@ -80,6 +80,7 @@ ChunkOutput: struct {
     bodies_local: Bool,
     map: [names.Name],
     literal_base: Int,
+    int_literal_base: Int{0},
 }
 
 lex_threads: fn(source: [U8], threads: threads_mod.CompilerThreads) -> LexedThreads Err! {
@@ -342,19 +343,25 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     ^tables: ^^first.tables
     ^total_tokens: first.tokens.len()
     ^total_literals: tables.literals.len()
+    ^total_int_literals: tables.int_literals.len()
     ^total_line_starts: first.line_starts.len()
     ^literal_base: total_literals
+    ^int_literal_base: total_int_literals
     ^at: chunks.len()
     loop at > 0 {
         at -= 1
         map: names.name_table_merge(^tables.names, chunks[at].tables.names, 0)
         total_tokens += chunks[at].tokens.len()
         chunk_literals: chunks[at].tables.literals.len()
+        chunk_int_literals: chunks[at].tables.int_literals.len()
         total_literals += chunk_literals
+        total_int_literals += chunk_int_literals
         total_line_starts += chunks[at].line_starts.len()
         chunks[at].map = ^^map
         chunks[at].literal_base = literal_base
+        chunks[at].int_literal_base = int_literal_base
         literal_base += chunk_literals
+        int_literal_base += chunk_int_literals
     }
     // The remapped chunks, held last first as well.
     ^remapped: [ChunkOutput]{}
@@ -364,6 +371,9 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     tokens.try_reserve(total_tokens - tokens.len()) !! ()
     if total_literals > tables.literals.len() {
         tables.literals.try_reserve(total_literals - tables.literals.len()) !! ()
+    }
+    if total_int_literals > tables.int_literals.len() {
+        tables.int_literals.try_reserve(total_int_literals - tables.int_literals.len()) !! ()
     }
     ^diagnostics: ^^first.diagnostics
     ^bidi_diagnostics: ^^first.bidi_diagnostics
@@ -378,9 +388,12 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         ^output: threads_mod.compiler_threads_taken(^remapped)
         if output.tables.has_fences { tables.has_fences = true }
         if output.tables.has_paste { tables.has_paste = true }
+        if output.tables.has_pipe { tables.has_pipe = true }
+        if output.tables.has_size_alias { tables.has_size_alias = true }
         runs.push(tokens.len())
         foundation.compiler_transfer_rows<shared.Token>(^tokens, ^output.tokens)
         foundation.compiler_transfer_rows<shared.TokenLiteral>(^tables.literals, ^output.tables.literals)
+        foundation.compiler_transfer_rows<Int>(^tables.int_literals, ^output.tables.int_literals)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^output.diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^bidi_diagnostics, ^output.bidi_diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^terminator_diagnostics, ^output.terminator_diagnostics)
@@ -524,7 +537,8 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
     ^output: ^^input
     map: ^^output.map
     base: output.literal_base
-    remap_tokens(^output.tokens, map, base)
+    int_base: output.int_literal_base
+    remap_tokens(^output.tokens, map, base, int_base)
     loop row in 0..<output.tables.literals.len() {
         output.tables.literals[row].suffix = remap_name(output.tables.literals[row].suffix, map)
         output.tables.literals[row].head_decoded = remap_name(output.tables.literals[row].head_decoded, map)
@@ -533,7 +547,7 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
         }
         loop part_index in 0..<output.tables.literals[row].string_parts.len() {
             output.tables.literals[row].string_parts[part_index].text = remap_name(output.tables.literals[row].string_parts[part_index].text, map)
-            remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base)
+            remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base, int_base)
         }
     }
     output.map = ^^map
@@ -542,7 +556,7 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
 
 remap_name: fn(name: names.Name, map: [names.Name]) -> names.Name { map[names.name_index(name)] }
 
-remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int) {
+remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int, int_base: Int) {
     count: tokens.len()
     map_len: map.len()
     ^index: 0
@@ -560,7 +574,12 @@ remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int) {
                         tokens[index].decoded = map[decoded_id]
                     }
                 }
-                if tokens[index].literal >= 0 { tokens[index].literal = tokens[index].literal + base }
+                lit: tokens[index].literal
+                if lit >= 0 {
+                    tokens[index].literal = lit + base
+                } else if lit <= -3 {
+                    tokens[index].literal = lit - int_base
+                }
                 index += 1
             }
         }

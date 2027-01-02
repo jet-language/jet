@@ -748,17 +748,36 @@ ast_program_remap_names: fn(program: ^^common.Program, base: Int, remap: [names.
 
 ast_merge_late_names: fn(compilation_names: ^names.NameTable, owned: ^^common.ParseResult) -> common.ParseResult {
     parsed: ^^owned
-    if parsed.late_names.len() == 0 { return ^^parsed }
-    remap: ast_late_names_intern(^compilation_names, parsed.late_names)
+    if parsed.late_names.len() == 0 && parsed.late_ends.len() == 0 { return ^^parsed }
+    remap: if parsed.late_ends.len() > 0 {
+        ast_late_bytes_intern(^compilation_names, parsed.late_bytes, parsed.late_ends)
+    } else {
+        ast_late_names_intern(^compilation_names, parsed.late_names)
+    }
     ^no_items: [common.Item]{}
     ast_apply_late_names_with_items(^^parsed, remap, ^no_items)
 }
 
 ast_merge_late_names_with_items: fn(compilation_names: ^names.NameTable, owned: ^^common.ParseResult, extra_items: ^[common.Item]) -> common.ParseResult {
     parsed: ^^owned
-    if parsed.late_names.len() == 0 { return ^^parsed }
-    remap: ast_late_names_intern(^compilation_names, parsed.late_names)
+    if parsed.late_names.len() == 0 && parsed.late_ends.len() == 0 { return ^^parsed }
+    remap: if parsed.late_ends.len() > 0 {
+        ast_late_bytes_intern(^compilation_names, parsed.late_bytes, parsed.late_ends)
+    } else {
+        ast_late_names_intern(^compilation_names, parsed.late_names)
+    }
     ast_apply_late_names_with_items(^^parsed, remap, ^extra_items)
+}
+
+ast_late_bytes_intern: fn(compilation_names: ^names.NameTable, late_bytes: [U8], late_ends: [Int]) -> [names.Name] {
+    ^remap: [names.Name]{}
+    remap.try_reserve(late_ends.len()) !! ()
+    loop i in 0..<late_ends.len() {
+        s: if i == 0 { 0 } else { late_ends[i - 1] }
+        e: late_ends[i]
+        remap.push(names.name_intern_bytes(^compilation_names, late_bytes, s, e))
+    }
+    remap
 }
 
 // The merge's serial half: interns `late_names` into `compilation_names` in
@@ -797,7 +816,7 @@ ast_late_name_hashes: fn(late_names: [String]) -> [Int] {
 // interning. Skips traversal completely when `remap` is identity.
 ast_apply_late_names_with_items: fn(owned: ^^common.ParseResult, remap: [names.Name], extra_items: ^[common.Item]) -> common.ParseResult {
     ^parsed: ^^owned
-    if parsed.late_names.len() == 0 { return ^^parsed }
+    if parsed.late_names.len() == 0 && parsed.late_ends.len() == 0 { return ^^parsed }
     base: parsed.late_name_base
     if !ast_remap_is_identity(base, remap) {
         remap_program_ip(^parsed.program, base, remap)
@@ -806,19 +825,33 @@ ast_apply_late_names_with_items: fn(owned: ^^common.ParseResult, remap: [names.N
         }
     }
     parsed.late_names = [String]{}
+    parsed.late_bytes = [U8]{}
+    parsed.late_ends = [Int]{}
     ^^parsed
 }
 
 ast_merge_late_names_delta: fn(interner_value: common.Interner, delta: ^common.InternerDelta, owned: ^^common.ParseResult) -> common.ParseResult {
     ^parsed: ^^owned
-    if parsed.late_names.len() == 0 { return ^^parsed }
+    if parsed.late_names.len() == 0 && parsed.late_ends.len() == 0 { return ^^parsed }
     ^remap: [names.Name]{}
-    remap.try_reserve(parsed.late_names.len()) !! ()
-    loop text in parsed.late_names {
-        remap.push(common.delta_name_intern(interner_value, ^delta, text))
+    if parsed.late_ends.len() > 0 {
+        remap.try_reserve(parsed.late_ends.len()) !! ()
+        loop i in 0..<parsed.late_ends.len() {
+            s: if i == 0 { 0 } else { parsed.late_ends[i - 1] }
+            e: parsed.late_ends[i]
+            text: String.from_bytes(parsed.late_bytes[s..<e]) !! ""
+            remap.push(common.delta_name_intern(interner_value, ^delta, text))
+        }
+    } else {
+        remap.try_reserve(parsed.late_names.len()) !! ()
+        loop text in parsed.late_names {
+            remap.push(common.delta_name_intern(interner_value, ^delta, text))
+        }
     }
     parsed.program = ast_program_remap_names(^^parsed.program, parsed.late_name_base, remap)
     parsed.late_names = [String]{}
+    parsed.late_bytes = [U8]{}
+    parsed.late_ends = [Int]{}
     ^^parsed
 }
 

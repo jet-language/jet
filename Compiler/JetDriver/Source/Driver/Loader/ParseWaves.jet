@@ -626,6 +626,8 @@ priv parse_stream_compact_user_words: fn(
     words_slot: ^shared4.UnitWords?,
     seed_names: names_mod.NameTable,
     late_names: [String],
+    late_bytes: [U8],
+    late_ends: [Int],
     late_hashes: [Int],
     late_base: Int,
 ) -> CompactedWords {
@@ -652,18 +654,21 @@ priv parse_stream_compact_user_words: fn(
                 }
             }
         }
-        use_late: late_names.len() > 0 && late_hashes.len() == late_names.len() && late_base >= names_mod.NAME_WELL_KNOWN_COUNT
+        use_late_bytes: late_ends.len() > 0 && late_hashes.len() == late_ends.len() && late_base >= names_mod.NAME_WELL_KNOWN_COUNT
+        use_late_names: !use_late_bytes && late_names.len() > 0 && late_hashes.len() == late_names.len() && late_base >= names_mod.NAME_WELL_KNOWN_COUNT
+        use_late: use_late_bytes || use_late_names
+        late_count: if use_late_bytes { late_ends.len() } else { late_names.len() }
         ^late_slots: [Int]{}
         ^late_mask: 0
         if use_late {
             ^cap: 8
-            need: late_names.len() * 2 + 2
+            need: late_count * 2 + 2
             loop cap < need { cap *= 2 }
             late_mask = cap - 1
             late_slots.try_reserve(cap) !! ()
             loop _ in 0..<cap { late_slots.push(0) }
             mask_i64: I64{late_mask}
-            loop k in 0..<late_names.len() {
+            loop k in 0..<late_count {
                 htag: I64{late_hashes[k] & 0x3fffffff}
                 ^s: htag & mask_i64
                 loop late_slots[Int{s}] != 0 { s = wrapping(s + I64{1}) & mask_i64 }
@@ -676,7 +681,7 @@ priv parse_stream_compact_user_words: fn(
         word_cids.try_reserve(w_len) !! ()
         ^word_extra: [String]{}
         ^word_extra_hashes: [Int]{}
-        seed_limit: if late_names.len() == 0 || late_base >= names_mod.NAME_WELL_KNOWN_COUNT { names_mod.NAME_WELL_KNOWN_COUNT } else { late_base }
+        seed_limit: if late_count == 0 || late_base >= names_mod.NAME_WELL_KNOWN_COUNT { names_mod.NAME_WELL_KNOWN_COUNT } else { late_base }
         late_mask_i64: I64{late_mask}
         loop i in 0..<w_len {
             if !spells_program && (w.words[i] == "program" || w.words[i] == "compiler") {
@@ -702,7 +707,13 @@ priv parse_stream_compact_user_words: fn(
                     if entry == I64{0} { break }
                     if (entry >> I64{32}) == htag {
                         k: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
-                        if late_names[k] == w.words[i] {
+                        matched: if use_late_bytes {
+                            bs: if k == 0 { 0 } else { late_ends[k - 1] }
+                            names_mod.name_text_equals_bytes(w.words[i], late_bytes, bs, late_ends[k])
+                        } else {
+                            late_names[k] == w.words[i]
+                        }
+                        if matched {
                             found_k = k
                             break
                         }
@@ -722,6 +733,39 @@ priv parse_stream_compact_user_words: fn(
         return CompactedWords{compacted: true, spells_program: spells_program, dsl_dotted_mask: dsl_mask, word_cids: ^^word_cids, word_extra: ^^word_extra, word_extra_hashes: ^^word_extra_hashes}
     }
     CompactedWords{}
+}
+
+priv parse_stream_preresolve_bytes_table: fn(
+    snap_table: names_mod.NameTable,
+    src_bytes: [U8],
+    src_ends: [Int],
+    late_hashes: [Int],
+    pre_remap: ^[names_mod.Name],
+) -> Bool {
+    if snap_table.texts.len() <= names_mod.NAME_WELL_KNOWN_COUNT { return false }
+    n: src_ends.len()
+    pre_remap.try_reserve(n) !! ()
+    loop i in 0..<n {
+        bs: if i == 0 { 0 } else { src_ends[i - 1] }
+        be: src_ends[i]
+        if names_mod.name_find_bytes_hashed(snap_table, late_hashes[i], src_bytes, bs, be) == .Val(hit) {
+            pre_remap.push(hit)
+        } else {
+            pre_remap.push(names_mod.name_empty())
+        }
+    }
+    true
+}
+
+priv parse_stream_preresolve_bytes_late: fn(
+    name_snap: Shared<names_mod.NameTable>,
+    src_bytes: [U8],
+    src_ends: [Int],
+    late_hashes: [Int],
+    pre_remap: ^[names_mod.Name],
+) -> Bool {
+    snap: name_snap.guard_read()
+    parse_stream_preresolve_bytes_table(snap.value, src_bytes, src_ends, late_hashes, ^pre_remap)
 }
 
 priv parse_stream_preresolve_table: fn(
@@ -783,7 +827,7 @@ priv parse_stream_finish_worker: fn(
     ^compacted: CompactedWords{}
     ^wh: [Int]{}
     if compact_user_words {
-        compacted = parse_stream_compact_user_words(^res.unit.words, seed_names, res.unit.parsed.late_names, res.late_hashes, res.unit.parsed.late_name_base)
+        compacted = parse_stream_compact_user_words(^res.unit.words, seed_names, res.unit.parsed.late_names, res.unit.parsed.late_bytes, res.unit.parsed.late_ends, res.late_hashes, res.unit.parsed.late_name_base)
     }
     if !compacted.compacted {
         wh = parse_unit_word_hashes(^res.unit.words)
@@ -791,21 +835,30 @@ priv parse_stream_finish_worker: fn(
     ^pre_remap: [names_mod.Name]{}
     ^late_bytes: [U8]{}
     ^late_miss_ends: [Int]{}
-    n_late: res.unit.parsed.late_names.len()
-    if n_late > 0 && res.late_hashes.len() == n_late {
-        late_miss_ends.try_reserve(n_late) !! ()
-        preresolved: use_name_snap && parse_stream_preresolve_late(name_snap, ^res.unit.parsed.late_names, res.late_hashes, ^pre_remap, ^late_bytes, ^late_miss_ends)
-        if !preresolved {
-            late_bytes.try_reserve(n_late * 8) !! ()
-            loop i in 0..<n_late {
-                b: res.unit.parsed.late_names[i].bytes()
-                b_len: b.len()
-                #Raw("bi iterates 0..<b_len == b.len()") {
-                    #Unchecked(bounds) {
-                        loop bi in 0..<b_len { late_bytes.push(b[bi]) }
+    n_late_bytes: res.unit.parsed.late_ends.len()
+    if n_late_bytes > 0 && res.late_hashes.len() == n_late_bytes {
+        if use_name_snap {
+            ^_: parse_stream_preresolve_bytes_late(name_snap, res.unit.parsed.late_bytes, res.unit.parsed.late_ends, res.late_hashes, ^pre_remap)
+        }
+        // Keep `res.unit.parsed.late_bytes` / `late_ends` directly on `unit.parsed`
+        // (zero byte recopy!); `parse_stream_flush_merges` interns misses straight from them.
+    } else {
+        n_late: res.unit.parsed.late_names.len()
+        if n_late > 0 && res.late_hashes.len() == n_late {
+            late_miss_ends.try_reserve(n_late) !! ()
+            preresolved: use_name_snap && parse_stream_preresolve_late(name_snap, ^res.unit.parsed.late_names, res.late_hashes, ^pre_remap, ^late_bytes, ^late_miss_ends)
+            if !preresolved {
+                late_bytes.try_reserve(n_late * 8) !! ()
+                loop i in 0..<n_late {
+                    b: res.unit.parsed.late_names[i].bytes()
+                    b_len: b.len()
+                    #Raw("bi iterates 0..<b_len == b.len()") {
+                        #Unchecked(bounds) {
+                            loop bi in 0..<b_len { late_bytes.push(b[bi]) }
+                        }
                     }
+                    late_miss_ends.push(late_bytes.len())
                 }
-                late_miss_ends.push(late_bytes.len())
             }
         }
     }
@@ -897,6 +950,34 @@ parse_stream_answer: fn(done: Sender<shared4.ParseStreamed>, streamed: ^^shared4
     done.send(^^streamed)!
 }
 
+priv parse_stream_intern_bytes_names: fn(
+    table: ^names_mod.NameTable,
+    src_bytes: [U8],
+    src_ends: [Int],
+    hashes: [Int],
+    pre_remap: [names_mod.Name],
+) -> [names_mod.Name] {
+    n: src_ends.len()
+    ^ids: [names_mod.Name]{}
+    ids.try_reserve(n) !! ()
+    has_pre: pre_remap.len() == n
+    has_hashes: hashes.len() == n
+    loop i in 0..<n {
+        if has_pre && pre_remap[i].id != U32{0} {
+            ids.push(pre_remap[i])
+            skip
+        }
+        bs: if i == 0 { 0 } else { src_ends[i - 1] }
+        be: src_ends[i]
+        if has_hashes {
+            ids.push(names_mod.name_intern_bytes_hashed(^table, src_bytes, bs, be, hashes[i]))
+        } else {
+            ids.push(names_mod.name_intern_bytes(^table, src_bytes, bs, be))
+        }
+    }
+    ids
+}
+
 priv parse_stream_intern_names: fn(
     table: ^names_mod.NameTable,
     spellings: ^[String],
@@ -982,8 +1063,8 @@ priv parse_stream_maybe_publish_snap: fn(stream: ^ParseStream, compilation_names
     }
     snap: names_mod.NameTable{
         texts: ^^snap_texts,
-        bytes: [U8]{},
-        ends: [Int]{},
+        bytes: compilation_names.bytes.copy(),
+        ends: compilation_names.ends.copy(),
         hashes: [Int]{},
         slots: compilation_names.slots.copy(),
         mask: compilation_names.mask,
@@ -1009,7 +1090,8 @@ priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
         if stream.slots[pos].parsed.len() == 0 { break }
         stream.next_merge += 1
         merged_any = true
-        if stream.slots[pos].parsed[0].parsed.late_names.len() == 0 {
+        has_late_bytes: stream.slots[pos].parsed[0].parsed.late_ends.len() > 0
+        if !has_late_bytes && stream.slots[pos].parsed[0].parsed.late_names.len() == 0 {
             stream.slots[pos].late_hashes = [Int]{}
             stream.slots[pos].pre_remap = [names_mod.Name]{}
             stream.slots[pos].late_bytes = [U8]{}
@@ -1021,10 +1103,16 @@ priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.Pa
         pre_remap: replace(^stream.slots[pos].pre_remap, [names_mod.Name]{})
         late_bytes: replace(^stream.slots[pos].late_bytes, [U8]{})
         late_miss_ends: replace(^stream.slots[pos].late_miss_ends, [Int]{})
-        remap: parse_stream_intern_names(^compilation_names, ^stream.slots[pos].parsed[0].parsed.late_names, hashes, pre_remap, late_bytes, late_miss_ends)
+        remap: if has_late_bytes {
+            parse_stream_intern_bytes_names(^compilation_names, stream.slots[pos].parsed[0].parsed.late_bytes, stream.slots[pos].parsed[0].parsed.late_ends, hashes, pre_remap)
+        } else {
+            parse_stream_intern_names(^compilation_names, ^stream.slots[pos].parsed[0].parsed.late_names, hashes, pre_remap, late_bytes, late_miss_ends)
+        }
         base: stream.slots[pos].parsed[0].parsed.late_name_base
         if remap_mod.ast_remap_is_identity(base, remap) {
             stream.slots[pos].parsed[0].parsed.late_names = [String]{}
+            stream.slots[pos].parsed[0].parsed.late_bytes = [U8]{}
+            stream.slots[pos].parsed[0].parsed.late_ends = [Int]{}
             parse_stream_uncharge(^stream, pos)
             skip
         }

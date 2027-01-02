@@ -179,36 +179,35 @@ priv unit_demand_names_from_catalog: fn(
     skip_ui_scan: Bool{false},
 ) -> CoreDemandNames {
     count: names_mod.name_count(tables.names)
-    ^flags_by_local: [Int]{}
-    ^cat_by_local: [Int]{}
-    flags_by_local.try_reserve(count) !! ()
-    cat_by_local.try_reserve(count) !! ()
-    flags_by_local.push(0)
-    cat_by_local.push(-1)
-    ^local_split: -1
-    ^local_cycle: -1
-    ^local_duration: -1
-    ^local_context: -1
-    ^local_context_marker: -1
-    ^local_discard: -1
-    ^local_under: -1
-    ^local_attach: -1
-    ^local_here_file: -1
-    ^local_here_dir: -1
-    ^local_marker: -1
-    ^local_render: -1
-    ^local_core: -1
-    ^local_ui: -1
-    ^has_time_suffix: false
-    ^probe_locals: [Int]{}
-    t_texts: tables.names.texts
-    t_hashes: tables.names.hashes
-    t_bytes: tables.names.bytes
-    t_ends: tables.names.ends
-    loop id in 1..<count {
+    wk: names_mod.NAME_WELL_KNOWN_COUNT
+    use_wk: tables.names.prefix_count == wk && catalog.wk_flags.len() == wk
+    ^flags_by_local: if use_wk { catalog.wk_flags.copy() } else { [Int]{0} }
+    ^cat_by_local: if use_wk { catalog.wk_cat_id.copy() } else { [Int]{-1} }
+    if count > flags_by_local.len() {
+        flags_by_local.try_reserve(count - flags_by_local.len()) !! ()
+        cat_by_local.try_reserve(count - cat_by_local.len()) !! ()
+    }
+    ^local_split: if use_wk { catalog.wk_split } else { -1 }
+    ^local_cycle: if use_wk { catalog.wk_cycle } else { -1 }
+    ^local_duration: if use_wk { catalog.wk_duration } else { -1 }
+    ^local_context: if use_wk { catalog.wk_context } else { -1 }
+    ^local_context_marker: if use_wk { catalog.wk_context_marker } else { -1 }
+    ^local_discard: if use_wk { catalog.wk_discard } else { -1 }
+    ^local_under: if use_wk { catalog.wk_under } else { -1 }
+    ^local_attach: if use_wk { catalog.wk_attach } else { -1 }
+    ^local_here_file: if use_wk { catalog.wk_here_file } else { -1 }
+    ^local_here_dir: if use_wk { catalog.wk_here_dir } else { -1 }
+    ^local_marker: if use_wk { catalog.wk_marker } else { -1 }
+    ^local_render: if use_wk { catalog.wk_render } else { -1 }
+    ^local_core: if use_wk { catalog.wk_core } else { -1 }
+    ^local_ui: if use_wk { catalog.wk_ui } else { -1 }
+    ^has_time_suffix: if use_wk { catalog.wk_has_time_suffix } else { false }
+    ^probe_locals: if use_wk { catalog.wk_probe_locals.copy() } else { [Int]{} }
+    start_id: if use_wk { wk } else { 1 }
+    loop id in start_id..<count {
         ^flag: 0
         ^cat_id: -1
-        if names_mod.name_find_hashed(catalog.names, t_texts[id], t_hashes[id]) == .Val(found) {
+        if names_mod.name_find_from(catalog.names, tables.names, id) == .Val(found) {
             cid: names_mod.name_index(found)
             cat_id = cid
             flag = catalog.flags[cid]
@@ -229,9 +228,7 @@ priv unit_demand_names_from_catalog: fn(
             if cid == catalog.cat_core { local_core = id }
             if cid == catalog.cat_ui { local_ui = id }
         }
-        s: t_ends[id - 1]
-        e: t_ends[id]
-        if e - s >= 5 && t_bytes[s] == (U8{102}) && t_bytes[s + 1] == (U8{114}) && t_bytes[s + 2] == (U8{111}) && t_bytes[s + 3] == (U8{109}) && t_bytes[s + 4] == (U8{95}) {
+        if names_mod.name_id_starts_with_from_underscore(tables.names, id) {
             flag |= DEMAND_BIT_FROM_PREFIX
         }
         flags_by_local.push(flag)
@@ -518,11 +515,8 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
                 ^needs_effects: context_label_spelled(tokens, names, from, to, index)
                 if !needs_effects && (index == from || tokens[index - 1].kind != lexer.TOKEN_DOT) && index + 3 < to && tokens[index + 1].kind == lexer.TOKEN_DOT && tokens[index + 2].kind == lexer.TOKEN_IDENT && tokens[index + 3].kind == lexer.TOKEN_LPAREN {
                     method: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index + 2].decoded))
-                    start: names_mod.name_start(tables.names, method)
-                    if start < tables.names.ends[method] {
-                        first: Int{tables.names.bytes[start]}
-                        if first >= 97 && first <= 122 { needs_effects = true }
-                    }
+                    first: names_mod.name_first_byte_of(tables.names, method)
+                    if first >= 97 && first <= 122 { needs_effects = true }
                 }
                 if needs_effects {
                     demand_source_module(^demand, "core.effects")
@@ -655,16 +649,14 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
             if (flag & DEMAND_BIT_FROM_PREFIX) != 0 && index > from + 1 && tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index - 2].kind == lexer.TOKEN_IDENT && index + 1 < to && tokens[index + 1].kind == lexer.TOKEN_LPAREN {
                 method: names_mod.name_index(tokens_mod.token_local_name(tables, tok.decoded))
                 receiver_id: names_mod.name_index(tokens_mod.token_local_name(tables, tokens[index - 2].decoded))
-                rstart: names_mod.name_start(tables.names, receiver_id)
-                if rstart < tables.names.ends[receiver_id] {
-                    first: Int{tables.names.bytes[rstart]}
-                    if first >= 65 && first <= 90 {
-                        if tables.names.texts[method].ends_with("_rounded") {
-                            demand.rounded_conversion = true
-                        }
-                        if !demand.conversion_receivers.contains(tables.names.texts[receiver_id]) {
-                            demand.conversion_receivers.push(tables.names.texts[receiver_id].copy())
-                        }
+                first: names_mod.name_first_byte_of(tables.names, receiver_id)
+                if first >= 65 && first <= 90 {
+                    if names_mod.name_text(tables.names, names_mod.Name{id: U32{method}}).ends_with("_rounded") {
+                        demand.rounded_conversion = true
+                    }
+                    receiver_text: names_mod.name_text(tables.names, names_mod.Name{id: U32{receiver_id}})
+                    if !demand.conversion_receivers.contains(receiver_text) {
+                        demand.conversion_receivers.push(^^receiver_text)
                     }
                 }
             }
@@ -1137,6 +1129,26 @@ CoreDemandCatalog: struct {
     cat_ui: Int{-1},
     cat_render: Int{-1},
     cat_marker: Int{-1},
+    // Precomputed demand tables for well-known prefix ids `0..<NAME_WELL_KNOWN_COUNT`
+    // so per-file/per-chunk lex overlays skip 1,398 redundant catalog probes.
+    wk_flags: [Int]{[Int]{}},
+    wk_cat_id: [Int]{[Int]{}},
+    wk_probe_locals: [Int]{[Int]{}},
+    wk_has_time_suffix: Bool{false},
+    wk_split: Int{-1},
+    wk_cycle: Int{-1},
+    wk_duration: Int{-1},
+    wk_context: Int{-1},
+    wk_context_marker: Int{-1},
+    wk_discard: Int{-1},
+    wk_under: Int{-1},
+    wk_attach: Int{-1},
+    wk_here_file: Int{-1},
+    wk_here_dir: Int{-1},
+    wk_marker: Int{-1},
+    wk_render: Int{-1},
+    wk_core: Int{-1},
+    wk_ui: Int{-1},
 }
 
 build_core_demand_catalog: fn() -> CoreDemandCatalog {
@@ -1347,6 +1359,42 @@ build_core_demand_catalog: fn() -> CoreDemandCatalog {
     cat.cat_ui = catalog_intern_word(^cat, "ui")
     cat.cat_render = catalog_intern_word(^cat, UI_RENDER)
     cat.cat_marker = catalog_intern_word(^cat, "marker")
+    wk_table: names_mod.name_table_compilation()
+    wk_count: names_mod.NAME_WELL_KNOWN_COUNT
+    cat.wk_flags.try_reserve(wk_count) !! ()
+    cat.wk_cat_id.try_reserve(wk_count) !! ()
+    cat.wk_flags.push(0)
+    cat.wk_cat_id.push(-1)
+    loop id in 1..<wk_count {
+        ^flag: 0
+        ^cat_id: -1
+        if names_mod.name_find_hashed(cat.names, wk_table.texts[id], wk_table.hashes[id]) == .Val(found) {
+            cid: names_mod.name_index(found)
+            cat_id = cid
+            flag = cat.flags[cid]
+            if cat.is_time_suffix[cid] { cat.wk_has_time_suffix = true }
+            if cat.is_iter_probe[cid] { cat.wk_probe_locals.push(id) }
+            if cid == cat.cat_split { cat.wk_split = id }
+            if cid == cat.cat_cycle { cat.wk_cycle = id }
+            if cid == cat.cat_duration { cat.wk_duration = id }
+            if cid == cat.cat_context { cat.wk_context = id }
+            if cid == cat.cat_context_marker { cat.wk_context_marker = id }
+            if cid == cat.cat_discard { cat.wk_discard = id }
+            if cid == cat.cat_under { cat.wk_under = id }
+            if cid == cat.cat_attach { cat.wk_attach = id }
+            if cid == cat.cat_here_file { cat.wk_here_file = id }
+            if cid == cat.cat_here_dir { cat.wk_here_dir = id }
+            if cid == cat.cat_marker { cat.wk_marker = id }
+            if cid == cat.cat_render { cat.wk_render = id }
+            if cid == cat.cat_core { cat.wk_core = id }
+            if cid == cat.cat_ui { cat.wk_ui = id }
+        }
+        if names_mod.name_id_starts_with_from_underscore(wk_table, id) {
+            flag |= DEMAND_BIT_FROM_PREFIX
+        }
+        cat.wk_flags.push(flag)
+        cat.wk_cat_id.push(cat_id)
+    }
     cat
 }
 
@@ -1357,10 +1405,11 @@ chunk_has_render: fn(tables: lexer.TokenTables, catalog: CoreDemandCatalog) -> B
 
 chunk_has_duration_spelling: fn(tables: lexer.TokenTables, catalog: CoreDemandCatalog) -> Bool {
     if catalog_find_local(tables, catalog, catalog.cat_duration) >= 0 { return true }
+    count: names_mod.name_count(tables.names)
     loop literal in tables.literals {
         sid: names_mod.name_index(literal.suffix)
-        if sid > 0 && sid < tables.names.texts.len() {
-            if names_mod.name_find_hashed(catalog.names, tables.names.texts[sid], tables.names.hashes[sid]) == .Val(found) {
+        if sid > 0 && sid < count {
+            if names_mod.name_find_from(catalog.names, tables.names, sid) == .Val(found) {
                 if catalog.is_time_suffix[names_mod.name_index(found)] { return true }
             }
         }

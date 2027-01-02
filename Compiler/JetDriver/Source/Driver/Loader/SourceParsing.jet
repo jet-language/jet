@@ -85,7 +85,7 @@ LexedUnit: struct {
 // `parsed.names` holds: the program's ids, late ones merged in, name it.
 parse_one: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads) -> shared4.ParsedUnit Err! {
     job: ^^job_input
-    ^names: names_mod.name_table_compilation()
+    ^names: names_mod.name_table_lex_overlay()
     ^lexed: lex_unit(^^job, threads, names, do_resolve: true)!
     shared4.merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: shared4.finish_lexed_with_names(^^lexed, threads, names, true)!
@@ -498,7 +498,7 @@ lex_core_text_catalog: fn(text: String, text_bytes: ^^[U8], module_name: String,
 // probe it once, at ordered merge, not against the seed on every worker.
 resolve_seeded_lex: fn(unit: ^LexedUnit) {
     if unit.lexed.len() == 0 { return }
-    count: unit.lexed[0].tables.names.texts.len()
+    count: names_mod.name_count(unit.lexed[0].tables.names)
     ^remap: [names_mod.Name]{}
     remap.try_reserve(count) !! ()
     loop id in 0..<count { remap.push(names_mod.Name{id: U32{id}}) }
@@ -515,7 +515,7 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
         // to itself; keep only this unit's suffix, keyed by the swept ids.
         loop local_id in names_mod.NAME_WELL_KNOWN_COUNT..<lexed.tables.name_remap.len() {
             name: lexed.tables.name_remap[local_id]
-            view.local_by_global[name.id] = lexed.tables.names.texts[local_id].copy()
+            view.local_by_global[name.id] = names_mod.name_text(lexed.tables.names, names_mod.Name{id: U32{local_id}})
         }
     }
     ^parsed: entry_mod.parse_unit_threads(^^lexed, ^unit.source, ^unit.line_starts, unit.runs, threads)!
@@ -594,11 +594,11 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
         if {
             ^^local_core_names == .Val(cn) -> {
                 ^merged_core: cn
-                core_names_base: merged_core.texts.len()
+                core_names_base: names_mod.name_count(merged_core)
                 parsed.program.items = ^^kept
                 parsed = remap_mod.ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
                 kept = ^^parsed.program.items
-                if merged_core.texts.len() > core_names_base {
+                if names_mod.name_count(merged_core) > core_names_base {
                     parsed.late_name_base = core_names_base
                     parsed.late_names = names_mod.name_table_slice_texts(merged_core, core_names_base)
                 }
@@ -606,11 +606,11 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
             }
             has_names -> {
                 ^merged_core: compilation_names.copy()
-                core_names_base: merged_core.texts.len()
+                core_names_base: names_mod.name_count(merged_core)
                 parsed.program.items = ^^kept
                 parsed = remap_mod.ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
                 kept = ^^parsed.program.items
-                if merged_core.texts.len() > core_names_base {
+                if names_mod.name_count(merged_core) > core_names_base {
                     parsed.late_name_base = core_names_base
                     parsed.late_names = names_mod.name_table_slice_texts(merged_core, core_names_base)
                 }
@@ -669,7 +669,7 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
             }
         }
     }
-    shared4.ParsedUnit{parsed: foundation.ParseResult{program: ^^parsed.program, diagnostics: ^^diagnostics, late_name_base: parsed.late_name_base, late_names: ^^parsed.late_names}, demand: ^^demand, lines: unit.lines, tokens: unit.tokens, line_starts: ^^unit.line_starts, words: Val(^^words), lazy: ^^bodies, item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ^^ready_regions, ready_held: ^^ready_held, mentions: ^^mentions, dropped: ^^dropped, dropped_at: ^^dropped_at}
+    shared4.ParsedUnit{parsed: foundation.ParseResult{program: ^^parsed.program, diagnostics: ^^diagnostics, late_name_base: parsed.late_name_base, late_names: ^^parsed.late_names, late_bytes: ^^parsed.late_bytes, late_ends: ^^parsed.late_ends}, demand: ^^demand, lines: unit.lines, tokens: unit.tokens, line_starts: ^^unit.line_starts, words: Val(^^words), lazy: ^^bodies, item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ^^ready_regions, ready_held: ^^ready_held, mentions: ^^mentions, dropped: ^^dropped, dropped_at: ^^dropped_at}
 }
 
 // A lazy unit whose interface `rows` hold its heads' `program`: what its
@@ -1242,7 +1242,7 @@ parse_local_with_meta: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThrea
         late_hashes: entry_mod.defer_local_names_hashed(^unit.parsed)
         return ParseLocalResult{unit: ^^unit, late_hashes: ^^late_hashes, nested_imports: ^^ext.nested, has_code_module: ext.has_code_module, has_inline_module: ext.has_inline_module, has_bodyless_module: ext.has_bodyless_module, has_test: ext.has_test}
     }
-    ^names: names_mod.name_table_compilation()
+    ^names: names_mod.name_table_lex_overlay()
     resolve_seeded_lex(^lexed)
     merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: finish_lexed_with_names(^^lexed, threads, names, true)!
